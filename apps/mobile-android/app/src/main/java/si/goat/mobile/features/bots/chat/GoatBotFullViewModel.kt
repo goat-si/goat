@@ -6,9 +6,11 @@ import si.goat.mobile.features.threads.detail.ComposerContextWireCodec
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import java.time.ZoneId
+import java.util.Collections
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -19,6 +21,9 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import si.goat.mobile.features.bots.GoatBotStreamingTailSource
+import si.goat.mobile.features.bots.LiveGoatBotFullSupport
 import si.goat.mobile.features.bots.LiveGoatBotSendAndProactive
 import si.goat.mobile.features.bots.proactive.BotProactiveController
 import si.goat.mobile.features.threads.ComposerSelection
@@ -46,12 +51,14 @@ class GoatBotFullViewModel(
     private val modelSelectGeneration = AtomicLong(0L)
     private var loadJob: Job? = null
     private var updatesJob: Job? = null
+    private var streamingTailJob: Job? = null
     private var catchUpJob: Job? = null
+    private val projectionDispatcher: CoroutineDispatcher? = (service as? GoatBotStreamingTailSource)?.projectionDispatcher
     private var wasAwayWhileBusy = false
     private var autoRecoveryReloads = 0
-    private val discardedEntryIds = HashSet<String>()
+    private val discardedEntryIds: MutableSet<String> = Collections.synchronizedSet(HashSet())
     private var cachedEntriesRef: List<GoatBotEntry>? = null
-    private var cachedDiscardedSize: Int = 0
+    private var cachedDiscarded: Set<String> = emptySet()
     private var cachedDayEpoch: Long = Long.MIN_VALUE
     private var cachedShowsTaskSteps: Boolean = false
     private var cachedRows: List<GoatBotChatRow> = emptyList()
@@ -143,9 +150,22 @@ class GoatBotFullViewModel(
     suspend fun loadAvatarImage(url: String): ByteArray? = service.loadAvatarImage(url)
 
     private fun ensureLiveUpdatesStarted() {
+        if (streamingTailJob?.isActive != true && service is GoatBotStreamingTailSource) {
+            streamingTailJob = viewModelScope.launch {
+                service.observeStreamingEntry().collect { tail ->
+                    val prev = _streamingEntry.value
+                    _streamingEntry.value = tail
+                    if (prev?.id != tail?.id) {
+                        _transcriptState.update { LiveGoatBotFullSupport.withStreamingTail(it, tail) }
+                        val active = tail != null
+                        if (_uiState.value.hasStreamingTail != active) edit { it.copy(hasStreamingTail = active) }
+                    }
+                }
+            }
+        }
         if (updatesJob?.isActive == true) return
         updatesJob = viewModelScope.launch {
-            // Each update rebuilds the whole chat from what is there now, so updates that came during one need one more, not one each.
+            // Each update rebuilds the whole chat off-Main, coalesced so bursts need at most one more pass.
             service.observeUpdates().conflate().collect { showLiveUpdate() }
         }
     }
@@ -153,36 +173,42 @@ class GoatBotFullViewModel(
     private fun isBusy(): Boolean = writeMutex.isLocked || loadJob?.isActive == true
 
     private suspend fun showLiveUpdate() {
-        // Observe without bumping loadGeneration so passive live ticks never discard
-        // in-flight load() or loadOlderHistory() RPCs.
-        var refreshed: M4CResult<GoatBotFullSnapshot>
-        do {
-            // What was applied meanwhile can lack this update, and this one can lack what was applied.
-            val observedEpoch = snapshotEpoch.get()
-            refreshed = service.refreshFromLocalState()
-        } while (observedEpoch != snapshotEpoch.get())
-        val nextSnap = (refreshed as? M4CResult.Success)?.value ?: return
-        val current = _uiState.value
-        val prevSnap = current.snapshot
-        if (isBusy()) {
-            val isWriting = writeMutex.isLocked
-            if (!nextSnap.isReachable) wasAwayWhileBusy = true
-            edit { it.withConversationOf(nextSnap, isWriting) }
-            if (wasAwayWhileBusy || (isWriting && prevSnap?.isReachable == false && nextSnap.isReachable)) catchUpOnceIdle()
+        var attempts = 0
+        while (attempts < 8) {
+            attempts += 1
+            val (observedEpoch, nextSnap, prebuilt) = runProjected {
+                var refreshed: M4CResult<GoatBotFullSnapshot>
+                var epoch: Long
+                do {
+                    epoch = snapshotEpoch.get()
+                    refreshed = service.refreshFromLocalState()
+                } while (epoch != snapshotEpoch.get())
+                val snap = (refreshed as? M4CResult.Success)?.value
+                val timeline = if (projectionDispatcher != null && snap != null) LiveGoatBotFullSupport.buildTimelineOffMain(snap, snapshotDiscarded(), zone, clock(), locale) else null
+                Triple(epoch, snap, timeline)
+            }
+            if (nextSnap == null) return
+            if (observedEpoch != snapshotEpoch.get()) continue
+            val current = _uiState.value
+            val prevSnap = current.snapshot
+            if (isBusy()) {
+                val isWriting = writeMutex.isLocked
+                if (!nextSnap.isReachable) wasAwayWhileBusy = true
+                editWithPrebuilt(prebuilt) { it.withConversationOf(nextSnap, isWriting) }
+                if (wasAwayWhileBusy || (isWriting && prevSnap?.isReachable == false && nextSnap.isReachable)) catchUpOnceIdle()
+                return
+            }
+            val becameRecoverable = nextSnap.isReachable && (wasAwayWhileBusy || current.loadState is GoatBotLoadState.Failed || prevSnap == null || !prevSnap.isReachable || (prevSnap.activeThreadId.isNullOrBlank() && !nextSnap.activeThreadId.isNullOrBlank()))
+            if (becameRecoverable && autoRecoveryReloads < MAX_AUTO_RECOVERY_RELOADS) {
+                wasAwayWhileBusy = false; autoRecoveryReloads += 1; loadInternal(isAutoRecovery = true); return
+            }
+            editWithPrebuilt(prebuilt) { s -> reconcileBotFilesWithSnapshot(s.copy(loadState = GoatBotLoadState.Loaded(nextSnap)), s.snapshot, nextSnap, explicitReload = false) }
             return
         }
-        val becameRecoverable = nextSnap.isReachable && (
-            wasAwayWhileBusy || current.loadState is GoatBotLoadState.Failed || prevSnap == null || !prevSnap.isReachable ||
-                (prevSnap.activeThreadId.isNullOrBlank() && !nextSnap.activeThreadId.isNullOrBlank())
-            )
-        if (becameRecoverable && autoRecoveryReloads < MAX_AUTO_RECOVERY_RELOADS) {
-            wasAwayWhileBusy = false
-            autoRecoveryReloads += 1
-            loadInternal(isAutoRecovery = true)
-            return
-        }
-        edit { s -> reconcileBotFilesWithSnapshot(s.copy(loadState = GoatBotLoadState.Loaded(nextSnap)), s.snapshot, nextSnap, explicitReload = false) }
     }
+
+    private suspend fun <T> runProjected(block: suspend () -> T): T =
+        if (projectionDispatcher != null) withContext(projectionDispatcher) { block() } else block()
 
     /** A connection that was lost or found during a load or a change is looked at again after it. */
     private fun catchUpOnceIdle() {
@@ -242,19 +268,13 @@ class GoatBotFullViewModel(
                     when (result) {
                         is M4CResult.Failure -> edit { it.copy(actionErrorMessage = result.error.message) }
                         is M4CResult.Success -> {
-                            applySnapshot(
-                                snapshot = result.value,
-                                submittedText = text,
-                                submittedAttachmentIds = staged.mapTo(HashSet()) { it.id },
-                            )
+                            applySnapshot(result.value, submittedText = text, submittedAttachmentIds = staged.mapTo(HashSet()) { it.id })
                             edit { it.copy(sendGeneration = it.sendGeneration + 1, composerTarget = it.composerTarget.takeIf { now -> now != state.composerTarget }) }
                             drafts.dropQuote(state.snapshot?.draftKey, quote)
                         }
                     }
                 }
-            } finally {
-                edit { it.copy(isSending = false) }
-            }
+            } finally { edit { it.copy(isSending = false) } }
         }
     }
 
@@ -262,29 +282,22 @@ class GoatBotFullViewModel(
         val state = _uiState.value
         if (state.respondingApprovalId != null) return
         if (requestId in state.closedApprovalIds || approvalEntry(state, requestId) == null) {
-            edit { it.copy(actionErrorMessage = GoatBotApprovalCopy.unknown(requestId)) }
-            return
+            edit { it.copy(actionErrorMessage = GoatBotApprovalCopy.unknown(requestId)) }; return
         }
         val request = approvalEntry(state, requestId)!!.request
         val option = request.effectiveOptions.firstOrNull { it.id == optionId }
-        if (option == null) {
-            edit { it.copy(actionErrorMessage = GoatBotApprovalCopy.unknown(requestId)) }
-            return
-        }
+            ?: run { edit { it.copy(actionErrorMessage = GoatBotApprovalCopy.unknown(requestId)) }; return }
         edit { it.copy(respondingApprovalId = requestId, actionErrorMessage = null) }
         viewModelScope.launch {
             try {
                 writeMutex.withLock {
-                    if (!passedBiometric(request, option)) return@launch
-                    if (!approvalUnchanged(request, option)) return@launch
+                    if (!passedBiometric(request, option) || !approvalUnchanged(request, option)) return@launch
                     when (val result = service.respondToApproval(requestId, optionId)) {
                         is M4CResult.Failure -> onRespondFailure(requestId, result.error)
                         is M4CResult.Success -> applySnapshot(result.value)
                     }
                 }
-            } finally {
-                edit { it.copy(respondingApprovalId = null) }
-            }
+            } finally { edit { it.copy(respondingApprovalId = null) } }
         }
     }
 
@@ -740,46 +753,30 @@ class GoatBotFullViewModel(
         edit { applyGoatBotLoadedSnapshot(it, snapshot, submittedText, submittedAttachmentIds) }
     }
 
-    private fun edit(block: (GoatBotFullUiState) -> GoatBotFullUiState) {
-        var before = _uiState.value
-        var nextState: GoatBotFullUiState? = null
-        _uiState.update { prev -> render(drafts.follow(prev, block(prev).withoutEditOfAnotherChat())).also { before = prev; nextState = it } }
+    private fun snapshotDiscarded(): Set<String> = synchronized(discardedEntryIds) { if (discardedEntryIds.isEmpty()) emptySet() else discardedEntryIds.toSet() }
+    private fun edit(block: (GoatBotFullUiState) -> GoatBotFullUiState) = editWithPrebuilt(null, block)
+    private fun editWithPrebuilt(prebuilt: LiveGoatBotFullSupport.PrebuiltTimeline?, block: (GoatBotFullUiState) -> GoatBotFullUiState) {
+        var before = _uiState.value; var nextState: GoatBotFullUiState? = null
+        _uiState.update { prev -> render(drafts.follow(prev, block(prev).withoutEditOfAnotherChat()), prebuilt).also { before = prev; nextState = it } }
         nextState?.let {
             drafts.save(before, it)
-            _transcriptState.value = it.toTranscriptState()
-            _streamingEntry.value = it.extractStreamingEntry()
+            val tail = if (service is GoatBotStreamingTailSource) _streamingEntry.value else it.extractStreamingEntry()
+            if (service !is GoatBotStreamingTailSource) _streamingEntry.value = tail
+            _transcriptState.value = LiveGoatBotFullSupport.withStreamingTail(it.toTranscriptState(), tail)
         }
     }
 
-    private fun render(state: GoatBotFullUiState): GoatBotFullUiState {
-        val now = clock()
-        val rawEntries = state.snapshot?.entries
-        val filteredState = if (rawEntries != null && discardedEntryIds.isNotEmpty()) {
-            val snap = state.snapshot!!
-            state.copy(loadState = GoatBotLoadState.Loaded(snap.copy(entries = rawEntries.filterNot { it.id in discardedEntryIds })))
-        } else {
-            state
-        }
-        val entries = filteredState.snapshot?.entries
-        val showsTaskSteps = filteredState.snapshot?.showsTaskSteps == true
-        val day = localDayEpoch(now, zone)
-        val reuse = if (
-            entries != null &&
-            rawEntries === cachedEntriesRef &&
-            discardedEntryIds.size == cachedDiscardedSize &&
-            day == cachedDayEpoch &&
-            showsTaskSteps == cachedShowsTaskSteps
-        ) {
-            cachedRows
-        } else {
-            null
+    private fun render(state: GoatBotFullUiState, prebuilt: LiveGoatBotFullSupport.PrebuiltTimeline? = null): GoatBotFullUiState {
+        val now = clock(); val rawEntries = state.snapshot?.entries; val discarded = snapshotDiscarded()
+        val filteredState = if (rawEntries != null && discarded.isNotEmpty()) state.copy(loadState = GoatBotLoadState.Loaded(state.snapshot!!.copy(entries = rawEntries.filterNot { it.id in discarded }))) else state
+        val entries = filteredState.snapshot?.entries; val showsTaskSteps = filteredState.snapshot?.showsTaskSteps == true; val day = localDayEpoch(now, zone)
+        val reuse = when {
+            prebuilt != null && rawEntries === prebuilt.sourceEntries && discarded == prebuilt.discarded && day == prebuilt.dayEpoch && showsTaskSteps == prebuilt.showsTaskSteps -> prebuilt.rows
+            entries != null && rawEntries === cachedEntriesRef && discarded == cachedDiscarded && day == cachedDayEpoch && showsTaskSteps == cachedShowsTaskSteps -> cachedRows
+            else -> null
         }
         val rendered = renderGoatBotUiState(state = filteredState, now = now, zone = zone, locale = locale, reusableRows = reuse)
-        cachedEntriesRef = rawEntries
-        cachedDiscardedSize = discardedEntryIds.size
-        cachedDayEpoch = day
-        cachedShowsTaskSteps = showsTaskSteps
-        cachedRows = rendered.rows
+        cachedEntriesRef = rawEntries; cachedDiscarded = discarded; cachedDayEpoch = day; cachedShowsTaskSteps = showsTaskSteps; cachedRows = rendered.rows
         return rendered
     }
 

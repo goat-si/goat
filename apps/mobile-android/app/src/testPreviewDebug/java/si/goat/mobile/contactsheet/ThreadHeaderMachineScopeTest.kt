@@ -9,6 +9,7 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.semantics.SemanticsNode
 import java.net.URLDecoder
+import kotlinx.coroutines.Dispatchers
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -29,6 +30,7 @@ import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.designsystem.components.LocalGoatHaptics
 import si.goat.mobile.designsystem.components.RecordingGoatHapticEngine
+import si.goat.mobile.features.threads.detail.LocalThreadProjectionDispatcher
 import si.goat.mobile.features.threads.detail.ThreadChromeDestinations
 import si.goat.mobile.features.threads.detail.ThreadDetailScreen
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
@@ -95,6 +97,7 @@ class ThreadHeaderMachineScopeTest {
         activity.setContent {
             CompositionLocalProvider(
                 LocalGoatHaptics provides haptics,
+                LocalThreadProjectionDispatcher provides Dispatchers.Main.immediate,
                 LocalGoatNavigator provides navigator,
             ) {
                 GoatNativeTheme(darkTheme = false, dynamicColor = false) {

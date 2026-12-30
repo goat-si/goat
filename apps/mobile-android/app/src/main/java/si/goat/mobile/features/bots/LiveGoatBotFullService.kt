@@ -5,6 +5,8 @@ import si.goat.mobile.features.threads.answerValue
 import si.goat.mobile.features.threads.answeredWith
 import si.goat.mobile.features.threads.InlineAskPayload
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -26,6 +28,7 @@ import si.goat.mobile.features.bots.chat.GoatBotApprovalRequest
 import si.goat.mobile.features.bots.chat.GoatBotAvailability
 import si.goat.mobile.features.bots.chat.GoatBotChatTab
 import si.goat.mobile.features.bots.chat.GoatBotDraftAttachment
+import si.goat.mobile.features.bots.chat.GoatBotEntry
 import si.goat.mobile.features.bots.chat.GoatBotFilePreview
 import si.goat.mobile.features.bots.chat.GoatBotFilesListingResult
 import si.goat.mobile.features.bots.chat.GoatBotFullService
@@ -82,7 +85,13 @@ internal class LiveGoatBotFullService(
     private val avatarCache: LiveBotAvatarCache = LiveBotAvatarCache(),
     private val uploader: ((String) -> LiveAttachmentUpload)? = null,
     private val sessionAdapter: RustWave2BotSessionAdapter = RustWave2BotSessionAdapter.create(),
-) : GoatBotFullService {
+) : GoatBotFullService, GoatBotStreamingTailSource {
+    @OptIn(ExperimentalCoroutinesApi::class)
+    override val projectionDispatcher: CoroutineDispatcher =
+        if (runtime.ioDispatcher === Dispatchers.IO) Dispatchers.Default.limitedParallelism(1) else runtime.ioDispatcher
+
+    override fun observeStreamingEntry(): Flow<GoatBotEntry.Bot?> =
+        LiveGoatBotFullSupport.observeStreamingTail(activeScopedThreadFlow, runtime, projectionDispatcher)
 
     private val hiddenSuggestions = ConcurrentHashMap.newKeySet<GoatBotSuggestionId>()
     private val remoteProfilesByKey = ConcurrentHashMap<String, List<LiveBotProfile>>()
@@ -91,6 +100,7 @@ internal class LiveGoatBotFullService(
     private val sessionClearedMarkersByThread = ConcurrentHashMap<String, MutableList<ThreadFeedItem>>()
     private val optimisticMessages = ArrayList<OptimisticBotMessage>()
     private val activeScopedThreadFlow = MutableStateFlow<String?>(null)
+    private val activeTabEpoch = AtomicLong(0L)
     private val pages = LiveGoatBotThreadPages(runtime, subscribedRemoteThreadSockets, sessionClearedMarkersByThread)
 
     @Volatile private var cachedNotes: List<GoatBotMemoryNote> = emptyList()
@@ -275,7 +285,7 @@ internal class LiveGoatBotFullService(
         }
     }
 
-    override suspend fun selectChatTab(tabId: String, threadId: String): M4CResult<GoatBotFullSnapshot> {
+    override suspend fun selectChatTab(tabId: String, threadId: String): M4CResult<GoatBotFullSnapshot> { activeTabEpoch.incrementAndGet()
         val cleanTid = LiveGoatBotFullSupport.stripRawThreadId(threadId)
         if (cleanTid.isNotBlank()) {
             chatChoice.pick(cleanTid)
@@ -368,6 +378,7 @@ internal class LiveGoatBotFullService(
         route: BotTargetRoute,
         profile: LiveBotProfile?,
         allowClearOverride: Boolean = true,
+        expectedTabEpoch: Long = activeTabEpoch.get(),
     ): GoatBotFullSnapshot {
         val transport = route.transportEnvId
         val ws = runtime.workspaceFlow.value
@@ -378,7 +389,7 @@ internal class LiveGoatBotFullService(
         val online = connected || host?.isOnline == true
         val rawTid = activeRawThreadId(route, profile)
         val scopedKey = rawTid?.let { HostScopedThreadId.format(route.effectiveEnvId, it) }
-        if (scopedKey != null) activeScopedThreadFlow.value = scopedKey
+        if (scopedKey != null && activeTabEpoch.get() == expectedTabEpoch) activeScopedThreadFlow.value = scopedKey
         val availableModels = resolveAvailableModels(route)
         val primarySessionTid = profile?.session?.takeIf { it.isNotBlank() }?.let(LiveGoatBotFullSupport::stripRawThreadId)
         val isPrimarySessionThread = rawTid == null || primarySessionTid == null || rawTid == primarySessionTid
@@ -393,13 +404,7 @@ internal class LiveGoatBotFullService(
             envIdForDescriptors = route.effectiveEnvId ?: transport,
             fallbackEnvId = transport,
         )
-        val entries = LiveGoatBotFullSupport.projectEntries(
-            scopedKey = scopedKey,
-            rawTid = rawTid,
-            runtime = runtime,
-            optimisticMessages = optimisticMessages,
-            proposals = cachedProposals,
-        )
+        val entries = LiveGoatBotFullSupport.projectEntries(scopedKey, rawTid, runtime, optimisticMessages, cachedProposals)
         val directHubEnv = LiveGoatBotRouting.resolveDirectHubEnvironmentId(route, runtime)
         val hasDirectHub = directHubEnv != null
         val canRelay = LiveGoatBotRelay.carrier(route, runtime) != null
@@ -620,7 +625,7 @@ internal class LiveGoatBotFullService(
         return rpcThenSnapshot(route.transportEnvId, "rename_thread", params)
     }
 
-    private suspend fun switchChatTab(op: String, closeThreadId: String? = null): M4CResult<GoatBotFullSnapshot> {
+    private suspend fun switchChatTab(op: String, closeThreadId: String? = null): M4CResult<GoatBotFullSnapshot> { activeTabEpoch.incrementAndGet()
         val route = resolveRoute()
         val carrier = LiveGoatBotRelay.carrier(route, runtime) ?: return needsDirectHub("Managing chat tabs")
         val profile = resolveProfile(route, refreshRemote = false)
@@ -662,18 +667,11 @@ internal class LiveGoatBotFullService(
     override suspend fun dismissProactiveBriefing(briefingId: String) = performProactiveAction(JSONObject().put("action", "dismiss_briefing").put("briefingId", briefingId))
     override suspend fun markProactiveBriefingRead(briefingId: String) = performProactiveAction(JSONObject().put("action", "mark_briefing_read").put("briefingId", briefingId))
     override suspend fun snoozeProactiveItem(causeKey: String, untilMs: Long) = performProactiveAction(JSONObject().put("action", "snooze_item").put("causeKey", causeKey).put("untilMs", untilMs))
-    override suspend fun muteProactiveSource(kind: GoatBotProactiveSourceKind, sourceId: String, muted: Boolean) =
-        performProactiveAction(JSONObject().put("action", "mute_source").put("kind", kind.wire).put("sourceId", sourceId).put("muted", muted))
+    override suspend fun muteProactiveSource(kind: GoatBotProactiveSourceKind, sourceId: String, muted: Boolean) = performProactiveAction(JSONObject().put("action", "mute_source").put("kind", kind.wire).put("sourceId", sourceId).put("muted", muted))
     override suspend fun discardProactiveDraft(draftId: String) = performProactiveAction(JSONObject().put("action", "discard_draft").put("draftId", draftId))
-
-    override suspend fun prepareProactiveDraftSend(draftId: String): M4CResult<GoatBotProactiveDraftChallenge> =
-        LiveGoatBotSendAndProactive.prepareProactiveDraftSend(draftId, resolveRoute(), runtime, ::freshCid)
-
-    override suspend fun sendProactiveDraftConfirmed(
-        draftId: String, approvalNonce: String, expectedChannelId: String, expectedThreadTs: String?, text: String,
-    ): M4CResult<GoatBotProactiveState> = performProactiveAction(
-        LiveGoatBotSendAndProactive.buildConfirmDraftAction(draftId, approvalNonce, expectedChannelId, expectedThreadTs, text),
-    )
+    override suspend fun prepareProactiveDraftSend(draftId: String): M4CResult<GoatBotProactiveDraftChallenge> = LiveGoatBotSendAndProactive.prepareProactiveDraftSend(draftId, resolveRoute(), runtime, ::freshCid)
+    override suspend fun sendProactiveDraftConfirmed(draftId: String, approvalNonce: String, expectedChannelId: String, expectedThreadTs: String?, text: String): M4CResult<GoatBotProactiveState> =
+        performProactiveAction(LiveGoatBotSendAndProactive.buildConfirmDraftAction(draftId, approvalNonce, expectedChannelId, expectedThreadTs, text))
 
     private suspend fun performProactiveAction(actionObj: JSONObject): M4CResult<GoatBotProactiveState> =
         LiveGoatBotSendAndProactive.performProactiveAction(actionObj, resolveRoute(), runtime, cachedProactive, ::freshCid) {
@@ -778,7 +776,6 @@ internal class LiveGoatBotFullService(
         if (scopedKey != null) {
             base.add(runtime.threadFlows.getOrPut(scopedKey) { MutableStateFlow(runtime.defaultThreadSnapshot(scopedKey)) }.news())
             base.add(ServerQueueAndHoldStore.observe(scopedKey).news())
-            base.add(runtime.streamingDeltaFlows.getOrPut(scopedKey) { MutableStateFlow("") }.news())
         }
         merge(*base.toTypedArray())
     }

@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -15,6 +16,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
+import java.util.concurrent.atomic.AtomicInteger
 
 /** Startup crash log availability (RN SettingsDiagnosticsRouteScreen.tsx:40). */
 enum class SettingsStartupCrashLogStatus {
@@ -80,21 +82,53 @@ object SettingsThreadStreamDiagnosticsRegistry : ObservableSettingsStreamDiagnos
         val lastSeq: Long?,
         val updatedMs: Long,
         val transitions: ArrayDeque<String>,
+        val version: Long,
     )
 
+    private sealed interface EntrySource {
+        val version: Long
+        data class Manual(val rawBlock: String, override val version: Long) : EntrySource
+        data class Passive(val rawBlock: String, override val version: Long) : EntrySource
+        data object Live : EntrySource {
+            override val version: Long = -1L
+        }
+    }
+
     private val lock = Any()
-    private val entries = LinkedHashMap<String, String>()
+    private val entrySources = LinkedHashMap<String, EntrySource>()
     private val telemetryByThread = LinkedHashMap<String, StreamTelemetry>()
+    private val redactedCache = HashMap<String, Pair<Long, String>>()
+    private var nextEntryVersion = 0L
+    private var mutationRevision = 0L
+    private var formattedRevision = -1L
+    private var cachedLines: List<String> = emptyList()
+    private val activeCollectors = AtomicInteger(0)
     private val _linesFlow = MutableStateFlow<List<String>>(emptyList())
-    override val linesFlow: StateFlow<List<String>> = _linesFlow.asStateFlow()
+
+    /** Lazily formats and redacts diagnostics only when read or actively observed (`#7744` parity). */
+    override val linesFlow: StateFlow<List<String>> = object : StateFlow<List<String>> by _linesFlow {
+        override val value: List<String>
+            get() = lines()
+
+        override suspend fun collect(collector: FlowCollector<List<String>>): Nothing {
+            activeCollectors.incrementAndGet()
+            try {
+                lines()
+                _linesFlow.collect(collector)
+            } finally {
+                activeCollectors.decrementAndGet()
+            }
+        }
+    }
 
     fun record(threadId: String, formattedBlock: String) {
-        val scrubbed = RustWave2SettingsAdapter.redactDiagnosticsText(formattedBlock)
         synchronized(lock) {
-            entries.remove(threadId)
-            entries[threadId] = scrubbed
+            val ver = ++nextEntryVersion
+            entrySources.remove(threadId)
+            entrySources[threadId] = EntrySource.Manual(formattedBlock, ver)
             trimLocked()
-            _linesFlow.value = entries.values.toList().asReversed()
+            mutationRevision++
+            if (activeCollectors.get() > 0) ensureFormattedLocked()
         }
     }
 
@@ -132,7 +166,8 @@ object SettingsThreadStreamDiagnosticsRegistry : ObservableSettingsStreamDiagnos
             val transitions = prev?.transitions ?: ArrayDeque(MAX_TRANSITIONS_PER_THREAD)
             if (transitions.size >= MAX_TRANSITIONS_PER_THREAD) transitions.removeFirst()
             transitions.addLast(eventKind)
-            val next = StreamTelemetry(
+            val ver = ++nextEntryVersion
+            telemetryByThread[cleanThread] = StreamTelemetry(
                 env = cleanEnv,
                 state = nextState,
                 events = nextEvents,
@@ -140,25 +175,13 @@ object SettingsThreadStreamDiagnosticsRegistry : ObservableSettingsStreamDiagnos
                 lastSeq = nextSeq,
                 updatedMs = nowMs,
                 transitions = transitions,
+                version = ver,
             )
-            telemetryByThread[cleanThread] = next
-            val rawBlock = buildString {
-                append("thread=").append(cleanThread)
-                append(" env=").append(next.env)
-                append(" state=").append(next.state)
-                append(" events=").append(next.events)
-                append(" chars=").append(next.chars)
-                next.lastSeq?.let { append(" seq=").append(it) }
-                append(" updatedMs=").append(next.updatedMs)
-                if (next.transitions.isNotEmpty()) {
-                    append(" last=").append(next.transitions.joinToString(","))
-                }
-            }
-            val scrubbed = RustWave2SettingsAdapter.redactDiagnosticsText(rawBlock)
-            entries.remove(cleanThread)
-            entries[cleanThread] = scrubbed
+            entrySources.remove(cleanThread)
+            entrySources[cleanThread] = EntrySource.Live
             trimLocked()
-            _linesFlow.value = entries.values.toList().asReversed()
+            mutationRevision++
+            if (activeCollectors.get() > 0) ensureFormattedLocked()
         }
     }
 
@@ -176,41 +199,103 @@ object SettingsThreadStreamDiagnosticsRegistry : ObservableSettingsStreamDiagnos
                     thread.isArchived -> "archived"
                     else -> "idle"
                 }
-                val scrubbed = RustWave2SettingsAdapter.redactDiagnosticsText(
-                    "thread=${thread.id} env=$env state=$status unread=${thread.unreadCount} updatedMs=${thread.updatedEpochMs}",
-                )
-                entries.remove(thread.id)
-                entries[thread.id] = scrubbed
+                val raw = "thread=${thread.id} env=$env state=$status unread=${thread.unreadCount} updatedMs=${thread.updatedEpochMs}"
+                val ver = ++nextEntryVersion
+                entrySources.remove(thread.id)
+                entrySources[thread.id] = EntrySource.Passive(raw, ver)
                 added++
             }
-            trimLocked()
-            _linesFlow.value = entries.values.toList().asReversed()
+            if (added > 0) {
+                trimLocked()
+                mutationRevision++
+                if (activeCollectors.get() > 0) ensureFormattedLocked()
+            }
         }
     }
 
     private fun trimLocked() {
-        while (entries.size > MAX_TRACKED_THREADS) {
-            val passiveOldest = entries.keys.firstOrNull { it !in telemetryByThread }
-            val oldest = passiveOldest ?: entries.keys.firstOrNull() ?: break
-            entries.remove(oldest)
+        while (entrySources.size > MAX_TRACKED_THREADS) {
+            val passiveOldest = entrySources.keys.firstOrNull { it !in telemetryByThread }
+            val oldest = passiveOldest ?: entrySources.keys.firstOrNull() ?: break
+            entrySources.remove(oldest)
             telemetryByThread.remove(oldest)
+            redactedCache.remove(oldest)
         }
         while (telemetryByThread.size > MAX_TRACKED_THREADS) {
             val oldest = telemetryByThread.keys.firstOrNull() ?: break
             telemetryByThread.remove(oldest)
+            redactedCache.remove(oldest)
         }
+    }
+
+    private fun formatTelemetryBlock(threadId: String, next: StreamTelemetry): String = buildString {
+        append("thread=").append(threadId)
+        append(" env=").append(next.env)
+        append(" state=").append(next.state)
+        append(" events=").append(next.events)
+        append(" chars=").append(next.chars)
+        next.lastSeq?.let { append(" seq=").append(it) }
+        append(" updatedMs=").append(next.updatedMs)
+        if (next.transitions.isNotEmpty()) {
+            append(" last=").append(next.transitions.joinToString(","))
+        }
+    }
+
+    private fun ensureFormattedLocked(): List<String> {
+        if (formattedRevision == mutationRevision) return cachedLines
+        val result = ArrayList<String>(entrySources.size)
+        for ((threadId, source) in entrySources) {
+            val ver: Long
+            val raw: String
+            when (source) {
+                is EntrySource.Manual -> {
+                    ver = source.version
+                    raw = source.rawBlock
+                }
+                is EntrySource.Passive -> {
+                    ver = source.version
+                    raw = source.rawBlock
+                }
+                EntrySource.Live -> {
+                    val telemetry = telemetryByThread[threadId] ?: continue
+                    val cached = redactedCache[threadId]
+                    if (cached != null && cached.first == telemetry.version) {
+                        result.add(cached.second)
+                        continue
+                    }
+                    ver = telemetry.version
+                    raw = formatTelemetryBlock(threadId, telemetry)
+                }
+            }
+            val cached = redactedCache[threadId]
+            val scrubbed = if (cached != null && cached.first == ver) {
+                cached.second
+            } else {
+                RustWave2SettingsAdapter.redactDiagnosticsText(raw).also { redactedCache[threadId] = ver to it }
+            }
+            result.add(scrubbed)
+        }
+        result.reverse()
+        cachedLines = result
+        formattedRevision = mutationRevision
+        _linesFlow.value = result
+        return result
     }
 
     fun clear() {
         synchronized(lock) {
-            entries.clear()
+            entrySources.clear()
             telemetryByThread.clear()
+            redactedCache.clear()
+            mutationRevision++
+            formattedRevision = mutationRevision
+            cachedLines = emptyList()
             _linesFlow.value = emptyList()
         }
     }
 
     override fun lines(): List<String> = synchronized(lock) {
-        entries.values.toList().asReversed()
+        ensureFormattedLocked()
     }
 }
 

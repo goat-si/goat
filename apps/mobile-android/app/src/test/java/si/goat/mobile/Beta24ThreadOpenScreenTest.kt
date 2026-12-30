@@ -50,6 +50,7 @@ import si.goat.mobile.features.threads.ThreadDetailSnapshot
 import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.ThreadMessageKind
 import si.goat.mobile.features.threads.ThreadRunBoundary
+import si.goat.mobile.features.threads.detail.LocalThreadProjectionDispatcher
 import si.goat.mobile.features.threads.detail.ThreadDetailScreen
 import si.goat.mobile.features.threads.detail.ThreadDraftStore
 import si.goat.mobile.features.threads.detail.ThreadLinkClock
@@ -264,7 +265,7 @@ class Beta24ThreadOpenScreenTest {
         try {
             controller.get().setContent {
                 GoatNativeTheme(darkTheme = false) {
-                    CompositionLocalProvider(LocalGoatNavigator provides GoatNavigator(GoatNavigationState(), GoatDestinationRegistry(), onUnregisteredRoute = {})) {
+                    CompositionLocalProvider(LocalThreadProjectionDispatcher provides Dispatchers.Main.immediate, LocalGoatNavigator provides GoatNavigator(GoatNavigationState(), GoatDestinationRegistry(), onUnregisteredRoute = {})) {
                         ThreadDetailScreen(
                             threadId = raw, coreClient = shownClient, onNavigateBack = {}, draftStore = ThreadDraftStore(persistence = null),
                             threadRef = GoatThreadRef(env, raw), destinations = null,

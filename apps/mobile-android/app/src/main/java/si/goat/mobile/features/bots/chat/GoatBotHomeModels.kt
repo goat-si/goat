@@ -445,6 +445,7 @@ data class GoatBotFullUiState(
     val actionErrorMessage: String? = null,
     val statusBannerMessage: String? = null,
     val rows: List<GoatBotChatRow> = emptyList(),
+    val hasStreamingTail: Boolean = false,
     val canSubmit: Boolean = false,
     val visibleRoutines: List<GoatBotRoutine> = emptyList(),
     /** Injected-clock reading taken when this state was rendered; screens format relative times with it. */

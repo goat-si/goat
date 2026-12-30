@@ -1,5 +1,6 @@
 package si.goat.mobile
 
+import si.goat.mobile.features.threads.detail.LocalThreadProjectionDispatcher
 import si.goat.mobile.features.threads.detail.ThreadOpenStore
 import android.view.MotionEvent
 import android.view.InputDevice
@@ -38,6 +39,7 @@ import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
 import java.time.Duration
 import kotlin.random.Random
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -280,7 +282,7 @@ class Beta29ScrollComposerStabilityTest : Beta23BranchingHarness() {
                 root = LocalView.current as RootForTest
                 scope = rememberCoroutineScope()
                 GoatNativeTheme {
-                    CompositionLocalProvider(LocalGoatNavigator provides GoatNavigator(GoatNavigationState(), GoatDestinationRegistry()), content = content)
+                    CompositionLocalProvider(LocalThreadProjectionDispatcher provides Dispatchers.Main.immediate, LocalGoatNavigator provides GoatNavigator(GoatNavigationState(), GoatDestinationRegistry()), content = content)
                 }
             }
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(300))

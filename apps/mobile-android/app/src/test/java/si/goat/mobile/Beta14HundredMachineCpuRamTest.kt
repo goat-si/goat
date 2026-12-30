@@ -2,31 +2,26 @@ package si.goat.mobile
 
 import android.content.ComponentCallbacks2
 import android.content.Context
-import android.os.Looper
-import android.view.View
-import android.view.ViewGroup
-import androidx.activity.ComponentActivity
-import androidx.activity.compose.setContent
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.ui.ExperimentalComposeUiApi
-import androidx.compose.ui.platform.ViewRootForTest
-import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.semantics.getAllSemanticsNodes
-import androidx.compose.ui.semantics.getOrNull
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
 import androidx.test.core.app.ApplicationProvider
-import java.time.Duration
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
@@ -34,13 +29,12 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
-import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
-import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
 import si.goat.mobile.features.richcontent.markdown.RichMarkdownDocument
@@ -54,19 +48,52 @@ import si.goat.mobile.app.MemoryPressureLevel
 import si.goat.mobile.core.ffi.NativeChangeKind
 import si.goat.mobile.core.ffi.NativeClientChange
 import si.goat.mobile.core.models.NewTaskProjectRef
+import si.goat.mobile.core.rpc.Beta18NoReplySuppression
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.core.rpc.LiveGoatCoreClientCardsPolicy
 import si.goat.mobile.core.rpc.LiveGoatCoreClientCardsStore
+import si.goat.mobile.core.rpc.LiveTurnWriter
+import si.goat.mobile.core.rpc.TextAppendStep
 import si.goat.mobile.core.transport.LiveGoatCoreClientPairing
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.features.richcontent.LocalRichContentScope
+import si.goat.mobile.features.richcontent.RichContentScope
+import si.goat.mobile.features.richcontent.markdown.LocalStreamingMarkdownDispatcher
 import si.goat.mobile.features.richcontent.markdown.RichBlock
 import si.goat.mobile.features.richcontent.markdown.RichMarkdownBlockCache
 import si.goat.mobile.features.richcontent.markdown.StreamingRichMarkdownParser
+import si.goat.mobile.features.settings.RustDiagnosticsRedactorBinding
+import si.goat.mobile.features.settings.RustWave2SettingsAdapter
+import si.goat.mobile.features.settings.diagnostics.SettingsThreadStreamDiagnosticsRegistry
+import si.goat.mobile.features.threads.ThreadDetailSnapshot
+import si.goat.mobile.features.threads.ThreadFeedActivity
+import si.goat.mobile.features.threads.ThreadFeedItem
+import si.goat.mobile.features.threads.ThreadFeedItemKind
+import si.goat.mobile.features.threads.ThreadFeedLifecycle
+import si.goat.mobile.features.threads.ThreadFeedRun
+import si.goat.mobile.features.threads.ThreadFeedRunStatus
+import si.goat.mobile.features.threads.ThreadFeedSource
+import si.goat.mobile.features.threads.ThreadFeedSourceEntry
+import si.goat.mobile.features.threads.ThreadMessageKind
+import si.goat.mobile.features.threads.detail.ThreadAssistantMessageRow
+import si.goat.mobile.features.threads.detail.ThreadFeedController
+import si.goat.mobile.features.threads.detail.ThreadFeedState
+import si.goat.mobile.features.threads.detail.ThreadRemoteReportsParser
+import si.goat.mobile.features.threads.detail.ThreadViewModel
 import si.goat.mobile.features.threads.list.ThreadsViewModel
+import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.preview.PreviewRichContentHost
 import java.io.File
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import si.goat.mobile.testsupport.InMemorySecretStore
 
 /**
@@ -109,6 +136,10 @@ class Beta14HundredMachineCpuRamTest {
     @After
     fun tearDown() {
         RichMarkdownBlockCache.clearForTests()
+        SettingsThreadStreamDiagnosticsRegistry.clear()
+        RustWave2SettingsAdapter.resetForTests()
+        Beta18NoReplySuppression.rustFilterForTests = null
+        ThreadRemoteReportsParser.sanitizeAssistantReplyOverride = null
         Dispatchers.resetMain()
     }
 
@@ -118,21 +149,15 @@ class Beta14HundredMachineCpuRamTest {
             ?: error("Could not locate apps/mobile-android/app/src from ${File(".").absolutePath}")
     }
 
-    private fun seedHosts(store: InMemorySecretStore, vararg envIds: String) {
-        val arr = JSONArray()
-        for (envId in envIds) {
-            arr.put(
-                JSONObject()
-                    .put("environmentId", envId)
-                    .put("label", "Host $envId")
-                    .put("nodeId", "pen-node-$envId")
-                    .put("remoteNoisePubB64", "IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiI=")
-                    .put("deviceId", "dev-$envId")
-                    .put("relays", JSONArray().put("wss://relay.example.test"))
-                    .put("direct", JSONArray()),
-            )
+    private fun pairedClient(bridge: FakeNativeClientBridge, nowMs: Long, vararg envIds: String): LiveGoatCoreClient {
+        val hosts = envIds.map { envId ->
+            JSONObject().put("environmentId", envId).put("label", "Host $envId").put("nodeId", "pen-node-$envId")
+                .put("remoteNoisePubB64", "IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiI=").put("deviceId", "dev-$envId")
+                .put("relays", JSONArray().put("wss://relay.example.test")).put("direct", JSONArray())
         }
-        store.putString(LiveGoatCoreClientPairing.KEY_PAIRED_HOSTS, arr.toString())
+        val store = InMemorySecretStore()
+        store.putString(LiveGoatCoreClientPairing.KEY_PAIRED_HOSTS, JSONArray(hosts).toString())
+        return LiveGoatCoreClient(PenChannel.RELEASE, bridge, store, mainDispatcher, applicationContext = oneVaultContext(), clockMs = { nowMs })
     }
 
     private fun connectHost(bridge: FakeNativeClientBridge, envId: String, capabilities: List<String> = emptyList()): String {
@@ -161,24 +186,25 @@ class Beta14HundredMachineCpuRamTest {
         return sock
     }
 
+    private fun card(id: String, title: String, status: String = "idle", updatedAt: String = "2026-12-21T00:00:00Z") =
+        JSONObject().put("id", id).put("title", title).put("status", status).put("updatedAt", updatedAt)
+
+    private fun FakeNativeClientBridge.sendCard(envId: String, sock: String, card: JSONObject) =
+        emitInboundFrame(envId, sock, JSONObject().put("type", "card_changed").put("subId", "s-$envId").put("card", card).toString())
+
+    private fun FakeNativeClientBridge.sendCards(envId: String, sock: String, cards: List<JSONObject>) =
+        emitInboundFrame(envId, sock, JSONObject().put("type", "cards_changed").put("subId", "s-$envId").put("cards", JSONArray(cards)).toString())
+
+    private fun FakeNativeClientBridge.sendCaughtUp(envId: String, sock: String, cursor: JSONObject, delta: Boolean? = null) =
+        emitInboundFrame(envId, sock, JSONObject().put("type", "cards_caught_up").put("subId", "s-$envId").putOpt("delta", delta).put("cursor", cursor).toString())
+
     // ---- 1. Multi-env dedup preferring direct host over relayed copy ----
 
     @Test
     fun dedupCardsAcrossMultiEnvPrefersDirectHostOverRelayedCopies() = runTest {
-        val ctx = oneVaultContext()
-        val store = InMemorySecretStore()
         val envIds = (0 until 25).map { "env-$it" }.toTypedArray()
-        seedHosts(store, *envIds)
         val bridge = FakeNativeClientBridge()
-
-        val client = LiveGoatCoreClient(
-            penChannel = PenChannel.RELEASE,
-            bridge = bridge,
-            secretStore = store,
-            ioDispatcher = mainDispatcher,
-            applicationContext = ctx,
-            clockMs = { 50_000L },
-        )
+        val client = pairedClient(bridge, 50_000L, *envIds)
         advanceTimeBy(30_000L)
         runCurrent()
 
@@ -189,56 +215,19 @@ class Beta14HundredMachineCpuRamTest {
         for (relayIdx in envIds.indices) {
             if (relayIdx == 1) continue
             val relayEnv = envIds[relayIdx]
-            val cardsArr = JSONArray()
-            for (t in 0 until 5) {
-                cardsArr.put(
-                    JSONObject()
-                        .put("id", "thr-shared-$t")
-                        .put("title", "Relayed from $relayEnv #$t")
-                        .put("status", "idle")
-                        .put("updatedAt", "2026-12-21T00:05:00Z")
-                        .put("machine", JSONObject().put("nodeId", "env-1").put("name", "Host env-1")),
-                )
+            val relayed = List(5) { t ->
+                card("thr-shared-$t", "Relayed from $relayEnv #$t", updatedAt = "2026-12-21T00:05:00Z")
+                    .put("machine", JSONObject().put("nodeId", "env-1").put("name", "Host env-1"))
             }
-            bridge.emitInboundFrame(
-                relayEnv,
-                socks.getValue(relayEnv),
-                JSONObject().put("type", "cards_changed").put("subId", "s-$relayEnv").put("cards", cardsArr).toString(),
-            )
+            bridge.sendCards(relayEnv, socks.getValue(relayEnv), relayed)
         }
         // Direct host env-1 sends authoritative copies (even with an earlier timestamp than stale relay!).
-        val directArr = JSONArray()
-        for (t in 0 until 5) {
-            directArr.put(
-                JSONObject()
-                    .put("id", "thr-shared-$t")
-                    .put("title", "Direct Authoritative #$t")
-                    .put("status", "running")
-                    .put("updatedAt", "2026-12-21T00:04:00Z"),
-            )
-        }
-        bridge.emitInboundFrame(
-            "env-1",
-            socks.getValue("env-1"),
-            JSONObject().put("type", "cards_changed").put("subId", "s-env-1").put("cards", directArr).toString(),
-        )
+        val direct = List(5) { t -> card("thr-shared-$t", "Direct Authoritative #$t", "running", updatedAt = "2026-12-21T00:04:00Z") }
+        bridge.sendCards("env-1", socks.getValue("env-1"), direct)
         // Another relayed copy arrives AFTER direct copy: direct MUST still win!
-        bridge.emitInboundFrame(
-            "env-2",
-            socks.getValue("env-2"),
-            JSONObject()
-                .put("type", "card_changed")
-                .put("subId", "s-env-2")
-                .put(
-                    "card",
-                    JSONObject()
-                        .put("id", "thr-shared-0")
-                        .put("title", "Late Relayed Copy")
-                        .put("status", "idle")
-                        .put("updatedAt", "2026-12-21T00:10:00Z")
-                        .put("machine", JSONObject().put("nodeId", "env-1").put("name", "Host env-1")),
-                )
-                .toString(),
+        bridge.sendCard(
+            "env-2", socks.getValue("env-2"),
+            card("thr-shared-0", "Late Relayed Copy", updatedAt = "2026-12-21T00:10:00Z").put("machine", JSONObject().put("nodeId", "env-1").put("name", "Host env-1")),
         )
         runCurrent()
 
@@ -258,19 +247,8 @@ class Beta14HundredMachineCpuRamTest {
 
     @Test
     fun mergeCardsCursorDeltaUpdatesTopLevelEpochAndCardSeqWhilePreservingRemotes() = runTest {
-        val ctx = oneVaultContext()
-        val store = InMemorySecretStore()
-        seedHosts(store, "env-home")
         val bridge = FakeNativeClientBridge()
-
-        val client = LiveGoatCoreClient(
-            penChannel = PenChannel.RELEASE,
-            bridge = bridge,
-            secretStore = store,
-            ioDispatcher = mainDispatcher,
-            applicationContext = ctx,
-            clockMs = { 10_000L },
-        )
+        val client = pairedClient(bridge, 10_000L, "env-home")
         runCurrent()
         val sock = connectHost(bridge, "env-home")
         runCurrent()
@@ -284,16 +262,7 @@ class Beta14HundredMachineCpuRamTest {
                     .put(JSONObject().put("nodeId", "remote-1").put("epoch", "r1").put("cardSeq", 5L))
                     .put(JSONObject().put("nodeId", "remote-2").put("epoch", "r2").put("cardSeq", 8L)),
             )
-        bridge.emitInboundFrame(
-            "env-home",
-            sock,
-            JSONObject()
-                .put("type", "cards_caught_up")
-                .put("subId", "sub-1")
-                .put("delta", false)
-                .put("cursor", initialCursor)
-                .toString(),
-        )
+        bridge.sendCaughtUp("env-home", sock, initialCursor, delta = false)
         runCurrent()
 
         val deltaCursor = JSONObject()
@@ -303,16 +272,7 @@ class Beta14HundredMachineCpuRamTest {
                 "remotes",
                 JSONArray().put(JSONObject().put("nodeId", "remote-1").put("epoch", "r1").put("cardSeq", 12L)),
             )
-        bridge.emitInboundFrame(
-            "env-home",
-            sock,
-            JSONObject()
-                .put("type", "cards_caught_up")
-                .put("subId", "sub-1")
-                .put("delta", true)
-                .put("cursor", deltaCursor)
-                .toString(),
-        )
+        bridge.sendCaughtUp("env-home", sock, deltaCursor, delta = true)
         runCurrent()
 
         val mergedRaw = client.runtime.frames.cardsCursorFor("env-home")
@@ -336,19 +296,8 @@ class Beta14HundredMachineCpuRamTest {
 
     @Test
     fun singleCardFlushTriggersSingleThreadsViewModelProjectionNotDouble() = runTest {
-        val ctx = oneVaultContext()
-        val store = InMemorySecretStore()
-        seedHosts(store, "env-home")
         val bridge = FakeNativeClientBridge()
-
-        val client = LiveGoatCoreClient(
-            penChannel = PenChannel.RELEASE,
-            bridge = bridge,
-            secretStore = store,
-            ioDispatcher = mainDispatcher,
-            applicationContext = ctx,
-            clockMs = { 20_000L },
-        )
+        val client = pairedClient(bridge, 20_000L, "env-home")
         runCurrent()
         val sock = connectHost(bridge, "env-home")
         runCurrent()
@@ -365,24 +314,9 @@ class Beta14HundredMachineCpuRamTest {
         runCurrent()
         projectionCount.set(0)
 
-        bridge.emitInboundFrame(
-            "env-home",
-            sock,
-            JSONObject()
-                .put("type", "cards_changed")
-                .put("subId", "sub-1")
-                .put(
-                    "cards",
-                    JSONArray().put(
-                        JSONObject()
-                            .put("id", "thr-single-emit")
-                            .put("title", "Single Emit Thread").put("settledOverride", "active")
-                            .put("status", "idle")
-                            .put("workspace", JSONObject().put("branch", "feat/single-emit"))
-                            .put("updatedAt", "2026-12-21T00:00:00Z"),
-                    ),
-                )
-                .toString(),
+        bridge.sendCards(
+            "env-home", sock,
+            listOf(card("thr-single-emit", "Single Emit Thread").put("settledOverride", "active").put("workspace", JSONObject().put("branch", "feat/single-emit"))),
         )
         runCurrent()
 
@@ -396,22 +330,9 @@ class Beta14HundredMachineCpuRamTest {
 
         // Metadata-only update (branchName changes while ThreadSummary stays identical) still triggers 1 projection!
         projectionCount.set(0)
-        bridge.emitInboundFrame(
-            "env-home",
-            sock,
-            JSONObject()
-                .put("type", "card_changed")
-                .put("subId", "sub-1")
-                .put(
-                    "card",
-                    JSONObject()
-                        .put("id", "thr-single-emit")
-                        .put("title", "Single Emit Thread").put("settledOverride", "active")
-                        .put("status", "idle")
-                        .put("workspace", JSONObject().put("branch", "feat/meta-only"))
-                        .put("updatedAt", "2026-12-21T00:00:00Z"),
-                )
-                .toString(),
+        bridge.sendCard(
+            "env-home", sock,
+            card("thr-single-emit", "Single Emit Thread").put("settledOverride", "active").put("workspace", JSONObject().put("branch", "feat/meta-only")),
         )
         runCurrent()
         assertEquals("Metadata-only card update must still trigger exactly 1 projection", 1, projectionCount.get())
@@ -422,52 +343,18 @@ class Beta14HundredMachineCpuRamTest {
 
     @Test
     fun persistedCardBaselinesNeverExceed512KiBInSharedPreferences() = runTest {
-        val ctx = oneVaultContext()
-        val prefs = ctx.getSharedPreferences("goat2_cards_cursors_v1", Context.MODE_PRIVATE)
-        val store = InMemorySecretStore()
+        val prefs = oneVaultContext().getSharedPreferences("goat2_cards_cursors_v1", Context.MODE_PRIVATE)
         val envIds = (0 until 100).map { "env-m$it" }.toTypedArray()
-        seedHosts(store, *envIds)
         val bridge = FakeNativeClientBridge()
-
-        LiveGoatCoreClient(
-            penChannel = PenChannel.RELEASE,
-            bridge = bridge,
-            secretStore = store,
-            ioDispatcher = mainDispatcher,
-            applicationContext = ctx,
-            clockMs = { 30_000L },
-        )
+        pairedClient(bridge, 30_000L, *envIds)
         advanceTimeBy(30_000L)
         runCurrent()
 
         val pad = "x".repeat(1_024)
         for (envId in envIds) {
             val sock = connectHost(bridge, envId)
-            val cardsArr = JSONArray()
-            for (c in 0 until 12) {
-                cardsArr.put(
-                    JSONObject()
-                        .put("id", "thr-$envId-$c")
-                        .put("title", "Thread $c")
-                        .put("latestAnswerExcerpt", pad)
-                        .put("status", "idle")
-                        .put("updatedAt", "2026-12-21T00:00:00Z"),
-                )
-            }
-            bridge.emitInboundFrame(
-                envId,
-                sock,
-                JSONObject().put("type", "cards_changed").put("subId", "s-$envId").put("cards", cardsArr).toString(),
-            )
-            bridge.emitInboundFrame(
-                envId,
-                sock,
-                JSONObject()
-                    .put("type", "cards_caught_up")
-                    .put("subId", "s-$envId")
-                    .put("cursor", JSONObject().put("epoch", "ep-$envId").put("cardSeq", 12L))
-                    .toString(),
-            )
+            bridge.sendCards(envId, sock, List(12) { c -> card("thr-$envId-$c", "Thread $c").put("latestAnswerExcerpt", pad) })
+            bridge.sendCaughtUp(envId, sock, JSONObject().put("epoch", "ep-$envId").put("cardSeq", 12L))
         }
         runCurrent()
 
@@ -497,55 +384,19 @@ class Beta14HundredMachineCpuRamTest {
             )
         }
 
-        val ctx = oneVaultContext()
-        val store = InMemorySecretStore()
         val envIds = (0 until 10).map { "env-p$it" }.toTypedArray()
-        seedHosts(store, *envIds)
         val bridge = FakeNativeClientBridge()
-
-        val client = LiveGoatCoreClient(
-            penChannel = PenChannel.RELEASE,
-            bridge = bridge,
-            secretStore = store,
-            ioDispatcher = mainDispatcher,
-            applicationContext = ctx,
-            clockMs = { 40_000L },
-        )
+        val client = pairedClient(bridge, 40_000L, *envIds)
         advanceTimeBy(30_000L)
         runCurrent()
 
         for (envId in envIds) {
             val sock = connectHost(bridge, envId)
-            val projectsArr = JSONArray()
-            for (p in 0 until 20) {
-                projectsArr.put(
-                    JSONObject()
-                        .put("id", "proj-$envId-$p")
-                        .put("title", "Project $p")
-                        .put("workspaceRoot", "/work/$envId/proj-$p"),
-                )
-            }
-            bridge.emitInboundFrame(
-                envId,
-                sock,
-                JSONObject().put("type", "projects").put("projects", projectsArr).toString(),
-            )
-            val cardsArr = JSONArray()
-            for (c in 0 until 50) {
-                val pIdx = c % 20
-                cardsArr.put(
-                    JSONObject()
-                        .put("id", "thr-$envId-$c")
-                        .put("title", "Task $c")
-                        .put("projectId", "proj-$envId-$pIdx")
-                        .put("status", if (c % 5 == 0) "running" else "idle")
-                        .put("updatedAt", "2026-12-21T00:00:00Z"),
-                )
-            }
-            bridge.emitInboundFrame(
-                envId,
-                sock,
-                JSONObject().put("type", "cards_changed").put("subId", "s-$envId").put("cards", cardsArr).toString(),
+            val projects = List(20) { p -> JSONObject().put("id", "proj-$envId-$p").put("title", "Project $p").put("workspaceRoot", "/work/$envId/proj-$p") }
+            bridge.emitInboundFrame(envId, sock, JSONObject().put("type", "projects").put("projects", JSONArray(projects)).toString())
+            bridge.sendCards(
+                envId, sock,
+                List(50) { c -> card("thr-$envId-$c", "Task $c", if (c % 5 == 0) "running" else "idle").put("projectId", "proj-$envId-${c % 20}") },
             )
         }
         runCurrent()
@@ -573,12 +424,19 @@ class Beta14HundredMachineCpuRamTest {
         var nowMs = 1_000L
         val parser = StreamingRichMarkdownParser(clockMs = { nowMs })
         val sb = StringBuilder()
+        var pendingText: String? = null
 
         // 20 deltas arriving every 8ms (~120Hz = 152ms total span).
         for (i in 0 until 20) {
             if (i > 0) sb.append(' ')
             sb.append("tok$i")
-            parser.updateThrottled(sb.toString(), nowMs = nowMs)
+            val text = sb.toString()
+            if (parser.throttleRemainingMs(text, nowMs = nowMs) == 0L) {
+                pendingText = null
+                parser.updateWithLiveScan(text, nowMs = nowMs)
+            } else {
+                pendingText = text
+            }
             nowMs += 8L
         }
 
@@ -587,10 +445,9 @@ class Beta14HundredMachineCpuRamTest {
             "120Hz streaming deltas over 152ms must coalesce to <= 5 AST re-projections (got ${parser.reprojectCountForTests})",
             parser.reprojectCountForTests in 1L..5L,
         )
-        assertTrue("Trailing tokens within final 48ms window must remain pending for flush", parser.hasPendingProjection)
+        assertTrue("Trailing tokens within final 48ms window must remain pending for flush", pendingText != null)
 
-        val flushed = parser.flushPending(nowMs = nowMs + 48L)
-        assertFalse(parser.hasPendingProjection)
+        val flushed = parser.updateWithLiveScan(pendingText!!, nowMs = nowMs + 48L)
         assertEquals(listOf(RichBlock.Paragraph(sb.toString(), 0)), flushed.blocks)
         parser.close()
     }
@@ -614,25 +471,14 @@ class Beta14HundredMachineCpuRamTest {
 
     @Test
     fun onStopRunsSingleQuiesceAndCloseAcrossDriverAndLiveClient() = runTest {
-        val ctx = oneVaultContext()
-        val store = InMemorySecretStore()
-        seedHosts(store, "env-home")
         val bridge = FakeNativeClientBridge()
-
-        val client = LiveGoatCoreClient(
-            penChannel = PenChannel.RELEASE,
-            bridge = bridge,
-            secretStore = store,
-            ioDispatcher = mainDispatcher,
-            applicationContext = ctx,
-            clockMs = { 10_000L },
-        )
+        val client = pairedClient(bridge, 10_000L, "env-home")
         runCurrent()
 
         val directExecutor = Executor { it.run() }
         val owner = FakeLifecycleOwner()
         val driver = GoatAndroidLifecycleDriver(executor = directExecutor)
-        driver.attach(ctx, owner)
+        driver.attach(oneVaultContext(), owner)
         owner.handleEvent(Lifecycle.Event.ON_START)
         owner.handleEvent(Lifecycle.Event.ON_RESUME)
 
@@ -679,39 +525,16 @@ class Beta14HundredMachineCpuRamTest {
         assertEquals("set_push", pushFrame!!.getString("type"))
         assertEquals(300, pushFrame.getInt("coalesceMs"))
 
-        val ctx = oneVaultContext()
-        val store = InMemorySecretStore()
-        seedHosts(store, "env-push", "env-legacy")
         val bridge = FakeNativeClientBridge()
-
-        val client = LiveGoatCoreClient(
-            penChannel = PenChannel.RELEASE,
-            bridge = bridge,
-            secretStore = store,
-            ioDispatcher = mainDispatcher,
-            applicationContext = ctx,
-            clockMs = { 10_000L },
-        )
+        val client = pairedClient(bridge, 10_000L, "env-push", "env-legacy")
         runCurrent()
 
         val sockPush = connectHost(bridge, "env-push", capabilities = listOf("push/1"))
         val sockLegacy = connectHost(bridge, "env-legacy", capabilities = emptyList())
-        bridge.emitInboundFrame(
-            "env-push",
-            sockPush,
-            JSONObject().put("type", "cards_caught_up").put("subId", "s1").put("cursor", JSONObject().put("epoch", "e1").put("cardSeq", 1L)).toString(),
-        )
+        bridge.sendCaughtUp("env-push", sockPush, JSONObject().put("epoch", "e1").put("cardSeq", 1L))
         // Second caught_up on same socket must NOT resend duplicate set_push!
-        bridge.emitInboundFrame(
-            "env-push",
-            sockPush,
-            JSONObject().put("type", "cards_caught_up").put("subId", "s1").put("cursor", JSONObject().put("epoch", "e1").put("cardSeq", 2L)).toString(),
-        )
-        bridge.emitInboundFrame(
-            "env-legacy",
-            sockLegacy,
-            JSONObject().put("type", "cards_caught_up").put("subId", "s2").put("cursor", JSONObject().put("epoch", "e2").put("cardSeq", 1L)).toString(),
-        )
+        bridge.sendCaughtUp("env-push", sockPush, JSONObject().put("epoch", "e1").put("cardSeq", 2L))
+        bridge.sendCaughtUp("env-legacy", sockLegacy, JSONObject().put("epoch", "e2").put("cardSeq", 1L))
         runCurrent()
 
         val pushFrames = bridge.sentRawTextFrames.filter { it.second.contains("\"set_push\"") }
@@ -768,19 +591,8 @@ class Beta14HundredMachineCpuRamTest {
 
     @Test
     fun asyncRegistrationRaceStillInvokesSingleQuiesceAndMemoryTrimSeparatesOwnership() = runTest {
-        val ctx = oneVaultContext()
-        val store = InMemorySecretStore()
-        seedHosts(store, "env-race")
         val bridge = FakeNativeClientBridge()
-
-        val client = LiveGoatCoreClient(
-            penChannel = PenChannel.RELEASE,
-            bridge = bridge,
-            secretStore = store,
-            ioDispatcher = mainDispatcher,
-            applicationContext = ctx,
-            clockMs = { 10_000L },
-        )
+        val client = pairedClient(bridge, 10_000L, "env-race")
         runCurrent()
 
         val pending = ArrayDeque<Runnable>()
@@ -824,19 +636,8 @@ class Beta14HundredMachineCpuRamTest {
 
     @Test
     fun shadowedRelayedIdleCardDoesNotTerminateDirectActiveStreamOrOverwritePinOrder() = runTest {
-        val ctx = oneVaultContext()
-        val store = InMemorySecretStore()
-        seedHosts(store, "env-direct", "env-relay")
         val bridge = FakeNativeClientBridge()
-
-        val client = LiveGoatCoreClient(
-            penChannel = PenChannel.RELEASE,
-            bridge = bridge,
-            secretStore = store,
-            ioDispatcher = mainDispatcher,
-            applicationContext = ctx,
-            clockMs = { 50_000L },
-        )
+        val client = pairedClient(bridge, 50_000L, "env-direct", "env-relay")
         runCurrent()
         val sockDirect = connectHost(bridge, "env-direct")
         val sockRelay = connectHost(bridge, "env-relay")
@@ -845,23 +646,9 @@ class Beta14HundredMachineCpuRamTest {
         val scopedId = "env-direct::thr-live-1"
         val threadFlow = client.observeThread(scopedId)
         val deltaFlow = client.observeStreamingDelta(scopedId)
-        bridge.emitInboundFrame(
-            "env-direct",
-            sockDirect,
-            JSONObject()
-                .put("type", "card_changed")
-                .put("subId", "s1")
-                .put(
-                    "card",
-                    JSONObject()
-                        .put("id", "thr-live-1")
-                        .put("title", "Streaming Task")
-                        .put("status", "running")
-                        .put("pinnedAt", "2026-12-21T00:00:00Z")
-                        .put("pinOrderKey", "pin-direct-1")
-                        .put("updatedAt", "2026-12-21T00:01:00Z"),
-                )
-                .toString(),
+        bridge.sendCard(
+            "env-direct", sockDirect,
+            card("thr-live-1", "Streaming Task", "running", updatedAt = "2026-12-21T00:01:00Z").put("pinnedAt", "2026-12-21T00:00:00Z").put("pinOrderKey", "pin-direct-1"),
         )
         bridge.emitChange(
             NativeClientChange(
@@ -879,23 +666,9 @@ class Beta14HundredMachineCpuRamTest {
         assertEquals("streaming chunk", deltaFlow.value)
 
         // Stale relayed copy with status=idle and different pinOrderKey arrives from env-relay:
-        bridge.emitInboundFrame(
-            "env-relay",
-            sockRelay,
-            JSONObject()
-                .put("type", "card_changed")
-                .put("subId", "s2")
-                .put(
-                    "card",
-                    JSONObject()
-                        .put("id", "thr-live-1")
-                        .put("title", "Stale Relayed")
-                        .put("status", "idle")
-                        .put("pinOrderKey", "pin-stale-relay")
-                        .put("machine", JSONObject().put("nodeId", "env-direct").put("name", "Host env-direct"))
-                        .put("updatedAt", "2026-12-21T00:00:00Z"),
-                )
-                .toString(),
+        bridge.sendCard(
+            "env-relay", sockRelay,
+            card("thr-live-1", "Stale Relayed").put("pinOrderKey", "pin-stale-relay").put("machine", JSONObject().put("nodeId", "env-direct").put("name", "Host env-direct")),
         )
         runCurrent()
 
@@ -904,87 +677,39 @@ class Beta14HundredMachineCpuRamTest {
         assertEquals("pin-direct-1", client.runtime.frames.pinOrderKeyFor(scopedId))
     }
 
-    @OptIn(ExperimentalComposeUiApi::class)
     @Test
     fun richMarkdownDocumentRendersThrottledTrailingStreamingDeltaAfter48ms() {
         val mdState = mutableStateOf("Initial token")
         val navigator = GoatNavigator(GoatNavigationState(), GoatDestinationRegistry())
-        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
-        controller.get().setContent {
+        val screen = Beta22TestScreen {
             GoatNativeTheme {
                 CompositionLocalProvider(LocalGoatNavigator provides navigator) {
                     RichMarkdownDocument(markdown = mdState.value, streaming = true, visualScopeId = "beta14-stream")
                 }
             }
         }
-        fun collectVisibleText(): String {
-            shadowOf(Looper.getMainLooper()).idle()
-            val root = controller.get().window.decorView.findViewById<ViewGroup>(android.R.id.content)
-            fun findRoot(v: View): ViewRootForTest? {
-                if (v is ViewRootForTest) return v
-                if (v is ViewGroup) {
-                    for (i in 0 until v.childCount) {
-                        findRoot(v.getChildAt(i))?.let { return it }
-                    }
-                }
-                return null
-            }
-            val owner = findRoot(root)?.semanticsOwner ?: return ""
-            return owner.getAllSemanticsNodes(mergingEnabled = false).mapNotNull { node ->
-                node.config.getOrNull(SemanticsProperties.Text)?.joinToString("") { it.text }
-            }.joinToString("\n")
+        try {
+            screen.settle()
+            assertTrue("Initial token must render immediately", screen.texts().any { "Initial token" in it })
+            mdState.value = "Initial token trailing-flushed-tail"
+            screen.settleUntil { screen.texts().any { "trailing-flushed-tail" in it } }
+            assertTrue("The last delta must render while streaming stays true: ${screen.texts()}", screen.texts().any { "trailing-flushed-tail" in it })
+        } finally {
+            screen.close()
         }
-
-        assertTrue("Initial token must render immediately", collectVisibleText().contains("Initial token"))
-
-        // Emit a rapid delta within the 48ms throttle window while streaming stays true:
-        mdState.value = "Initial token trailing-flushed-tail"
-        shadowOf(Looper.getMainLooper()).idle()
-        // Advance Robolectric main looper past the 48ms trailing flush delay so LaunchedEffect calls flushPending():
-        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(100L))
-        val afterFlush = collectVisibleText()
-        assertTrue(
-            "Trailing throttled streaming delta MUST render after 48ms flush while streaming=true (got: $afterFlush)",
-            afterFlush.contains("trailing-flushed-tail"),
-        )
-        controller.pause().stop().destroy()
     }
 
     @Test
     fun metadataChangeWithCacheSummaryUpdateStillReachesThreadsViewModel() = runTest {
-        val ctx = oneVaultContext()
-        val store = InMemorySecretStore()
-        seedHosts(store, "env-home")
         val bridge = FakeNativeClientBridge()
-
-        val client = LiveGoatCoreClient(
-            penChannel = PenChannel.RELEASE,
-            bridge = bridge,
-            secretStore = store,
-            ioDispatcher = mainDispatcher,
-            applicationContext = ctx,
-            clockMs = { 20_000L },
-        )
+        val client = pairedClient(bridge, 20_000L, "env-home")
         runCurrent()
         val sock = connectHost(bridge, "env-home")
         runCurrent()
 
-        bridge.emitInboundFrame(
-            "env-home",
-            sock,
-            JSONObject()
-                .put("type", "card_changed")
-                .put("subId", "s1")
-                .put(
-                    "card",
-                    JSONObject()
-                        .put("id", "thr-cache-meta")
-                        .put("title", "Meta Cache Thread").put("settledOverride", "active")
-                        .put("status", "idle")
-                        .put("workspace", JSONObject().put("branch", "feat/before"))
-                        .put("updatedAt", "2026-12-21T00:00:00Z"),
-                )
-                .toString(),
+        bridge.sendCard(
+            "env-home", sock,
+            card("thr-cache-meta", "Meta Cache Thread").put("settledOverride", "active").put("workspace", JSONObject().put("branch", "feat/before")),
         )
         runCurrent()
 
@@ -1003,27 +728,163 @@ class Beta14HundredMachineCpuRamTest {
         runCurrent()
         projectionCount.set(0)
 
-        bridge.emitInboundFrame(
-            "env-home",
-            sock,
-            JSONObject()
-                .put("type", "card_changed")
-                .put("subId", "s1")
-                .put(
-                    "card",
-                    JSONObject()
-                        .put("id", "thr-cache-meta")
-                        .put("title", "Meta Cache Thread").put("settledOverride", "active")
-                        .put("status", "idle")
-                        .put("workspace", JSONObject().put("branch", "feat/after-cache-clear"))
-                        .put("updatedAt", "2026-12-21T00:00:00Z"),
-                )
-                .toString(),
+        bridge.sendCard(
+            "env-home", sock,
+            card("thr-cache-meta", "Meta Cache Thread").put("settledOverride", "active").put("workspace", JSONObject().put("branch", "feat/after-cache-clear")),
         )
         runCurrent()
 
         assertEquals("Metadata update alongside cacheSummary-only workspace diff must still reach ThreadsViewModel once", 1, projectionCount.get())
         assertEquals("feat/after-cache-clear", client.threadsListMetadata.value["env-home::thr-cache-meta"]?.branchName)
         assertTrue(vm.uiState.value.flatThreads.any { it.id == "env-home::thr-cache-meta" })
+    }
+
+    @Test
+    fun feedAndViewModelProjectOnTheirDispatcherWhileFoldsAreToggled() {
+        val worker = Executors.newSingleThreadExecutor()
+        val scope = CoroutineScope(Dispatchers.Main)
+        try {
+            val workerThread = worker.submit<Thread> { Thread.currentThread() }.get()
+            val client = PreviewGoatCoreClient()
+            val feed = ThreadFeedController("thread-m3b", client, scope, projectionDispatcher = worker.asCoroutineDispatcher())
+            val vm = ThreadViewModel("thread-m3b", client, scope, includeLegacyPresentationRows = false, projectionDispatcher = worker.asCoroutineDispatcher())
+            runBlocking {
+                withTimeout(10_000L) {
+                    feed.uiState.first { it.rows.isNotEmpty() }
+                    vm.uiState.first { it.hasSnapshot }
+                }
+            }
+            assertSame(workerThread, feed.feedState.lastProjectionThread)
+            assertSame(workerThread, vm.lastProjectionThreadForTests)
+
+            val state = ThreadFeedState()
+            val activity = ThreadFeedActivity("act-1", 1_000L, "run-1", kind = ThreadFeedItemKind.COMMAND_EXECUTION, lifecycle = ThreadFeedLifecycle.COMPLETED, label = "Run check")
+            val source = ThreadFeedSource(listOf(ThreadFeedSourceEntry.Activity(activity)), ThreadFeedRun("run-1", ThreadFeedRunStatus.RUNNING, 1_000L))
+            val projecting = worker.submit {
+                repeat(250) { i ->
+                    state.observeLatestRun(ThreadFeedRun("run-${i % 3}", ThreadFeedRunStatus.RUNNING, 1_000L))
+                    assertTrue(state.rows(source).isNotEmpty())
+                }
+            }
+            repeat(250) { i ->
+                state.toggleRunFold("run-${i % 3}")
+                state.toggleWorkGroup("grp-${i % 3}")
+                state.toggleWorkRow("act-1", standInGroupId = "grp-0")
+            }
+            projecting.get(10, TimeUnit.SECONDS)
+        } finally {
+            scope.cancel()
+            worker.shutdownNow()
+        }
+    }
+
+    @Test
+    fun aStreamingAnswerCoalescesBeforeRustAndASlowParseIsStillShown() {
+        val main = Thread.currentThread()
+        val worker = Executors.newSingleThreadExecutor()
+        val rustThreads = CopyOnWriteArrayList<Thread>()
+        val sanitized = AtomicInteger()
+        val slow = listOf("slow1", "slow2").associateWith { CountDownLatch(1) to CountDownLatch(1) }
+        Beta18NoReplySuppression.rustFilterForTests = { _, _ -> rustThreads.add(Thread.currentThread()); false }
+        ThreadRemoteReportsParser.sanitizeAssistantReplyOverride = { text, _ ->
+            rustThreads.add(Thread.currentThread())
+            sanitized.incrementAndGet()
+            slow.entries.lastOrNull { it.key in text }?.value?.let { (entered, release) -> entered.countDown(); release.await(10, TimeUnit.SECONDS) }
+            text
+        }
+        val words = mutableStateOf("")
+        val item = ThreadFeedItem(id = "stream-1", kind = ThreadMessageKind.ASSISTANT, authorLabel = "Assistant", body = "", timestampLabel = "now", isStreaming = true)
+        val screen = Beta22TestScreen {
+            GoatNativeTheme {
+                CompositionLocalProvider(
+                    LocalGoatNavigator provides GoatNavigator(GoatNavigationState(), GoatDestinationRegistry()),
+                    LocalRichContentScope provides RichContentScope(PreviewRichContentHost(), environmentId = "env", threadId = "thr", machineLabel = "Mac"),
+                    LocalStreamingMarkdownDispatcher provides worker.asCoroutineDispatcher(),
+                ) { ThreadAssistantMessageRow(item = item, streamingState = words, footer = null, artifacts = emptyList()) }
+            }
+        }
+        fun shows(word: String) = screen.texts().any { word in it }
+        try {
+            screen.settle()
+            assertEquals("An empty answer asks Rust nothing", 0, rustThreads.size)
+            val startedAt = System.nanoTime()
+            for (i in 1..40) {
+                words.value += " tok$i"
+                screen.settle()
+            }
+            screen.settleUntil { shows("tok40") }
+            val windows = (System.nanoTime() - startedAt) / 48_000_000L + 2L
+            assertTrue("${sanitized.get()} parses in $windows windows of 48 ms", shows("tok40") && sanitized.get() <= windows)
+            for (word in slow.keys) {
+                words.value += " $word"
+                screen.settle()
+                if (word == "slow2") slow.getValue("slow1").second.countDown()
+                screen.settleUntil { slow.getValue(word).first.count == 0L }
+            }
+            screen.settleUntil { shows("slow1") }
+            assertTrue("Text that came meanwhile must not cancel the parse before it", shows("slow1") && !shows("slow2"))
+            slow.getValue("slow2").second.countDown()
+            screen.settleUntil { shows("slow2") }
+            assertTrue(shows("slow2") && rustThreads.none { it === main })
+        } finally {
+            screen.close()
+            worker.shutdownNow()
+        }
+    }
+
+    @Test
+    fun streamedTextIsRedactedOnlyWhileDiagnosticsIsOpen() = runTest {
+        val redactions = AtomicInteger()
+        RustWave2SettingsAdapter.setOverridesForTests(
+            redactor = object : RustDiagnosticsRedactorBinding {
+                override fun redactDiagnosticsText(text: String) = text.also { redactions.incrementAndGet() }
+                override fun redactDiagnosticsJson(rawJson: String) = rawJson
+            },
+        )
+        val bridge = FakeNativeClientBridge()
+        val client = pairedClient(bridge, 50_000L, "env-c")
+        runCurrent()
+        val sock = connectHost(bridge, "env-c")
+        val words = client.observeStreamingDelta("env-c::thr-c")
+        fun append(text: String) = bridge.emitInboundFrame(
+            "env-c", sock,
+            JSONObject().put("type", "text_append").put("threadId", "thr-c").put("itemId", "a1").put("streamKind", "assistant_text").put("text", text).toString(),
+        )
+        val chunks = List(40) { "🚀한글\npart-$it " }
+        chunks.forEach(::append)
+        runCurrent()
+        assertEquals(chunks.joinToString(""), words.value)
+        assertEquals("Closed: nothing is redacted", 0, redactions.get())
+        val open = backgroundScope.launch { SettingsThreadStreamDiagnosticsRegistry.linesFlow.collect {} }
+        runCurrent()
+        assertTrue(SettingsThreadStreamDiagnosticsRegistry.lines().any { "thread=env-c::thr-c" in it && "chars=${words.value.length}" in it })
+        val whenOpened = redactions.get()
+        append("more")
+        assertTrue("Open: new text is redacted at once", redactions.get() > whenOpened)
+        open.cancel()
+        runCurrent()
+        val whenClosed = redactions.get()
+        append("last")
+        assertEquals("Closed again", whenClosed, redactions.get())
+    }
+
+    @Test
+    fun streamedTextKeepsUtf16OffsetsOverOverlapGapAndReplace() {
+        val key = "env::thr"
+        val words = ConcurrentHashMap<String, MutableStateFlow<String>>()
+        val threads = ConcurrentHashMap(mapOf(key to MutableStateFlow<ThreadDetailSnapshot?>(ThreadDetailSnapshot(key, "thr", "Mac", "M", false, emptyList()))))
+        val writer = LiveTurnWriter(threads, words, clockMs = { 60_000L })
+        var gaps = 0
+        writer.onGap = { _, _, _ -> gaps++ }
+        fun append(text: String, offset: Long, replace: Boolean = false): String? {
+            val step = writer.step("env", key, "a1", JSONObject().put("text", text).put("subId", "sub").put("offset", offset).put("replace", replace))
+            if (step !is TextAppendStep.Gap) writer.write(key, "a1", isAnswer = true, step)
+            return words[key]?.value
+        }
+        assertEquals("🚀a", append("🚀a", 0L))
+        assertEquals("🚀a\nb", append("a\nb", 2L))
+        assertEquals("🚀a\nb", append("skipped", 10L))
+        assertEquals(1, gaps)
+        assertEquals("fresh 🚀", append("fresh 🚀", 0L, replace = true))
     }
 }

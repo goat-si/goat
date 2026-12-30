@@ -17,6 +17,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.unit.dp
 import java.time.Duration
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -115,7 +116,7 @@ class ThreadSideChatsScreenTest {
         try {
             controller.get().setContent {
                 GoatNativeTheme(darkTheme = false) {
-                    CompositionLocalProvider(LocalGoatNavigator provides navigator) {
+                    CompositionLocalProvider(LocalThreadProjectionDispatcher provides Dispatchers.Main.immediate, LocalGoatNavigator provides navigator) {
                         ThreadDetailScreen(
                             threadId = raw, coreClient = client, onNavigateBack = {}, draftStore = ThreadDraftStore(persistence = null),
                             threadRef = GoatThreadRef(env, raw), destinations = null,

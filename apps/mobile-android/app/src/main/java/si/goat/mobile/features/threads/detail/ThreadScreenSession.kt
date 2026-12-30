@@ -6,11 +6,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import si.goat.mobile.core.models.GoatCoreClient
@@ -18,12 +21,19 @@ import si.goat.mobile.features.threads.attach.resolve
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.LocalGoatEntryKey
 
+/** Replaces the background worker on which a thread screen builds its rows, for a caller that needs them at once. */
+internal val LocalThreadProjectionDispatcher = staticCompositionLocalOf<CoroutineDispatcher?> { null }
+
+@OptIn(ExperimentalCoroutinesApi::class)
+private fun threadProjectionWorker(): CoroutineDispatcher = Dispatchers.Default.limitedParallelism(1)
+
 /** What one open thread keeps while another page covers it: its state, its open folds and where it was scrolled to. */
 internal class ThreadScreenSession(
     val coreClient: GoatCoreClient,
     val threadKey: String,
     draftStore: ThreadDraftStore?,
     @Volatile var resources: Resources,
+    val projectionDispatcher: CoroutineDispatcher = threadProjectionWorker(),
 ) {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     val viewModel = ThreadViewModel(
@@ -33,8 +43,15 @@ internal class ThreadScreenSession(
         draftStore = draftStore,
         resolveComposerText = { it.resolve(resources) },
         includeLegacyPresentationRows = false,
+        projectionDispatcher = projectionDispatcher,
     )
-    val feedController = ThreadFeedController(threadKey, coreClient, scope) { it.resolve(resources) }
+    val feedController = ThreadFeedController(
+        threadId = threadKey,
+        coreClient = coreClient,
+        scope = scope,
+        resolveComposerText = { it.resolve(resources) },
+        projectionDispatcher = projectionDispatcher,
+    )
     val feedAnchor = ThreadFeedAnchor()
     private var scrollIndex = 0
     private var scrollOffset = 0
@@ -83,8 +100,9 @@ internal fun rememberThreadScreenSession(
     resources: Resources,
 ): ThreadScreenSession {
     val owner = LocalViewModelStoreOwner.current.takeIf { LocalGoatEntryKey.current != null }
+    val projection = LocalThreadProjectionDispatcher.current
     val session = remember(owner, coreClient, threadKey, draftStore) {
-        val create = { ThreadScreenSession(coreClient, threadKey, draftStore, resources) }
+        val create = { ThreadScreenSession(coreClient, threadKey, draftStore, resources, projection ?: threadProjectionWorker()) }
         if (owner == null) create()
         else ViewModelProvider(owner, ViewModelProvider.NewInstanceFactory())[ThreadScreenSessionHolder::class.java]
             .session(coreClient, threadKey, create)

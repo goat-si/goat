@@ -46,6 +46,7 @@ import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.liveview.LiveViewHostRpc
 import si.goat.mobile.features.threads.ThreadDetailSnapshot
 import si.goat.mobile.features.threads.ThreadExtendedActionsClient
+import si.goat.mobile.features.threads.detail.LocalThreadProjectionDispatcher
 import si.goat.mobile.features.threads.detail.LocalThreadBranchControls
 import si.goat.mobile.features.threads.detail.ThreadBranchController
 import si.goat.mobile.features.threads.detail.ThreadBranchHostStore
@@ -191,7 +192,7 @@ abstract class Beta23BranchingHarness : Beta22ThreadSteerSyncHarness() {
             activity.get().setContent {
                 root = LocalView.current as RootForTest
                 GoatNativeTheme {
-                    CompositionLocalProvider(LocalGoatNavigator provides GoatNavigator(GoatNavigationState(), GoatDestinationRegistry()), content = content)
+                    CompositionLocalProvider(LocalThreadProjectionDispatcher provides Dispatchers.Main.immediate, LocalGoatNavigator provides GoatNavigator(GoatNavigationState(), GoatDestinationRegistry()), content = content)
                 }
             }
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(300))

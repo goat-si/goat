@@ -9,10 +9,46 @@ import kotlinx.coroutines.flow.MutableStateFlow
  */
 internal class LiveTurnText(private val shownFlows: ConcurrentHashMap<String, MutableStateFlow<String>>) {
     /** [rowId] is the item's id, unless an item of an older run has that id already. */
-    class Entry(val rowId: String, val isAnswer: Boolean, val text: String)
+    class Entry(
+        val rowId: String,
+        val isAnswer: Boolean,
+        val text: String,
+        val isNotBlank: Boolean = text.isNotBlank(),
+    )
+
+    private class LiveBuffer(
+        val rowId: String,
+        var isAnswer: Boolean,
+        val buffer: StringBuilder = StringBuilder(),
+        var cachedText: String? = null,
+        var hasNonWhitespace: Boolean = false,
+    ) {
+        fun append(chunk: String) {
+            if (chunk.isEmpty()) return
+            buffer.append(chunk)
+            cachedText = null
+            if (!hasNonWhitespace && chunk.any { !it.isWhitespace() }) hasNonWhitespace = true
+        }
+
+        fun replace(text: String) {
+            buffer.setLength(0)
+            buffer.append(text)
+            cachedText = text
+            hasNonWhitespace = text.isNotBlank()
+        }
+
+        fun snapshotText(): String = cachedText ?: buffer.toString().also { cachedText = it }
+
+        fun toEntry(materializeText: Boolean): Entry = Entry(
+            rowId = rowId,
+            isAnswer = isAnswer,
+            text = if (materializeText) snapshotText() else "",
+            isNotBlank = hasNonWhitespace,
+        )
+    }
 
     private class Turn {
-        val live = LinkedHashMap<String, Entry>()
+        val live = LinkedHashMap<String, LiveBuffer>()
         /** Run and item id, because a later run may use the id of an item again. */
         val finished = HashSet<Pair<String?, String>>()
         var shownItem: String? = null
@@ -31,12 +67,13 @@ internal class LiveTurnText(private val shownFlows: ConcurrentHashMap<String, Mu
     }
 
     @Synchronized
-    fun entry(scopedId: String, itemId: String): Entry? = turns[scopedId]?.live?.get(itemId)
+    fun entry(scopedId: String, itemId: String): Entry? =
+        turns[scopedId]?.live?.get(itemId)?.toEntry(materializeText = true)
 
     /** Row id to words of every answer that is written now. */
     @Synchronized
     fun answersByRow(scopedId: String): Map<String, String> =
-        turns[scopedId]?.live?.values?.filter { it.isAnswer }?.associate { it.rowId to it.text }.orEmpty()
+        turns[scopedId]?.live?.values?.filter { it.isAnswer }?.associate { it.rowId to it.snapshotText() }.orEmpty()
 
     /** The rows that show unfinished text. */
     @Synchronized
@@ -44,30 +81,36 @@ internal class LiveTurnText(private val shownFlows: ConcurrentHashMap<String, Mu
 
     /**
      * Adds [step] and returns the item's entry. With [isAnswer] its words are the ones shown. The answer that was shown before keeps
-     * its words in its own row, see [heldAnswers].
+     * its words in its own row, see [heldAnswers]. Uses an incremental [StringBuilder] buffer to avoid O(N^2) copies per chunk.
      */
     @Synchronized
     fun write(scopedId: String, itemId: String, isAnswer: Boolean, step: TextAppendStep, rowId: () -> String): Entry? {
         val turn = turns.getOrPut(scopedId) { Turn() }
         val held = turn.live[itemId]
-        val text = when (step) {
-            is TextAppendStep.Add -> held?.text.orEmpty() + step.text
-            is TextAppendStep.Replace -> step.text
-            is TextAppendStep.Gap -> return held
+        if (step is TextAppendStep.Gap) return held?.toEntry(materializeText = isAnswer)
+        val live = held ?: LiveBuffer(rowId(), isAnswer).also { turn.live[itemId] = it }
+        live.isAnswer = isAnswer
+        when (step) {
+            is TextAppendStep.Add -> live.append(step.text)
+            is TextAppendStep.Replace -> live.replace(step.text)
+            is TextAppendStep.Gap -> Unit
         }
-        val entry = Entry(held?.rowId ?: rowId(), isAnswer, text)
-        turn.live[itemId] = entry
         if (isAnswer) {
             turn.shownItem = itemId
+            val text = live.snapshotText()
             publish(scopedId, text)
+            return Entry(live.rowId, true, text, live.hasNonWhitespace)
         }
-        return entry
+        // Reasoning / non-answer chunks coalesce in LiveTurnWriter over 48ms; avoid O(N) toString() per chunk.
+        return live.toEntry(materializeText = false)
     }
 
     /** Row id to words of the answers that are written, but not shown because a later one is. */
     @Synchronized
     fun heldAnswers(scopedId: String): Map<String, String> = turns[scopedId]?.let { turn ->
-        turn.live.filter { (id, entry) -> entry.isAnswer && id != turn.shownItem }.values.associate { it.rowId to it.text }
+        val hasOther = turn.live.any { (id, buf) -> buf.isAnswer && id != turn.shownItem }
+        if (!hasOther) return@let emptyMap()
+        turn.live.filter { (id, buf) -> buf.isAnswer && id != turn.shownItem }.values.associate { it.rowId to it.snapshotText() }
     }.orEmpty()
 
     /** The log holds the item now. Returns the id of the row that showed it until then. */
@@ -114,7 +157,7 @@ internal class LiveTurnText(private val shownFlows: ConcurrentHashMap<String, Mu
     private fun show(scopedId: String, turn: Turn) {
         val next = turn.live.entries.lastOrNull { it.value.isAnswer }
         turn.shownItem = next?.key
-        publish(scopedId, next?.value?.text.orEmpty())
+        publish(scopedId, next?.value?.snapshotText().orEmpty())
     }
 
     /** Clears words that no item holds any more. */

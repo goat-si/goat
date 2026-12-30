@@ -2,6 +2,7 @@ package si.goat.mobile
 
 import kotlinx.coroutines.CompletableDeferred
 import org.json.JSONObject
+import kotlinx.coroutines.Dispatchers
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotSame
@@ -452,7 +453,7 @@ class Beta23ConversationBranchingTest : Beta23BranchingHarness() {
 
     @Test
     fun aHalfWrittenEditOutlivesTheScreenAndEndsWithTheThread() {
-        val session = ThreadScreenSession(BranchClient(load(branchedLines())), key, drafts, RuntimeEnvironment.getApplication().resources)
+        val session = ThreadScreenSession(BranchClient(load(branchedLines())), key, drafts, RuntimeEnvironment.getApplication().resources, Dispatchers.Main.immediate)
         val first = ThreadBranchController.of(session) { controller(BranchClient(load(branchedLines()))) }
         assertSame("Turning the phone builds the screen again", first, ThreadBranchController.of(session) { error("A second controller") })
         session.close()

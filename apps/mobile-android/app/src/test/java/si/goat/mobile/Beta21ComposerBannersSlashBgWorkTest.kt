@@ -708,7 +708,7 @@ class Beta21ComposerBannersSlashBgWorkTest {
     ) {
         if (draft.isNotEmpty()) drafts.put(threadKey, ThreadDraftEntry(draftText = draft))
         mounted({
-            CompositionLocalProvider(LocalGoatNavigator provides navigator) {
+            CompositionLocalProvider(LocalThreadProjectionDispatcher provides Dispatchers.Main.immediate, LocalGoatNavigator provides navigator) {
                 ThreadDetailScreen(
                     threadId = rawThread,
                     coreClient = client,

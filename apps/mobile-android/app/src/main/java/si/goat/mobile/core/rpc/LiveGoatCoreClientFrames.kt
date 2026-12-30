@@ -403,7 +403,7 @@ internal class LiveGoatCoreClientFrames(
         val fastType = UniFFIPenSocketProxy.extractTopLevelFrameType(rawJson)
         if (fastType != null && fastType in SKIPPED_NON_SUBSCRIPTION_FRAME_TYPES) return fastType
         if (fastType != null && fastType !in HANDLED_FRAME_TYPES) return fastType
-        val routed = routeHostFrameMetadata(rawJson)
+        val routed = if (fastType == "text_append" && hostFrameRouterOverride == null) null else routeHostFrameMetadata(rawJson)
         if (routed != null) _lastRoutedHostFrame.value = routed
         inboundJsonParseCount.incrementAndGet()
         val root = runCatching { JSONObject(rawJson) }.getOrNull() ?: return routed?.wireType ?: fastType

@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import java.io.ByteArrayOutputStream
 import java.io.File
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -31,6 +32,7 @@ import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.core.ffi.PenPhoneIdentityRecord
 import si.goat.mobile.core.transport.PersistedPairedHost
 import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.features.bots.GoatBotStreamingTailSource
 import si.goat.mobile.features.bots.chat.GoatBotDelivery
 import si.goat.mobile.features.bots.chat.GoatBotDraftAttachment
 import si.goat.mobile.features.bots.chat.GoatBotEntry
@@ -803,23 +805,21 @@ class LiveTF3AndroidGoatBotParityTest {
         assertEquals(1, afterEvent.entries.filterIsInstance<GoatBotEntry.Bot>().size)
         assertEquals("**Remote Pool Hub reply** delivered!", afterEvent.entries.filterIsInstance<GoatBotEntry.Bot>().single().text)
 
-        // 2. Streaming delta (VISIBLE_THREAD_DELTA) must also trigger observeUpdates() even though streamingDeltaFlows started empty!
+        // 2. Streaming delta (VISIBLE_THREAD_DELTA) must also reach the streaming entry and trigger observeUpdates() even though streamingDeltaFlows started empty!
         val beforeDeltaUpdates = observedUpdates
         bridge.emitChange(
             NativeClientChange(
                 revision = 2L,
                 kind = NativeChangeKind.VISIBLE_THREAD_DELTA,
                 environmentId = "hub-mac-studio",
-                threadId = "thr-pool-main",
-                itemId = "stream-item-1",
+                threadId = "thr-pool-main", itemId = "stream-item-1",
                 text = "Streaming chunk...",
                 isFinal = false,
             ),
         )
         runCurrent()
         assertTrue("observeUpdates() must emit on lazily-created streamingDeltaFlows", observedUpdates > beforeDeltaUpdates)
-        val afterDelta = (remoteSvc.refreshFromLocalState() as M4CResult.Success).value
-        assertTrue(afterDelta.entries.filterIsInstance<GoatBotEntry.Bot>().any { it.text.contains("Streaming chunk...") })
+        assertEquals("Streaming chunk...", (remoteSvc as GoatBotStreamingTailSource).observeStreamingEntry().first()?.text)
 
         // 3. Reconnect with a new socketId must re-subscribe subscribe_thread and re-fetch read_page.
         val subsBeforeReconnect = bridge.sentSubscriptions.count { it.topic == "subscribe_thread" }

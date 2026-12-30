@@ -113,7 +113,7 @@ object GoatBotLiveStatusResolver {
         }
         if (waitsOnPerson(snap, state.closedApprovalIds)) return null
 
-        val hasStreaming = state.extractStreamingEntry() != null
+        val hasStreaming = state.hasStreamingTail || state.extractStreamingEntry() != null
         val hasActiveRun = !snap.activeRunId.isNullOrBlank() || hasStreaming
         if (hasActiveRun) {
             if (hasStreaming) return GoatBotLiveStatus.Phase(GoatBotLivePhase.WRAPPING_UP)

@@ -53,6 +53,7 @@ import si.goat.mobile.features.threads.ThreadCardStateStore
 import si.goat.mobile.features.threads.ThreadDetailSnapshot
 import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.ThreadMessageKind
+import si.goat.mobile.features.threads.detail.LocalThreadProjectionDispatcher
 import si.goat.mobile.features.threads.detail.ThreadChromeDestinations
 import si.goat.mobile.features.threads.detail.ThreadDetailScreen
 import si.goat.mobile.features.threads.detail.ThreadDraftStore
@@ -188,7 +189,7 @@ abstract class Beta22ThreadSteerSyncHarness {
             controller.get().setContent {
                 root = LocalView.current as RootForTest
                 GoatNativeTheme {
-                    CompositionLocalProvider(LocalGoatNavigator provides GoatNavigator(GoatNavigationState(), GoatDestinationRegistry())) {
+                    CompositionLocalProvider(LocalThreadProjectionDispatcher provides Dispatchers.Main.immediate, LocalGoatNavigator provides GoatNavigator(GoatNavigationState(), GoatDestinationRegistry())) {
                         ThreadDetailScreen(
                             threadId = rawThread, coreClient = client, onNavigateBack = null, draftStore = drafts,
                             threadRef = GoatThreadRef(env, rawThread), destinations = destinations,

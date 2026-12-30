@@ -73,6 +73,7 @@ import si.goat.mobile.features.threads.AttachmentKind
 import si.goat.mobile.features.threads.ServerQueueAndHoldStore
 import si.goat.mobile.features.threads.ThreadExtendedActionsClient
 import si.goat.mobile.features.threads.ThreadQueueOperationsClient
+import si.goat.mobile.features.threads.detail.LocalThreadProjectionDispatcher
 import si.goat.mobile.features.threads.detail.ThreadChromeDestinations
 import si.goat.mobile.features.threads.detail.ThreadChromeSnapshot
 import si.goat.mobile.features.threads.detail.ThreadContextUsage
@@ -497,7 +498,7 @@ class Beta21ThreadDetailWiringTest {
         if (draft.isNotEmpty()) drafts.put(threadKey, ThreadDraftEntry(draftText = draft))
         val navigator = GoatNavigator(GoatNavigationState(), registry)
         mounted({
-            CompositionLocalProvider(LocalGoatNavigator provides navigator) {
+            CompositionLocalProvider(LocalThreadProjectionDispatcher provides Dispatchers.Main.immediate, LocalGoatNavigator provides navigator) {
                 ThreadDetailScreen(
                     threadId = ref.threadId,
                     coreClient = client,

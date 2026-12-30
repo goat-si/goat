@@ -13,6 +13,22 @@ internal data class ParsedRichDocument(
     val images: List<MarkdownImageRef>,
 )
 
+internal data class StreamingReplyProjection(
+    val raw: String,
+    val suppressed: Boolean,
+    val visibleMarkdown: String,
+    val document: ParsedRichDocument,
+) {
+    companion object {
+        val EMPTY = StreamingReplyProjection(
+            raw = "",
+            suppressed = false,
+            visibleMarkdown = "",
+            document = ParsedRichDocument(emptyList(), emptyList()),
+        )
+    }
+}
+
 /** Bounded cross-scroll LRU cache for settled [RichMarkdownDocument] parses. */
 internal object RichMarkdownBlockCache {
     internal const val MAX_ENTRIES: Int = 512
@@ -79,6 +95,8 @@ internal class StreamingRichMarkdownParser(
     private val initialBudget: GenUiBudget = GENUI_MESSAGE_BUDGET,
     private val clockMs: () -> Long = { System.nanoTime() / 1_000_000L },
 ) {
+    private val lock = Any()
+    private val gateLock = Any()
     private var lastMarkdown: String = ""
     private var frozenLength: Int = 0
     private val frozenBlocks = mutableListOf<RichBlock>()
@@ -88,62 +106,97 @@ internal class StreamingRichMarkdownParser(
     private var rustSession: RustStreamingMarkdownSession? = null
     private var rustSessionAttempted: Boolean = false
     private var rustSessionMarkdown: String = ""
-    private var lastReprojectedAtMs: Long = Long.MIN_VALUE
-    private var pendingMarkdown: String? = null
+    private var lastGateAtMs: Long = Long.MIN_VALUE
+    private var lastGateInput: String = ""
+    private var lastReplyProjection: StreamingReplyProjection = StreamingReplyProjection.EMPTY
+    @Volatile private var closed: Boolean = false
 
-    internal var totalParsedCharsForTests: Long = 0L
+    @Volatile var totalParsedCharsForTests: Long = 0L
         private set
-    internal var reprojectCountForTests: Long = 0L
+    @Volatile var reprojectCountForTests: Long = 0L
         private set
     internal val frozenLengthForTests: Int
-        get() = frozenLength
-    internal val hasPendingProjection: Boolean
-        get() = pendingMarkdown != null
+        get() = synchronized(lock) { frozenLength }
 
     /**
-     * Coalesces high-frequency (120Hz) streaming markdown deltas to at most one AST re-projection
-     * per [minIntervalMs] (48ms default). The first non-empty update and any non-prefix reset
-     * project immediately; intermediate deltas within the window buffer in [pendingMarkdown] until
-     * the window elapses or [flushPending] is called.
+     * Returns 0 when [input] should project now (first non-empty chunk, empty reset, or non-prefix reset),
+     * or the remaining milliseconds in the 48ms throttle window BEFORE invoking Rust FFI or parsing.
      */
-    fun updateThrottled(
-        markdown: String,
+    fun throttleRemainingMs(
+        input: String,
         nowMs: Long = clockMs(),
         minIntervalMs: Long = STREAMING_REPROJECT_THROTTLE_MS,
-        force: Boolean = false,
-    ): ParsedRichDocument {
-        if (markdown == lastMarkdown && pendingMarkdown == null) return lastDocument
-        if (markdown.isEmpty()) {
-            pendingMarkdown = null
-            lastReprojectedAtMs = Long.MIN_VALUE
-            return update("")
+    ): Long = synchronized(gateLock) {
+        if (input.isEmpty() || minIntervalMs <= 0L || lastGateAtMs == Long.MIN_VALUE || !input.startsWith(lastGateInput)) {
+            return@synchronized 0L
         }
-        val withinWindow = !force &&
-            minIntervalMs > 0L &&
-            lastReprojectedAtMs != Long.MIN_VALUE &&
-            markdown.startsWith(lastMarkdown) &&
-            (nowMs - lastReprojectedAtMs) in 0L until minIntervalMs
-        if (withinWindow) {
-            pendingMarkdown = markdown
-            return lastDocument
-        }
-        pendingMarkdown = null
-        lastReprojectedAtMs = nowMs
-        return update(markdown)
+        val elapsed = nowMs - lastGateAtMs
+        if (elapsed in 0L until minIntervalMs) minIntervalMs - elapsed else 0L
     }
 
-    fun flushPending(nowMs: Long = clockMs()): ParsedRichDocument {
-        val pending = pendingMarkdown ?: return lastDocument
-        pendingMarkdown = null
-        lastReprojectedAtMs = nowMs
-        return update(pending)
+    private fun recordGate(input: String, nowMs: Long) = synchronized(gateLock) {
+        if (input.isEmpty()) {
+            lastGateAtMs = Long.MIN_VALUE
+            lastGateInput = ""
+        } else {
+            lastGateAtMs = nowMs
+            lastGateInput = input
+        }
     }
 
-    fun update(markdown: String): ParsedRichDocument {
-        if (markdown == lastMarkdown) return lastDocument
+    /** Calls Rust and parses, so callers wait for [throttleRemainingMs] first and run it on a background dispatcher. */
+    fun projectStreamingReply(
+        raw: String,
+        isStreaming: Boolean,
+        checkSuppressed: (String, Boolean) -> Boolean,
+        sanitizeVisible: (String, Boolean) -> String,
+        nowMs: Long = clockMs(),
+    ): StreamingReplyProjection {
+        recordGate(raw, nowMs)
+        return synchronized(lock) {
+            if (raw.isEmpty()) {
+                reset()
+                lastReplyProjection = StreamingReplyProjection.EMPTY
+                return@synchronized StreamingReplyProjection.EMPTY
+            }
+            if (raw == lastReplyProjection.raw && !isStreaming && lastReplyProjection.document.blocks.isNotEmpty()) {
+                return@synchronized lastReplyProjection
+            }
+            val suppressed = checkSuppressed(raw, isStreaming)
+            if (suppressed) {
+                lastReplyProjection = StreamingReplyProjection(
+                    raw = raw,
+                    suppressed = true,
+                    visibleMarkdown = "",
+                    document = ParsedRichDocument(emptyList(), emptyList()),
+                )
+                return@synchronized lastReplyProjection
+            }
+            val visible = sanitizeVisible(raw, isStreaming)
+            val written = if (visible.isBlank()) "" else InlineMarkScanner.live(visible)
+            val doc = if (written.isBlank()) ParsedRichDocument(emptyList(), emptyList()) else update(written)
+            StreamingReplyProjection(raw = raw, suppressed = false, visibleMarkdown = visible, document = doc).also {
+                lastReplyProjection = it
+            }
+        }
+    }
+
+    fun updateWithLiveScan(markdown: String, nowMs: Long = clockMs()): ParsedRichDocument {
+        recordGate(markdown, nowMs)
+        return synchronized(lock) {
+            if (markdown.isEmpty()) {
+                reset()
+                return@synchronized lastDocument
+            }
+            update(InlineMarkScanner.live(markdown))
+        }
+    }
+
+    fun update(markdown: String): ParsedRichDocument = synchronized(lock) {
+        if (markdown == lastMarkdown) return@synchronized lastDocument
         if (markdown.isEmpty()) {
             reset()
-            return lastDocument
+            return@synchronized lastDocument
         }
         reprojectCountForTests += 1L
         // The session takes backslashes away that marks depend on, so a text with one is parsed without it.
@@ -168,7 +221,7 @@ internal class StreamingRichMarkdownParser(
                 if (updated != null) {
                     lastMarkdown = markdown
                     lastDocument = updated
-                    return updated
+                    return@synchronized updated
                 }
             }
         }
@@ -216,19 +269,26 @@ internal class StreamingRichMarkdownParser(
         }
         lastMarkdown = markdown
         lastDocument = ParsedRichDocument(blocks = allBlocks, images = allImages)
-        return lastDocument
+        lastDocument
     }
 
     fun close() {
-        rustSession?.close()
-        rustSession = null
-        rustSessionAttempted = false
-        rustSessionMarkdown = ""
-        pendingMarkdown = null
-        lastReprojectedAtMs = Long.MIN_VALUE
+        closed = true
+        synchronized(gateLock) {
+            lastGateAtMs = Long.MIN_VALUE
+            lastGateInput = ""
+        }
+        synchronized(lock) {
+            rustSession?.close()
+            rustSession = null
+            rustSessionAttempted = false
+            rustSessionMarkdown = ""
+            lastReplyProjection = StreamingReplyProjection.EMPTY
+        }
     }
 
     private fun acquireRustSession(): RustStreamingMarkdownSession? {
+        if (closed) return null
         if (!rustSessionAttempted) {
             rustSessionAttempted = true
             rustSession = RustRichMarkdownBridge.openStreamingSessionOrNull()
@@ -240,8 +300,6 @@ internal class StreamingRichMarkdownParser(
         rustSession?.let { runCatching { it.reset("") } }
         rustSessionMarkdown = ""
         lastMarkdown = ""
-        pendingMarkdown = null
-        lastReprojectedAtMs = Long.MIN_VALUE
         frozenLength = 0
         frozenBlocks.clear()
         frozenImages.clear()

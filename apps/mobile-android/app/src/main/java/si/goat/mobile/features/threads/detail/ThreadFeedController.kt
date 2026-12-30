@@ -1,6 +1,7 @@
 package si.goat.mobile.features.threads.detail
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -8,6 +9,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -80,11 +82,13 @@ class ThreadFeedController(
     private val coreClient: GoatCoreClient,
     private val scope: CoroutineScope,
     private val resolveComposerText: (ComposerAttachText) -> String = { "Attachment limit exceeded." },
+    private val projectionDispatcher: CoroutineDispatcher? = null,
 ) {
     val feedState = ThreadFeedState()
     internal val childApprovals = ThreadChildApprovalsController(threadId, coreClient, scope)
     internal val extras = ThreadFeedExtrasController(threadId, coreClient, scope, dispatch = { method, params -> dispatchLiveRpcAction(method, params) }, onError = ::report)
     internal val workLocally = ThreadWorkLocally(threadId, coreClient, scope, onProblem = ::report)
+    private val requestsLock = Any()
     private val requests = ThreadPendingRequestsState()
     private val local = MutableStateFlow(FeedLocalState())
     private val hasLiveInboxClient: Boolean = coreClient is InboxQueueClient
@@ -152,7 +156,8 @@ class ThreadFeedController(
         ) { saved, _, _, _ -> saved.toolCalls },
     ) { snapshot, signals, inboxSnap, state, toolCalls ->
         project(snapshot, signals, inboxSnap, state, toolCalls)
-    }.stateIn(scope, SharingStarted.Eagerly, ThreadFeedUiState())
+    }.let { if (projectionDispatcher != null) it.flowOn(projectionDispatcher) else it }
+        .stateIn(scope, SharingStarted.Eagerly, ThreadFeedUiState())
 
     private val olderHistory = ThreadOlderHistoryLoading(threadId, coreClient, scope, threadFlow, extras, uiState) { state, isOver ->
         bump { it.copy(olderHistory = state, olderLoads = if (isOver) it.olderLoads + 1 else it.olderLoads) }
@@ -201,7 +206,7 @@ class ThreadFeedController(
         val approval = approvals.getOrNull(approvalIndex)
         val questions = snapshot.openQuestions()
         val questionIndex = state.questionIndex.coerceIn(0, (questions.size - 1).coerceAtLeast(0))
-        val question = questions.getOrNull(questionIndex)?.also(requests::adopt)
+        val question = questions.getOrNull(questionIndex)?.also { synchronized(requestsLock) { requests.adopt(it) } }
         val scoped = HostScopedThreadId.parse(threadId)
         val envId = scoped.environmentId
         val rawTid = scoped.threadId
@@ -305,7 +310,7 @@ class ThreadFeedController(
             questionIndex = questionIndex,
             questionCount = questions.size,
             questionCollapsed = question != null && state.collapsedQuestionId == question.requestId,
-            questionAnswers = question?.takeUnless { it.isItemOnly }?.let(requests::answersOrNull),
+            questionAnswers = question?.takeUnless { it.isItemOnly }?.let { synchronized(requestsLock) { requests.answersOrNull(it) } },
             secretRequest = secretRequest,
             secretIndex = secretIndex,
             secretCount = secrets.size,
@@ -377,42 +382,43 @@ class ThreadFeedController(
     }
 
     fun selectedValues(requestId: String, questionId: String): List<String> =
-        requests.selectedValues(requestId, questionId)
+        synchronized(requestsLock) { requests.selectedValues(requestId, questionId) }
 
     fun customAnswer(requestId: String, questionId: String, initialAnswer: String? = null): String =
-        requests.customAnswer(requestId, questionId, initialAnswer)
+        synchronized(requestsLock) { requests.customAnswer(requestId, questionId, initialAnswer) }
 
     /** An option tap only edits the draft (RN `use-selected-thread-requests.ts:300-314`). */
     fun selectUserInputOption(requestId: String, question: UserInputQuestion, value: String) = bump {
-        requests.selectUserInputOption(requestId, question, value)
+        synchronized(requestsLock) { requests.selectUserInputOption(requestId, question, value) }
         it
     }
 
     fun changeUserInputCustomAnswer(requestId: String, questionId: String, text: String) = bump {
-        requests.changeUserInputCustomAnswer(requestId, questionId, text)
+        synchronized(requestsLock) { requests.changeUserInputCustomAnswer(requestId, questionId, text) }
         it
     }
 
-    fun questionAttachments(requestId: String, questionId: String): List<ComposerAttachment> = requests.attachments(requestId, questionId)
+    fun questionAttachments(requestId: String, questionId: String): List<ComposerAttachment> =
+        synchronized(requestsLock) { requests.attachments(requestId, questionId) }
 
     fun otherQuestionAttachmentCount(requestId: String, questionId: String): Int {
         val request = coreClient.observeThread(threadId).value?.openQuestions()?.firstOrNull { it.requestId == requestId } ?: return 0
-        return requests.attachmentsFor(request).filterKeys { it != questionId }.values.sumOf { it.size }
+        return synchronized(requestsLock) { requests.attachmentsFor(request) }.filterKeys { it != questionId }.values.sumOf { it.size }
     }
 
     fun addQuestionAttachments(requestId: String, questionId: String, added: List<ComposerAttachment>): Int {
         val snapshot = coreClient.observeThread(threadId).value ?: return added.size
         val request = snapshot.openQuestions().firstOrNull { it.requestId == requestId } ?: return added.size
         if (!snapshot.canOperateThread || request.responseCapability != si.goat.mobile.features.threads.RequestResponseCapability.LIVE) return added.size
-        val rejected = requests.addAttachments(request, questionId, added)
+        val rejected = synchronized(requestsLock) { requests.addAttachments(request, questionId, added) }
         bump()
         return rejected
     }
 
     fun removeQuestionAttachment(requestId: String, questionId: String, attachmentId: String) {
-        val removed = requests.attachments(requestId, questionId).firstOrNull { it.id == attachmentId }
+        val removed = synchronized(requestsLock) { requests.attachments(requestId, questionId) }.firstOrNull { it.id == attachmentId }
         bump {
-            requests.removeAttachment(requestId, questionId, attachmentId)
+            synchronized(requestsLock) { requests.removeAttachment(requestId, questionId, attachmentId) }
             it
         }
         if (removed != null) {
@@ -706,13 +712,18 @@ class ThreadFeedController(
         val snapshot = coreClient.observeThread(threadId).value ?: return
         val request = snapshot.openQuestions().firstOrNull { it.requestId == selectedId } ?: return
         if (request != ui.question) return
-        val answers = requests.answersOrNull(request)?.takeIf { ui.presentation.confirmsRequests } ?: return
+        val (answers, attachments, version) = synchronized(requestsLock) {
+            Triple(
+                requests.answersOrNull(request)?.takeIf { ui.presentation.confirmsRequests },
+                requests.attachmentsFor(request),
+                requests.version(request.requestId),
+            )
+        }
+        if (answers == null) return
         if (!canRespondToUserInput(request, snapshot.canOperateThread, local.value.respondingRequestId != null, false, setOf(selectedId))) return
-        val attachments = requests.attachmentsFor(request)
         val error = providerAttachmentLimitError(attachments.values.flatten())
         if (error != null) { bump { it.copy(errorMessage = resolveComposerText(error)) }; return }
-        val version = requests.version(request.requestId)
-        respond(request.requestId, onAccepted = { requests.clearIfUnchanged(request.requestId, version) }) {
+        respond(request.requestId, onAccepted = { synchronized(requestsLock) { requests.clearIfUnchanged(request.requestId, version) } }) {
             if (attachments.isEmpty()) coreClient.submitUserInput(threadId, request.requestId, answers)
             else coreClient.submitUserInputWithAttachments(threadId, request.requestId, answers, attachments)
         }
@@ -725,8 +736,8 @@ class ThreadFeedController(
         val snapshot = coreClient.observeThread(threadId).value ?: return
         val request = snapshot.openQuestions().firstOrNull { it.requestId == selectedId && it.dismissible } ?: return
         if (!snapshot.canOperateThread || local.value.respondingRequestId != null || !ui.presentation.confirmsRequests) return
-        val version = requests.version(request.requestId)
-        respond(request.requestId, onAccepted = { requests.clearIfUnchanged(request.requestId, version) }) { coreClient.dismissUserInput(threadId, request.requestId) }
+        val version = synchronized(requestsLock) { requests.version(request.requestId) }
+        respond(request.requestId, onAccepted = { synchronized(requestsLock) { requests.clearIfUnchanged(request.requestId, version) } }) { coreClient.dismissUserInput(threadId, request.requestId) }
     }
 
     fun fork(runId: String, onForked: (String) -> Unit) {
