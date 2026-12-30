@@ -505,13 +505,14 @@ NodeTest.test("Train relief requires an exact PR, current head and successful la
     const output = NodePath.join(dir, "output"), event = NodePath.join(dir, "event");
     const policy = job(ciYml, "repo-policy");
     NodeAssert.match(policy, /if: .*head\.repo\.full_name == github\.repository && contains\(.*'ci:train'\)/);
-    const verify = (pr = source, latest = run, job = gate, manifest = entries, ratchets = policyGate, total = 2) => {
+    const verify = (pr = source, latest = run, job = gate, manifest = entries, ratchets = policyGate, total = 2, cmp = "diverged") => {
       const body = "\x60\x60\x60train-manifest\r\n" + JSON.stringify(manifest) + "\r\n\x60\x60\x60";
       NodeFS.writeFileSync(event, JSON.stringify({ pull_request: { number: 80, base, body } }));
       NodeFS.writeFileSync(output, "");
       NodeFS.writeFileSync(NodePath.join(dir, "gh"), `#!/bin/sh
 case "$2" in
   repos/test/repo/pulls/42) echo '${JSON.stringify(pr)}';;
+  repos/test/repo/compare/*) echo '${JSON.stringify({ status: cmp })}';;
   repos/test/repo/actions/workflows/ci.yml/runs?event=pull_request\\&head_sha=${sha}\\&*) echo '${JSON.stringify({ total_count: 1, workflow_runs: [latest] })}';;
   repos/test/repo/actions/runs/11/jobs?filter=latest*) echo '${JSON.stringify({ total_count: total, jobs: [job, ratchets] })}';;
   *) exit 1;;
@@ -528,13 +529,12 @@ esac\n`, { mode: 0o755 });
     NodeAssert.equal(verify(source, run, gate, entries, policyGate, 101), 1);
     NodeAssert.equal(verify({ ...source, base: { ...base, ref: "other" } }), 1);
     NodeAssert.equal(verify({ ...source, base: { ...base, sha } }), 1);
+    NodeAssert.equal(verify({ ...source, base: { ...base, sha } }, run, gate, entries, policyGate, 2, "ahead"), 0);
     NodeAssert.equal(verify(source, run, gate, entries, { ...policyGate, conclusion: "skipped" }), 1);
     NodeAssert.equal(verify({ ...source, head: { sha: "b".repeat(40) } }), 1);
     NodeAssert.equal(verify(source, { ...run, pull_requests: [{ number: 43, base }] }), 1);
     NodeAssert.equal(verify(source, run, { ...gate, head_sha: "b".repeat(40) }), 1);
     NodeAssert.equal(verify(source, run, gate, entries.concat(entries)), 1);
-    for (const conclusion of ["skipped", "cancelled", "failure"]) NodeAssert.equal(verify(source, run, { ...gate, conclusion }), 1);
-  } finally {
-    NodeFS.rmSync(dir, { recursive: true, force: true });
-  }
+    for (const c of ["skipped", "cancelled", "failure"]) NodeAssert.equal(verify(source, run, { ...gate, conclusion: c }), 1);
+  } finally { NodeFS.rmSync(dir, { recursive: true, force: true }); }
 });
