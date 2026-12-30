@@ -1,5 +1,5 @@
 import type {
-  BoardChannel, BoardRosterEntry,
+  BoardChannel, BoardRosterEntry, ThreadCard,
   BoardDeliveryReceipt,
   BoardDeliveryState,
   BoardEpoch,
@@ -11,6 +11,22 @@ import type {
   BoardSummary,
   BoardUpdate,
 } from "@goat2/contracts-rs";
+
+const localAliases = new WeakMap<object, Map<string, ThreadCard>>();
+
+export function resolveMemberCard(cards: Readonly<Record<string, ThreadCard>>, key: string): ThreadCard | undefined {
+  const direct = cards[key];
+  if (direct) return direct;
+  let aliases = localAliases.get(cards);
+  if (!aliases) {
+    aliases = new Map();
+    for (const card of Object.values(cards)) {
+      if (!card.machine && !cards[card.id] && !aliases.has(card.id)) aliases.set(card.id, card);
+    }
+    localAliases.set(cards, aliases);
+  }
+  return aliases.get(key);
+}
 
 /** A board is anchored to its owner thread's id (crates/goat2-contracts board.rs BOARD_ID_PREFIX). */
 export const BOARD_ID_PREFIX = "brd_";

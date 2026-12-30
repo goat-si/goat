@@ -15,7 +15,6 @@ import { onAccountBoundary } from "../host/hostIdentity.ts";
 import {
   createClientPhoneStoreFactory,
   sameJsonList,
-  type ClientPhoneStore,
 } from "./phoneHostStatusStore.ts";
 
 const EMPTY: ReadonlyArray<PhoneAccountAdmitRequest> = [];
@@ -160,8 +159,6 @@ function stopAllStandalonePolling(): void {
   stopLifecycleWatchers?.();
   stopLifecycleWatchers = null;
 }
-
-export type ClientPhoneAccountAdmitsStore = ClientPhoneStore<PhoneAccountAdmitRequest>;
 
 export const phoneAccountAdmitsStoreFor = createClientPhoneStoreFactory<PhoneAccountAdmitRequest>({
   empty: EMPTY,

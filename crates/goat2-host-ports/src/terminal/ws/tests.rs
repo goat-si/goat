@@ -16,13 +16,32 @@ fn unconnected() -> Arc<TerminalService> {
     }))
 }
 
-/// One subscription's queue with room for `n` frames.
-fn frames(n: usize) -> (outbox::Sender, outbox::Receiver) {
+fn view_stream(
+    service: &Arc<TerminalService>,
+    terminal_id: &str,
+    sub_id: &str,
+    resizes: bool,
+    capacity: usize,
+    after: Option<TerminalCursor>,
+) -> outbox::Receiver {
     let (outbox, frames) = outbox::outbox(outbox::Limits {
-        subscription: (4 << 20, n),
+        subscription: (4 << 20, capacity),
         ..Default::default()
     });
-    (outbox.subscription(), frames)
+    tokio::spawn(stream(
+        service.clone(),
+        Out {
+            frames: outbox.subscription(),
+            live: Arc::new(AtomicBool::new(true)),
+            sub_id: sub_id.into(),
+            terminal_id: terminal_id.into(),
+            resizes,
+        },
+        after,
+        80,
+        24,
+    ));
+    frames
 }
 
 /// One error frame per overflow episode, naming the terminal; nothing more until a new view.
@@ -346,20 +365,7 @@ async fn a_slow_client_holds_two_frames_and_catches_up_from_the_buffer_with_a_ga
         .open("thr_1", "/work", vec![], 80, 24)
         .await
         .unwrap();
-    let (frames, mut slow) = frames(2);
-    tokio::spawn(stream(
-        service.clone(),
-        Out {
-            frames,
-            live: Arc::new(AtomicBool::new(true)),
-            sub_id: "s".into(),
-            terminal_id: info.address.clone(),
-            resizes: false,
-        },
-        None,
-        80,
-        24,
-    ));
+    let mut slow = view_stream(&service, &info.address, "s", false, 2, None);
     // A fast view proves the core's output keeps flowing while the slow one is stuck.
     let mut fast = service
         .subscribe(&info.address, None, 1 << 20, 80, 24)
@@ -435,26 +441,22 @@ fn resize_test_service(core: &FakeCore) -> Arc<TerminalService> {
     }))
 }
 
+async fn open_terminal(core: &FakeCore) -> (Arc<TerminalService>, TerminalInfo) {
+    let service = resize_test_service(core);
+    let info = service
+        .open("thr_1", "/work", vec![], 80, 24)
+        .await
+        .unwrap();
+    (service, info)
+}
+
 /// The `terminal_status` and `terminal_resume` frames one new view of `terminal_id` gets first.
 async fn lifecycle_frames(
     service: &Arc<TerminalService>,
     terminal_id: &str,
     after: Option<TerminalCursor>,
 ) -> (Value, Value) {
-    let (frames, mut rx) = frames(64);
-    tokio::spawn(stream(
-        service.clone(),
-        Out {
-            frames,
-            live: Arc::new(AtomicBool::new(true)),
-            sub_id: "s".into(),
-            terminal_id: terminal_id.into(),
-            resizes: false,
-        },
-        after,
-        80,
-        24,
-    ));
+    let mut rx = view_stream(service, terminal_id, "s", false, 64, after);
     let mut next = async || {
         tokio::time::timeout(Duration::from_secs(5), rx.recv(usize::MAX))
             .await
@@ -475,11 +477,7 @@ async fn lifecycle_frames(
 #[tokio::test]
 async fn only_a_view_holding_this_attachs_cursor_is_told_it_resumed() {
     let core = FakeCore::start(vec![]).await;
-    let service = resize_test_service(&core);
-    let info = service
-        .open("thr_1", "/work", vec![], 80, 24)
-        .await
-        .unwrap();
+    let (service, info) = open_terminal(&core).await;
 
     let (status, fresh) = lifecycle_frames(&service, &info.address, None).await;
     assert_eq!(
@@ -511,20 +509,7 @@ async fn viewer(
     resizes: bool,
     grid: (u16, u16),
 ) -> outbox::Receiver {
-    let (frames, mut rx) = frames(64);
-    tokio::spawn(stream(
-        service.clone(),
-        Out {
-            frames,
-            live: Arc::new(AtomicBool::new(true)),
-            sub_id: sub_id.into(),
-            terminal_id: terminal_id.into(),
-            resizes,
-        },
-        None,
-        80,
-        24,
-    ));
+    let mut rx = view_stream(service, terminal_id, sub_id, resizes, 64, None);
     loop {
         let f = tokio::time::timeout(Duration::from_secs(5), rx.recv(usize::MAX))
             .await
@@ -569,11 +554,7 @@ async fn next_resized(rx: &mut outbox::Receiver, wait: Duration) -> Option<Value
 #[tokio::test]
 async fn a_resize_by_one_viewer_reaches_the_other_viewers() {
     let core = FakeCore::start(vec![]).await;
-    let service = resize_test_service(&core);
-    let info = service
-        .open("thr_1", "/work", vec![], 80, 24)
-        .await
-        .unwrap();
+    let (service, info) = open_terminal(&core).await;
     let mut a = viewer(&service, &info.address, "view-a", true, (80, 24)).await;
     let mut b = viewer(&service, &info.address, "view-b", true, (80, 24)).await;
     let mut old = viewer(&service, &info.address, "view-old", false, (80, 24)).await;
@@ -637,11 +618,7 @@ async fn a_resize_by_one_viewer_reaches_the_other_viewers() {
 #[tokio::test]
 async fn a_resize_from_elsewhere_reaches_every_viewer_once() {
     let core = FakeCore::start(vec![]).await;
-    let service = resize_test_service(&core);
-    let info = service
-        .open("thr_1", "/work", vec![], 80, 24)
-        .await
-        .unwrap();
+    let (service, info) = open_terminal(&core).await;
     let mut a = viewer(&service, &info.address, "view-a", true, (80, 24)).await;
     let mut b = viewer(&service, &info.address, "view-b", true, (80, 24)).await;
 
@@ -671,26 +648,9 @@ async fn a_resize_from_elsewhere_reaches_every_viewer_once() {
 #[tokio::test]
 async fn output_after_a_resize_follows_the_resize_frame_for_a_slow_viewer() {
     let core = FakeCore::start(vec![]).await;
-    let service = resize_test_service(&core);
-    let info = service
-        .open("thr_1", "/work", vec![], 80, 24)
-        .await
-        .unwrap();
+    let (service, info) = open_terminal(&core).await;
     // One frame of room and nobody reading: the stream blocks on its first frames.
-    let (frames, mut rx) = frames(1);
-    tokio::spawn(stream(
-        service.clone(),
-        Out {
-            frames,
-            live: Arc::new(AtomicBool::new(true)),
-            sub_id: "slow".into(),
-            terminal_id: info.address.clone(),
-            resizes: true,
-        },
-        None,
-        80,
-        24,
-    ));
+    let mut rx = view_stream(&service, &info.address, "slow", true, 1, None);
     tokio::time::sleep(Duration::from_millis(300)).await;
     core.emit(&info.address, b"BEFORE");
     core.resized_elsewhere(&info.address, 132, 50);
@@ -721,25 +681,8 @@ async fn output_after_a_resize_follows_the_resize_frame_for_a_slow_viewer() {
 #[tokio::test]
 async fn a_clear_then_a_resize_keep_their_order_for_a_slow_viewer() {
     let core = FakeCore::start(vec![]).await;
-    let service = resize_test_service(&core);
-    let info = service
-        .open("thr_1", "/work", vec![], 80, 24)
-        .await
-        .unwrap();
-    let (frames, mut rx) = frames(1);
-    tokio::spawn(stream(
-        service.clone(),
-        Out {
-            frames,
-            live: Arc::new(AtomicBool::new(true)),
-            sub_id: "slow".into(),
-            terminal_id: info.address.clone(),
-            resizes: true,
-        },
-        None,
-        80,
-        24,
-    ));
+    let (service, info) = open_terminal(&core).await;
+    let mut rx = view_stream(&service, &info.address, "slow", true, 1, None);
     tokio::time::sleep(Duration::from_millis(300)).await;
     core.emit(&info.address, b"OLD");
     tokio::time::sleep(Duration::from_millis(100)).await;
@@ -784,31 +727,8 @@ async fn a_clear_then_a_resize_keep_their_order_for_a_slow_viewer() {
 #[tokio::test]
 async fn a_clear_resets_every_open_view_then_output_continues() {
     let core = FakeCore::start(vec![]).await;
-    let service = Arc::new(TerminalService::new(TerminalConfig {
-        data_dir: "/Users/test/.goat2-dev".into(),
-        socket: core.socket.clone(),
-        hc_program: None,
-        history_lines: 1_000,
-        history_bytes: 1 << 20,
-    }));
-    let info = service
-        .open("thr_1", "/work", vec![], 80, 24)
-        .await
-        .unwrap();
-    let (frames, mut rx) = frames(64);
-    tokio::spawn(stream(
-        service.clone(),
-        Out {
-            frames,
-            live: Arc::new(AtomicBool::new(true)),
-            sub_id: "s".into(),
-            terminal_id: info.address.clone(),
-            resizes: false,
-        },
-        None,
-        80,
-        24,
-    ));
+    let (service, info) = open_terminal(&core).await;
+    let mut rx = view_stream(&service, &info.address, "s", false, 64, None);
     let first = loop {
         let f = tokio::time::timeout(Duration::from_secs(5), rx.recv(usize::MAX))
             .await
@@ -846,11 +766,7 @@ async fn a_clear_resets_every_open_view_then_output_continues() {
 #[tokio::test]
 async fn streams_raw_pty_bytes_preserving_split_korean_and_emoji_utf8_across_chunks() {
     let core = FakeCore::start(vec![]).await;
-    let service = resize_test_service(&core);
-    let info = service
-        .open("thr_1", "/work", vec![], 80, 24)
-        .await
-        .unwrap();
+    let (service, info) = open_terminal(&core).await;
     let mut rx = viewer(&service, &info.address, "utf8-sub", false, (80, 24)).await;
 
     // Emit 3-byte Korean ("안녕") and 4-byte emoji ("🚀") split mid-character across PTY writes.
@@ -882,31 +798,8 @@ async fn streams_raw_pty_bytes_preserving_split_korean_and_emoji_utf8_across_chu
 #[tokio::test]
 async fn a_restart_the_core_cannot_attach_yet_is_not_retried_in_a_spin() {
     let core = FakeCore::start(vec![]).await;
-    let service = Arc::new(TerminalService::new(TerminalConfig {
-        data_dir: "/Users/test/.goat2-dev".into(),
-        socket: core.socket.clone(),
-        hc_program: None,
-        history_lines: 1_000,
-        history_bytes: 1 << 20,
-    }));
-    let info = service
-        .open("thr_1", "/work", vec![], 80, 24)
-        .await
-        .unwrap();
-    let (frames, mut rx) = frames(64);
-    tokio::spawn(stream(
-        service.clone(),
-        Out {
-            frames,
-            live: Arc::new(AtomicBool::new(true)),
-            sub_id: "s".into(),
-            terminal_id: info.address.clone(),
-            resizes: false,
-        },
-        None,
-        80,
-        24,
-    ));
+    let (service, info) = open_terminal(&core).await;
+    let mut rx = view_stream(&service, &info.address, "s", false, 64, None);
     loop {
         let f = rx.recv(usize::MAX).await.unwrap().0.into_json_value(true);
         if f["data"].as_str().is_some_and(|d| d.contains("PAINT")) {

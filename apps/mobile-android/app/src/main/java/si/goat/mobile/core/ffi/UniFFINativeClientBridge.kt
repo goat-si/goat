@@ -91,8 +91,6 @@ class UniFFINativeClientBridge internal constructor(
         session.activeMarkdownTextForThread(environmentId, threadId)
     fun shellSummary(): NativeShellSummaryRecord? = session.shellSummary()
 
-    // ---- Wave 18-A: Managed Socket Info, SQLite v3 ShellStore & Unbounded Cursor KV ----
-
     internal fun managedSocketInfo(socketId: String): RustManagedSocketInfo? = session.managedSocketInfo(socketId)
     internal fun queryRootCardsPage(
         query: RustRootCardsPageQuery = DirectNativeClientUniFfi.defaultRootCardsPageQuery() ?: RustRootCardsPageQuery(),
@@ -240,6 +238,7 @@ class UniFFINativeClientBridge internal constructor(
 
     override fun isClientPingGranted(socketId: String): Boolean = DirectLinkHealthUniFfi.isClientPingGranted(penTransport, socketId)
     override fun sendClientPing(socketId: String): Long? = DirectLinkHealthUniFfi.sendClientPing(penTransport, socketId)
+    override fun noteNetworkChanged() { penTransport?.let(DirectNativeClientListenersUniFfi::noteNetworkChanged) }
     override fun socketLinkHealth(socketId: String): SocketLinkHealth? = DirectLinkHealthUniFfi.socketLinkHealth(penTransport, socketId)
 
     override fun offerTransportCapabilitiesWithPing(

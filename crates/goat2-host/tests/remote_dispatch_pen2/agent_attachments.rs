@@ -163,62 +163,16 @@ async fn files_reach_a_thread_on_another_machine_with_the_bytes_the_sender_hashe
 
 #[tokio::test]
 async fn an_older_peer_is_refused_before_anything_is_sent() {
-    use futures_util::{SinkExt, StreamExt};
-    use goat2_contracts::{HostFrame, MeshHello};
     use goat2_host::ws::peer::{MESH_CAP_REMOTE_DISPATCH, MESH_CAP_REMOTE_SEND_MODE};
-    use tokio_tungstenite::tungstenite::Message;
-    struct OlderPeer(
-        Arc<std::sync::atomic::AtomicUsize>,
-        Arc<std::sync::atomic::AtomicBool>,
-    );
-    #[async_trait]
-    impl PeerDialer for OlderPeer {
-        async fn open_rpc_stream(&self, _: &str) -> Result<OpenedPeerStream, RemoteDialError> {
-            let (client, server) = tokio::io::duplex(1 << 16);
-            let frames = self.0.clone();
-            let closed = self.1.clone();
-            tokio::spawn(async move {
-                let mut ws = tokio_tungstenite::accept_async(server).await.unwrap();
-                // Dispatches and applies a send mode, but takes no agent attachments.
-                let hello = HostFrame::MeshHello {
-                    hello: MeshHello {
-                        protocol_version: 1,
-                        min_protocol_version: 1,
-                        capabilities: vec![
-                            MESH_CAP_REMOTE_DISPATCH.into(),
-                            MESH_CAP_REMOTE_SEND_MODE.into(),
-                        ],
-                        host_version: "test".into(),
-                    },
-                    machine: serde_json::from_value(
-                        serde_json::json!({"nodeId":"peer-b", "name":"peer-b"}),
-                    )
-                    .unwrap(),
-                };
-                ws.send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
-                    .await
-                    .unwrap();
-                while let Some(Ok(message)) = ws.next().await {
-                    if matches!(message, Message::Text(_)) {
-                        frames.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    }
-                }
-                // The caller's stream ended: every frame it sent was counted.
-                closed.store(true, std::sync::atomic::Ordering::SeqCst);
-            });
-            Ok(OpenedPeerStream {
-                stream: peer_io(Vec::new(), client),
-                peer_node_id: "peer-b".into(),
-                peer_name: "peer-b".into(),
-                expect_device: Some("peer-b".into()),
-            })
-        }
-    }
     let frames = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
-    a.host
-        .set_peer_dialer(Arc::new(OlderPeer(frames.clone(), closed.clone())));
+    a.host.set_peer_dialer(Arc::new(ReplyPeer::Count {
+        peer: "peer-b",
+        capabilities: &[MESH_CAP_REMOTE_DISPATCH, MESH_CAP_REMOTE_SEND_MODE],
+        frames: frames.clone(),
+        closed: Some(closed.clone()),
+    }));
     let (coord, caller) = a
         .active_thread("coord-older", "Coordinator", RuntimeMode::FullAccess)
         .await;
@@ -404,54 +358,10 @@ async fn a_report_carries_a_screenshot_to_its_origin_on_another_machine_and_on_t
 
 #[tokio::test]
 async fn an_origin_without_report_files_is_refused_before_the_sequence_moves() {
-    use futures_util::{SinkExt, StreamExt};
-    use goat2_contracts::{HostFrame, MeshHello};
     use goat2_host::ws::peer::{
         MESH_CAP_REMOTE_ATTACHMENTS, MESH_CAP_REMOTE_DISPATCH, MESH_CAP_REMOTE_SEND_MODE,
     };
-    use tokio_tungstenite::tungstenite::Message;
-    /// An origin on a build that takes files for sends and launches, not with reports.
-    struct NoReportFiles(Arc<std::sync::atomic::AtomicUsize>);
-    #[async_trait]
-    impl PeerDialer for NoReportFiles {
-        async fn open_rpc_stream(&self, _: &str) -> Result<OpenedPeerStream, RemoteDialError> {
-            let (client, server) = tokio::io::duplex(1 << 16);
-            let frames = self.0.clone();
-            tokio::spawn(async move {
-                let mut ws = tokio_tungstenite::accept_async(server).await.unwrap();
-                let hello = HostFrame::MeshHello {
-                    hello: MeshHello {
-                        protocol_version: 1,
-                        min_protocol_version: 1,
-                        capabilities: vec![
-                            MESH_CAP_REMOTE_DISPATCH.into(),
-                            MESH_CAP_REMOTE_SEND_MODE.into(),
-                            MESH_CAP_REMOTE_ATTACHMENTS.into(),
-                        ],
-                        host_version: "test".into(),
-                    },
-                    machine: serde_json::from_value(
-                        serde_json::json!({"nodeId":"peer-a", "name":"peer-a"}),
-                    )
-                    .unwrap(),
-                };
-                ws.send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
-                    .await
-                    .unwrap();
-                while let Some(Ok(message)) = ws.next().await {
-                    if matches!(message, Message::Text(_)) {
-                        frames.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    }
-                }
-            });
-            Ok(OpenedPeerStream {
-                stream: peer_io(Vec::new(), client),
-                peer_node_id: "peer-a".into(),
-                peer_name: "peer-a".into(),
-                expect_device: Some("peer-a".into()),
-            })
-        }
-    }
+    // An origin on a build that takes files for sends and launches, not with reports.
     let (peer_a, peer_b, dialer_b) = linked_pair().await;
     let (_coord, caller) = peer_a
         .active_thread("coord-old-origin", "Coordinator", RuntimeMode::FullAccess)
@@ -471,9 +381,16 @@ async fn an_origin_without_report_files_is_refused_before_the_sequence_moves() {
     let shot = artifact(peer_b._dir.path(), &worker, "shot.png", PNG);
 
     let frames = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    peer_b
-        .host
-        .set_peer_dialer(Arc::new(NoReportFiles(frames.clone())));
+    peer_b.host.set_peer_dialer(Arc::new(ReplyPeer::Count {
+        peer: "peer-a",
+        capabilities: &[
+            MESH_CAP_REMOTE_DISPATCH,
+            MESH_CAP_REMOTE_SEND_MODE,
+            MESH_CAP_REMOTE_ATTACHMENTS,
+        ],
+        frames: frames.clone(),
+        closed: None,
+    }));
     let refused = peer_b
         .host
         .mcp()

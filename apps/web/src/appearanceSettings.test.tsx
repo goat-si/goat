@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, createElement, lazy, Suspense } from "react";
-import { createRoot } from "react-dom/client";
+import { createTestDom, installMatchMediaMock } from "./test/virtualListLayout.ts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_CLIENT_SETTINGS } from "@goat2/contracts";
 import type { HostSettings } from "@goat2/contracts-rs";
@@ -44,45 +44,6 @@ import { V1I18n } from "./i18n.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
-function installMatchMediaMock(initialMatches: boolean) {
-  let matches = initialMatches;
-  const listeners = new Set<(event: MediaQueryListEvent) => void>();
-  const mql = {
-    get matches() {
-      return matches;
-    },
-    media: "(prefers-color-scheme: dark)",
-    onchange: null,
-    addEventListener: (_type: string, listener: (event: MediaQueryListEvent) => void) => {
-      listeners.add(listener);
-    },
-    removeEventListener: (_type: string, listener: (event: MediaQueryListEvent) => void) => {
-      listeners.delete(listener);
-    },
-    addListener: (listener: (event: MediaQueryListEvent) => void) => {
-      listeners.add(listener);
-    },
-    removeListener: (listener: (event: MediaQueryListEvent) => void) => {
-      listeners.delete(listener);
-    },
-    dispatchEvent: () => true,
-  } as unknown as MediaQueryList;
-
-  Object.defineProperty(window, "matchMedia", {
-    configurable: true,
-    writable: true,
-    value: vi.fn(() => mql),
-  });
-
-  return {
-    setMatches(next: boolean) {
-      matches = next;
-      const event = { matches: next, media: "(prefers-color-scheme: dark)" } as MediaQueryListEvent;
-      for (const listener of [...listeners]) listener(event);
-    },
-  };
-}
-
 function setNativeValue(el: HTMLInputElement | HTMLTextAreaElement, value: string) {
   const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
   Object.getOwnPropertyDescriptor(proto, "value")!.set!.call(el, value);
@@ -97,7 +58,7 @@ function mockGhosttySurfaceCreate() {
     .mockImplementation(() => new Promise<GhosttyTerminalSurface>(() => {}));
 }
 
-let cleanup: (() => void) | null = null;
+const { cleanup, mount } = createTestDom();
 let disposeClientSettings: Disposable | null = null;
 
 beforeEach(() => {
@@ -120,10 +81,10 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  cleanup?.();
-  cleanup = null;
+  cleanup();
   disposeClientSettings?.[Symbol.dispose]();
   disposeClientSettings = null;
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
   localStorage.clear();
   setWebLocaleForTest(null);
@@ -135,9 +96,7 @@ afterEach(() => {
 });
 
 async function renderAppearanceScreen(client?: HostClient) {
-  const container = document.createElement("div");
-  document.body.appendChild(container);
-  const root = createRoot(container);
+  const { host: container, root } = mount();
   const screen = createElement(V1I18n, null, createElement(AppearanceSettingsScreen));
   const tree = client
     ? createElement(
@@ -152,10 +111,6 @@ async function renderAppearanceScreen(client?: HostClient) {
   await act(async () => {
     await Promise.resolve();
   });
-  cleanup = () => {
-    act(() => root.unmount());
-    container.remove();
-  };
   return container;
 }
 
@@ -194,10 +149,7 @@ function createFakeHostClient(initialSettings: HostSettings) {
 describe("Settings › Appearance", () => {
   it("mounts the lazy preview inside Suspense and applies editor accessibility attributes", async () => {
     const LazyAppearance = lazy(() => import("./AppearanceSettingsScreen.tsx").then((module) => ({ default: module.AppearanceSettingsScreen })));
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const root = createRoot(container);
-    cleanup = () => { act(() => root.unmount()); container.remove(); };
+    const { host: container, root } = mount();
     await act(async () => {
       root.render(createElement(V1I18n, null, createElement(Suspense, { fallback: null }, createElement(LazyAppearance))));
     });
@@ -502,8 +454,7 @@ describe("Settings › Appearance", () => {
     )!;
     expect(offlineSwitch.getAttribute("aria-disabled")).toBe("true");
     expect(offlineContainer.textContent).toContain("Connect to a GOAT host");
-    cleanup?.();
-    cleanup = null;
+    cleanup();
 
     // Connected: switch sends update_settings with enableAgentThemeWrites.
     const { client, commandSpy } = createFakeHostClient({

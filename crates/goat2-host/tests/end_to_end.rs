@@ -13,23 +13,14 @@ use goat2_host::engine::fake::{FakeCall, FakeEngine, FakeScript};
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message;
 
-type Client =
-    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+#[path = "support/settings_ws.rs"]
+pub mod settings_ws;
+use settings_ws::{Ws as Client, connect, send};
 
 fn test_config(dir: &tempfile::TempDir, engine: EngineChoice) -> HostConfig {
     HostConfig {
-        data_dir: dir.path().to_path_buf(),
-        port: 0,
-        ui_token: Some("ui-secret".into()),
         engine,
-        codex_bin: None,
-        claude_bin: None,
-        grok_bin: None,
-        fx_bin: None,
-        antigravity_bin: None,
-        exit_on_stdin_close: false,
-        owner: Default::default(),
-        owner_id: None,
+        ..settings_ws::fake_config(dir.path())
     }
 }
 
@@ -38,17 +29,6 @@ async fn start_fake(dir: &tempfile::TempDir, fake: &FakeEngine) -> goat2_host::s
     goat2_host::server::start_with_engine(cfg, Some(Arc::new(fake.clone())))
         .await
         .unwrap()
-}
-
-async fn connect(running: &goat2_host::server::Running) -> Client {
-    tokio_tungstenite::connect_async(format!("{}?token=ui-secret", running.ready.ws_url))
-        .await
-        .unwrap()
-        .0
-}
-
-async fn send(ws: &mut Client, frame: Value) {
-    ws.send(Message::text(frame.to_string())).await.unwrap();
 }
 
 async fn subscribe_thread(ws: &mut Client, sub: &str, thread: &str) {
@@ -64,20 +44,12 @@ async fn subscribe_thread(ws: &mut Client, sub: &str, thread: &str) {
 /// read it among the frames it asserts on, and a client silent for three intervals is dropped.
 async fn next_json(ws: &mut Client) -> Value {
     loop {
-        let msg = tokio::time::timeout(Duration::from_secs(30), ws.next())
-            .await
-            .expect("frame in time")
-            .expect("open")
-            .expect("ok");
-        if let Message::Text(text) = msg {
-            let frame: Value = serde_json::from_str(&text).unwrap();
-            if frame["type"] == "ping" {
-                let pong = json!({"type": "pong", "at": frame["at"]}).to_string();
-                let _ = ws.send(Message::text(pong)).await;
-                continue;
-            }
+        let frame = settings_ws::next_frame(ws).await;
+        if frame["type"] != "ping" {
             return frame;
         }
+        let pong = json!({"type": "pong", "at": frame["at"]}).to_string();
+        let _ = ws.send(Message::text(pong)).await;
     }
 }
 

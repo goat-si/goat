@@ -362,7 +362,7 @@
           "licenseId": "MIT",
           "copyrights": ["Copyright (c) 2025 Cua AI, Inc."],
           "preamble": [
-            "GOAT 2 bundles the cua-driver computer-use driver (https://github.com/goat-si/goat-cu), vendors cua-driver-contract (vendor/cua-driver-contract/), and includes cursor motion logic in packages/agent-cursor/src/motion/, derived from Cua (https://github.com/trycua/cua)."
+            "GOAT 2 bundles the cua-driver computer-use driver (https://github.com/goat-si/goat-cu) and vendors cua-driver-contract (vendor/cua-driver-contract/), derived from Cua (https://github.com/trycua/cua)."
           ]
         }
       ]

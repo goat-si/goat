@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, createElement } from "react";
-import { createRoot } from "react-dom/client";
+import { createTestDom } from "../test/virtualListLayout.ts";
 import { beforeAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ModelPicker as DeferredModelPicker } from "./deferredModelPicker.ts";
 import { BotChat } from "../app/BotChat.tsx";
@@ -22,21 +22,9 @@ import type { ServerProviderEntry } from "./wire.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
-let cleanup: (() => void) | null = null;
+const { cleanup, render } = createTestDom();
 const origScrollIntoView = HTMLElement.prototype.scrollIntoView;
 let restoreTimeline: () => void;
-
-function render(node: ReturnType<typeof createElement>) {
-  const host = document.createElement("div");
-  document.body.appendChild(host);
-  const root = createRoot(host);
-  act(() => root.render(node));
-  cleanup = () => {
-    act(() => root.unmount());
-    host.remove();
-  };
-  return host;
-}
 
 function allSevenProviders(): ServerProviderEntry[] {
   const base = demoProviderEntries("2026-12-01T10:00:00.000Z");
@@ -114,8 +102,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  cleanup?.();
-  cleanup = null;
+  cleanup();
   HTMLElement.prototype.scrollIntoView = origScrollIntoView;
   restoreTimeline();
   vi.restoreAllMocks();

@@ -52,6 +52,16 @@ pub(super) fn init_repo(dir: &Path) {
     run_git(dir, &["commit", "-m", "initial"]);
 }
 
+fn broadcaster_with_interval(interval: u32) -> (watch::Sender<u32>, Arc<VcsStatusBroadcaster>) {
+    let (tx, rx) = watch::channel(interval);
+    let broadcaster = VcsStatusBroadcaster::new(
+        Git::default(),
+        Arc::new(UpstreamFetchCoordinator::new()),
+        rx,
+    );
+    (tx, broadcaster)
+}
+
 pub(super) async fn recv_until(
     sub: &mut VcsStatusSubscription,
     timeout: Duration,
@@ -369,12 +379,7 @@ async fn clean_repo_local_replay_emits_no_spurious_status_update() {
     let dir = tempfile::tempdir().unwrap();
     init_repo(dir.path());
 
-    let (_interval_tx, interval_rx) = watch::channel(0u32);
-    let broadcaster = VcsStatusBroadcaster::new(
-        Git::default(),
-        Arc::new(UpstreamFetchCoordinator::new()),
-        interval_rx,
-    );
+    let (_interval_tx, broadcaster) = broadcaster_with_interval(0);
 
     let mut sub = broadcaster
         .subscribe_status(dir.path(), false)
@@ -442,12 +447,7 @@ async fn subdir_edit_same_line_count_edit_and_new_subdir_push_live_revisions() {
     let dir = tempfile::tempdir().unwrap();
     init_repo(dir.path());
 
-    let (_interval_tx, interval_rx) = watch::channel(0u32);
-    let broadcaster = VcsStatusBroadcaster::new(
-        Git::default(),
-        Arc::new(UpstreamFetchCoordinator::new()),
-        interval_rx,
-    );
+    let (_interval_tx, broadcaster) = broadcaster_with_interval(0);
 
     let mut sub = broadcaster
         .subscribe_status(dir.path(), true)
@@ -540,12 +540,7 @@ async fn tracked_files_under_common_build_dir_names_refresh_live_while_ignored_b
     run_git(dir.path(), &["add", "-f", "build/nested/force_tracked.txt"]);
     run_git(dir.path(), &["commit", "-m", "add tracked dist and build"]);
 
-    let (_interval_tx, interval_rx) = watch::channel(0u32);
-    let broadcaster = VcsStatusBroadcaster::new(
-        Git::default(),
-        Arc::new(UpstreamFetchCoordinator::new()),
-        interval_rx,
-    );
+    let (_interval_tx, broadcaster) = broadcaster_with_interval(0);
 
     let mut sub = broadcaster
         .subscribe_status(dir.path(), false)
@@ -614,12 +609,7 @@ async fn cli_git_stage_commit_and_branch_checkout_stream_status_and_branch() {
     let dir = tempfile::tempdir().unwrap();
     init_repo(dir.path());
 
-    let (_interval_tx, interval_rx) = watch::channel(0u32);
-    let broadcaster = VcsStatusBroadcaster::new(
-        Git::default(),
-        Arc::new(UpstreamFetchCoordinator::new()),
-        interval_rx,
-    );
+    let (_interval_tx, broadcaster) = broadcaster_with_interval(0);
 
     let mut status_sub = broadcaster
         .subscribe_status(dir.path(), false)
@@ -740,12 +730,7 @@ async fn automatic_fetch_interval_lifecycle_enables_disables_and_manual_refreshe
     run_git(&peer, &["config", "user.name", "Peer"]);
     run_git(&peer, &["config", "user.email", "peer@example.com"]);
 
-    let (interval_tx, interval_rx) = watch::channel(150u32);
-    let broadcaster = VcsStatusBroadcaster::new(
-        Git::default(),
-        Arc::new(UpstreamFetchCoordinator::new()),
-        interval_rx,
-    );
+    let (interval_tx, broadcaster) = broadcaster_with_interval(150);
 
     let mut sub = broadcaster.subscribe_status(&work, false).await.unwrap();
     let initial = sub.take_initial().unwrap();

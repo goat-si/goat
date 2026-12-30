@@ -19,19 +19,10 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.test.TestScope
-import kotlinx.coroutines.test.UnconfinedTestDispatcher
-import kotlinx.coroutines.test.resetMain
-import kotlinx.coroutines.test.runCurrent
-import kotlinx.coroutines.test.runTest
-import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.test.*
 import org.json.JSONObject
 import org.junit.After
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
-import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
+import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -53,58 +44,18 @@ import si.goat.mobile.core.transport.LiveGoatCoreClientPairing
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.core.transport.SupervisorHostState
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
-import si.goat.mobile.features.liveview.overlay.Wave11FBoardBinding
-import si.goat.mobile.features.liveview.overlay.Wave11FBrowserTab
-import si.goat.mobile.features.liveview.overlay.Wave11FPreviewDockStrip
-import si.goat.mobile.features.liveview.overlay.Wave11FServices
-import si.goat.mobile.features.liveview.overlay.Wave11FText
-import si.goat.mobile.features.liveview.overlay.Wave11FThreadServices
-import si.goat.mobile.features.liveview.overlay.Wave11FThreadSurfaces
-import si.goat.mobile.features.liveview.overlay.browserFloatCursorOffset
-import si.goat.mobile.features.liveview.overlay.browserFloatSampleSize
-import si.goat.mobile.features.liveview.remotebrowser.AutomationFeedEntry
-import si.goat.mobile.features.liveview.remotebrowser.ComputerUseStopClient
-import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserClient
-import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserControlQueue
-import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserControlState
-import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserController
-import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserCursor
-import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserFrame
-import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserInput
-import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserLiveAccess
-import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserOpenResult
-import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserSource
-import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserSurface
-import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserTab
-import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserTabOwner
-import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserViewModel
+import si.goat.mobile.features.liveview.overlay.*
+import si.goat.mobile.features.liveview.remotebrowser.*
 import si.goat.mobile.features.pairing.pairing.ConnectionHopResult
 import si.goat.mobile.features.pairing.pairing.ConnectionPhase
 import si.goat.mobile.features.pairing.pairing.HostConnectionFailure
 import si.goat.mobile.features.pairing.pairing.LivePairingHost
 import si.goat.mobile.features.pairing.pairing.SavedEnvironment
 import si.goat.mobile.features.pairing.pairing.diagnoseHostConnection
-import si.goat.mobile.features.threads.board.BoardAuthor
-import si.goat.mobile.features.threads.board.BoardEvent
-import si.goat.mobile.features.threads.board.BoardEventKind
-import si.goat.mobile.features.threads.board.BoardPlanInput
-import si.goat.mobile.features.threads.board.BoardPlanView
-import si.goat.mobile.features.threads.board.BoardPostInput
-import si.goat.mobile.features.threads.board.BoardReceiptState
-import si.goat.mobile.features.threads.board.BoardWriteResult
-import si.goat.mobile.features.threads.board.MobileWireBoardProjector
-import si.goat.mobile.features.threads.board.ProjectedBoardUpdate
-import si.goat.mobile.features.threads.board.ThreadBoardBody
-import si.goat.mobile.features.threads.board.ThreadBoardClient
-import si.goat.mobile.features.threads.board.ThreadBoardViewModel
+import si.goat.mobile.features.threads.board.*
 import si.goat.mobile.features.threads.find.HistorySearchClient
 import si.goat.mobile.features.voice.VoiceTranscriber
-import si.goat.mobile.navigation.GoatDestinationRegistry
-import si.goat.mobile.navigation.GoatNavigationState
-import si.goat.mobile.navigation.GoatNavigator
-import si.goat.mobile.navigation.GoatRoute
-import si.goat.mobile.navigation.GoatRouteName
-import si.goat.mobile.navigation.LocalGoatNavigator
+import si.goat.mobile.navigation.*
 import si.goat.mobile.testsupport.findComposeRoots
 
 /**
@@ -332,7 +283,8 @@ class Beta21BrowserBoardConnDiagTest {
         override fun automationFeed(environmentId: String, threadId: String): StateFlow<List<AutomationFeedEntry>> =
             MutableStateFlow(emptyList())
         override val computerUseStop: ComputerUseStopClient? = null
-        override fun board(environmentId: String, threadId: String): StateFlow<Wave11FBoardBinding?> = MutableStateFlow(null)
+        val boardFlow = MutableStateFlow<Wave11FBoardBinding?>(null)
+        override fun board(environmentId: String, threadId: String) = boardFlow
         override val historySearch: HistorySearchClient? = null
         override val voiceTranscriber: VoiceTranscriber? = null
     }
@@ -514,6 +466,34 @@ class Beta21BrowserBoardConnDiagTest {
         assertEquals("a screen reader hears the mark", "External content", screen.stateDescriptionOf("Go to #2"))
         assertTrue(screen.has("Go to #1"))
         assertNull(screen.stateDescriptionOf("Go to #1"))
+    }
+
+    @Test
+    fun boardPollingStopsWithTheActivityAndResumesOnce() {
+        var feeds = 0
+        val services = CardThreadServices(emptyList())
+        services.boardFlow.value = object : Wave11FBoardBinding {
+            override val boardId = "brd_1"
+            override val canWrite = false
+            override val client = NoBoardClient
+            override val rescueClient = null
+            override val summary = MutableStateFlow(Wave11FBoardSummary())
+            override fun connect(viewModel: ThreadBoardViewModel): AutoCloseable {
+                feeds++
+                return AutoCloseable { feeds-- }
+            }
+        }
+        val surfaces = Wave11FThreadSurfaces(Wave11FServices(thread = services), "env-1", "thr-1").apply { openBoard() }
+        val navigator = GoatNavigator(GoatNavigationState(), GoatDestinationRegistry())
+        val screen = compose {
+            CompositionLocalProvider(LocalGoatNavigator provides navigator) { GoatNativeTheme { Wave11FBoardSheetHost(surfaces) } }
+        }
+        val lifecycle = screen.activity.lifecycle as androidx.lifecycle.LifecycleRegistry
+        assertEquals(1, feeds)
+        lifecycle.currentState = androidx.lifecycle.Lifecycle.State.CREATED
+        assertEquals(0, feeds)
+        lifecycle.currentState = androidx.lifecycle.Lifecycle.State.RESUMED
+        assertEquals(1, feeds)
     }
 
     private object NoBoardClient : ThreadBoardClient {

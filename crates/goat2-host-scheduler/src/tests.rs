@@ -214,41 +214,30 @@ fn interval_and_webhook_next_run_computation() {
 #[test]
 fn fixed_time_same_day_before_after_and_weekday_rollover() {
     // 2026-12-01 is a Tuesday (weekday = 2, where Sunday = 0).
-    let tuesday_0830_utc = Utc
+    let tue = Utc
         .with_ymd_and_hms(2026, 12, 1, 8, 30, 0)
         .unwrap()
         .timestamp_millis();
 
-    // Before target time (09:00) on same day -> fires today at 09:00 UTC.
-    let same_day = compute_next_fixed_time_in_tz(&Utc, 9, 0, None, tuesday_0830_utc).unwrap();
-    assert_eq!(format_rfc3339_ms(same_day), "2026-12-01T09:00:00.000Z");
-
-    // Exactly at target time (08:30) -> must be strictly after now_ms, so next day (Wednesday).
-    let exact_time = compute_next_fixed_time_in_tz(&Utc, 8, 30, None, tuesday_0830_utc).unwrap();
-    assert_eq!(format_rfc3339_ms(exact_time), "2026-12-02T08:30:00.000Z");
-
-    // Past target time (07:00) -> rolls over to next day (Wednesday 07:00 UTC).
-    let next_day = compute_next_fixed_time_in_tz(&Utc, 7, 0, None, tuesday_0830_utc).unwrap();
-    assert_eq!(format_rfc3339_ms(next_day), "2026-12-02T07:00:00.000Z");
-
-    // Weekday filter: Monday (1) and Friday (5). On Tuesday -> rolls forward to Friday 2026-12-04.
-    let next_friday =
-        compute_next_fixed_time_in_tz(&Utc, 9, 0, Some(&[1, 5]), tuesday_0830_utc).unwrap();
-    assert_eq!(format_rfc3339_ms(next_friday), "2026-12-04T09:00:00.000Z");
-
-    // On Friday 2026-12-04 at 10:00 UTC with weekdays [1, 5] at 09:00 -> rolls to Monday 2026-12-07.
-    let friday_1000_utc = Utc
+    let fri = Utc
         .with_ymd_and_hms(2026, 12, 4, 10, 0, 0)
         .unwrap()
         .timestamp_millis();
-    let next_monday =
-        compute_next_fixed_time_in_tz(&Utc, 9, 0, Some(&[1, 5]), friday_1000_utc).unwrap();
-    assert_eq!(format_rfc3339_ms(next_monday), "2026-12-07T09:00:00.000Z");
+    let next = |now, hour, minute, weekdays| {
+        format_rfc3339_ms(compute_next_fixed_time_in_tz(&Utc, hour, minute, weekdays, now).unwrap())
+    };
+    // A target exactly at the current time fires the next day.
+    assert_eq!(next(tue, 9, 0, None), "2026-12-01T09:00:00.000Z");
+    assert_eq!(next(tue, 8, 30, None), "2026-12-02T08:30:00.000Z");
+    assert_eq!(next(tue, 7, 0, None), "2026-12-02T07:00:00.000Z");
+    let mon_fri = Some([1, 5].as_slice());
+    assert_eq!(next(tue, 9, 0, mon_fri), "2026-12-04T09:00:00.000Z");
+    assert_eq!(next(fri, 9, 0, mon_fri), "2026-12-07T09:00:00.000Z");
 
     // Fixed timezone offset (+09:00): 2026-12-01T08:30Z is 17:30+09:00.
     // Target 18:00+09:00 is 09:00Z on the same day.
     let kst = FixedOffset::east_opt(9 * 3600).unwrap();
-    let same_day_kst = compute_next_fixed_time_in_tz(&kst, 18, 0, None, tuesday_0830_utc).unwrap();
+    let same_day_kst = compute_next_fixed_time_in_tz(&kst, 18, 0, None, tue).unwrap();
     assert_eq!(format_rfc3339_ms(same_day_kst), "2026-12-01T09:00:00.000Z");
 
     // Public compute_next_run_ms uses chrono::Local and returns a future timestamp.
@@ -257,10 +246,10 @@ fn fixed_time_same_day_before_after_and_weekday_rollover() {
             time_of_day: "12:00".to_owned(),
             weekdays: None,
         },
-        tuesday_0830_utc,
+        tue,
     )
     .unwrap();
-    assert!(local_next > tuesday_0830_utc);
+    assert!(local_next > tue);
 }
 
 #[test]

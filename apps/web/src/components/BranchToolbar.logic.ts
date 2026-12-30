@@ -2,6 +2,8 @@ import { workspaceRelativeFilePath } from "@goat2/client/path";
 import type { EnvironmentId, EnvironmentMachineKind, VcsRef, ProjectId } from "@goat2/contracts";
 import * as Schema from "effect/Schema";
 import { sanitizeNewRefName } from "@goat2/client/runtime/shared/git";
+import type { DraftSshDestination } from "../lib/draftSshDestination";
+import { uiText } from "../lib/uiText.ts";
 import type { ThreadStructureRuntime } from "@goat2/client/runtime/state/models";
 import { deriveCanInterruptRunningThread } from "../session-logic";
 import "../i18n/groups/composerView.ts";
@@ -18,6 +20,26 @@ export interface EnvironmentOption {
   label: string;
   isPrimary: boolean;
   machine: EnvironmentMachineKind;
+}
+
+type MachineArrival =
+  | { readonly kind: "clone"; readonly remoteUrl: string; readonly destinationPath: string }
+  | { readonly kind: "ssh"; readonly destination: DraftSshDestination }
+  | { readonly kind: "unavailable"; readonly reason: string };
+
+export interface MachineWithoutProject extends EnvironmentOption {
+  readonly arrival: MachineArrival;
+}
+
+export function machineArrivalLabel(arrival: MachineArrival): string {
+  switch (arrival.kind) {
+    case "clone":
+      return uiText("appError.arrivalClone", { path: arrival.destinationPath });
+    case "ssh":
+      return uiText("appError.arrivalSsh");
+    case "unavailable":
+      return arrival.reason;
+  }
 }
 
 /** "Add to another machine" stays muted until hovered: easy to find, quieter than the machines. */

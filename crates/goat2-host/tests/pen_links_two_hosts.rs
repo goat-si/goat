@@ -2,6 +2,9 @@
 //! `OpenMachine`, `SetMachineInterest`, live `FleetSnapshot` remote projection,
 //! and `host.status` (local + remote over Pen 2 peer RPC).
 
+#[path = "support/thread_created.rs"]
+mod thread_created;
+
 use goat2_host_testkit as _;
 use std::collections::BTreeSet;
 use std::pin::Pin;
@@ -12,8 +15,8 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use goat2_contracts::{
-    EngineConfig, FollowUpMode, LogEvent, MachineInterest, MachinePath, MachineRef, MachineState,
-    ModelSelection, RunStarted, RuntimeMode, ThreadCreated, ThreadId, ThreadKind,
+    LogEvent, MachineInterest, MachinePath, MachineRef, MachineState, ModelSelection, RunStarted,
+    RuntimeMode, ThreadCreated, ThreadId, ThreadKind,
 };
 use goat2_mesh::link::LinkError;
 use goat2_mesh::pen::{DirectClass, PenPath, ServiceTarget, SnapshotMember};
@@ -221,34 +224,8 @@ fn ok(res: SurfaceResult) -> Value {
 
 fn thread_created(title: &str, owner: Option<&str>) -> ThreadCreated {
     ThreadCreated {
-        capability_ceiling: None,
-        title: title.into(),
-        kind: ThreadKind::User,
-        bot_id: None,
-        parent: None,
-        launched_by: None,
         side_chat_of: owner.map(ThreadId::from),
-        forked_from: None,
-        engine_ref: None,
-        project_id: None,
-        workspace: None,
-        client_request_id: None,
-        request_hash: None,
-        follow_up_mode: FollowUpMode::Steer,
-        engine: EngineConfig {
-            additional_workspace_roots: None,
-            interaction_mode: None,
-            provider_instance_id: "codex".into(),
-            model_selection: ModelSelection {
-                instance_id: "codex".into(),
-                model: "test-model".into(),
-                options: None,
-            },
-            runtime_mode: RuntimeMode::FullAccess,
-            cwd: "/tmp".into(),
-        },
-        bot_work_kind: None,
-        google_workspace_connectors: None,
+        ..thread_created::thread_created(title)
     }
 }
 

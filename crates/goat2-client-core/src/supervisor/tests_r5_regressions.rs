@@ -2,31 +2,13 @@
 
 use crate::contracts::AppLifecyclePhase;
 
+use super::tests_regressions::{host, lan, relay};
 use super::{
-    CatalogHostInput, ConnectionStatus, ConnectionSupervisor, DIRECT_SOCKET_RELAY_IDLE_CLOSE_MS,
-    DrainState, GovernorHostState, HostRole, KEEPALIVE_ACTIVE_INTERVAL_MS,
-    KEEPALIVE_MOBILE_QUIET_INTERVAL_MS, KEEPALIVE_PONG_TIMEOUT_MS, MachineConnectionKind,
-    PeerReachability, QUIET_RESUME_MS, RouteCandidate, RouteKind, RoutePreference,
-    STICKY_WINNER_HYSTERESIS_MS, SocketEventDisposition, SocketEvictionReason,
+    ConnectionStatus, ConnectionSupervisor, DIRECT_SOCKET_RELAY_IDLE_CLOSE_MS, GovernorHostState,
+    KEEPALIVE_ACTIVE_INTERVAL_MS, KEEPALIVE_MOBILE_QUIET_INTERVAL_MS, KEEPALIVE_PONG_TIMEOUT_MS,
+    QUIET_RESUME_MS, STICKY_WINNER_HYSTERESIS_MS, SocketEventDisposition, SocketEvictionReason,
     SubscriptionFreezeReason, SupervisorCommand, SupervisorConfig, SupervisorEvent,
 };
-
-fn host(id: &str) -> CatalogHostInput {
-    CatalogHostInput {
-        environment_id: id.into(),
-        display_name: format!("Host {id}"),
-        role: HostRole::Linked,
-        connection_kind: MachineConnectionKind::Pen,
-        is_hub: id == "home",
-        enabled: true,
-        reachability: PeerReachability::Reachable,
-        server_version: Some("0.2.0".into()),
-        drain_state: DrainState::Active,
-        route_preference: RoutePreference::Auto,
-        direct_addresses: vec![],
-        last_seen_ms: Some(1_000),
-    }
-}
 
 #[test]
 fn r_p1_11_activity_clamps_last_activity_monotonically_and_never_evicts_direct_after_sleep() {
@@ -421,27 +403,13 @@ fn r_p1_12_probe_socket_on_quiet_resume_arms_pong_timeout_and_short_interval_doe
     let mut sup_upg = ConnectionSupervisor::with_default_config();
     sup_upg.upsert_host(host("home")).expect("home");
     let h_rel = sup_upg
-        .request_connect(
-            "home",
-            vec![RouteCandidate {
-                route_id: "relay".into(),
-                route_kind: RouteKind::PenRelay,
-                endpoint: "wss://relay.goat.si".into(),
-                rtt_estimate_ms: Some(40),
-            }],
-            1_000,
-        )
+        .request_connect("home", vec![relay("relay", 40)], 1_000)
         .expect("relay");
     sup_upg.on_socket_connected("home", &h_rel[0], Some(40), 1_050);
     let upg = sup_upg
         .request_connect(
             "home",
-            vec![RouteCandidate {
-                route_id: "lan".into(),
-                route_kind: RouteKind::DirectLan,
-                endpoint: "192.168.1.9:8443".into(),
-                rtt_estimate_ms: Some(5),
-            }],
+            vec![lan("lan", "192.168.1.9:8443", 5)],
             1_050 + STICKY_WINNER_HYSTERESIS_MS + 100,
         )
         .expect("upgrade");

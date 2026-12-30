@@ -5,6 +5,9 @@
 //! with the setting in its launch environment (this process never changes its own environment).
 #![cfg(unix)]
 
+#[path = "support/start_thread.rs"]
+mod start_thread;
+
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
 use goat2_host_testkit as _;
 
@@ -12,29 +15,13 @@ use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use goat2_contracts::{
-    ClientFrame, ModelSelection, SettledOverride, ThreadId, ThreadKind, ThreadStatus,
-};
+use goat2_contracts::{SettledOverride, ThreadId, ThreadStatus};
 use goat2_host::api::WsHost;
-use goat2_host::config::{EngineChoice, HostConfig};
 use goat2_host::engine::fake::{FakeEngine, FakeScript};
 
-fn cfg(dir: &std::path::Path) -> HostConfig {
-    HostConfig {
-        data_dir: dir.to_path_buf(),
-        port: 0,
-        ui_token: Some("ui-secret".into()),
-        engine: EngineChoice::Fake,
-        codex_bin: None,
-        claude_bin: None,
-        grok_bin: None,
-        fx_bin: None,
-        antigravity_bin: None,
-        exit_on_stdin_close: false,
-        owner: Default::default(),
-        owner_id: None,
-    }
-}
+#[path = "support/fake_config.rs"]
+mod fake_config;
+use fake_config::fake_config as cfg;
 
 async fn start(dir: &std::path::Path) -> goat2_host::server::Running {
     let fake = FakeEngine::new(FakeScript::default());
@@ -69,31 +56,12 @@ async fn a_quiet_thread_settles_at_the_next_host_start_after_the_set_quiet_time(
     let running = start(dir.path()).await;
     let id = running
         .host
-        .command(ClientFrame::StartThread {
-            additional_workspace_roots: None,
-            context_records: None,
-            interaction_mode: None,
-            attachments: None,
-            machine: None,
-            req_id: "r1".into(),
-            client_request_id: "c1".into(),
-            kind: ThreadKind::User,
-            title: Some("quiet".into()),
-            bot_id: None,
-            parent: None,
-            side_chat_of: None,
-            model_selection: Some(ModelSelection {
-                instance_id: "codex".into(),
-                model: "test-model".into(),
-                options: None,
+        .command(start_thread::start_thread(
+            "c1",
+            serde_json::json!({
+                "reqId": "r1", "title": "quiet", "text": "go"
             }),
-            runtime_mode: None,
-            cwd: Some("/tmp".into()),
-            text: Some("go".into()),
-            mode: None,
-            workspace_strategy: None,
-            project_id: None,
-        })
+        ))
         .await
         .unwrap()
         .thread_id

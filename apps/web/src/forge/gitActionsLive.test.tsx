@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
+import { baseGitStatus, createGitRoot, flush, makePort } from "./testing/forgePortTestHarness.ts";
+import type { Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ClientFrame, GitStatusResult, HostFrame } from "@goat2/contracts-rs";
 import { HostClient } from "../host/client.ts";
@@ -21,72 +22,11 @@ import {
 } from "./V1GitActionsControl.tsx";
 import { __resetNewThreadDraftForTests, setNewThreadWorkspace } from "../newThreadDraft.ts";
 
-function baseGitStatus(insertions = 100, deletions = 2): GitStatusResult {
-  return {
-    isRepo: true,
-    refName: "goat2_live_parity",
-    isDefaultRef: false,
-    hasUpstream: true,
-    hasPrimaryRemote: true,
-    aheadCount: 1,
-    behindCount: 0,
-    aheadOfDefaultCount: 1,
-    hasWorkingTreeChanges: insertions > 0 || deletions > 0,
-    workingTree: {
-      rootPath: "/repo",
-      files: [{ path: "apps/web/src/App.tsx", insertions, deletions }],
-      insertions,
-      deletions,
-    },
-    pr: null,
-  };
-}
-
-function makePort(getGitStatus: ForgePort["getGitStatus"]): ForgePort {
-  return {
-    isEnabled: () => true,
-    getVersion: () => 1,
-    subscribe: () => () => {},
-    getGitStatus,
-    initGit: async () => { throw new Error("not used"); },
-    runGitAction: async (input) => ({
-      action: input.action,
-      branch: { status: "skipped_not_requested" },
-      commit: { status: "created", commitSha: "abc1234", subject: "test" },
-      push: { status: "skipped_not_requested" },
-      pr: { status: "skipped_not_requested" },
-    }),
-    getThreadPullRequest: async () => ({ pullRequest: null }),
-    getPullRequest: async () => {
-      throw new Error("unused");
-    },
-    subscribePullRequest: () => () => {},
-  };
-}
-
 let container: HTMLDivElement;
 let root: Root;
 
 beforeEach(() => {
-  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-  if (typeof window.matchMedia !== "function") {
-    Object.defineProperty(window, "matchMedia", {
-      writable: true,
-      value: () => ({
-        matches: false,
-        media: "",
-        onchange: null,
-        addListener: () => {},
-        removeListener: () => {},
-        addEventListener: () => {},
-        removeEventListener: () => {},
-        dispatchEvent: () => false,
-      }),
-    });
-  }
-  container = document.createElement("div");
-  document.body.append(container);
-  root = createRoot(container);
+  ({ container, root } = createGitRoot());
 });
 
 afterEach(() => {
@@ -97,13 +37,6 @@ afterEach(() => {
   vi.useRealTimers();
   __resetNewThreadDraftForTests();
 });
-
-async function flush() {
-  await act(async () => {
-    await Promise.resolve();
-    await Promise.resolve();
-  });
-}
 
 function actionButton(label: string) {
   return [...container.querySelectorAll("button")].find((item) => item.textContent?.trim() === label);

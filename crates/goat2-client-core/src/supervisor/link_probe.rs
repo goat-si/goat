@@ -1,12 +1,11 @@
 //! One question to a connected socket: does it still answer?
 //!
-//! A close needs two proofs, no answer and no bytes. The supervisor sees answers itself; whether bytes came is what
-//! the app reports before it ticks at a deadline ([`LinkProbe::on_progress`]). Without that report a probe gets
-//! [`KEEPALIVE_PONG_TIMEOUT_MS`] at least.
+//! A close needs no answer and no bytes, or no answer for [`PROBE_ANSWER_LIMIT_MS`]. The app reports bytes before it
+//! ticks at a deadline ([`LinkProbe::on_progress`]), else a probe gets [`KEEPALIVE_PONG_TIMEOUT_MS`] at least.
 
 use super::types::{
-    KEEPALIVE_PONG_TIMEOUT_MS, PARALLEL_REPLACEMENT_DELAY_MS, REPLACEMENT_LIMIT_MS,
-    UPLINK_BUSY_ANSWER_MS,
+    KEEPALIVE_PONG_TIMEOUT_MS, PARALLEL_REPLACEMENT_DELAY_MS, PROBE_ANSWER_LIMIT_MS,
+    REPLACEMENT_LIMIT_MS, UPLINK_BUSY_ANSWER_MS,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,6 +26,8 @@ pub(crate) struct LinkProbe {
     pub(crate) asked_at_ms: u64,
     /// How long an answer may take, or `None` for the fixed time alone.
     quick_answer_ms: Option<u64>,
+    /// No byte moves it, and a probe that takes over keeps it.
+    pub(crate) answer_due_ms: u64,
     /// The deadline of the probe this one took over.
     cap_ms: Option<u64>,
     last_byte_ms: u64,
@@ -50,6 +51,7 @@ impl LinkProbe {
             sent_at_ms: now_ms,
             asked_at_ms: now_ms,
             quick_answer_ms,
+            answer_due_ms: now_ms.saturating_add(PROBE_ANSWER_LIMIT_MS),
             cap_ms: None,
             last_byte_ms: now_ms,
             quiet_known_until_ms: None,
@@ -74,6 +76,12 @@ impl LinkProbe {
             self.asked_at_ms = old.asked_at_ms;
         }
         still_asking
+    }
+
+    /// The [`Self::answer_due_ms`] for the probe after this one. None after silence, or when the app was frozen across it.
+    pub(crate) fn inherited_answer_due_ms(&self, now_ms: u64) -> Option<u64> {
+        let was_awake = now_ms < self.answer_due_ms.saturating_add(REPLACEMENT_LIMIT_MS);
+        (was_awake && self.silence_due_ms() > now_ms).then_some(self.answer_due_ms)
     }
 
     /// The path changed: another dial is due at once, also when one was started on the old path.
@@ -125,6 +133,10 @@ impl LinkProbe {
 
     /// When the socket counts as dead whatever the app knows.
     pub(crate) fn slow_due_ms(&self) -> u64 {
+        self.silence_due_ms().min(self.answer_due_ms)
+    }
+
+    fn silence_due_ms(&self) -> u64 {
         if self.uplink_busy {
             return self.last_byte_ms.saturating_add(UPLINK_BUSY_ANSWER_MS);
         }

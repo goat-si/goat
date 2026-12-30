@@ -577,15 +577,10 @@ async fn compressed_snapshot_enforces_14000_char_cap_and_metadata_deterministica
 
     // End-to-end cell verification exposes obs.truncated, obs.totalChars, obs.omittedNodes, obs.text.length <= 14000
     let s = supervisor(&r, None);
-    let out = run_cell(
-        &s,
-        "turn-14k",
-        "c14k",
-        "const t = await screen.openTab({ url: 'https://example.com/list' }); \
+    let code = "const t = await screen.openTab({ url: 'https://example.com/list' }); \
          const o = await t.observe(); \
-         return { truncated: o.truncated, totalChars: o.totalChars, omittedNodes: o.omittedNodes, textLen: o.text.length };",
-    )
-    .await;
+         return { truncated: o.truncated, totalChars: o.totalChars, omittedNodes: o.omittedNodes, textLen: o.text.length };";
+    let out = run_cell(&s, "turn-14k", "c14k", code).await;
     assert_eq!(out.frame["status"], json!("completed"), "{}", out.frame);
     assert_eq!(out.frame["value"]["truncated"], json!(true));
     assert!(out.frame["value"]["totalChars"].as_u64().unwrap_or(0) > 25_000);
@@ -617,11 +612,7 @@ async fn screen_cell_tab_batch_resolves_refs_charges_budget_and_halts_on_unknown
 
     let s = supervisor(&r, None);
     // 1. Resolves obs.ref(1) handle + friendly method names + trailing observe
-    let ok_out = run_cell(
-        &s,
-        "turn-batch-ok",
-        "c-ok",
-        "const t = await screen.openTab({ url: 'https://example.com/' }); \
+    let code = "const t = await screen.openTab({ url: 'https://example.com/' }); \
          const o = await t.observe(); \
          const res = await t.batch([ \
            { method: 'click', target: o.ref(1) }, \
@@ -629,9 +620,8 @@ async fn screen_cell_tab_batch_resolves_refs_charges_budget_and_halts_on_unknown
            { method: 'press', key: 'Enter' }, \
            { method: 'observe' } \
          ]); \
-         return { halted: res.halted, completed: res.completedSteps, effect: res.effect, lastMethod: res.steps[3].method };",
-    )
-    .await;
+         return { halted: res.halted, completed: res.completedSteps, effect: res.effect, lastMethod: res.steps[3].method };";
+    let ok_out = run_cell(&s, "turn-batch-ok", "c-ok", code).await;
     assert_eq!(
         ok_out.frame["value"],
         json!({"halted": false, "completed": 4, "effect": "started", "lastMethod": "observe"}),
@@ -640,17 +630,12 @@ async fn screen_cell_tab_batch_resolves_refs_charges_budget_and_halts_on_unknown
     );
 
     // 2. CallBudget charges all N steps atomically: 2x25 + 1 open = 51 calls; 3rd 25-step batch exceeds 64 -> call_limit
-    let budget_out = run_cell(
-        &s,
-        "turn-batch-budget",
-        "c-budget",
-        "const t = await screen.openTab({ url: 'https://example.com/' }); \
+    let code = "const t = await screen.openTab({ url: 'https://example.com/' }); \
          const batch25 = Array.from({ length: 25 }, () => ({ method: 'hover', args: { selector: '#x' } })); \
          await t.batch(batch25); \
          await t.batch(batch25); \
-         try { await t.batch(batch25); return 'unexpected_ok'; } catch (e) { return { code: e.code, nothingSent: e.nothingSent }; }",
-    )
-    .await;
+         try { await t.batch(batch25); return 'unexpected_ok'; } catch (e) { return { code: e.code, nothingSent: e.nothingSent }; }";
+    let budget_out = run_cell(&s, "turn-batch-budget", "c-budget", code).await;
     assert_eq!(
         budget_out.frame["value"],
         json!({"code": "call_limit", "nothingSent": true}),
@@ -659,11 +644,7 @@ async fn screen_cell_tab_batch_resolves_refs_charges_budget_and_halts_on_unknown
     );
 
     // 3. Unknown failure inside tab.batch exposes PII-free batchSummary AND trips cell_halted_by for later clicks
-    let halt_out = run_cell(
-        &s,
-        "turn-batch-halt",
-        "c-halt",
-        "const t = await screen.openTab({ url: 'https://example.com/' }); \
+    let code = "const t = await screen.openTab({ url: 'https://example.com/' }); \
          let summary = null; \
          try { \
            await t.batch([ \
@@ -673,9 +654,8 @@ async fn screen_cell_tab_batch_resolves_refs_charges_budget_and_halts_on_unknown
          } catch (e) { summary = { code: e.code, batchSummary: e.batchSummary }; } \
          let afterCode = null; \
          try { await t.click('#after'); } catch (e) { afterCode = e.code; } \
-         return { summary, afterCode };",
-    )
-    .await;
+         return { summary, afterCode };";
+    let halt_out = run_cell(&s, "turn-batch-halt", "c-halt", code).await;
     assert_eq!(
         halt_out.frame["status"],
         json!("completed"),
@@ -823,11 +803,7 @@ async fn prelude_tab_batch_rejects_stray_keys_getters_proto_method_and_normalize
     });
 
     let s = supervisor(&r, None);
-    let out = run_cell(
-        &s,
-        "turn-prelude-hardening",
-        "c-prelude",
-        "const tab = await screen.openTab({ url: 'https://example.com/' }); \
+    let code = "const tab = await screen.openTab({ url: 'https://example.com/' }); \
          const obs = await tab.observe(); \
          const codes = []; \
          for (const run of [ \
@@ -838,9 +814,8 @@ async fn prelude_tab_batch_rejects_stray_keys_getters_proto_method_and_normalize
            () => { const a = []; Object.defineProperty(a, 0, { enumerable: true, get() { return { method: 'click', target: '#ok' }; } }); return tab.batch(a); }, \
          ]) { try { await run(); codes.push('UNEXPECTED_OK'); } catch (e) { codes.push(e.code); } } \
          const scrollRes = await tab.batch([{ method: 'scroll', direction: 'down', amount: 2 }]); \
-         return { codes, completed: scrollRes.completedSteps, finalVerdict: scrollRes.finalVerdict };",
-    )
-    .await;
+         return { codes, completed: scrollRes.completedSteps, finalVerdict: scrollRes.finalVerdict };";
+    let out = run_cell(&s, "turn-prelude-hardening", "c-prelude", code).await;
     let val = &out.frame["value"];
     assert_eq!(
         val["codes"],
@@ -892,11 +867,7 @@ async fn dom_settle_runs_only_as_a_batch_step_and_a_noisy_page_does_not_halt_the
         other => default_desktop(other),
     });
     let s = supervisor(&r, None);
-    let out = run_cell(
-        &s,
-        "turn-settle",
-        "c-settle",
-        "const t = await screen.openTab({ url: 'https://example.com/' }); \
+    let code = "const t = await screen.openTab({ url: 'https://example.com/' }); \
          const res = await t.batch([ \
            { method: 'dom_settle' }, \
            { method: 'domSettle', args: { quietMs: 50, noisyCeilingMs: 200, timeoutMs: 900 } }, \
@@ -907,9 +878,8 @@ async fn dom_settle_runs_only_as_a_batch_step_and_a_noisy_page_does_not_halt_the
            try { await t.batch([{ method: 'dom_settle' }, { method: 'dom_settle', args }]); refused.push('sent'); } \
            catch (e) { refused.push([e.code, e.nothingSent]); } \
          } \
-         return { halted: res.halted, values: res.steps.slice(0, 2).map((s) => s.value.status), direct: typeof t.domSettle, refused };",
-    )
-    .await;
+         return { halted: res.halted, values: res.steps.slice(0, 2).map((s) => s.value.status), direct: typeof t.domSettle, refused };";
+    let out = run_cell(&s, "turn-settle", "c-settle", code).await;
     let refusal = json!(["invalid_argument", true]);
     assert_eq!(
         out.frame["value"],

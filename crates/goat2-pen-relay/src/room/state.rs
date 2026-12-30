@@ -113,6 +113,8 @@ pub struct Member {
     pub(super) closed: bool,
     pub(super) deadline: Option<JoinHandle<()>>,
     pub(super) idle: Option<JoinHandle<()>>,
+    /// The current idle timer: an older one that already waits for the room lock is past `abort`.
+    pub(super) idle_gen: u64,
     pub(super) ent_expiry: Option<JoinHandle<()>>,
     pub(super) jwt_expiry: Option<JoinHandle<()>>,
     pub(super) ent_gen: u64,
@@ -166,6 +168,7 @@ impl Member {
             closed: false,
             deadline: None,
             idle: None,
+            idle_gen: 0,
             ent_expiry: None,
             jwt_expiry: None,
             ent_gen: 0,
@@ -475,17 +478,19 @@ impl Room {
 
     /// Closes `k` after the idle timeout unless a ping resets it first (`armIdle`).
     pub(super) fn arm_idle(self: &Arc<Self>, st: &mut RoomState, k: SockId) {
+        let Some(m) = st.members.get_mut(&k) else {
+            return;
+        };
+        m.idle_gen += 1;
+        let idle_gen = m.idle_gen;
         let t = self.after(self.env.limits.idle_timeout, move |rm, st| {
-            if !st.closed(k) {
+            let current = st.members.get(&k);
+            if current.is_some_and(|m| !m.closed && m.idle_gen == idle_gen) {
                 rm.fail(st, k, TIMEOUT);
             }
         });
-        if let Some(m) = st.members.get_mut(&k) {
-            if let Some(old) = m.idle.replace(t) {
-                old.abort();
-            }
-        } else {
-            t.abort();
+        if let Some(old) = m.idle.replace(t) {
+            old.abort();
         }
     }
 

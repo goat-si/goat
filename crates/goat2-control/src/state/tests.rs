@@ -9,6 +9,15 @@ fn entry(at_ms: u64, cmd: Command) -> ControlEntry {
     ControlEntry::new(at_ms, &cmd)
 }
 
+fn home_entry(at_ms: u64) -> ControlEntry {
+    entry(
+        at_ms,
+        Command::SetHome {
+            machine: "home".into(),
+        },
+    )
+}
+
 fn acquire(key: &str, holder: &str, ttl_ms: u64) -> Command {
     Command::LeaseAcquire {
         key: key.into(),
@@ -108,15 +117,7 @@ fn a_new_leader_gives_live_leases_a_full_ttl_from_its_first_entry() {
     s.apply(1, &entry(1_000, acquire("bot:main", "home", 15_000)));
     s.apply(2, &entry(1_000, acquire("bot:old", "home", 1_000)));
     // Old leader's last stamp at 10 s; the election ends and the first stamped entry is at 14 s.
-    s.apply(
-        3,
-        &entry(
-            10_000,
-            Command::SetHome {
-                machine: "home".into(),
-            },
-        ),
-    );
+    s.apply(3, &home_entry(10_000));
     s.apply_blank();
     let r = s.apply(5, &entry(14_000, acquire("bot:main", "studio", 15_000)));
     assert_eq!(
@@ -460,15 +461,7 @@ fn entries_from_a_newer_build_change_nothing() {
 #[test]
 fn snapshots_are_versioned() {
     let mut s = ControlState::default();
-    s.apply(
-        1,
-        &entry(
-            5,
-            Command::SetHome {
-                machine: "home".into(),
-            },
-        ),
-    );
+    s.apply(1, &home_entry(5));
     // Binary zstd v2 format round-trips and carries SNAPSHOT_VERSION == 2.
     assert_eq!(SNAPSHOT_VERSION, 2);
     let bytes = encode_snapshot(&s);
@@ -509,15 +502,7 @@ fn snapshots_are_versioned() {
 fn grace_runs_from_the_term_start_entry_not_from_the_first_command() {
     let mut s = ControlState::default();
     s.apply(1, &entry(1_000, acquire("bot:main", "home", 15_000)));
-    s.apply(
-        2,
-        &entry(
-            10_000,
-            Command::SetHome {
-                machine: "home".into(),
-            },
-        ),
-    );
+    s.apply(2, &home_entry(10_000));
     // New leader: blank, then its TermStart at 12 s; the first command comes 20 s later.
     s.apply_blank();
     let start = Command::TermStart {
@@ -651,15 +636,7 @@ fn entries_and_state_round_trip_as_json() {
     );
     s.apply(1, &e);
     s.apply(2, &entry(8, resolve("o", "m")));
-    s.apply(
-        3,
-        &entry(
-            8,
-            Command::SetHome {
-                machine: "home".into(),
-            },
-        ),
-    );
+    s.apply(3, &home_entry(8));
     let snap = serde_json::to_vec(&s).expect("encodes");
     assert_eq!(
         serde_json::from_slice::<ControlState>(&snap).expect("decodes"),
@@ -710,15 +687,7 @@ fn a_lease_the_old_leader_had_outlived_is_not_revived() {
     let mut s = ControlState::default();
     s.apply(1, &entry(1_000, acquire("bot:main", "home", 15_000)));
     // The old leader commits at 20 s, after the lease ran out at 16 s, then goes off.
-    s.apply(
-        2,
-        &entry(
-            20_000,
-            Command::SetHome {
-                machine: "home".into(),
-            },
-        ),
-    );
+    s.apply(2, &home_entry(20_000));
     s.apply_blank();
     let start = Command::TermStart {
         leaderless_ms: 5_400,

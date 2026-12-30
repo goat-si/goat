@@ -3,7 +3,7 @@
 // stale repeated alerts never bury Outcomes and Members below the fold.
 import { threadKey } from "../host/threadIdentity.ts";
 import type { BoardChannel, BoardEvent, BoardMembership, BoardOutcome, BoardRosterEntry, MachineRef, ThreadCard } from "@goat2/contracts-rs";
-import type { AttentionItem, ShownAttention } from "../features/board/index.ts";
+import { resolveMemberCard, type AttentionItem, type ShownAttention } from "../features/board/index.ts";
 
 const eventAuthorKey = (event: BoardEvent): string =>
   event.author.kind === "member" ? `member:${event.author.memberId}` : event.author.kind;
@@ -13,19 +13,6 @@ const RAW_THREAD_ID_RE = /^(thr|bmb)_[0-9a-f]{12,}$/i;
 const LEADING_OUTCOME_TAG_RE = /^\[([^\[\]]{1,28})\]\s+(.+)$/s;
 
 export const ATTENTION_VISIBLE_CAP = 3;
-
-/** Resolve a member's ThreadCard by direct key first, then by matching card.id (scoped remote keys). */
-export function resolveMemberCard(
-  cards: Readonly<Record<string, ThreadCard>>,
-  threadKey: string,
-): ThreadCard | undefined {
-  const direct = cards[threadKey];
-  if (direct) return direct;
-  for (const card of Object.values(cards)) {
-    if (!card.machine && card.id === threadKey) return card;
-  }
-  return undefined;
-}
 
 export function formatMemberFallback(threadKey: string): string {
   if (!RAW_THREAD_ID_RE.test(threadKey)) return threadKey;

@@ -560,7 +560,7 @@ export function parsePageActionWitness(raw: unknown): PageActionWitness | null {
 /**
  * Evidence two witness reads prove for an action: a replaced document, input/change/toggle events on the focused
  * element, or structural DOM mutations on a page that was quiet before the action. type_text never confirms on these
- * side effects: only its field's own value proves the text landed (witnessActiveEvidence).
+ * side effects because only its field's own value proves the text landed.
  */
 export function witnessMutationEvidence(op: string, before: PageActionWitness | null | undefined, after: PageActionWitness | null | undefined): ReadonlyArray<string> {
   if (!before || !after) return [];
@@ -569,35 +569,6 @@ export function witnessMutationEvidence(op: string, before: PageActionWitness | 
   const evidence: string[] = [];
   if (op !== "hover" && after.eventSeq > before.eventSeq) evidence.push("observed:input_event");
   if (after.mutSeq > before.mutSeq && before.quietMs >= WITNESS_QUIET_MS) evidence.push("observed:dom_mutated");
-  return evidence;
-}
-
-/** Evidence from the focused element before and after (hashes, focus identity, checked and expanded state). */
-export function witnessActiveEvidence(op: string, before: PageActionWitness | null | undefined, after: PageActionWitness | null | undefined): ReadonlyArray<string> {
-  if (!before || !after || before.docId !== after.docId) return [];
-  const a = before.activeElement;
-  const b = after.activeElement;
-  if (a === undefined || b === undefined) return [];
-  const evidence: string[] = [];
-  const typing = op === "type_text";
-  if (b === null) return evidence;
-  const focusMoved = a === null || (a.focusId !== undefined && b.focusId !== undefined && a.focusId !== b.focusId);
-  if (focusMoved && !typing) evidence.push("observed:focus_changed");
-  // Typing into a field focused during the action: its value now against its value when focus arrived.
-  if (focusMoved && typing &&
-    ((b.focusFilled !== undefined && b.filled !== undefined && b.focusFilled !== b.filled) ||
-      (b.focusValueHash !== undefined && b.valueHash !== undefined && b.focusValueHash !== b.valueHash))) {
-    evidence.push("observed:value_changed");
-  }
-  if (!focusMoved && a !== null) {
-    if ((a.checked !== b.checked || a.expanded !== b.expanded) && !typing) evidence.push("observed:state_changed");
-    const valueMoved =
-      (a.filled !== undefined && b.filled !== undefined && a.filled !== b.filled) ||
-      (a.valueHash !== undefined && b.valueHash !== undefined && a.valueHash !== b.valueHash);
-    const caretMoved = op === "press_key" && (a.selectionStart !== b.selectionStart || a.selectionEnd !== b.selectionEnd);
-    if (valueMoved || caretMoved) evidence.push("observed:value_changed");
-    if (!typing && a.textHash !== undefined && b.textHash !== undefined && a.textHash !== b.textHash) evidence.push("observed:dom_changed");
-  }
   return evidence;
 }
 

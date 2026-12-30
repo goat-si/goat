@@ -496,6 +496,17 @@ async fn an_organize_whose_fence_ran_out_after_its_receipt_changes_nothing() {
     p.shutdown().await;
 }
 
+fn deadline_thread(dir: &tempfile::TempDir, title: &str) -> crate::core::commands::NewThread {
+    crate::mcp::extra_dispatch::test_support::thread_spec(
+        title,
+        goat2_contracts::EngineConfig::new(
+            crate::core::test_hosts::selection(),
+            goat2_contracts::RuntimeMode::FullAccess,
+            dir.path().display().to_string(),
+        ),
+    )
+}
+
 /// Waits deterministically (via thread live-event subscription, zero fixed sleeps) until `thread`
 /// has an active run recorded on its store card.
 async fn wait_active_run(host: &Host, thread: &ThreadId) -> goat2_contracts::RunId {
@@ -551,28 +562,9 @@ async fn a_thread_is_never_created_after_the_call_deadline() {
     let host = open_host(dir.path(), SENDER).await;
     let expired = test_clock::deadline(Duration::from_secs(3600));
     test_clock::expire(expired);
-    let new = |title: &str| crate::core::commands::NewThread {
-        kind: ThreadKind::User,
-        title: title.into(),
-        bot_id: None,
-        parent: None,
-        launched_by: None,
-        bot_work_kind: None,
-        side_chat_of: None,
-        engine: crate::core::commands::engine_config(
-            &goat2_contracts::ModelSelection {
-                instance_id: "codex".into(),
-                model: "gpt-6.1-terra".into(),
-                options: None,
-            },
-            goat2_contracts::RuntimeMode::FullAccess,
-            dir.path().display().to_string(),
-        ),
-        project_id: None,
-    };
     let before = host.store().cards().len();
     let late = CALL_BRAIN_DEADLINE.sync_scope(expired, || {
-        crate::core::commands::create_thread(&host, None, new("late"))
+        crate::core::commands::create_thread(&host, None, deadline_thread(&dir, "late"))
     });
     assert!(late.is_err(), "{late:?}");
     assert_eq!(
@@ -594,26 +586,7 @@ async fn a_direct_organize_never_lands_after_the_call_deadline() {
     let host = open_host(dir.path(), SENDER).await;
     let expired = test_clock::deadline(Duration::from_secs(3600));
     test_clock::expire(expired);
-    let new = |title: &str| crate::core::commands::NewThread {
-        kind: ThreadKind::User,
-        title: title.into(),
-        bot_id: None,
-        parent: None,
-        launched_by: None,
-        bot_work_kind: None,
-        side_chat_of: None,
-        engine: crate::core::commands::engine_config(
-            &goat2_contracts::ModelSelection {
-                instance_id: "codex".into(),
-                model: "gpt-6.1-terra".into(),
-                options: None,
-            },
-            goat2_contracts::RuntimeMode::FullAccess,
-            dir.path().display().to_string(),
-        ),
-        project_id: None,
-    };
-    let thread = crate::core::commands::create_thread(&host, None, new("to pin"))
+    let thread = crate::core::commands::create_thread(&host, None, deadline_thread(&dir, "to pin"))
         .unwrap()
         .id;
     let pin = || {
@@ -811,29 +784,10 @@ async fn a_display_move_never_lands_after_the_call_deadline() {
     use goat2_host_ports::brain_deadline::CALL_BRAIN_DEADLINE;
     let dir = tempfile::tempdir().unwrap();
     let host = open_host(dir.path(), SENDER).await;
-    let new = |title: &str| crate::core::commands::NewThread {
-        kind: ThreadKind::User,
-        title: title.into(),
-        bot_id: None,
-        parent: None,
-        launched_by: None,
-        bot_work_kind: None,
-        side_chat_of: None,
-        engine: crate::core::commands::engine_config(
-            &goat2_contracts::ModelSelection {
-                instance_id: "codex".into(),
-                model: "gpt-6.1-terra".into(),
-                options: None,
-            },
-            goat2_contracts::RuntimeMode::FullAccess,
-            dir.path().display().to_string(),
-        ),
-        project_id: None,
-    };
-    let parent = crate::core::commands::create_thread(&host, None, new("parent"))
+    let parent = crate::core::commands::create_thread(&host, None, deadline_thread(&dir, "parent"))
         .unwrap()
         .id;
-    let child = crate::core::commands::create_thread(&host, None, new("child"))
+    let child = crate::core::commands::create_thread(&host, None, deadline_thread(&dir, "child"))
         .unwrap()
         .id;
     let full = goat2_contracts::RuntimeMode::FullAccess;

@@ -57,26 +57,6 @@ export function formatPercent(share: number, digits = 1): string {
   return `${percent.toFixed(digits)}%`;
 }
 
-export function formatDayShort(day: string): string {
-  const [year, month, dayOfMonth] = day.split("-").map((part) => Number(part));
-  if (year === undefined || month === undefined || dayOfMonth === undefined) return day;
-  const MONTHS = [
-    "Jan",
-    "Feb",
-    "Mar",
-    "Apr",
-    "May",
-    "Jun",
-    "Jul",
-    "Aug",
-    "Sep",
-    "Oct",
-    "Nov",
-    "Dec",
-  ];
-  return `${MONTHS[month - 1] ?? ""} ${dayOfMonth}`;
-}
-
 const HOUR_MS = 60 * 60 * 1000;
 
 const dateTimeFormatters = new Map<string, Intl.DateTimeFormat>();
@@ -146,23 +126,6 @@ export function formatHourShort(
     timeZoneName: "short",
   });
   return formatHour(zonedHourFormat, instant, hour12);
-}
-
-export function formatDateTimeShort(
-  instant: string,
-  timeZone?: string,
-  hour12 = true,
-  locale = "en-US",
-): string {
-  const date = new Date(instant);
-  if (Number.isNaN(date.getTime())) return instant;
-  const dateHourFormat = dateTimeFormatter(locale, {
-    ...(timeZone === undefined ? {} : { timeZone }),
-    month: "short",
-    day: "numeric",
-    ...hourOptions(hour12),
-  });
-  return formatHour(dateHourFormat, date, hour12);
 }
 
 export function makeWindow(

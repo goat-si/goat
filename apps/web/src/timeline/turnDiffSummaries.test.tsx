@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { createElement, act } from "react";
-import { createRoot } from "react-dom/client";
+import { createTestDom } from "../test/virtualListLayout.ts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { EnvironmentId, RunId, ThreadId } from "@goat2/contracts";
 import { scopeThreadRef } from "@goat2/client/scoped-refs";
@@ -25,24 +25,11 @@ import { setWebLocaleForTest } from "../i18n/index.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
-let cleanup: (() => void) | null = null;
+const { cleanup, render, mount } = createTestDom();
 afterEach(() => {
-  cleanup?.();
-  cleanup = null;
+  cleanup();
   document.body.innerHTML = "";
 });
-
-function render(node: ReturnType<typeof createElement>) {
-  const host = document.createElement("div");
-  document.body.appendChild(host);
-  const root = createRoot(host);
-  act(() => root.render(node));
-  cleanup = () => {
-    act(() => root.unmount());
-    host.remove();
-  };
-  return host;
-}
 
 const t = "2026-11-30T00:00:00.000Z";
 
@@ -85,13 +72,7 @@ function diffReader(
     setDocumentHidden: () => {},
   } as unknown as HostClient;
   const value = { client, now: () => new Date(), desktop: false, build: null };
-  const container = document.createElement("div");
-  if (options.attached) document.body.appendChild(container);
-  const root = createRoot(container);
-  cleanup = () => {
-    act(() => root.unmount());
-    if (options.attached) container.remove();
-  };
+  const { host: container, root } = mount(!!options.attached);
   const show = () => root.render(<HostProvider value={value}><Reader /></HostProvider>);
   const hide = () => act(() => root.render(<HostProvider value={value} children={undefined} />));
   return {
@@ -435,10 +416,7 @@ describe("turnDiffSummaries & ChangedFilesCard", () => {
   });
 
   it("resets expansion to collapsed when switched to another run and renders Deleted/Renamed/Reverted labels", () => {
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const root = createRoot(container);
-    cleanup = () => { act(() => root.unmount()); container.remove(); };
+    const { host: container, root } = mount();
     const files = [
       { path: "old.ts", kind: "deleted", additions: 0, deletions: 5 },
       { path: "moved.ts", kind: "rename-pure", additions: 0, deletions: 0 },

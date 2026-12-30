@@ -12,6 +12,7 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -24,6 +25,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import si.goat.mobile.core.auth.ConnectionRouteKind
 import si.goat.mobile.core.ffi.DirectLinkHealthUniFfi
+import si.goat.mobile.core.transport.AnswerDeadline
 import si.goat.mobile.core.transport.LinkHealth
 import si.goat.mobile.core.transport.LinkPhase
 import si.goat.mobile.core.transport.LinkProgress
@@ -36,6 +38,7 @@ import si.goat.mobile.core.transport.SupervisorEvictionKind
 import si.goat.mobile.core.transport.SupervisorFleetBinding
 import si.goat.mobile.core.transport.SupervisorFleetConfig
 import si.goat.mobile.core.transport.SupervisorHostState
+import si.goat.mobile.core.transport.SupervisorLegs
 import si.goat.mobile.core.transport.SupervisorLinkBinding
 import si.goat.mobile.core.transport.createFallbackSupervisorBinding
 
@@ -57,8 +60,6 @@ class Beta34LinkHealthTest {
                 phone.client.didEnterBackground()
             }
         }
-
-    // ---- When a connection is slow ----
 
     private class Rules(var isUp: Boolean = true) {
         val link = LocalLinkHealth({ isUp }, { if (isUp) listOf(ENV) else emptyList() }, { true }, { SupervisorHostState.Disconnected })
@@ -122,8 +123,6 @@ class Beta34LinkHealthTest {
         assertEquals(listOf(false, true, false), seen)
         watch.cancel()
     }
-
-    // ---- What the supervisor hears ----
 
     /** The stand-in supervisor with link rules that write down what they hear. */
     private class Recorder(private val inner: SupervisorFleetBinding = createFallbackSupervisorBinding(SupervisorFleetConfig(rngSeed = 1L))) :
@@ -253,8 +252,6 @@ class Beta34LinkHealthTest {
         assertEquals(LinkPhase.CONNECTED, phase())
     }
 
-    // ---- client-ping/1 ----
-
     private class PingBridge : FakeNativeClientBridge() {
         val pings = mutableListOf<String>()
         val offers = mutableListOf<Boolean>()
@@ -383,6 +380,112 @@ class Beta34LinkHealthTest {
             assertTrue(bridge.pings.isEmpty())
             assertTrue(bridge.sentRawTextFrames.any { "link-check-" in it.second })
             assertNull("Answered", p.client.runtime.linkHealth.health(Beta34Phone.HUB)?.takeIf { it.phase != LinkPhase.CONNECTED })
+        }
+    }
+
+    @Test
+    fun otherUpdatesDoNotKeepAnUnansweredQuestionOpen() {
+        for (isQuiet in listOf(false, true)) phone { p ->
+            val socket = p.connect()
+            p.bridge.answersLinkQuestions = false
+            if (isQuiet) advanceTimeBy(8_600) else p.client.runtime.fastRecovery.probeNow(Beta34Phone.HUB)
+            fun updatesFor(seconds: Int) = repeat(seconds) { p.frame("""{"type":"unrelated_update","n":$it}"""); advanceTimeBy(1_000) }
+            updatesFor(70)
+            assertFalse("A slow page can take a minute", p.isClosed(socket))
+            updatesFor(10)
+            assertTrue("quiet=$isQuiet", p.isClosed(socket))
+        }
+    }
+
+    @Test
+    fun theEndOfAQuestionYieldsOnlyToTheTransferUnderWay() {
+        fun AnswerDeadline.isOver(atMs: Long, transfer: Any? = null) = isOver(atMs, 3_000, transfer)
+        AnswerDeadline(0).run { assertFalse(isOver(74_999)); assertTrue(isOver(75_000)) }
+        AnswerDeadline(0).run {
+            assertFalse(isOver(75_000, "upload") || isOver(80_000) || isOver(82_999))
+            assertTrue("Once more the patience of the link", isOver(83_000))
+        }
+        AnswerDeadline(0).run {
+            assertFalse(isOver(75_000, 74_500L) || isOver(77_000, 76_900L))
+            assertTrue("Only one frame is awaited", isOver(80_000, 79_900L))
+        }
+        AnswerDeadline(0).run { assertFalse(isOver(179_999, "upload")); assertTrue(isOver(180_000, "upload")) }
+        AnswerDeadline(0).run { askedAgain(74_000); assertFalse(isOver(76_999)); assertTrue(isOver(77_000)) }
+    }
+
+    @Test
+    fun leavingTheAppEndsTheQuestionsThatWait() = phone { p ->
+        val socket = p.connect()
+        p.bridge.answersLinkQuestions = false
+        advanceTimeBy(8_300)
+        p.client.runtime.fastRecovery.probeNow(Beta34Phone.HUB)
+        fun ids(type: String) = p.bridge.sentRawTextFrames.filter { it.first == socket }.map { JSONObject(it.second) }
+            .filter { it.optString("type") == type }.map { it.getString("subId") }.filter { "link-check-" in it || "keepalive-" in it }
+        assertEquals(2, ids("subscribe_host_status").size)
+        p.client.didEnterBackground()
+        runCurrent()
+        assertEquals(ids("subscribe_host_status").toSet(), ids("unsubscribe").toSet())
+    }
+
+    private fun Beta34Phone.legs() = client.runtime.reconnect.legs
+    private fun close(leg: String, reason: SupervisorEvictionKind) = SupervisorAction.CloseSocket(Beta34Phone.HUB, leg, reason)
+
+    @Test
+    fun aWithdrawnSecondDialNeverTakesOver() = phone { p ->
+        val older = p.connect()
+        fun dial() { p.legs().await(Beta34Phone.HUB, "leg-2"); p.client.runtime.linkHealth.dialSecond(Beta34Phone.HUB, "leg-2") }
+        fun withdraw() = p.legs().settle(listOf(close("leg-2", SupervisorEvictionKind.RACE_LOST)))
+        dial()
+        val second = p.lastDial()
+        assertEquals(emptyList<SupervisorAction>(), withdraw())
+        p.opens(second)
+        assertEquals(older, p.attached())
+        assertTrue(p.isClosed(second) && !p.isClosed(older))
+        p.legs().await(Beta34Phone.HUB, "leg-2")
+        withdraw()
+        p.client.runtime.linkHealth.dialSecond(Beta34Phone.HUB, "leg-2")
+        assertEquals("Withdrawn before its turn", 2, p.dials())
+        dial()
+        p.reconnect()
+        withdraw()
+        assertEquals("The person asked for this one", p.lastDial(), p.connect())
+    }
+
+    @Test
+    fun aReplacedFirstDialGoesOnUnderTheNewReservation() = phone { p ->
+        val first = p.lastDial()
+        val leg = requireNotNull(p.legs()[Beta34Phone.HUB]?.takeIf { it.socketId == first }) { "Known by its supervisor id" }
+        assertEquals("It goes on in the background", 1, p.legs().settle(listOf(close(leg.id, SupervisorEvictionKind.BACKGROUND))).size)
+        p.legs().settle(listOf(close(leg.id, SupervisorEvictionKind.REPLACED), SupervisorAction.DialSocket(Beta34Phone.HUB, "leg-next", 0)))
+        assertTrue(p.isClosed(first))
+        assertEquals("leg-next" to p.lastDial(), p.legs()[Beta34Phone.HUB]?.let { it.id to it.socketId })
+        p.opens(first)
+        assertEquals(null, p.attached())
+        assertEquals(2, p.dials())
+    }
+
+    /** The older socket can end between the mark and the lock. */
+    @Test
+    fun onlyADialThatLostToTheOlderSocketIsWantedAgainWithoutIt() {
+        for (reason in listOf(SupervisorEvictionKind.RACE_LOST, SupervisorEvictionKind.REPLACED)) {
+            val legs = SupervisorLegs({ "leg-1" }, { _, _, _ -> })
+            legs.expect(ENV, "leg-2", isSecond = true)
+            legs.settle(listOf(SupervisorAction.CloseSocket(ENV, "leg-2", reason)))
+            legs.onOlderLost(ENV)
+            assertEquals(reason == SupervisorEvictionKind.REPLACED, legs.finish(ENV, "leg-2") != null)
+        }
+    }
+
+    @Test
+    fun theDirectAddressesAreForgottenOnceBeforeTheNextDial() {
+        val noted = mutableListOf<Int>()
+        phone(object : FakeNativeClientBridge() { override fun noteNetworkChanged() { noted += openedManagedSockets.size } }) { p ->
+            p.connect()
+            p.client.onNetworkAvailable(isPathChange = false)
+            p.client.onNetworkAvailable()
+            p.client.didEnterBackground()
+            p.client.onNetworkAvailable()
+            assertEquals("Not for the first network, but also in the background", listOf(1, 2), noted)
         }
     }
 

@@ -246,8 +246,6 @@ export const HARDCODED_UI_KEEP: readonly KeepEntry[] = [
   { file: "apps/web/src/settings/machines/MachineControls.tsx", text: "GOAT {}", reason: "Product name with its version." },
   { file: "apps/web/src/composer/ComposerTriggerMenu.tsx", text: "/skill:", reason: "Command syntax is entered verbatim." },
   { file: "apps/web/src/composer/composerChipNodes.tsx", text: "model:{}/{}", reason: "Model reference syntax and identifiers are entered verbatim." },
-  { file: "packages/provider-icons/src/ProviderChip.tsx", text: "Working", reason: "ProviderChip/AvatarWithChip have no importer outside packages/provider-icons; no GOAT 2 surface renders them" },
-  { file: "packages/provider-icons/src/ProviderChip.tsx", text: "Needs you", reason: "ProviderChip/AvatarWithChip have no importer outside packages/provider-icons; no GOAT 2 surface renders them" },
   { file: "apps/web/src/fixture/V1Fixture.tsx", text: "Run", reason: "v1 fixture scene for the seam's lift checks (main.tsx fixture mode), not a product surface" },
   { file: "apps/web/src/fixture/V1Fixture.tsx", text: "Ran 3 commands", reason: "v1 fixture scene for the seam's lift checks (main.tsx fixture mode), not a product surface" },
   { file: "apps/web/src/fixture/V1Fixture.tsx", text: "hover", reason: "v1 fixture scene for the seam's lift checks (main.tsx fixture mode), not a product surface" },

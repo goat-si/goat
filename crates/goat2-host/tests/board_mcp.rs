@@ -5,6 +5,12 @@
 //! until `board.join`, then only what was posted after it joined, and a `board.leave` ends access,
 //! waits and old replays.
 
+#[path = "support/fake_config.rs"]
+mod fake_config;
+
+#[path = "support/thread_created.rs"]
+mod thread_created;
+
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
 use goat2_host_mcp_dispatch::HostMcp as _;
 use goat2_host_testkit as _;
@@ -14,11 +20,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use goat2_contracts::{
-    BoardId, ClientFrame, EngineConfig, FollowUpMode, ItemId, LogEvent, ModelSelection, ParentRef,
-    RuntimeMode, ThreadChanged, ThreadCreated, ThreadId, ThreadKind,
+    BoardId, ClientFrame, EngineConfig, ItemId, LogEvent, ModelSelection, ParentRef, RuntimeMode,
+    ThreadChanged, ThreadCreated, ThreadId, ThreadKind,
 };
 use goat2_host::api::{Caller, ErrorCode, McpGrant, McpHost, SurfaceResult, WsHost};
-use goat2_host::config::{EngineChoice, HostConfig};
+use goat2_host::config::HostConfig;
 use goat2_host::core::Host;
 
 use goat2_host::engine::fake::{FakeCall, FakeEngine, FakeScript};
@@ -307,10 +313,7 @@ impl Rig {
             .create(
                 &thread,
                 ThreadCreated {
-                    capability_ceiling: None,
                     kind: kind.clone(),
-                    title: id.into(),
-                    project_id: None,
                     bot_id: (kind == ThreadKind::Bot)
                         .then(|| goat2_contracts::BotId::from("board-bot")),
                     parent: parent.map(|p| ParentRef {
@@ -318,17 +321,8 @@ impl Rig {
                         by_item_id: ItemId::from("item"),
                         wake_policy: Default::default(),
                     }),
-                    launched_by: None,
-                    side_chat_of: None,
-                    forked_from: None,
-                    engine_ref: None,
-                    workspace: None,
-                    client_request_id: None,
-                    request_hash: None,
                     engine,
-                    follow_up_mode: FollowUpMode::Steer,
-                    bot_work_kind: None,
-                    google_workspace_connectors: None,
+                    ..thread_created::thread_created(id)
                 },
             )
             .unwrap();
@@ -930,18 +924,8 @@ const TEST_UI_TOKEN: &str = "board-c02-ui-token-0123456789";
 
 async fn start_test_host(dir: &Path, engine: FakeEngine) -> goat2_host::server::Running {
     let cfg = HostConfig {
-        data_dir: dir.to_path_buf(),
-        port: 0,
         ui_token: Some(TEST_UI_TOKEN.into()),
-        engine: EngineChoice::Fake,
-        codex_bin: None,
-        claude_bin: None,
-        grok_bin: None,
-        fx_bin: None,
-        antigravity_bin: None,
-        exit_on_stdin_close: false,
-        owner: Default::default(),
-        owner_id: None,
+        ..fake_config::fake_config(dir)
     };
     // Another test's host may still hold the data-dir lock for a moment: retry, bounded.
     let mut retry = tokio::time::interval(Duration::from_millis(50));

@@ -1,22 +1,37 @@
 use super::*;
+use crate::api::WsHost;
+use crate::core::HostOptions;
+use crate::engine::EngineFactory;
+use crate::engine::fake::{FakeEngine, FakeScript};
+use crate::push::doorbell::{HostOutputGate, OutputGate};
+use crate::stall::StallRecorder;
+use crate::store::LaneAStore;
+use std::path::Path;
+
+fn durable_host(path: &Path, token: &str) -> Host {
+    let (store, _) = LaneAStore::open(path).unwrap();
+    fake_host(path, token, store)
+}
+
+fn unsynced_host(path: &Path) -> Host {
+    let (store, _) = LaneAStore::open_unsynced(path).unwrap();
+    fake_host(path, "t", store)
+}
+
+fn fake_host(path: &Path, token: &str, store: LaneAStore) -> Host {
+    Host::open(
+        HostOptions::new(path.to_path_buf(), 1, token.into(), "/tmp".into()),
+        Arc::new(store),
+        Arc::new(FakeEngine::new(FakeScript::default())),
+        StallRecorder::open(path).unwrap(),
+    )
+    .unwrap()
+}
 
 #[tokio::test]
 async fn onboarding_skipped_main_send_is_refused_before_attachments() {
-    use crate::api::WsHost;
-    use crate::core::HostOptions;
-    use crate::engine::fake::{FakeEngine, FakeScript};
-    use crate::stall::StallRecorder;
-    use crate::store::LaneAStore;
-
     let dir = tempfile::tempdir().unwrap();
-    let (store, _) = LaneAStore::open(dir.path()).unwrap();
-    let host = Host::open(
-        HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into()),
-        Arc::new(store),
-        Arc::new(FakeEngine::new(FakeScript::default())),
-        StallRecorder::open(dir.path()).unwrap(),
-    )
-    .unwrap();
+    let host = durable_host(dir.path(), "token");
     host.start(&[]).await.unwrap();
     let main = host
         .bots_snapshot()
@@ -48,12 +63,6 @@ async fn onboarding_skipped_main_send_is_refused_before_attachments() {
 
 #[tokio::test]
 async fn onboarding_main_send_compatibility_and_unreadable_preferences() {
-    use crate::api::WsHost;
-    use crate::core::HostOptions;
-    use crate::engine::fake::{FakeEngine, FakeScript};
-    use crate::stall::StallRecorder;
-    use crate::store::LaneAStore;
-
     for case in [
         "legacy",
         "same",
@@ -67,14 +76,7 @@ async fn onboarding_main_send_compatibility_and_unreadable_preferences() {
             std::fs::create_dir_all(dir.path().join("settings")).unwrap();
             std::fs::write(dir.path().join("settings/client.json"), b"not json").unwrap();
         }
-        let (store, _) = LaneAStore::open(dir.path()).unwrap();
-        let host = Host::open(
-            HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into()),
-            Arc::new(store),
-            Arc::new(FakeEngine::new(FakeScript::default())),
-            StallRecorder::open(dir.path()).unwrap(),
-        )
-        .unwrap();
+        let host = durable_host(dir.path(), "token");
         host.start(&[]).await.unwrap();
         let main = host
             .bots_snapshot()
@@ -128,23 +130,8 @@ async fn onboarding_main_send_compatibility_and_unreadable_preferences() {
 
 #[tokio::test]
 async fn onboarding_interrupted_first_settings_write_does_not_block_main_sends_after_restart() {
-    use crate::api::WsHost;
-    use crate::core::HostOptions;
-    use crate::engine::fake::{FakeEngine, FakeScript};
-    use crate::stall::StallRecorder;
-    use crate::store::LaneAStore;
-
     let dir = tempfile::tempdir().unwrap();
-    let open = || {
-        let (store, _) = LaneAStore::open(dir.path()).unwrap();
-        Host::open(
-            HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into()),
-            Arc::new(store),
-            Arc::new(FakeEngine::new(FakeScript::default())),
-            StallRecorder::open(dir.path()).unwrap(),
-        )
-        .unwrap()
-    };
+    let open = || durable_host(dir.path(), "token");
     let host = open();
     host.start(&[]).await.unwrap();
     crate::appearance::store::FAIL_NEXT_CLIENT_WRITE.with(|f| f.set(true));
@@ -172,11 +159,6 @@ async fn onboarding_interrupted_first_settings_write_does_not_block_main_sends_a
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn workspace_record_scan_has_one_overall_deadline() {
-    use crate::api::WsHost;
-    use crate::core::HostOptions;
-    use crate::engine::fake::{FakeEngine, FakeScript};
-    use crate::stall::StallRecorder;
-    use crate::store::LaneAStore;
     use std::time::Duration;
     let dir = tempfile::tempdir().unwrap();
     let repo = dir.path().join("repo");
@@ -210,14 +192,7 @@ async fn workspace_record_scan_has_one_overall_deadline() {
     git(&["worktree", "add", "-b", "target", target.to_str().unwrap()]);
     let data = dir.path().join("data");
     std::fs::create_dir(&data).unwrap();
-    let (store, _) = LaneAStore::open(&data).unwrap();
-    let host = Host::open(
-        HostOptions::new(data.clone(), 1, "token".into(), "/tmp".into()),
-        Arc::new(store),
-        Arc::new(FakeEngine::new(FakeScript::default())),
-        StallRecorder::open(&data).unwrap(),
-    )
-    .unwrap();
+    let host = durable_host(&data, "token");
     host.start(&[]).await.unwrap();
     let start = serde_json::from_value(serde_json::json!({"type":"start_thread","reqId":"start","clientRequestId":"scan-start","kind":"user","cwd":repo,"modelSelection":{"instanceId":"codex","model":"test-model"}})).unwrap();
     let id = host.command(start).await.unwrap().thread_id.unwrap();
@@ -248,22 +223,10 @@ async fn workspace_record_scan_has_one_overall_deadline() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn workspace_target_rejects_unresponsive_with_retryable_error() {
-    use crate::api::WsHost;
-    use crate::core::HostOptions;
-    use crate::engine::fake::{FakeEngine, FakeScript};
-    use crate::stall::StallRecorder;
-    use crate::store::LaneAStore;
     let dir = tempfile::tempdir().unwrap();
     let target = dir.path().join("stuck-target");
     std::fs::create_dir(&target).unwrap();
-    let (store, _) = LaneAStore::open(dir.path()).unwrap();
-    let host = Host::open(
-        HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into()),
-        Arc::new(store),
-        Arc::new(FakeEngine::new(FakeScript::default())),
-        StallRecorder::open(dir.path()).unwrap(),
-    )
-    .unwrap();
+    let host = durable_host(dir.path(), "token");
     host.start(&[]).await.unwrap();
     let start = serde_json::from_value(serde_json::json!({"type":"start_thread","reqId":"start","clientRequestId":"stuck-start","kind":"user","cwd":dir.path(),"modelSelection":{"instanceId":"codex","model":"test-model"}})).unwrap();
     let id = host.command(start).await.unwrap().thread_id.unwrap();
@@ -310,22 +273,10 @@ async fn workspace_target_rejects_unresponsive_with_retryable_error() {
 
 #[tokio::test]
 async fn known_workspace_rejects_relative_paths_and_files() {
-    use crate::api::WsHost;
-    use crate::core::HostOptions;
-    use crate::engine::fake::{FakeEngine, FakeScript};
-    use crate::stall::StallRecorder;
-    use crate::store::LaneAStore;
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("file");
     std::fs::write(&file, "x").unwrap();
-    let (store, _) = LaneAStore::open(dir.path()).unwrap();
-    let host = Host::open(
-        HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into()),
-        Arc::new(store),
-        Arc::new(FakeEngine::new(FakeScript::default())),
-        StallRecorder::open(dir.path()).unwrap(),
-    )
-    .unwrap();
+    let host = durable_host(dir.path(), "token");
     host.start(&[]).await.unwrap();
     for (key, cwd) in [
         ("directory", dir.path().to_path_buf()),
@@ -354,11 +305,6 @@ async fn known_workspace_rejects_relative_paths_and_files() {
 
 #[tokio::test]
 async fn matching_thread_checkout_warns_on_resolution_failure_without_paths() {
-    use crate::api::WsHost;
-    use crate::core::HostOptions;
-    use crate::engine::fake::{FakeEngine, FakeScript};
-    use crate::stall::StallRecorder;
-    use crate::store::LaneAStore;
     use std::io::Write;
 
     #[derive(Clone)]
@@ -373,14 +319,7 @@ async fn matching_thread_checkout_warns_on_resolution_failure_without_paths() {
         }
     }
     let dir = tempfile::tempdir().unwrap();
-    let (store, _) = LaneAStore::open(dir.path()).unwrap();
-    let host = Host::open(
-        HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into()),
-        Arc::new(store),
-        Arc::new(FakeEngine::new(FakeScript::default())),
-        StallRecorder::open(dir.path()).unwrap(),
-    )
-    .unwrap();
+    let host = durable_host(dir.path(), "token");
     host.start(&[]).await.unwrap();
     let start = serde_json::from_value(serde_json::json!({
         "type":"start_thread", "reqId":"start", "clientRequestId":"warning-test", "kind":"user",
@@ -528,175 +467,74 @@ fn every_memory_wire_variant_uses_the_memory_dispatcher() {
 
 #[tokio::test]
 async fn memory_rebuild_does_not_delay_existing_thread_input() {
-    use crate::api::WsHost;
-    use crate::core::HostOptions;
-    use crate::engine::fake::{FakeEngine, FakeScript};
-    use crate::stall::StallRecorder;
-    use crate::store::LaneAStore;
-    let dir = tempfile::tempdir().unwrap();
-    let (store, _) = LaneAStore::open(dir.path()).unwrap();
-    let host = Host::open(
-        HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into()),
-        Arc::new(store),
-        Arc::new(FakeEngine::new(FakeScript::default())),
-        StallRecorder::open(dir.path()).unwrap(),
-    )
-    .unwrap();
-    host.start(&[]).await.unwrap();
-    let start = serde_json::from_value(serde_json::json!({
-        "type":"start_thread", "reqId":"start", "clientRequestId":"memory-latency-start",
-        "kind":"user", "modelSelection":{"instanceId":"codex", "model":"test-model"}
-    }))
-    .unwrap();
-    let id = host.command(start).await.unwrap().thread_id.unwrap();
-    let other_start = serde_json::from_value(serde_json::json!({
-            "type":"start_thread", "reqId":"other-start", "clientRequestId":"memory-latency-other-start",
-            "kind":"user", "modelSelection":{"instanceId":"codex", "model":"test-model"}
-        })).unwrap();
-    let other_id = host.command(other_start).await.unwrap().thread_id.unwrap();
-    let key = "memory-latency-search";
-    let frame: Command = serde_json::from_value(serde_json::json!({
-        "type":"memory_rebuild_index", "reqId":"memory", "clientRequestId":key
-    }))
-    .unwrap();
-    let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
-    let (release_tx, release_rx) = tokio::sync::oneshot::channel();
-    MEMORY_TEST_PAUSE.lock().unwrap().insert(
-        key.into(),
-        MergeTestPause {
-            entered: entered_tx,
-            release: release_rx,
-        },
-    );
-    let memory_host = host.clone();
-    let memory_frame = frame.clone();
-    let memory = tokio::spawn(async move { memory_host.command(memory_frame).await });
-    tokio::time::timeout(std::time::Duration::from_secs(10), entered_rx)
-        .await
-        .unwrap()
-        .unwrap();
-    let send: Command = serde_json::from_value(serde_json::json!({
-        "type":"send_input", "reqId":"send", "clientRequestId":"memory-latency-send",
-        "threadId":id, "text":"hello", "mode":"followup"
-    }))
-    .unwrap();
-    let other_send: Command = serde_json::from_value(serde_json::json!({
-        "type":"send_input", "reqId":"other-send", "clientRequestId":"memory-latency-other-send",
-        "threadId":other_id, "text":"hello other", "mode":"followup"
-    }))
-    .unwrap();
-    let measure = |command| async {
-        let started = std::time::Instant::now();
-        let result =
-            tokio::time::timeout(std::time::Duration::from_millis(500), host.command(command))
-                .await;
-        (started.elapsed(), result)
-    };
-    let ((elapsed, outcome), (other_elapsed, other_outcome)) =
-        tokio::join!(measure(send), measure(other_send));
-    eprintln!("memory contention: send={elapsed:?} other_thread_send={other_elapsed:?}");
-    let receipt: Command = serde_json::from_value(serde_json::json!({
-        "type":"memory_turn_receipt", "reqId":"receipt", "clientRequestId":"memory-latency-receipt",
-        "threadId":id, "turnId":"turn"
-    }))
-    .unwrap();
-    let receipt_started = std::time::Instant::now();
-    let receipt =
-        tokio::time::timeout(std::time::Duration::from_millis(500), host.command(receipt)).await;
-    eprintln!("receipt during rebuild: {:?}", receipt_started.elapsed());
-    let conflict: Command = serde_json::from_value(serde_json::json!({
-        "type":"memory_search", "reqId":"conflict", "clientRequestId":key, "query":"different"
-    }))
-    .unwrap();
-    let conflict = tokio::time::timeout(
-        std::time::Duration::from_millis(500),
-        host.command(conflict),
-    )
+    check_input_latency("memory", |key| {
+        serde_json::json!({
+            "type":"memory_rebuild_index", "reqId":"memory", "clientRequestId":key
+        })
+    })
     .await;
-    let retry_host = host.clone();
-    let retry = tokio::spawn(async move { retry_host.command(frame).await });
-    let _ = release_tx.send(());
-    let first = memory.await.unwrap();
-    let repeated = retry.await.unwrap();
-    assert!(
-        outcome.is_ok(),
-        "input was blocked by the memory command for 500ms"
-    );
-    outcome.unwrap().unwrap();
-    other_outcome.unwrap().unwrap();
-    receipt.unwrap().unwrap();
-    assert_eq!(
-        conflict.unwrap().unwrap_err().reason,
-        "idempotency_conflict"
-    );
-    match (first, repeated) {
-        (Ok(_), Ok(value)) => assert_eq!(value.deduped, Some(true)),
-        (Err(first), Err(repeated)) => assert_eq!(first.reason, repeated.reason),
-        other => panic!("retry did not share the original result: {other:?}"),
-    }
-    let lines = host.store().read_after(&id, 0).unwrap();
-    assert!(lines.iter().any(|line| matches!(&line.event,
-            LogEvent::InputAccepted(input) if input.client_request_id == "memory-latency-send")));
-    host.shutdown().await;
 }
 
 #[tokio::test]
 async fn fleet_update_check_does_not_delay_existing_thread_input() {
-    use crate::api::WsHost;
-    use crate::core::HostOptions;
-    use crate::engine::fake::{FakeEngine, FakeScript};
-    use crate::stall::StallRecorder;
-    use crate::store::LaneAStore;
+    check_input_latency("fleet", |key| {
+        serde_json::json!({
+            "type":"fleet_update_check", "reqId":"memory", "clientRequestId":key,
+            "hosts":["missing-test-host"]
+        })
+    })
+    .await;
+}
+
+async fn check_input_latency(prefix: &str, request: impl FnOnce(&str) -> serde_json::Value) {
     let dir = tempfile::tempdir().unwrap();
-    let (store, _) = LaneAStore::open(dir.path()).unwrap();
-    let host = Host::open(
-        HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into()),
-        Arc::new(store),
-        Arc::new(FakeEngine::new(FakeScript::default())),
-        StallRecorder::open(dir.path()).unwrap(),
-    )
-    .unwrap();
+    let host = durable_host(dir.path(), "token");
     host.start(&[]).await.unwrap();
-    let start = serde_json::from_value(serde_json::json!({
-        "type":"start_thread", "reqId":"start", "clientRequestId":"fleet-latency-start",
-        "kind":"user", "modelSelection":{"instanceId":"codex", "model":"test-model"}
-    }))
-    .unwrap();
-    let id = host.command(start).await.unwrap().thread_id.unwrap();
-    let other_start = serde_json::from_value(serde_json::json!({
-        "type":"start_thread", "reqId":"other-start", "clientRequestId":"fleet-latency-other-start",
-        "kind":"user", "modelSelection":{"instanceId":"codex", "model":"test-model"}
-    }))
-    .unwrap();
-    let other_id = host.command(other_start).await.unwrap().thread_id.unwrap();
-    let key = "fleet-latency-search";
-    let frame: Command = serde_json::from_value(serde_json::json!({
-            "type":"fleet_update_check", "reqId":"memory", "clientRequestId":key, "hosts":["missing-test-host"]
+    let start = |id: &str| {
+        serde_json::from_value(serde_json::json!({
+            "type":"start_thread", "reqId":id, "clientRequestId":format!("{prefix}-latency-{id}"),
+            "kind":"user", "modelSelection":{"instanceId":"codex", "model":"test-model"}
         }))
+        .unwrap()
+    };
+    let id = host
+        .command(start("start"))
+        .await
+        .unwrap()
+        .thread_id
         .unwrap();
+    let other_id = host
+        .command(start("other-start"))
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+    let key = format!("{prefix}-latency-search");
+    let frame: Command = serde_json::from_value(request(&key)).unwrap();
     let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
     let (release_tx, release_rx) = tokio::sync::oneshot::channel();
     MEMORY_TEST_PAUSE.lock().unwrap().insert(
-        key.into(),
+        key.clone(),
         MergeTestPause {
             entered: entered_tx,
             release: release_rx,
         },
     );
-    let memory_host = host.clone();
-    let memory_frame = frame.clone();
-    let memory = tokio::spawn(async move { memory_host.command(memory_frame).await });
+    let blocked_host = host.clone();
+    let blocked_frame = frame.clone();
+    let blocked = tokio::spawn(async move { blocked_host.command(blocked_frame).await });
     tokio::time::timeout(std::time::Duration::from_secs(10), entered_rx)
         .await
         .unwrap()
         .unwrap();
+    let send_id = format!("{prefix}-latency-send");
     let send: Command = serde_json::from_value(serde_json::json!({
-        "type":"send_input", "reqId":"send", "clientRequestId":"fleet-latency-send",
+        "type":"send_input", "reqId":"send", "clientRequestId":send_id,
         "threadId":id, "text":"hello", "mode":"followup"
     }))
     .unwrap();
     let other_send: Command = serde_json::from_value(serde_json::json!({
-        "type":"send_input", "reqId":"other-send", "clientRequestId":"fleet-latency-other-send",
+        "type":"send_input", "reqId":"other-send", "clientRequestId":format!("{prefix}-latency-other-send"),
         "threadId":other_id, "text":"hello other", "mode":"followup"
     }))
     .unwrap();
@@ -709,9 +547,9 @@ async fn fleet_update_check_does_not_delay_existing_thread_input() {
     };
     let ((elapsed, outcome), (other_elapsed, other_outcome)) =
         tokio::join!(measure(send), measure(other_send));
-    eprintln!("memory contention: send={elapsed:?} other_thread_send={other_elapsed:?}");
+    eprintln!("{prefix} contention: send={elapsed:?} other_thread_send={other_elapsed:?}");
     let receipt: Command = serde_json::from_value(serde_json::json!({
-        "type":"memory_turn_receipt", "reqId":"receipt", "clientRequestId":"fleet-latency-receipt",
+        "type":"memory_turn_receipt", "reqId":"receipt", "clientRequestId":format!("{prefix}-latency-receipt"),
         "threadId":id, "turnId":"turn"
     }))
     .unwrap();
@@ -731,11 +569,11 @@ async fn fleet_update_check_does_not_delay_existing_thread_input() {
     let retry_host = host.clone();
     let retry = tokio::spawn(async move { retry_host.command(frame).await });
     let _ = release_tx.send(());
-    let first = memory.await.unwrap();
+    let first = blocked.await.unwrap();
     let repeated = retry.await.unwrap();
     assert!(
         outcome.is_ok(),
-        "input was blocked by the memory command for 500ms"
+        "input was blocked by the {prefix} command for 500ms"
     );
     outcome.unwrap().unwrap();
     other_outcome.unwrap().unwrap();
@@ -751,26 +589,14 @@ async fn fleet_update_check_does_not_delay_existing_thread_input() {
     }
     let lines = host.store().read_after(&id, 0).unwrap();
     assert!(lines.iter().any(|line| matches!(&line.event,
-            LogEvent::InputAccepted(input) if input.client_request_id == "fleet-latency-send")));
+            LogEvent::InputAccepted(input) if input.client_request_id == send_id)));
     host.shutdown().await;
 }
 
 #[tokio::test]
 async fn memory_receipt_and_retry_during_cancelled_rebuild() {
-    use crate::api::WsHost;
-    use crate::core::HostOptions;
-    use crate::engine::fake::{FakeEngine, FakeScript};
-    use crate::stall::StallRecorder;
-    use crate::store::LaneAStore;
     let dir = tempfile::tempdir().unwrap();
-    let (store, _) = LaneAStore::open(dir.path()).unwrap();
-    let host = Host::open(
-        HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into()),
-        Arc::new(store),
-        Arc::new(FakeEngine::new(FakeScript::default())),
-        StallRecorder::open(dir.path()).unwrap(),
-    )
-    .unwrap();
+    let host = durable_host(dir.path(), "token");
     let key = "rebuild-cancellation-test";
     let frame: Command = serde_json::from_value(serde_json::json!({
         "type":"memory_rebuild_index", "reqId":"rebuild", "clientRequestId":key
@@ -860,19 +686,8 @@ fn start_reservations_survive_cache_pressure_and_expire_only_after_settlement() 
 
 #[tokio::test]
 async fn start_remote_lost_reply_remains_reconcilable() {
-    use crate::core::HostOptions;
-    use crate::engine::fake::{FakeEngine, FakeScript};
-    use crate::stall::StallRecorder;
-    use crate::store::LaneAStore;
     let dir = tempfile::tempdir().unwrap();
-    let (store, _) = LaneAStore::open(dir.path()).unwrap();
-    let host = Host::open(
-        HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into()),
-        Arc::new(store),
-        Arc::new(FakeEngine::new(FakeScript::default())),
-        StallRecorder::open(dir.path()).unwrap(),
-    )
-    .unwrap();
+    let host = durable_host(dir.path(), "token");
     let args = serde_json::json!({"type":"start_thread", "machine":{"nodeId":"peer"}});
     assert!(
         host.inner
@@ -910,20 +725,8 @@ async fn start_remote_lost_reply_remains_reconcilable() {
 
 #[tokio::test]
 async fn detached_start_survives_disconnected_caller_and_joins_retry() {
-    use crate::api::WsHost;
-    use crate::core::HostOptions;
-    use crate::engine::fake::{FakeEngine, FakeScript};
-    use crate::stall::StallRecorder;
-    use crate::store::LaneAStore;
     let dir = tempfile::tempdir().unwrap();
-    let (store, _) = LaneAStore::open(dir.path()).unwrap();
-    let host = Host::open(
-        HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into()),
-        Arc::new(store),
-        Arc::new(FakeEngine::new(FakeScript::default())),
-        StallRecorder::open(dir.path()).unwrap(),
-    )
-    .unwrap();
+    let host = durable_host(dir.path(), "token");
     for worktree in [false, true] {
         let key = if worktree {
             "detached-worktree"
@@ -994,11 +797,6 @@ async fn detached_start_survives_disconnected_caller_and_joins_retry() {
 
 #[tokio::test]
 async fn local_thread_guard_blocks_git_and_preserves_local_and_project_operations() {
-    use crate::core::HostOptions;
-    use crate::engine::fake::{FakeEngine, FakeScript};
-    use crate::stall::StallRecorder;
-    use crate::store::LaneAStore;
-
     let dir = tempfile::tempdir().unwrap();
     let repo = dir.path().join("repo");
     std::fs::create_dir(&repo).unwrap();
@@ -1142,22 +940,8 @@ async fn local_thread_guard_blocks_git_and_preserves_local_and_project_operation
 
 #[tokio::test]
 async fn omitted_start_stores_default_over_legacy_options_and_launch_args() {
-    use crate::api::WsHost;
-    use crate::core::HostOptions;
-    use crate::engine::fake::{FakeEngine, FakeScript};
-    use crate::stall::StallRecorder;
-    use crate::store::LaneAStore;
-    use std::sync::Arc;
-
     let dir = tempfile::tempdir().unwrap();
-    let (store, _) = LaneAStore::open(dir.path()).unwrap();
-    let host = Host::open(
-        HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
-        Arc::new(store),
-        Arc::new(FakeEngine::new(FakeScript::default())),
-        StallRecorder::open(dir.path()).unwrap(),
-    )
-    .unwrap();
+    let host = durable_host(dir.path(), "t");
     let start = |key: &str| {
         serde_json::from_value(serde_json::json!({"type":"start_thread","reqId":"r","clientRequestId":key,"kind":"user","modelSelection":{"instanceId":"codex","model":"m"}})).unwrap()
     };
@@ -1233,13 +1017,6 @@ async fn omitted_start_stores_default_over_legacy_options_and_launch_args() {
 
 #[tokio::test]
 async fn legacy_runtime_plan_log_replays_and_changes_back_to_default() {
-    use crate::api::WsHost;
-    use crate::core::HostOptions;
-    use crate::engine::fake::{FakeEngine, FakeScript};
-    use crate::stall::StallRecorder;
-    use crate::store::LaneAStore;
-    use std::sync::Arc;
-
     let dir = tempfile::tempdir().unwrap();
     let thread_dir = dir.path().join("threads/legacy-runtime");
     std::fs::create_dir_all(&thread_dir).unwrap();
@@ -1291,12 +1068,6 @@ async fn legacy_runtime_plan_log_replays_and_changes_back_to_default() {
 async fn plan_mode_off_by_default_refuses_plan_and_serves_saved_plan_threads_as_default() {
     // Owner 2026-12-05: Plan mode is off. The default host refuses Plan from any client, accepts an explicit
     // default (what current clients send) and omission, and a thread saved in Plan loads and runs as default.
-    use crate::api::WsHost;
-    use crate::core::HostOptions;
-    use crate::engine::fake::{FakeEngine, FakeScript};
-    use crate::stall::StallRecorder;
-    use crate::store::LaneAStore;
-    use std::sync::Arc;
     let plan_capable = || {
         let fake = FakeEngine::new(FakeScript::default());
         fake.set_supports_plan_mode(true);
@@ -1394,13 +1165,6 @@ async fn plan_mode_off_by_default_refuses_plan_and_serves_saved_plan_threads_as_
 
 #[tokio::test]
 async fn plan_probe_does_not_block_unrelated_start() {
-    use crate::api::WsHost;
-    use crate::core::HostOptions;
-    use crate::engine::fake::{FakeEngine, FakeScript};
-    use crate::stall::StallRecorder;
-    use crate::store::LaneAStore;
-    use std::sync::Arc;
-
     let dir = tempfile::tempdir().unwrap();
     let (store, _) = LaneAStore::open(dir.path()).unwrap();
     let mut opts = HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into());
@@ -1448,12 +1212,6 @@ async fn plan_probe_does_not_block_unrelated_start() {
 
 #[tokio::test]
 async fn remote_start_with_interaction_mode_requires_a_remote_connection() {
-    use crate::api::WsHost;
-    use crate::core::HostOptions;
-    use crate::engine::fake::{FakeEngine, FakeScript};
-    use crate::stall::StallRecorder;
-    use crate::store::LaneAStore;
-    use std::sync::Arc;
     let dir = tempfile::tempdir().unwrap();
     let (store, _) = LaneAStore::open(dir.path()).unwrap();
     let mut opts = HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into());
@@ -1481,12 +1239,6 @@ async fn remote_start_with_interaction_mode_requires_a_remote_connection() {
 
 #[tokio::test]
 async fn interaction_mode_enabled_changes_durable_and_served_state() {
-    use crate::api::WsHost;
-    use crate::core::HostOptions;
-    use crate::engine::fake::{FakeEngine, FakeScript};
-    use crate::stall::StallRecorder;
-    use crate::store::LaneAStore;
-    use std::sync::Arc;
     let dir = tempfile::tempdir().unwrap();
     let (store, _) = LaneAStore::open(dir.path()).unwrap();
     let mut opts = HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into());
@@ -1593,13 +1345,6 @@ async fn interaction_mode_enabled_changes_durable_and_served_state() {
 
 #[tokio::test]
 async fn interaction_mode_pi_legacy_options_default_but_explicit_plan_is_refused() {
-    use crate::api::WsHost;
-    use crate::core::HostOptions;
-    use crate::engine::EngineFactory;
-    use crate::engine::fake::{FakeEngine, FakeScript};
-    use crate::stall::StallRecorder;
-    use crate::store::LaneAStore;
-    use std::sync::Arc;
     let dir = tempfile::tempdir().unwrap();
     let (store, _) = LaneAStore::open(dir.path()).unwrap();
     let mut opts = HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into());
@@ -1634,21 +1379,8 @@ async fn interaction_mode_pi_legacy_options_default_but_explicit_plan_is_refused
 
 #[tokio::test]
 async fn inventory_read_reserves_without_caching_a_reply() {
-    use crate::api::WsHost;
-    use crate::core::HostOptions;
-    use crate::engine::fake::{FakeEngine, FakeScript};
-    use crate::stall::StallRecorder;
-    use crate::store::LaneAStore;
-    use std::sync::Arc;
     let dir = tempfile::tempdir().unwrap();
-    let (store, _) = LaneAStore::open(dir.path()).unwrap();
-    let host = Host::open(
-        HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into()),
-        Arc::new(store),
-        Arc::new(FakeEngine::new(FakeScript::default())),
-        StallRecorder::open(dir.path()).unwrap(),
-    )
-    .unwrap();
+    let host = durable_host(dir.path(), "token");
     let frame: Command = serde_json::from_value(serde_json::json!({
         "type":"list_worktrees", "reqId":"r", "clientRequestId":"inventory-key"
     }))
@@ -1677,21 +1409,8 @@ async fn inventory_read_reserves_without_caching_a_reply() {
 
 #[tokio::test]
 async fn computer_use_apps_read_reserves_key_without_caching_the_refusal() {
-    use crate::api::WsHost;
-    use crate::core::HostOptions;
-    use crate::engine::fake::{FakeEngine, FakeScript};
-    use crate::stall::StallRecorder;
-    use crate::store::LaneAStore;
-    use std::sync::Arc;
     let dir = tempfile::tempdir().unwrap();
-    let (store, _) = LaneAStore::open(dir.path()).unwrap();
-    let host = Host::open(
-        HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into()),
-        Arc::new(store),
-        Arc::new(FakeEngine::new(FakeScript::default())),
-        StallRecorder::open(dir.path()).unwrap(),
-    )
-    .unwrap();
+    let host = durable_host(dir.path(), "token");
     let frame: Command = serde_json::from_value(serde_json::json!({
         "type":"list_computer_use_apps", "reqId":"r", "clientRequestId":"apps-key", "threadId":"t"
     }))
@@ -2194,12 +1913,6 @@ async fn change_thread_sanitizes_provider_options_before_switch_provider() {
         ClientFrame, ProviderOptionSelection, ProviderOptionSelectionValue, ProviderProbeResult,
     };
 
-    use crate::core::HostOptions;
-    use crate::engine::EngineFactory;
-    use crate::engine::fake::{FakeEngine, FakeScript};
-    use crate::stall::StallRecorder;
-    use crate::store::LaneAStore;
-
     let codex_probe: ProviderProbeResult = serde_json::from_value(serde_json::json!({
         "installed": true,
         "version": "1.0",
@@ -2570,23 +2283,13 @@ async fn change_thread_sanitizes_provider_options_before_switch_provider() {
 
 #[tokio::test]
 async fn managed_secrets_commands_are_metadata_only_and_never_leak_canary() {
-    use crate::api::WsHost;
     use goat2_contracts::{AgentSurfaceErrorCode, HostFrame, SecretPlaintext, SecretScope};
 
     const CANARY_A: &str = "canary-super-secret-value-9f8e7d6c";
     const CANARY_B: &str = "canary-rotated-secret-value-1a2b3c4d";
 
     let dir = tempfile::tempdir().unwrap();
-    let (store, _) = crate::store::LaneAStore::open_unsynced(dir.path()).unwrap();
-    let host = Host::open(
-        crate::core::HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
-        Arc::new(store),
-        Arc::new(crate::engine::fake::FakeEngine::new(
-            crate::engine::fake::FakeScript::default(),
-        )),
-        crate::stall::StallRecorder::open(dir.path()).unwrap(),
-    )
-    .unwrap();
+    let host = unsynced_host(dir.path());
 
     // 1. Initial list is empty.
     let listed_empty = host
@@ -2756,16 +2459,7 @@ async fn managed_secrets_commands_are_metadata_only_and_never_leak_canary() {
 #[tokio::test]
 async fn df411_update_settings_persists_and_broadcasts_cua_strict_input_guards() {
     let dir = tempfile::tempdir().unwrap();
-    let (store, _) = crate::store::LaneAStore::open_unsynced(dir.path()).unwrap();
-    let host = Host::open(
-        crate::core::HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
-        Arc::new(store),
-        Arc::new(crate::engine::fake::FakeEngine::new(
-            crate::engine::fake::FakeScript::default(),
-        )),
-        crate::stall::StallRecorder::open(dir.path()).unwrap(),
-    )
-    .unwrap();
+    let host = unsynced_host(dir.path());
     let watch_rx = host.watch_settings();
     // Opt-in (owner 2026-12-19): strict input guards are off on a fresh host.
     assert!(!host.inner.settings.get().cua_strict_input_guards);
@@ -2795,16 +2489,7 @@ async fn df411_update_settings_persists_and_broadcasts_cua_strict_input_guards()
 #[tokio::test]
 async fn update_settings_persists_and_broadcasts_final_confirm_default_false() {
     let dir = tempfile::tempdir().unwrap();
-    let (store, _) = crate::store::LaneAStore::open_unsynced(dir.path()).unwrap();
-    let host = Host::open(
-        crate::core::HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
-        Arc::new(store),
-        Arc::new(crate::engine::fake::FakeEngine::new(
-            crate::engine::fake::FakeScript::default(),
-        )),
-        crate::stall::StallRecorder::open(dir.path()).unwrap(),
-    )
-    .unwrap();
+    let host = unsynced_host(dir.path());
     let watch_rx = host.watch_settings();
     assert!(!host.inner.settings.get().final_confirm);
     assert!(!watch_rx.borrow().final_confirm);
@@ -2834,16 +2519,8 @@ async fn update_settings_persists_and_broadcasts_final_confirm_default_false() {
 
 #[tokio::test]
 async fn notification_scope_patch_persists_and_gets() {
-    use crate::push::doorbell::{HostOutputGate, OutputGate};
     let dir = tempfile::tempdir().unwrap();
-    let (store, _) = crate::store::LaneAStore::open_unsynced(dir.path()).unwrap();
-    let host = Host::open(
-        crate::core::HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
-        Arc::new(store),
-        Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
-        crate::stall::StallRecorder::open(dir.path()).unwrap(),
-    )
-    .unwrap();
+    let host = unsynced_host(dir.path());
     let mut notifications = serde_json::to_value(host.inner.settings.get().notifications).unwrap();
     notifications["agentScope"] = serde_json::json!("owned_agents_only");
     let patch: Command = serde_json::from_value(serde_json::json!({
@@ -2881,16 +2558,8 @@ async fn notification_scope_patch_persists_and_gets() {
 /// organization bot, which "All agents" lets through to the usual output checks.
 #[tokio::test]
 async fn owned_agents_only_refuses_a_foreign_bot_thread_at_admission() {
-    use crate::push::doorbell::{HostOutputGate, OutputGate};
     let dir = tempfile::tempdir().unwrap();
-    let (store, _) = crate::store::LaneAStore::open_unsynced(dir.path()).unwrap();
-    let host = Host::open(
-        crate::core::HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
-        Arc::new(store),
-        Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
-        crate::stall::StallRecorder::open(dir.path()).unwrap(),
-    )
-    .unwrap();
+    let host = unsynced_host(dir.path());
     let face = goat2_contracts::BotFace {
         shape: "circle".into(),
         color: "blue".into(),
@@ -2969,16 +2638,7 @@ async fn owned_agents_only_refuses_a_foreign_bot_thread_at_admission() {
 async fn p6a4_update_settings_persists_agent_browser_access_and_policy_follows() {
     use crate::screen::browser_policy::{BrowserPolicySource, SettingsBrowserPolicy};
     let dir = tempfile::tempdir().unwrap();
-    let (store, _) = crate::store::LaneAStore::open_unsynced(dir.path()).unwrap();
-    let host = Host::open(
-        crate::core::HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
-        Arc::new(store),
-        Arc::new(crate::engine::fake::FakeEngine::new(
-            crate::engine::fake::FakeScript::default(),
-        )),
-        crate::stall::StallRecorder::open(dir.path()).unwrap(),
-    )
-    .unwrap();
+    let host = unsynced_host(dir.path());
     let watch_rx = host.watch_settings();
     let policy = SettingsBrowserPolicy::new(watch_rx.clone());
     assert!(host.inner.settings.get().enable_agent_browser_access);
@@ -3009,12 +2669,6 @@ async fn p6a4_update_settings_persists_agent_browser_access_and_policy_follows()
 // after the removal ended never removes again (a rebuilt target/ stays).
 #[tokio::test]
 async fn cancelled_build_output_clean_answers_unknown_and_never_reruns() {
-    use crate::api::WsHost;
-    use crate::core::HostOptions;
-    use crate::engine::fake::{FakeEngine, FakeScript};
-    use crate::stall::StallRecorder;
-    use crate::store::LaneAStore;
-
     let git = |cwd: &std::path::Path, args: &[&str]| {
         let out = goat2_host_testkit::git()
             .args([
@@ -3072,14 +2726,7 @@ async fn cancelled_build_output_clean_answers_unknown_and_never_reruns() {
         std::fs::create_dir_all(&deps).unwrap();
         std::fs::write(deps.join(format!("f{i}")), "x").unwrap();
     }
-    let (store, _) = LaneAStore::open(&data).unwrap();
-    let host = Host::open(
-        HostOptions::new(data.clone(), 1, "token".into(), "/tmp".into()),
-        Arc::new(store),
-        Arc::new(FakeEngine::new(FakeScript::default())),
-        StallRecorder::open(&data).unwrap(),
-    )
-    .unwrap();
+    let host = durable_host(&data, "token");
     host.start(&[]).await.unwrap();
     let frame = || -> Command {
         serde_json::from_value(serde_json::json!({
@@ -3136,11 +2783,6 @@ async fn cancelled_build_output_clean_answers_unknown_and_never_reruns() {
 
 #[tokio::test]
 async fn bot_channel_rejects_when_disabled_and_bypasses_dedupe_cache() {
-    use crate::api::WsHost;
-    use crate::core::HostOptions;
-    use crate::engine::fake::{FakeEngine, FakeScript};
-    use crate::stall::StallRecorder;
-    use crate::store::LaneAStore;
     use goat2_contracts::{
         AgentSurfaceErrorCode, BotChannelOp, ChannelPlatform, ClientFrame, SecretPlaintext,
     };
@@ -3211,12 +2853,6 @@ async fn bot_channel_rejects_when_disabled_and_bypasses_dedupe_cache() {
 
 #[tokio::test]
 async fn additional_workspace_roots_persist_on_one_chat_and_invalid_folders_are_refused() {
-    use crate::api::WsHost;
-    use crate::core::HostOptions;
-    use crate::engine::fake::{FakeEngine, FakeScript};
-    use crate::stall::StallRecorder;
-    use crate::store::LaneAStore;
-
     let tmp = tempfile::tempdir().unwrap();
     let primary = tmp.path().join("client");
     let secondary = tmp.path().join("server");
@@ -3290,8 +2926,7 @@ async fn additional_workspace_roots_persist_on_one_chat_and_invalid_folders_are_
 
 #[tokio::test]
 async fn rebuild_dedupe_uses_bounded_tail_read_not_full_log_scan() {
-    use crate::store::{LaneAStore, ThreadStore};
-    use std::sync::Arc;
+    use crate::store::ThreadStore;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     struct DedupeReadCountingStore {
@@ -3526,13 +3161,6 @@ async fn rebuild_dedupe_uses_bounded_tail_read_not_full_log_scan() {
 /// at the start and when a chat that has them moves to another provider.
 #[tokio::test]
 async fn additional_workspace_roots_need_a_driver_that_takes_them() {
-    use crate::api::WsHost;
-    use crate::core::HostOptions;
-    use crate::engine::EngineFactory;
-    use crate::engine::fake::{FakeEngine, FakeScript};
-    use crate::stall::StallRecorder;
-    use crate::store::LaneAStore;
-
     let tmp = tempfile::tempdir().unwrap();
     let [primary, secondary, data] = ["client", "server", "host"].map(|name| {
         let path = tmp.path().join(name);

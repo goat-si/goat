@@ -44,6 +44,36 @@ final class Build33FastRecoveryTests: XCTestCase {
         }
     }
 
+    func testLeavingEndsTheProbeOnItsOwnSocket() async throws {
+        func ended(_ host: SlowNetHost) -> [String] {
+            host.bridge.inner.rawFramesSent.filter { $0.socketID == host.socketID }
+                .compactMap { LiveGoatCoreClientProjections.parseJSONObject($0.text) }
+                .filter { $0["type"] as? String == "unsubscribe" }.compactMap { $0["subId"] as? String }
+        }
+        for closes in [false, true] {
+            let host = try await SlowNetHost(), client = host.client
+            client.setForegroundProbeTimeoutForTesting(60)
+            client.handleNetworkPathSatisfied(isExpensive: true)
+            await quiet(host)
+            let sent = probes(host)
+            XCTAssertEqual(sent.count, 1)
+            if closes { await host.socketState("disconnected") }
+            client.handleSceneDidEnterBackground()
+            await quiet(host)
+            XCTAssertEqual(ended(host), closes ? [] : sent)
+        }
+        let host = try await SlowNetHost(), client = host.client
+        client.setForegroundProbeTimeoutForTesting(60)
+        client.handleNetworkPathSatisfied(isExpensive: true)
+        await quiet(host)
+        let id = try XCTUnwrap(probes(host).first)
+        client.updateClientPresence(ClientPresenceState(focused: false, visible: false, mode: "bots"))
+        client.reconnectQueue.sync { client.handleForegroundProbeTimeout(environmentID: "env-1", socketID: host.socketID, subID: id) }
+        XCTAssertEqual(ended(host), [id], "A hidden window keeps the socket and ends the probe")
+        XCTAssertEqual(host.bridge.inner.closedSockets, [])
+        client.handleSceneDidEnterBackground()
+    }
+
     func testRepeatedRefreshKeepsTheFirstProbe() async throws {
         let host = try await SlowNetHost(), client = host.client
         client.connectionRecovery.updateIntervals { $0.settleDeadline = 0 }

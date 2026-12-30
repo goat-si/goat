@@ -402,6 +402,9 @@ extension LiveGoatCoreClient {
         socketGovernor.releaseSocket(environmentID: envID, socketID: socketID)
         let closeCode = effectiveSocketCloseCode(environmentID: envID, socketID: socketID, detail: detail)
         let isRevoked = closeCode == 4401
+        if closeCode == Self.relayDataCapCode, isCurrentSocket(environmentID: envID, socketID: socketID) {
+            connectionRecovery.noteDataCap(environmentID: envID)
+        }
         let (wasActive, wasPending, shouldRetry, allOffline) = lock.withLock { () -> (Bool, Bool, Bool, Bool) in
             let activeMatch = (socketIDByEnv[envID] == socketID || socketID.isEmpty)
             let pendingMatch = (pendingSocketIDByEnv[envID] == socketID)
@@ -442,6 +445,7 @@ extension LiveGoatCoreClient {
 
     func performSocketClosedTeardown(environmentID: String, socketID: String, wasActive: Bool, closeCode: UInt16?, isRevoked: Bool) {
         frames.rpcSession.onSocketClosed(environmentID: environmentID, socketID: socketID, closeCode: closeCode)
+        connectionRecovery.endActionProbes(ofClosedSocket: socketID)
         heldFirstCards.forget(environmentID: environmentID, socketID: socketID)
         if isRevoked { frames.cardCursorStore.clear(environmentID: environmentID) }
         lock.withLock {

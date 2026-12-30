@@ -106,7 +106,7 @@ impl CellJournalStore {
                     )
                     .optional()
                     .map_err(KvError::storage)?;
-                let (count, bytes): (i64,i64) = tx.query_row("SELECT COUNT(*), COALESCE(SUM(length(CAST(key AS BLOB))+value_bytes),0) FROM code_cell_kv WHERE thread_id=?1", params![thread_id], |r| Ok((r.get(0)?,r.get(1)?))).map_err(KvError::storage)?;
+                let (count, bytes): (i64,i64) = tx.query_row("SELECT COUNT(*), COALESCE(SUM(octet_length(key)+value_bytes),0) FROM code_cell_kv WHERE thread_id=?1", params![thread_id], |r| Ok((r.get(0)?,r.get(1)?))).map_err(KvError::storage)?;
                 if old.is_none() && count >= KV_MAX_ENTRIES_PER_THREAD as i64 {
                     return Err(KvError::new(
                         "kv_limit",

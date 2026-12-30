@@ -1,13 +1,17 @@
 //! Lane P3-F slice 3: a Files tab save through the real host (known-workspace gate, version guard,
 //! dedupe of a save without its contents).
 
+#[path = "support/thread_created.rs"]
+mod thread_created;
+
+#[path = "support/start_thread.rs"]
+mod start_thread;
+
 use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
-use goat2_contracts::{
-    ClientFrame, EngineConfig, FollowUpMode, ModelSelection, ThreadCreated, ThreadKind,
-};
+use goat2_contracts::{ClientFrame, EngineConfig, ThreadCreated, ThreadKind};
 use goat2_host::api::WsHost;
 use goat2_host::core::{Host, HostOptions};
 use goat2_host::engine::fake::{FakeEngine, FakeScript};
@@ -63,53 +67,18 @@ fn thread_save(key: &str, cwd: &str, thread: &str, path: &str, contents: &str) -
 
 fn thread_created(title: &str, kind: ThreadKind, engine: EngineConfig) -> ThreadCreated {
     ThreadCreated {
-        capability_ceiling: None,
         kind,
-        title: title.into(),
-        project_id: None,
-        bot_id: None,
-        parent: None,
-        launched_by: None,
-        side_chat_of: None,
-        forked_from: None,
-        engine_ref: None,
-        workspace: None,
-        client_request_id: None,
-        request_hash: None,
         engine,
-        follow_up_mode: FollowUpMode::Steer,
-        bot_work_kind: None,
-        google_workspace_connectors: None,
+        ..thread_created::thread_created(title)
     }
 }
 
 async fn start_thread(host: &Host, cwd: &str) -> String {
     let started = host
-        .command(ClientFrame::StartThread {
-            additional_workspace_roots: None,
-            context_records: None,
-            interaction_mode: None,
-            attachments: None,
-            req_id: "r-t".into(),
-            client_request_id: "t".into(),
-            kind: ThreadKind::User,
-            title: Some("t".into()),
-            bot_id: None,
-            parent: None,
-            model_selection: Some(ModelSelection {
-                instance_id: "codex".into(),
-                model: "test-model".into(),
-                options: None,
-            }),
-            runtime_mode: None,
-            cwd: Some(cwd.to_owned()),
-            text: None,
-            mode: None,
-            side_chat_of: None,
-            workspace_strategy: None,
-            machine: None,
-            project_id: None,
-        })
+        .command(start_thread::start_thread(
+            "t",
+            serde_json::json!({"reqId": "r-t", "cwd": cwd}),
+        ))
         .await
         .unwrap();
     started.thread_id.unwrap().to_string()

@@ -2,24 +2,12 @@ import { describe, expect, it, vi } from "vitest";
 import type { StorageMeasurement } from "@goat2/contracts-rs";
 import { HostClient } from "./client.ts";
 import { memoryStorage } from "./outbox.ts";
-import type { ConnectionState, Transport } from "./transport.ts";
-import type { ClientFrame, HostFrame } from "./wire.ts";
-
-class ScriptedTransport implements Transport {
-  state: ConnectionState = "open";
-  sent: ClientFrame[] = [];
-  private frames = new Set<(frame: HostFrame) => void>();
-  private states = new Set<(state: ConnectionState) => void>();
-  send(frame: ClientFrame) { this.sent.push(frame); }
-  onFrame(cb: (frame: HostFrame) => void) { this.frames.add(cb); return () => { this.frames.delete(cb); }; }
-  onState(cb: (state: ConnectionState) => void) { this.states.add(cb); return () => { this.states.delete(cb); }; }
-  emit(frame: HostFrame) { for (const cb of this.frames) cb(frame); }
-  close() { this.state = "closed"; for (const cb of this.states) cb("closed"); }
-}
+import { ScriptedTransport } from "./__tests__/clientFixtures.ts";
+import type { HostFrame } from "./wire.ts";
 
 describe("storage measurement client", () => {
   it("sends a read and returns the host's typed measurement", async () => {
-    const transport = new ScriptedTransport();
+    const transport = new ScriptedTransport("open");
     const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
     const pending = client.measureStorage("scan-key");
     const frame = transport.sent.find((f) => f.type === "measure_storage");
@@ -32,7 +20,7 @@ describe("storage measurement client", () => {
   });
 
   it("reports unknown, old, supported and disconnected capability states", () => {
-    const transport = new ScriptedTransport();
+    const transport = new ScriptedTransport("open");
     const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
     const values: (boolean | null)[] = [];
     const stop = client.watchStorageMeasureCapability((value) => values.push(value));
@@ -51,7 +39,7 @@ describe("storage measurement client", () => {
   it("returns a retryable read timeout", async () => {
     vi.useFakeTimers();
     try {
-      const transport = new ScriptedTransport();
+      const transport = new ScriptedTransport("open");
       const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
       client.commandTimeoutMs = 10;
       const pending = client.measureStorage();
@@ -62,7 +50,7 @@ describe("storage measurement client", () => {
   });
 
   it("passes a host refusal through to the caller", async () => {
-    const transport = new ScriptedTransport();
+    const transport = new ScriptedTransport("open");
     const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
     const pending = client.measureStorage();
     const frame = transport.sent.find((f) => f.type === "measure_storage");
@@ -76,7 +64,7 @@ describe("storage measurement client", () => {
   it("sends compact_storage, watches storageCompact, and waits a minute for the pass", async () => {
     vi.useFakeTimers();
     try {
-      const transport = new ScriptedTransport();
+      const transport = new ScriptedTransport("open");
       const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
       const values: (boolean | null)[] = [];
       const stop = client.watchStorageCompactCapability((value) => values.push(value));

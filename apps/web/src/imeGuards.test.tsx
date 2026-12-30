@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { act, createElement, type ReactNode } from "react";
-import { createRoot } from "react-dom/client";
+import { createTestDom } from "./test/virtualListLayout.ts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { SidebarOrganizePanel } from "./sidebar/deferredOrganizePanel.ts";
 import { BotChat } from "./app/BotChat.tsx";
 import { ThreadColumn, ThreadMode } from "./threads/ThreadMode.tsx";
 import { HostProvider } from "./host/HostProvider.tsx";
@@ -21,19 +22,7 @@ import { registerCommands } from "./shortcuts/dispatcher.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
-let cleanup: (() => void) | null = null;
-
-function render(node: ReturnType<typeof createElement>) {
-  const host = document.createElement("div");
-  document.body.appendChild(host);
-  const root = createRoot(host);
-  act(() => root.render(node));
-  cleanup = () => {
-    act(() => root.unmount());
-    host.remove();
-  };
-  return host;
-}
+const { cleanup, render } = createTestDom();
 
 function keyDownEvent(
   key: string,
@@ -67,8 +56,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  cleanup?.();
-  cleanup = null;
+  cleanup();
   closeThreadFind();
   vi.restoreAllMocks();
 });
@@ -354,6 +342,7 @@ describe("U-19 CJK IME guards in App.tsx and ThreadMode.tsx + ThreadMode bell wi
   });
 
   it("ThreadMode wires SharedTitlebarControls bell to toggle Activity vs Projects sidebar view without hijacking to Inbox", async () => {
+    await SidebarOrganizePanel.preload();
     window.localStorage.removeItem("goat2:v1-client-settings");
     const transport = new TestTransport();
     const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
@@ -395,8 +384,7 @@ describe("U-19 CJK IME guards in App.tsx and ThreadMode.tsx + ThreadMode bell wi
     expect(onToggleActivity).toHaveBeenCalledTimes(1);
     expect(setUi).not.toHaveBeenCalled();
 
-    cleanup?.();
-    cleanup = null;
+    cleanup();
 
     // Case 2: omitted props fall back to live ClientSettings Activity <-> Projects toggle (never navigates to Inbox)
     host = mountWithHost(client, createElement(ThreadMode, baseProps));

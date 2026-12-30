@@ -418,30 +418,30 @@ fn the_file_is_private_and_holds_no_raw_arguments() {
     }
 }
 
+fn pragma(db: &Connection, name: &str) -> i64 {
+    db.pragma_query_value(None, name, |r| r.get(0)).unwrap()
+}
+
 #[test]
 fn mcp_keys_enables_incremental_auto_vacuum_and_checkpoints_wal() {
     let dir = tempfile::tempdir().unwrap();
     let store = KeyStore::open(dir.path(), 0).unwrap();
     let db_path = dir.path().join(DIR).join(FILE);
 
-    {
-        let db = store.db.lock().expect("mcp keys");
-        let auto_vacuum: i64 = db
-            .pragma_query_value(None, "auto_vacuum", |r| r.get(0))
-            .unwrap();
-        assert_eq!(
-            auto_vacuum, 2,
-            "expected mcp-keys.sqlite auto_vacuum = INCREMENTAL (2)"
-        );
-        let journal_mode: String = db
-            .pragma_query_value(None, "journal_mode", |r| r.get(0))
-            .unwrap();
-        assert_eq!(journal_mode.to_ascii_lowercase(), "wal");
-        let autocheckpoint: i64 = db
-            .pragma_query_value(None, "wal_autocheckpoint", |r| r.get(0))
-            .unwrap();
-        assert_eq!(autocheckpoint, SQLITE_WAL_AUTOCHECKPOINT_PAGES as i64);
-    }
+    let setting = |name| pragma(&store.db.lock().expect("mcp keys"), name);
+    assert!((1..=4 * 1024 * 1024).contains(&setting("journal_size_limit")));
+    assert_eq!(setting("auto_vacuum"), 2);
+    assert_eq!(
+        setting("wal_autocheckpoint"),
+        i64::from(SQLITE_WAL_AUTOCHECKPOINT_PAGES)
+    );
+    let mode: String = store
+        .db
+        .lock()
+        .unwrap()
+        .pragma_query_value(None, "journal_mode", |r| r.get(0))
+        .unwrap();
+    assert_eq!(mode.to_ascii_lowercase(), "wal");
 
     let payload = SurfaceResult::ok(json!({"blob": "k".repeat(8192)}));
     let args = json!({"op": "hygiene"});
@@ -467,11 +467,7 @@ fn mcp_keys_enables_incremental_auto_vacuum_and_checkpoints_wal() {
         assert_eq!(deleted, 24);
     }
 
-    let freelist_before: i64 = {
-        let db = store.db.lock().expect("mcp keys");
-        db.pragma_query_value(None, "freelist_count", |r| r.get(0))
-            .unwrap()
-    };
+    let freelist_before = setting("freelist_count");
     assert!(
         freelist_before > 20,
         "expected > 20 freelist pages before vacuum, got {freelist_before}"
@@ -490,11 +486,7 @@ fn mcp_keys_enables_incremental_auto_vacuum_and_checkpoints_wal() {
 
     store.maintain(true);
 
-    let freelist_after: i64 = {
-        let db = store.db.lock().expect("mcp keys");
-        db.pragma_query_value(None, "freelist_count", |r| r.get(0))
-            .unwrap()
-    };
+    let freelist_after = setting("freelist_count");
     assert!(
         freelist_before - freelist_after >= 20,
         "expected incremental_vacuum to free >= 20 pages in one pass (before={freelist_before}, after={freelist_after})"
@@ -586,23 +578,11 @@ fn mcp_keys_migrates_legacy_auto_vacuum_none_to_incremental_and_preserves_record
                 ],
             )
             .unwrap();
-        let mode: i64 = legacy
-            .pragma_query_value(None, "auto_vacuum", |r| r.get(0))
-            .unwrap();
-        assert_eq!(mode, 0);
+        assert_eq!(pragma(&legacy, "auto_vacuum"), 0);
     }
 
     let store = KeyStore::open(dir.path(), 1).unwrap();
-    {
-        let db = store.db.lock().expect("mcp keys");
-        let mode: i64 = db
-            .pragma_query_value(None, "auto_vacuum", |r| r.get(0))
-            .unwrap();
-        assert_eq!(
-            mode, 2,
-            "legacy mcp-keys.sqlite should migrate to INCREMENTAL (2)"
-        );
-    }
+    assert_eq!(pragma(&store.db.lock().unwrap(), "auto_vacuum"), 2);
     match store.reserve(&key("legacy-k"), &args, 1).unwrap() {
         Found::Replay(res) => assert_eq!(*res, expected_outcome),
         _ => panic!("expected legacy completed MCP key to replay after migration"),

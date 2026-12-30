@@ -81,22 +81,6 @@ export function createArtifact(client: HostClient, input: CreateArtifactInput, c
   }, clientRequestId).then((r) => answer<ArtifactWrite>(r, (v) => v.artifactWrite, webT("appError.artifactSave")));
 }
 
-export interface PromoteArtifactInput {
-  readonly threadId: string;
-  readonly path: string;
-  readonly title?: string | null;
-  readonly machine?: MachineRef | null;
-}
-
-/** Copies one of the thread's files (workspace, thread or scratch folder) into a new artifact. */
-export function promoteArtifact(client: HostClient, input: PromoteArtifactInput, clientRequestId: string): Promise<ArtifactAnswer<ArtifactWrite>> {
-  return send(client, {
-    type: "artifact_promote", threadId: input.threadId, path: input.path,
-    ...(input.title ? { title: input.title } : {}),
-    ...machineField(input.machine),
-  }, clientRequestId).then((r) => answer<ArtifactWrite>(r, (v) => v.artifactWrite, webT("appError.artifactPageSave")));
-}
-
 /** Makes version latest+1 with the text of 'version'; history is kept. */
 export function restoreArtifactVersion(client: HostClient, ref: ArtifactRef, version: number, expectedVersion: number, clientRequestId: string): Promise<ArtifactAnswer<ArtifactWrite>> {
   return send(client, { type: "artifact_restore", artifactId: ref.artifactId, version, expectedVersion, ...machineField(ref.machine) }, clientRequestId)

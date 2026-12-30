@@ -196,6 +196,49 @@ class BackgroundSocketCloseTest {
         assertTrue(ready.isCompleted)
     }
 
+    private suspend fun TestScope.leftOpenInBackground(phone: Phone): String {
+        phone.connect()
+        phone.client.didEnterBackground()
+        advanceTimeBy(1_000L)
+        return phone.socket()
+    }
+
+    @Test
+    fun anAnswerOverASocketThatDiedInTheBackgroundGetsOneNewSocketFirst() = phoneTest { phone ->
+        for (comesBack in listOf(true, false)) {
+            val dead = leftOpenInBackground(phone)
+            val dials = phone.dials()
+            var sent = 0
+            phone.bridge.answersLinkQuestions = false
+            val ready = async { phone.client.withConnectionForAnswer(HUB, 7_000L) { sent += 1 } }
+            advanceTimeBy(3_300L)
+            assertEquals("Not over a socket nobody checked", 0, sent)
+            assertTrue(phone.bridge.closedSocketIds.any { it.first == dead })
+            if (comesBack) phone.connect() else advanceTimeBy(3_900L)
+            assertTrue("comesBack=$comesBack", ready.isCompleted)
+            assertEquals("One answer, one dial", 1 to dials + 1, sent to phone.dials())
+            phone.bridge.answersLinkQuestions = true
+        }
+    }
+
+    @Test
+    fun aSecondAnswerDoesNotCloseTheSocketOfTheFirst() = phoneTest { phone ->
+        val socket = leftOpenInBackground(phone)
+        val asked = phone.bridge.sentRawTextFrames.size
+        val reply = CompletableDeferred<Unit>()
+        var isSent = false
+        val first = async { phone.client.withConnectionForAnswer(HUB, 7_000L) { isSent = true; reply.await() } }
+        advanceTimeBy(200L)
+        assertTrue("Checked first, then sent at once", isSent && phone.bridge.sentRawTextFrames.size > asked)
+        phone.bridge.answersLinkQuestions = false
+        val second = async { phone.client.withConnectionForAnswer(HUB, 7_000L) {} }
+        advanceTimeBy(3_500L)
+        assertTrue(second.isCompleted)
+        assertFalse(phone.bridge.closedSocketIds.any { it.first == socket })
+        reply.complete(Unit)
+        first.await()
+    }
+
     private suspend fun TestScope.closedInBackground(phone: Phone) {
         phone.connect()
         phone.registerPush()

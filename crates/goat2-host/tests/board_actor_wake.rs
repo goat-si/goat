@@ -7,6 +7,15 @@
 //! matching post and after a restart, and an upgrade with many historical threads creates no board
 //! and wakes nothing.
 
+#[path = "support/start_thread.rs"]
+mod start_thread;
+
+#[path = "support/send_input.rs"]
+mod send_input;
+
+#[path = "support/thread_created.rs"]
+mod thread_created;
+
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
 use goat2_host_mcp_dispatch::HostMcp as _;
 use goat2_host_testkit as _;
@@ -17,8 +26,8 @@ use std::time::{Duration, Instant};
 use goat2_contracts::{
     BoardEvent, BoardEventKind, BoardId, BoardMemberId, BoardMembersInput, BoardMembershipOrigin,
     BoardPostInput, BoardReadInput, BoardTrustPartition, BoardWaitInput, BoardWaitResult,
-    ChildResultStatus, ClientFrame, InputAccepted, InputMode, InputSource, LogEvent,
-    ModelSelection, RequestKind, StartMode, ThreadId, ThreadKind,
+    ChildResultStatus, ClientFrame, InputAccepted, InputMode, InputSource, LogEvent, RequestKind,
+    StartMode, ThreadId, ThreadKind,
 };
 use goat2_host::api::thread_start_input;
 use goat2_host::api::{
@@ -191,31 +200,12 @@ fn steers(t: &T, id: &ThreadId) -> usize {
 async fn start_user_thread(t: &T, key: &str, text: Option<&str>) -> ThreadId {
     let value = t
         .host
-        .command(ClientFrame::StartThread {
-            additional_workspace_roots: None,
-            context_records: None,
-            interaction_mode: None,
-            attachments: None,
-            machine: None,
-            req_id: format!("r-{key}"),
-            client_request_id: key.into(),
-            kind: ThreadKind::User,
-            title: Some(key.into()),
-            bot_id: None,
-            parent: None,
-            side_chat_of: None,
-            model_selection: Some(ModelSelection {
-                instance_id: "codex".into(),
-                model: "test-model".into(),
-                options: None,
+        .command(start_thread::start_thread(
+            key,
+            serde_json::json!({
+                "reqId": format!("r-{key}"), "text": text
             }),
-            runtime_mode: None,
-            cwd: Some("/tmp".into()),
-            text: text.map(str::to_owned),
-            mode: None,
-            workspace_strategy: None,
-            project_id: None,
-        })
+        ))
         .await
         .unwrap();
     value.thread_id.unwrap()
@@ -936,28 +926,16 @@ async fn an_upgrade_with_many_historical_threads_creates_no_board_and_wakes_noth
                 let child = ThreadId::new(format!("thr_hist_child_{i}"));
                 for (id, link) in [(&parent, None), (&child, Some(&parent))] {
                     let created = goat2_contracts::ThreadCreated {
-                        capability_ceiling: None,
                         kind: if link.is_some() {
                             ThreadKind::Worker
                         } else {
                             ThreadKind::User
                         },
-                        title: id.to_string(),
                         project_id: card.project_id.clone(),
-                        bot_id: None,
                         parent: link
                             .map(|p| goat2_contracts::ParentRef::new((*p).clone(), "item".into())),
-                        launched_by: None,
-                        side_chat_of: None,
-                        forked_from: None,
-                        engine_ref: None,
-                        workspace: None,
-                        client_request_id: None,
-                        request_hash: None,
                         engine: card.engine.clone(),
-                        follow_up_mode: goat2_contracts::FollowUpMode::Steer,
-                        bot_work_kind: None,
-                        google_workspace_connectors: None,
+                        ..thread_created::thread_created(id.as_str())
                     };
                     store.create(id, created).unwrap();
                 }
@@ -1746,20 +1724,13 @@ async fn an_urgent_board_wake_does_not_race_ahead_of_a_pending_followup() {
     let (t, member, target) = wake_fixture(false, "turn-1").await;
     // Queue an explicit person Followup turn while turn 1 is still active.
     t.host
-        .command(ClientFrame::SendInput {
-            machine: None,
-            context_records: None,
-            req_id: "r-person-followup-1".into(),
-            client_request_id: "person-followup-1".into(),
-            thread_id: member.clone(),
-            text: "queued-followup-turn".into(),
-            mode: InputMode::Followup,
-            attachments: None,
-            workspace_strategy: None,
-            expected_pool_owner: None,
-            model_override: None,
-            quoted_message: None,
-        })
+        .command(send_input::send_input(
+            &member,
+            "r-person-followup-1",
+            "person-followup-1",
+            "queued-followup-turn",
+            InputMode::Followup,
+        ))
         .await
         .unwrap();
     let person_followup = accepted(&t, &member, "person-followup-1")

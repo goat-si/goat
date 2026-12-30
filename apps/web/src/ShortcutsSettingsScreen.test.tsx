@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
+import { createTestDom, installSettingsLayout } from "./test/virtualListLayout.ts";
 import { act, createElement } from "react";
-import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_CLIENT_SETTINGS } from "@goat2/contracts";
 import { SETTINGS_KEYBINDINGS_PATH } from "./settings/SettingsMode.tsx";
@@ -21,7 +21,7 @@ import {
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
-let cleanup: (() => void) | null = null;
+const dom = createTestDom();
 let disposeClientSettings: Disposable | null = null;
 
 function setNativeInputValue(input: HTMLInputElement, value: string) {
@@ -35,37 +35,14 @@ beforeEach(() => {
   __resetKeybindingsForTests();
   disposeClientSettings = __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS });
   setGoat2Location({ pathname: SETTINGS_KEYBINDINGS_PATH, hash: "", search: {}, state: {} });
-  if (typeof globalThis.ResizeObserver === "undefined") {
-    globalThis.ResizeObserver = class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    };
-  }
+  installSettingsLayout();
   if (typeof Element !== "undefined" && typeof Element.prototype.getAnimations !== "function") {
     Element.prototype.getAnimations = () => [];
-  }
-  if (typeof window.matchMedia !== "function") {
-    Object.defineProperty(window, "matchMedia", {
-      configurable: true,
-      writable: true,
-      value: vi.fn(() => ({
-        matches: false,
-        media: "",
-        onchange: null,
-        addEventListener: () => {},
-        removeEventListener: () => {},
-        addListener: () => {},
-        removeListener: () => {},
-        dispatchEvent: () => true,
-      })),
-    });
   }
 });
 
 afterEach(() => {
-  cleanup?.();
-  cleanup = null;
+  dom.cleanup();
   disposeClientSettings?.[Symbol.dispose]();
   disposeClientSettings = null;
   vi.restoreAllMocks();
@@ -75,13 +52,7 @@ afterEach(() => {
 });
 
 async function renderShortcutsScreen(query?: string) {
-  const container = document.createElement("div");
-  document.body.appendChild(container);
-  const root = createRoot(container);
-  cleanup = () => {
-    act(() => root.unmount());
-    container.remove();
-  };
+  const { host: container, root } = dom.mount();
   await act(async () => {
     root.render(createElement(V1I18n, null, createElement(ShortcutsSettingsScreen)));
   });

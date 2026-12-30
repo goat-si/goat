@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, createElement } from "react";
-import { createRoot } from "react-dom/client";
+import { createTestDom } from "../../test/virtualListLayout.ts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setWebLocaleForTest } from "../../i18n/index.ts";
 import { captureLocationAuthToken, resetCapturedHostAuthTokenForTest } from "../../host/hostHttpBase.ts";
@@ -13,19 +13,7 @@ import {
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
-let cleanup: (() => void) | null = null;
-
-function render(node: ReturnType<typeof createElement>) {
-  const host = document.createElement("div");
-  document.body.appendChild(host);
-  const root = createRoot(host);
-  act(() => root.render(node));
-  cleanup = () => {
-    act(() => root.unmount());
-    host.remove();
-  };
-  return host;
-}
+const { cleanup, render } = createTestDom();
 
 async function flushMicrotasks(): Promise<void> {
   await act(async () => {
@@ -43,8 +31,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  cleanup?.();
-  cleanup = null;
+  cleanup();
   setWebLocaleForTest(null);
   delete (window as { goat2Host?: unknown }).goat2Host;
   resetComposerSpeechCapabilityForTest();
@@ -172,7 +159,7 @@ describe("ComposerVoiceButton", () => {
     expect(onClick).toHaveBeenCalledTimes(1);
 
     // When explicitly disabled, button does not fire onClick
-    cleanup?.();
+    cleanup();
     const disabledClick = vi.fn();
     const disabledHost = render(
       createElement(ComposerVoiceButton, {

@@ -369,22 +369,3 @@ export function formatElapsedDurationLabel(isoDate: string, nowMs: number = Date
 
   return localizeDurationText(`${Math.floor(hours / 24)}d`, locale);
 }
-
-/** Pass nowMs to match a parent-driven render tick. */
-export function formatExpiresInLabel(isoDate: string, nowMs: number = Date.now(), locale?: WebLocale): string {
-  const date = parseTimestampDate(isoDate);
-  if (!date) return "";
-  const diffMs = date.getTime() - nowMs;
-  if (diffMs <= 0) return webT("time.expired", undefined, locale);
-
-  const totalSeconds = Math.floor(diffMs / 1000);
-  if (totalSeconds < 5) return webT("time.expiresInAMoment", undefined, locale);
-  const parts = [
-    [Math.floor(totalSeconds / 86_400), "d"],
-    [Math.floor((totalSeconds % 86_400) / 3_600), "h"],
-    [Math.floor((totalSeconds % 3_600) / 60), "m"],
-    [totalSeconds % 60, "s"],
-  ] as const;
-  const time = parts.flatMap(([count, unit]) => (count > 0 ? [`${count}${unit}`] : [])).join(" ");
-  return webT("time.expiresIn", { time: localizeDurationText(time, locale) }, locale);
-}

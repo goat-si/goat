@@ -180,12 +180,31 @@ describe("active wake probe", () => {
     const transport = connect(["terminal_ws.binary/1"]);
     const socket = last();
     transport.wake("application-active-long");
+    vi.advanceTimersByTime(20_000);
+    transport.wake("application-active-probe");
     expect(socket.of("client_ping")).toHaveLength(0);
-    vi.advanceTimersByTime(32_999);
+    vi.advanceTimersByTime(12_999);
     expect(socket.closes).toEqual([]);
     vi.advanceTimersByTime(1);
     expect(socket.closes).toEqual([undefined]);
     expect(FakeSocket.instances).toHaveLength(2);
+    transport.close();
+  });
+
+  it("asks a host that missed three of its pings, and leaves one that keeps pinging alone", () => {
+    const transport = connect();
+    const socket = last();
+    for (let pings = 0; pings < 6; pings++) {
+      vi.advanceTimersByTime(30_000);
+      socket.receive({ type: "ping", at: "2026-12-22T00:00:00Z" });
+      socket.pong(20);
+    }
+    vi.advanceTimersByTime(89_000);
+    expect(socket.of("client_ping")).toHaveLength(7);
+    vi.advanceTimersByTime(6_000);
+    expect(socket.of("client_ping")).toHaveLength(8);
+    vi.advanceTimersByTime(1_001);
+    expect(socket.closes).toEqual([4008]);
     transport.close();
   });
 
@@ -278,6 +297,25 @@ describe("control frames through the app's client", () => {
       expect.objectContaining({ terminalId: "t1", cols: 132, rows: 50 }),
     ]);
     expect(last().of("terminal_resize")).toEqual([]);
+    client.close();
+  });
+
+  it.each(["wake", "reconnectNow"] as const)("ends a closing connection once before %s replaces it, and never sends its command again", async (how) => {
+    const { client, socket } = app();
+    const states: string[] = [];
+    socket.onState((state) => states.push(state));
+    const old = last();
+    const result = client.command({ type: "delete_thread", clientRequestId: "c-1", threadId: "t-1" } as never);
+    expect(old.of("delete_thread")).toHaveLength(1);
+    old.closing();
+    if (how === "wake") socket.wake("network-changed");
+    else client.reconnectNow();
+    expect(states).toEqual(["closed", "connecting"]);
+    await expect(result).resolves.toMatchObject({ ok: false });
+    old.closed();
+    last().open();
+    expect(states).toEqual(["closed", "connecting", "open"]);
+    expect(last().of("delete_thread")).toEqual([]);
     client.close();
   });
 

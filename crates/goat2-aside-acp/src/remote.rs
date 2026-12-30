@@ -8,9 +8,9 @@
 //!
 //! Every request, the WebSocket upgrade too, carries the token in its `Authorization` header.
 
-use std::collections::HashMap;
 use std::path::Path;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use goat2_secret_redaction::{redact_exact_needles, replacement};
@@ -91,7 +91,8 @@ where
 
 #[path = "remote_locality.rs"]
 mod locality;
-use locality::{LocalMachineIdentity, is_host_confirmed_local_in};
+pub(crate) use locality::HostLocality;
+use locality::{CachedHostLocality, LocalMachineIdentity, resolve_local_host_id};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -228,8 +229,10 @@ pub struct RemoteControlClient {
     api_url: String,
     token: Arc<String>,
     preferred_host: Option<String>,
-    /// Confirmed locality of hosts seen via `/remote/hosts`, keyed by `host_id`.
-    host_locality: Arc<Mutex<HashMap<String, bool>>>,
+    host_locality: Arc<Mutex<CachedHostLocality>>,
+    generic_name_warned: Arc<AtomicBool>,
+    #[cfg(test)]
+    local_identity_probe: Option<Arc<dyn Fn() -> LocalMachineIdentity + Send + Sync>>,
 }
 
 impl RemoteControlClient {
@@ -244,56 +247,11 @@ impl RemoteControlClient {
             api_url: cfg.api_url.trim_end_matches('/').to_owned(),
             token: Arc::new(token.to_owned()),
             preferred_host: cfg.host.clone(),
-            host_locality: Arc::new(Mutex::new(HashMap::new())),
+            host_locality: Arc::new(Mutex::new(CachedHostLocality::default())),
+            generic_name_warned: Arc::new(AtomicBool::new(false)),
+            #[cfg(test)]
+            local_identity_probe: None,
         })
-    }
-
-    fn record_host_locality(&self, hosts: &[RemoteHostInfo]) {
-        let local = LocalMachineIdentity::current();
-        let mut map = self
-            .host_locality
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        map.clear();
-        for host in hosts {
-            let confirmed =
-                is_host_confirmed_local_in(host, hosts, self.preferred_host.as_deref(), local);
-            map.insert(host.id.clone(), confirmed);
-        }
-    }
-
-    /// True ONLY when `host_id` is confirmed to be THIS local machine. Fails closed (`false`)
-    /// when unconfirmed, remote, ambiguous, or unreachable.
-    pub(crate) async fn is_host_confirmed_local(&self, host_id: &str) -> bool {
-        if self
-            .preferred_host
-            .as_deref()
-            .is_some_and(|pref| pref.trim().eq_ignore_ascii_case("remote"))
-        {
-            return false;
-        }
-        if let Some(&confirmed) = self
-            .host_locality
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(host_id)
-        {
-            return confirmed;
-        }
-        if tokio::time::timeout(Duration::from_secs(5), self.list_hosts())
-            .await
-            .ok()
-            .and_then(Result::ok)
-            .is_none()
-        {
-            return false;
-        }
-        self.host_locality
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(host_id)
-            .copied()
-            .unwrap_or(false)
     }
 
     fn build_api_url(&self, segments: &[&str]) -> Result<Url, AsideError> {
@@ -376,13 +334,23 @@ impl RemoteControlClient {
             .cloned()
             .and_then(|v| serde_json::from_value(v).ok())
             .unwrap_or_default();
-        self.record_host_locality(&hosts);
+        let local = self.probe_local_identity_async().await;
+        self.record_host_locality_with(&hosts, &local);
         Ok(hosts)
     }
 
     /// Select the target online Remote Control host ID from a previously fetched host list.
     pub fn resolve_host_id_from(&self, hosts: &[RemoteHostInfo]) -> Result<String, AsideError> {
-        self.record_host_locality(hosts);
+        let local = self.probe_local_identity();
+        self.record_host_locality_with(hosts, &local);
+        self.resolve_host_id_with(hosts, &local)
+    }
+
+    fn resolve_host_id_with(
+        &self,
+        hosts: &[RemoteHostInfo],
+        local: &LocalMachineIdentity,
+    ) -> Result<String, AsideError> {
         if let Some(pref) = self.preferred_host.as_deref().map(str::trim)
             && !pref.is_empty()
             && !pref.eq_ignore_ascii_case("local")
@@ -419,18 +387,8 @@ impl RemoteControlClient {
             .iter()
             .filter(|h| h.online && h.remote_control_enabled)
             .collect();
-        if self
-            .preferred_host
-            .as_deref()
-            .is_some_and(|pref| pref.trim().eq_ignore_ascii_case("local"))
-        {
-            let local = LocalMachineIdentity::current();
-            if let Some(found) = online.iter().find(|h| {
-                is_host_confirmed_local_in(h, hosts, self.preferred_host.as_deref(), local)
-            }) {
-                validate_path_segment("host_id", &found.id)?;
-                return Ok(found.id.clone());
-            }
+        if self.prefers_local_host() {
+            return resolve_local_host_id(hosts, &online, local);
         }
         if let Some(first) = online.first() {
             validate_path_segment("host_id", &first.id)?;
@@ -442,10 +400,25 @@ impl RemoteControlClient {
         ))
     }
 
+    fn prefers_local_host(&self) -> bool {
+        self.preferred_host
+            .as_deref()
+            .is_some_and(|pref| pref.trim().eq_ignore_ascii_case("local"))
+    }
+
     /// Discover the target online Remote Control host ID.
     pub async fn discover_host_id(&self) -> Result<String, AsideError> {
         let hosts = self.list_hosts().await?;
-        self.resolve_host_id_from(&hosts)
+        let err = match self.resolve_host_id_from(&hosts) {
+            Ok(id) => return Ok(id),
+            Err(err) => err,
+        };
+        if self.prefers_local_host() && !self.cached_locality_is_complete() {
+            let local = self.force_reprobe_local_identity_async().await;
+            self.record_host_locality_with(&hosts, &local);
+            return self.resolve_host_id_with(&hosts, &local);
+        }
+        Err(err)
     }
 
     /// Invoke an allowlisted Remote Control tRPC procedure ([ALLOWED_PROCEDURES]).
@@ -946,28 +919,26 @@ mod tests {
     #[test]
     fn maps_ultrabrowse_and_speed_to_remote_model_selection() {
         let sel = SessionSelection {
-            model: "opencodex/gpt-6.1-terra".to_owned(),
-            effort: "ultrabrowse".to_owned(),
-            speed: "ultrafast".to_owned(),
-            mode: "full-access".to_owned(),
+            model: "opencodex/gpt-6.1-terra".into(),
+            effort: "ultrabrowse".into(),
+            speed: "ultrafast".into(),
+            mode: "full-access".into(),
         };
-        let wire = build_remote_model_selection(&sel).expect("wire model");
-        assert_eq!(wire["provider"], "opencodex");
-        assert_eq!(wire["modelId"], "gpt-6.1-terra");
-        assert_eq!(wire["thinkingLevel"], "max");
-        assert_eq!(wire["speed"], "ultrafast");
+        let w = build_remote_model_selection(&sel).expect("wire");
+        assert_eq!(
+            w,
+            json!({"provider":"opencodex","modelId":"gpt-6.1-terra","thinkingLevel":"max","speed":"ultrafast"})
+        );
     }
 
     #[test]
     fn check_revoke_reply_scrubs_opaque_token_and_diagnostic_secrets() {
-        let token = "opaque_revoke_tok_4455";
-        let reply = json!({
-            "error": format!("401 Unauthorized for {token} with Bearer abcdefgh12345678")
-        });
-        let err = check_revoke_reply(&reply, token).unwrap_err();
-        let msg = err.to_string();
-        assert!(!msg.contains(token), "{msg}");
-        assert!(!msg.contains("abcdefgh12345678"), "{msg}");
+        let tok = "opaque_revoke_tok_4455";
+        let err = format!("401 Unauthorized for {tok} with Bearer abcdefgh12345678");
+        let msg = check_revoke_reply(&json!({"error": err}), tok)
+            .unwrap_err()
+            .to_string();
+        assert!(!msg.contains(tok) && !msg.contains("abcdefgh12345678"));
         assert_eq!(
             msg,
             "401 Unauthorized for [REDACTED] with Bearer [REDACTED]"

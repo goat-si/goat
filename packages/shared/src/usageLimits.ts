@@ -40,10 +40,6 @@ import { accountRefOfSourceId, quotaPoolAccountName } from "./quotaAccountName.t
 
 const MINUTE = 60_000;
 
-export function usesChatGptSharing(provider: ServerProvider | null | undefined): boolean {
-  return provider?.auth.status === "authenticated" && provider.auth.subscriptionSharing === true;
-}
-
 export type LimitPresentations = ReadonlyMap<
   EnvironmentId,
   {
@@ -54,32 +50,6 @@ export type LimitPresentations = ReadonlyMap<
     } | null;
   }
 >;
-
-export function collectExternalUsageLinks(presentations: LimitPresentations) {
-  const links = new Map<
-    string,
-    {
-      readonly label: string;
-      readonly url: string;
-      readonly message: string | undefined;
-      readonly accounts: readonly string[];
-    }
-  >();
-  for (const presentation of presentations.values()) {
-    for (const provider of providersWithLimits(presentation.serverConfig?.providers ?? [])) {
-      const external = provider.usageLimits?.externalUsage;
-      if (external && provider.auth.status === "authenticated") {
-        const account = `${provider.displayName ?? provider.accountName ?? provider.instanceId} on ${presentation.entry.target.label}`;
-        links.set(external.url, {
-          ...external,
-          message: provider.usageLimits?.unavailable?.message,
-          accounts: [...new Set([...(links.get(external.url)?.accounts ?? []), account])],
-        });
-      }
-    }
-  }
-  return [...links.values()];
-}
 
 /** Where GOAT learned of an account: an OpenCodex pool, a login on an environment, or a proxy. */
 export type LimitOrigin =

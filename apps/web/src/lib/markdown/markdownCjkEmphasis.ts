@@ -71,12 +71,3 @@ export function remarkCjkEmphasis(this: Processor) {
     }
   }
 }
-
-/** A closed formula that a math-enabled display parser typesets verbatim, with its delimiter widths. */
-export type MarkdownFormula = { start: number; end: number; open: number; close: number };
-/** Dollar signs outside closed formulas and known text offsets may still open a formula. */
-export type MarkdownMath = {
-  formulas: ReadonlyArray<MarkdownFormula>;
-  textDollars: ReadonlySet<number>;
-};
-

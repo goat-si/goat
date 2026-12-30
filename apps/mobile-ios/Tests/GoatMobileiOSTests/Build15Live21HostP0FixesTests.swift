@@ -2,18 +2,10 @@ import Foundation
 import XCTest
 @testable import GoatMobileiOSCore
 
-/// Red-first regression suite for Build 15 Live 21-Host Simulator QA P0 Fixes:
-/// - P0-1A: Async timed `card_changed` batch accumulation (eliminates batch-of-1 SQLite FTS5 trap)
-/// - P0-1B: No-op `fleet_delta` / `host_status` / unchanged `card_changed` suppression + throttled workspace rebuilds
-/// - P0-1C: 1-hop `MAX_ACTIVE_MOBILE_SOCKETS = 2` governor across 21 & 100 paired machines
-/// - P0-2: Bot Chat explicit `ScrollViewReader` bottom-anchoring (zero blank viewport on open)
-/// - P0-3: Cross-host `launchedBy` child folding, remote `delegate_task` Priority guard, & ancestor pull-in
-/// - P0-4: `(providerInstanceId, slug)` catalog deduplication & rail phrase lookup (fixes fake Pi `П` logo)
-/// - P0-5: Literal `NO_REPLY` / `[SILENT]` / `NOTHING_TO_DO` suppression on bot roster subtitles
 final class Build15Live21HostP0FixesTests: XCTestCase {
     // MARK: - Helpers
 
-    private final class SocketCapSpyBridge: NativeClientBridgeProtocol, @unchecked Sendable {
+    private final class SocketCapSpyBridge: ForwardingTestBridge, @unchecked Sendable {
         let inner = FakeNativeClientBridge()
         private let lock = NSLock()
         private var _activeSocketByEnv: [String: String] = [:]
@@ -35,13 +27,6 @@ final class Build15Live21HostP0FixesTests: XCTestCase {
         var sentRawTexts: [(socketID: String, text: String)] {
             lock.withLock { _sentRawTexts }
         }
-
-        func subscribeWake(_ onWake: @escaping @Sendable () -> Void) throws -> UInt64 { try inner.subscribeWake(onWake) }
-        func unsubscribeWake(token: UInt64) { inner.unsubscribeWake(token: token) }
-        func drainChanges(maxItems: UInt32) -> NativeChangeBatch { inner.drainChanges(maxItems: maxItems) }
-        func setActiveSurface(_ surface: NativeClientSurface) { inner.setActiveSurface(surface) }
-        func metricsSnapshot() -> FfiBoundaryMetricsSnapshot { inner.metricsSnapshot() }
-        func canonicalMethodName(_ method: String) -> String { inner.canonicalMethodName(method) }
 
         func openManagedSocket(environmentID: String, request: PenOpenSocketRequest) throws {
             lock.withLock {
@@ -71,15 +56,6 @@ final class Build15Live21HostP0FixesTests: XCTestCase {
             lock.withLock { _sentRawTexts.append((socketID, text)) }
             try inner.sendRawText(socketID: socketID, text: text)
         }
-        func sendRpcRequest(
-            socketID: String, environmentID: String, method: String,
-            paramsJSON: String, clientRequestID: String?, timeoutMs: UInt64?
-        ) throws -> String {
-            try inner.sendRpcRequest(
-                socketID: socketID, environmentID: environmentID, method: method,
-                paramsJSON: paramsJSON, clientRequestID: clientRequestID, timeoutMs: timeoutMs
-            )
-        }
         func cancelRpcRequest(requestID: String) { inner.cancelRpcRequest(requestID: requestID) }
         func subscribeTopic(
             socketID: String, environmentID: String, topic: String,
@@ -91,46 +67,6 @@ final class Build15Live21HostP0FixesTests: XCTestCase {
                 paramsJSON: paramsJSON, cursor: cursor
             )
         }
-        func newPhoneIdentity() throws -> PenPhoneIdentityRecord { try inner.newPhoneIdentity() }
-        func phoneIdentity(fromNoiseKeyB64 noiseKeyB64: String) throws -> PenPhoneIdentityRecord {
-            try inner.phoneIdentity(fromNoiseKeyB64: noiseKeyB64)
-        }
-        func pairOpen(request: PenPairingDialRequest) throws -> PenPairingOpenedRecord { try inner.pairOpen(request: request) }
-        func pairHttp(handleID: String, method: String, path: String, bodyText: String?, timeoutMs: UInt32) throws -> PenPairingHttpResponse {
-            try inner.pairHttp(handleID: handleID, method: method, path: path, bodyText: bodyText, timeoutMs: timeoutMs)
-        }
-        func pairClose(handleID: String) { inner.pairClose(handleID: handleID) }
-        func queryShellCards(environmentID: String?, limit: UInt32) throws -> [NativeShellCardRecord] {
-            try inner.queryShellCards(environmentID: environmentID, limit: limit)
-        }
-        func listActivityItems(environmentID: String?) throws -> [NativeActivityItemRecord] {
-            try inner.listActivityItems(environmentID: environmentID)
-        }
-        func activeMarkdownSnapshot(environmentID: String, threadID: String) -> String? {
-            inner.activeMarkdownSnapshot(environmentID: environmentID, threadID: threadID)
-        }
-        func enqueueOutbox(
-            entryID: String, clientRequestID: String, environmentID: String,
-            scopeID: String, kind: NativeOutboxKind, payloadJSON: String, attachmentPaths: [String]
-        ) throws -> NativeOutboxEntryRecord {
-            try inner.enqueueOutbox(
-                entryID: entryID, clientRequestID: clientRequestID, environmentID: environmentID,
-                scopeID: scopeID, kind: kind, payloadJSON: payloadJSON, attachmentPaths: attachmentPaths
-            )
-        }
-        func listOutbox(environmentID: String, scopeID: String) throws -> [NativeOutboxEntryRecord] {
-            try inner.listOutbox(environmentID: environmentID, scopeID: scopeID)
-        }
-        func ackOutboxDelivered(clientRequestID: String) throws { try inner.ackOutboxDelivered(clientRequestID: clientRequestID) }
-        func cancelOutbox(entryID: String) throws -> Bool { try inner.cancelOutbox(entryID: entryID) }
-        func retryOutbox(entryID: String) throws -> Bool { try inner.retryOutbox(entryID: entryID) }
-        func pauseWrites() -> NativeLifecycleReport { inner.pauseWrites() }
-        func quiesceAndClose(generation: UInt64, deadlineMs: UInt32) throws -> NativeQuiesceReport {
-            try inner.quiesceAndClose(generation: generation, deadlineMs: deadlineMs)
-        }
-        func willEnterForeground() -> NativeLifecycleReport { inner.willEnterForeground() }
-        func didBecomeActive() -> NativeLifecycleReport { inner.didBecomeActive() }
-        func trimMemory() -> NativeTrimReport { inner.trimMemory() }
         func compiledRelays() -> [String] { inner.compiledRelays() }
         func shellSummary() -> NativeShellSummaryRecord? { inner.shellSummary() }
         func setInboundFrameHandler(_ handler: (@Sendable (String, String, String) -> Void)?) {

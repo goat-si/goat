@@ -6,8 +6,8 @@
 //! with a 60 s answer margin (apps/server/src/mcp/HostThreadsMcpService.ts:729-760 @0356c495278).
 
 use super::*;
-use futures_util::{SinkExt, StreamExt};
-use goat2_contracts::{HostFrame, MeshHello};
+use futures_util::StreamExt;
+
 use tokio::sync::oneshot;
 use tokio_tungstenite::tungstenite::Message;
 
@@ -169,23 +169,14 @@ impl PeerDialer for SilentWaitPeerDialer {
         let capabilities = self.capabilities.clone();
         let seen = self.seen.clone();
         tokio::spawn(async move {
-            let mut ws = tokio_tungstenite::accept_async(server).await.unwrap();
-            let machine: MachineRef = serde_json::from_value(
-                serde_json::json!({"nodeId": "peer-silent", "name": "Silent Mac"}),
+            let mut ws = accept_peer(
+                server,
+                "peer-silent",
+                "Silent Mac",
+                "0.0.0-silent",
+                capabilities,
             )
-            .unwrap();
-            let hello = HostFrame::MeshHello {
-                hello: MeshHello {
-                    protocol_version: 1,
-                    min_protocol_version: 1,
-                    capabilities,
-                    host_version: "0.0.0-silent".into(),
-                },
-                machine,
-            };
-            ws.send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
-                .await
-                .unwrap();
+            .await;
             let Some(Ok(Message::Text(raw))) = ws.next().await else {
                 return;
             };

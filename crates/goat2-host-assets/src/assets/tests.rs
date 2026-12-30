@@ -243,22 +243,46 @@ fn sniff_and_detect_safe_media_mime_preserve_security_invariants() {
     }
 }
 
+fn thread_assets(data: &Path, id: &str, title: &str, cwd: &str) -> (AssetService, ThreadId) {
+    let (store, _) = crate::store::LaneAStore::open(data).unwrap();
+    let thread = ThreadId::new(id);
+    create_test_thread(&store, &thread, title, cwd);
+    let assets = AssetService::new(data.join("threads"), Arc::new(store), Some(data.to_owned()));
+    (assets, thread)
+}
+
+async fn serve_assets(
+    assets: Arc<AssetService>,
+) -> (
+    std::net::SocketAddr,
+    tokio::task::JoinHandle<()>,
+    reqwest::Client,
+) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        axum::serve(listener, router(assets)).await.unwrap();
+    });
+    (addr, server, reqwest::Client::new())
+}
+
+async fn range_request(
+    request: reqwest::RequestBuilder,
+    range: impl AsRef<str>,
+) -> reqwest::Response {
+    request
+        .header("range", range.as_ref())
+        .send()
+        .await
+        .unwrap()
+}
+
 #[tokio::test]
 async fn streaming_thread_blob_range_reads_seek_only_requested_slice_and_head_reads_zero_bytes() {
-    use crate::store::LaneAStore;
-
     let dir = tempfile::tempdir().unwrap();
-    let (store, _) = LaneAStore::open(dir.path()).unwrap();
-    let store = Arc::new(store);
-    let thread_id = ThreadId::new("thr-stream-range");
-    create_test_thread(&*store, &thread_id, "stream", "/tmp");
-
+    let (assets, thread_id) = thread_assets(dir.path(), "thr-stream-range", "stream", "/tmp");
+    let assets = Arc::new(assets);
     let threads_dir = dir.path().join("threads");
-    let assets = Arc::new(AssetService::new(
-        threads_dir.clone(),
-        store,
-        Some(dir.path().to_path_buf()),
-    ));
 
     // Create a 2 MiB deterministic media blob in `<thread>/blobs/large.mp4` (32x chunk size).
     let total: usize = 2 * 1024 * 1024;
@@ -294,15 +318,7 @@ async fn streaming_thread_blob_range_reads_seek_only_requested_slice_and_head_re
         })
         .unwrap();
 
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let assets_for_router = assets.clone();
-    let server = tokio::spawn(async move {
-        axum::serve(listener, router(assets_for_router))
-            .await
-            .unwrap();
-    });
-    let client = reqwest::Client::new();
+    let (addr, server, client) = serve_assets(assets.clone()).await;
     let full_blob = format!("http://{addr}{}", blob_url.relative_url);
     let full_ws = format!("http://{addr}{}", ws_url.relative_url);
 
@@ -322,12 +338,7 @@ async fn streaming_thread_blob_range_reads_seek_only_requested_slice_and_head_re
 
     // 2. HEAD with Range -> 206 Partial Content with exact Content-Range/Length and 0 bytes read.
     assets.reset_test_body_bytes_read();
-    let r = client
-        .head(&full_blob)
-        .header("range", "bytes=1048576-1048703")
-        .send()
-        .await
-        .unwrap();
+    let r = range_request(client.head(&full_blob), "bytes=1048576-1048703").await;
     assert_eq!(r.status(), 206);
     assert_eq!(
         r.headers()["content-range"],
@@ -339,12 +350,7 @@ async fn streaming_thread_blob_range_reads_seek_only_requested_slice_and_head_re
 
     // 3. HEAD with out-of-bounds Range -> 416 with bytes */total and 0 bytes read.
     assets.reset_test_body_bytes_read();
-    let r = client
-        .head(&full_blob)
-        .header("range", format!("bytes={total}-"))
-        .send()
-        .await
-        .unwrap();
+    let r = range_request(client.head(&full_blob), format!("bytes={total}-")).await;
     assert_eq!(r.status(), 416);
     assert_eq!(r.headers()["content-range"], format!("bytes */{total}"));
     assert!(r.bytes().await.unwrap().is_empty());
@@ -352,12 +358,7 @@ async fn streaming_thread_blob_range_reads_seek_only_requested_slice_and_head_re
 
     // 4. GET mid-file 64-byte Range at 1 MiB offset -> seeks directly, reads ONLY 64 bytes!
     assets.reset_test_body_bytes_read();
-    let r = client
-        .get(&full_blob)
-        .header("range", "bytes=1048576-1048639")
-        .send()
-        .await
-        .unwrap();
+    let r = range_request(client.get(&full_blob), "bytes=1048576-1048639").await;
     assert_eq!(r.status(), 206);
     assert_eq!(
         r.headers()["content-range"],
@@ -376,12 +377,7 @@ async fn streaming_thread_blob_range_reads_seek_only_requested_slice_and_head_re
 
     // 5. GET multi-chunk Range (200,000 bytes > 3x STREAM_CHUNK_SIZE) -> streams cleanly.
     assets.reset_test_body_bytes_read();
-    let r = client
-        .get(&full_blob)
-        .header("range", "bytes=500000-699999")
-        .send()
-        .await
-        .unwrap();
+    let r = range_request(client.get(&full_blob), "bytes=500000-699999").await;
     assert_eq!(r.status(), 206);
     assert_eq!(r.headers()["content-length"], "200000");
     assert_eq!(
@@ -392,12 +388,7 @@ async fn streaming_thread_blob_range_reads_seek_only_requested_slice_and_head_re
 
     // 6. GET suffix Range (bytes=-256) -> seeks to tail and reads only 256 bytes.
     assets.reset_test_body_bytes_read();
-    let r = client
-        .get(&full_blob)
-        .header("range", "bytes=-256")
-        .send()
-        .await
-        .unwrap();
+    let r = range_request(client.get(&full_blob), "bytes=-256").await;
     assert_eq!(r.status(), 206);
     assert_eq!(
         r.headers()["content-range"],
@@ -410,12 +401,7 @@ async fn streaming_thread_blob_range_reads_seek_only_requested_slice_and_head_re
     // 7. GET open-ended Range (bytes=2097000-) -> reads only remaining 152 bytes.
     assets.reset_test_body_bytes_read();
     let start = total - 152;
-    let r = client
-        .get(&full_blob)
-        .header("range", format!("bytes={start}-"))
-        .send()
-        .await
-        .unwrap();
+    let r = range_request(client.get(&full_blob), format!("bytes={start}-")).await;
     assert_eq!(r.status(), 206);
     assert_eq!(
         r.headers()["content-range"],
@@ -427,12 +413,7 @@ async fn streaming_thread_blob_range_reads_seek_only_requested_slice_and_head_re
 
     // 8. GET out-of-bounds Range -> 416 with 0 bytes read.
     assets.reset_test_body_bytes_read();
-    let r = client
-        .get(&full_blob)
-        .header("range", format!("bytes={total}-"))
-        .send()
-        .await
-        .unwrap();
+    let r = range_request(client.get(&full_blob), format!("bytes={total}-")).await;
     assert_eq!(r.status(), 416);
     assert_eq!(r.headers()["content-range"], format!("bytes */{total}"));
     assert_eq!(assets.test_body_bytes_read(), 0);
@@ -447,12 +428,7 @@ async fn streaming_thread_blob_range_reads_seek_only_requested_slice_and_head_re
     assert_eq!(assets.test_body_bytes_read(), 0);
 
     assets.reset_test_body_bytes_read();
-    let r = client
-        .get(&full_ws)
-        .header("range", "bytes=131072-131199")
-        .send()
-        .await
-        .unwrap();
+    let r = range_request(client.get(&full_ws), "bytes=131072-131199").await;
     assert_eq!(r.status(), 206);
     let ws_etag = r.headers()["etag"].to_str().unwrap().to_owned();
     assert!(ws_etag.starts_with('"') && ws_etag.ends_with('"'));
@@ -463,36 +439,27 @@ async fn streaming_thread_blob_range_reads_seek_only_requested_slice_and_head_re
     assert_eq!(assets.test_body_bytes_read(), 128);
 
     // 9b. If-Range matching strong ETag returns 206; weak ETag, date, or stale ETag after file mutation falls back to 200 OK full body.
-    let r = client
-        .get(&full_ws)
-        .header("range", "bytes=10-19")
-        .header("if-range", &ws_etag)
-        .send()
-        .await
-        .unwrap();
+    let if_range = async |etag: &str| {
+        client
+            .get(&full_ws)
+            .header("range", "bytes=10-19")
+            .header("if-range", etag)
+            .send()
+            .await
+            .unwrap()
+    };
+    let r = if_range(&ws_etag).await;
     assert_eq!(r.status(), 206);
     assert_eq!(r.bytes().await.unwrap().as_ref(), &ws_payload[10..=19]);
 
-    let r = client
-        .get(&full_ws)
-        .header("range", "bytes=10-19")
-        .header("if-range", format!("W/{ws_etag}"))
-        .send()
-        .await
-        .unwrap();
+    let r = if_range(&format!("W/{ws_etag}")).await;
     assert_eq!(r.status(), 200);
     assert_eq!(r.bytes().await.unwrap().len(), ws_payload.len());
 
     // Replace workspace file with a different payload of different length -> stale ETag falls back to 200 OK with new bytes.
     let ws_updated: Vec<u8> = vec![0xAB; 512];
     std::fs::write(ws.path().join("clip.webm"), &ws_updated).unwrap();
-    let r = client
-        .get(&full_ws)
-        .header("range", "bytes=10-19")
-        .header("if-range", &ws_etag)
-        .send()
-        .await
-        .unwrap();
+    let r = if_range(&ws_etag).await;
     assert_eq!(r.status(), 200);
     assert_ne!(r.headers()["etag"].to_str().unwrap(), ws_etag);
     assert_eq!(r.bytes().await.unwrap().as_ref(), ws_updated.as_slice());
@@ -558,13 +525,7 @@ async fn native_app_icon_mints_reuses_claim_and_serves_png_over_http() {
         Err(AssetError::Outside)
     );
 
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move {
-        axum::serve(listener, router(assets)).await.unwrap();
-    });
-
-    let client = reqwest::Client::new();
+    let (addr, server, client) = serve_assets(assets).await;
     let full = format!("http://{addr}{}", url1.relative_url);
     let resp = client.get(&full).send().await.unwrap();
     assert_eq!(resp.status(), 200);
@@ -620,13 +581,7 @@ async fn surface_icon_mint_and_serve_private_capability_url() {
         Err(AssetError::InvalidId)
     );
 
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move {
-        axum::serve(listener, router(assets)).await.unwrap();
-    });
-
-    let client = reqwest::Client::new();
+    let (addr, server, client) = serve_assets(assets).await;
     let full = format!("http://{addr}{}", url1.relative_url);
     let resp = client.get(&full).send().await.unwrap();
     assert_eq!(resp.status(), 200);
@@ -692,21 +647,10 @@ async fn stream_file_range_aborts_if_file_is_modified_in_place_before_final_chun
 
 #[test]
 fn mint_populates_image_dimensions_and_file_revision_and_updates_on_edit() {
-    use crate::store::LaneAStore;
-
     let dir = tempfile::tempdir().unwrap();
-    let (store, _) = LaneAStore::open(dir.path()).unwrap();
-    let store = Arc::new(store);
-    let thread_id = ThreadId::new("thr-s3-meta");
     let ws = tempfile::tempdir().unwrap();
     let cwd = ws.path().to_str().unwrap().to_owned();
-    create_test_thread(&*store, &thread_id, "s3", &cwd);
-
-    let assets = AssetService::new(
-        dir.path().join("threads"),
-        store,
-        Some(dir.path().to_path_buf()),
-    );
+    let (assets, thread_id) = thread_assets(dir.path(), "thr-s3-meta", "s3", &cwd);
 
     let make_png = |w: u32, h: u32| -> Vec<u8> {
         let mut out = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
@@ -721,12 +665,15 @@ fn mint_populates_image_dimensions_and_file_revision_and_updates_on_edit() {
     // Workspace image gets dimensions + revision; editing updates both.
     let shot = ws.path().join("shot.png");
     std::fs::write(&shot, make_png(640, 360)).unwrap();
-    let first = assets
-        .mint(AssetSource::WorkspaceFile {
-            cwd: cwd.clone(),
-            relative_path: "shot.png".into(),
-        })
-        .unwrap();
+    let mint_file = |path: &str| {
+        assets
+            .mint(AssetSource::WorkspaceFile {
+                cwd: cwd.clone(),
+                relative_path: path.into(),
+            })
+            .unwrap()
+    };
+    let first = mint_file("shot.png");
     assert_eq!(
         first.image_dimensions,
         Some(ImageDimensions {
@@ -742,12 +689,7 @@ fn mint_populates_image_dimensions_and_file_revision_and_updates_on_edit() {
     );
 
     std::fs::write(&shot, [make_png(1280, 720), vec![0u8; 32]].concat()).unwrap();
-    let edited = assets
-        .mint(AssetSource::WorkspaceFile {
-            cwd: cwd.clone(),
-            relative_path: "shot.png".into(),
-        })
-        .unwrap();
+    let edited = mint_file("shot.png");
     assert_eq!(
         edited.image_dimensions,
         Some(ImageDimensions {
@@ -759,12 +701,7 @@ fn mint_populates_image_dimensions_and_file_revision_and_updates_on_edit() {
 
     // Non-image workspace file omits image_dimensions but still carries file_revision.
     std::fs::write(ws.path().join("clip.mp4"), b"0123456789").unwrap();
-    let video = assets
-        .mint(AssetSource::WorkspaceFile {
-            cwd: cwd.clone(),
-            relative_path: "clip.mp4".into(),
-        })
-        .unwrap();
+    let video = mint_file("clip.mp4");
     assert_eq!(video.image_dimensions, None);
     assert!(video.file_revision.is_some());
 
@@ -807,13 +744,8 @@ fn thread_blobs_and_blobs_dir_enforce_owner_only_unix_modes() {
     };
 
     let dir = tempfile::tempdir().unwrap();
-    let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
-    let store: Arc<dyn crate::store::ThreadStore> = Arc::new(store);
-    let thread_id = ThreadId::new("thr-blob-perms");
-    create_test_thread(&*store, &thread_id, "blob perms", "/tmp");
-
+    let (assets, thread_id) = thread_assets(dir.path(), "thr-blob-perms", "blob perms", "/tmp");
     let threads_dir = dir.path().join("threads");
-    let assets = AssetService::new(threads_dir.clone(), store, Some(dir.path().to_path_buf()));
     let blob_ref = assets
         .put_thread_blob(&thread_id, "att-perm", "text/html", b"<h1>hi</h1>")
         .unwrap();
@@ -915,15 +847,8 @@ async fn http_if_none_match_returns_304_with_zero_body_reads_and_svg_gets_xml_cs
     )
     .unwrap();
 
-    let (store, _) = crate::store::LaneAStore::open(&data_dir).unwrap();
-    let store: Arc<dyn crate::store::ThreadStore> = Arc::new(store);
-    let thread = ThreadId::new("thr-304-svg");
-    create_test_thread(&*store, &thread, "svg", repo.to_str().unwrap());
-    let assets = Arc::new(AssetService::new(
-        data_dir.join("threads"),
-        store,
-        Some(data_dir.clone()),
-    ));
+    let (assets, thread) = thread_assets(&data_dir, "thr-304-svg", "svg", repo.to_str().unwrap());
+    let assets = Arc::new(assets);
     let url = assets
         .mint_workspace_asset(
             repo.to_str().unwrap(),
@@ -932,15 +857,7 @@ async fn http_if_none_match_returns_304_with_zero_body_reads_and_svg_gets_xml_cs
         )
         .unwrap();
 
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let assets_for_router = assets.clone();
-    let server = tokio::spawn(async move {
-        axum::serve(listener, router(assets_for_router))
-            .await
-            .unwrap();
-    });
-    let client = reqwest::Client::new();
+    let (addr, server, client) = serve_assets(assets.clone()).await;
     let full_url = format!("http://{addr}{}", url.relative_url);
 
     let res = client.get(&full_url).send().await.unwrap();
@@ -969,13 +886,8 @@ async fn http_if_none_match_returns_304_with_zero_body_reads_and_svg_gets_xml_cs
 #[test]
 fn put_thread_blob_persists_real_extension_and_reads_legacy_txt_blobs() {
     let dir = tempfile::tempdir().unwrap();
-    let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
-    let store: Arc<dyn crate::store::ThreadStore> = Arc::new(store);
-    let thread_id = ThreadId::new("thr-real-ext");
-    create_test_thread(&*store, &thread_id, "real ext", "/tmp");
-
+    let (assets, thread_id) = thread_assets(dir.path(), "thr-real-ext", "real ext", "/tmp");
     let threads_dir = dir.path().join("threads");
-    let assets = AssetService::new(threads_dir.clone(), store, Some(dir.path().to_path_buf()));
 
     let png = app_icons::tests::make_test_png(16, 16);
     let png_ref = assets

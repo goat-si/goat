@@ -1,42 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { HostClient } from "./client.ts";
 import { memoryStorage } from "./outbox.ts";
-import type { ClientFrame, HostFrame } from "./wire.ts";
-import type { ConnectionState, Transport } from "./transport.ts";
-
-class ScriptedTransport implements Transport {
-  state: ConnectionState = "connecting";
-  sent: ClientFrame[] = [];
-  private frames = new Set<(f: HostFrame) => void>();
-  private states = new Set<(s: ConnectionState) => void>();
-
-  send(frame: ClientFrame) {
-    this.sent.push(frame);
-  }
-  onFrame(cb: (f: HostFrame) => void) {
-    this.frames.add(cb);
-    return () => {
-      this.frames.delete(cb);
-    };
-  }
-  onState(cb: (s: ConnectionState) => void) {
-    this.states.add(cb);
-    return () => {
-      this.states.delete(cb);
-    };
-  }
-  open() {
-    this.state = "open";
-    for (const cb of this.states) cb("open");
-  }
-  emit(frame: HostFrame) {
-    for (const cb of this.frames) cb(frame);
-  }
-  close() {
-    this.state = "closed";
-    for (const cb of this.states) cb("closed");
-  }
-}
+import { ScriptedTransport } from "./__tests__/clientFixtures.ts";
 
 describe("HostClient computer_use_state", () => {
   it("handles live unscoped computer_use_state pushes and stop/resume transitions without dropping frames", () => {

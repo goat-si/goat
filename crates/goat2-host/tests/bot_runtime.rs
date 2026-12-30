@@ -6704,7 +6704,7 @@ async fn a_steer_after_the_last_result_is_still_owed_an_answer() {
     let late = steer_in(&t, &id, "ls-2", "and the lint?").await;
     steers_read(&t, &id, &[late]).await;
     t.fake.finish_turn(&id, "NO_REPLY");
-    settled(&t, &id).await;
+    wait_for_run_hooks(&t, &id).await;
     assert_eq!(
         sent_lines(&t, &id),
         vec![

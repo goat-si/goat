@@ -2,10 +2,13 @@
 //! restart recovery (`ListenerReady`) and report where it is (`startup`); a recovery that fails
 //! leaves the listener serving reads while writes stay refused (`OperationalReady` never comes).
 
+#[path = "support/send_input.rs"]
+mod send_input;
+
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
 use goat2_host_testkit as _;
 
-use goat2_contracts::{ClientFrame, InputMode};
+use goat2_contracts::InputMode;
 use goat2_host::api::WsHost;
 use goat2_host::config::HostConfig;
 
@@ -148,20 +151,13 @@ async fn a_failed_recovery_keeps_the_listener_serving_reads_and_refusing_writes(
         .clone();
     let refused = running
         .host
-        .command(ClientFrame::SendInput {
-            machine: None,
-            context_records: None,
-            req_id: "r-after-failed-recovery".into(),
-            client_request_id: "after-failed-recovery".into(),
-            thread_id: card.id.clone(),
-            text: "hello".into(),
-            mode: InputMode::Followup,
-            attachments: None,
-            workspace_strategy: None,
-            expected_pool_owner: None,
-            model_override: None,
-            quoted_message: None,
-        })
+        .command(send_input::send_input(
+            &card.id,
+            "r-after-failed-recovery",
+            "after-failed-recovery",
+            "hello",
+            InputMode::Followup,
+        ))
         .await
         .expect_err("a write is refused while recovery failed");
     assert_eq!(refused.message, error);
