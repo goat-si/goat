@@ -19,7 +19,7 @@ mod target;
 
 pub(crate) use {
     checked::PROBE_CHECKED_FN, dispatch::ACTIVE_INPUT_KIND_FN, drag::DRAG_SOURCE_FN,
-    landing::FOCUSED_THROUGH_FN, landing::HOLDS_FOCUS_FN, target::FRAMES_OF_ELEMENT_FN,
+    landing::HOLDS_FOCUS_FN, target::FRAMES_OF_ELEMENT_FN,
 };
 
 use dispatch::{click_at, dispatch, expired, mouse};

@@ -98,25 +98,10 @@ async fn browser_refused(method: AppMethod, args: Value, expected: &str, tool: &
 
 #[cfg(unix)]
 #[tokio::test]
-async fn browser_web_selection_is_refused_before_driver() {
-    browser_refused(
-        AppMethod::SelectText,
-        json!("web"),
-        "That element is web content in a browser; screen.app() does not drive pages.",
-        "select_text",
-    )
-    .await;
-}
-#[cfg(unix)]
-#[tokio::test]
-async fn browser_web_click_is_refused_before_driver() {
-    browser_refused(
-        AppMethod::Click,
-        json!("web"),
-        "That element is web content in a browser; screen.app() does not drive pages.",
-        "click",
-    )
-    .await;
+async fn browser_web_selection_and_click_are_refused_before_driver() {
+    let web = "That element is web content in a browser; screen.app() does not drive pages.";
+    browser_refused(AppMethod::SelectText, json!("web"), web, "select_text").await;
+    browser_refused(AppMethod::Click, json!("web"), web, "click").await;
 }
 #[cfg(unix)]
 #[tokio::test]
@@ -132,20 +117,9 @@ async fn browser_address_is_refused_before_driver() {
 #[cfg(unix)]
 #[tokio::test]
 async fn browser_drag_web_endpoint_is_refused_before_driver() {
-    browser_refused(
-        AppMethod::Drag,
-        json!("drag"),
-        "That element is web content in a browser; screen.app() does not drive pages.",
-        "drag",
-    )
-    .await;
-    browser_refused(
-        AppMethod::Drag,
-        json!("drag_from"),
-        "That element is web content in a browser; screen.app() does not drive pages.",
-        "drag",
-    )
-    .await;
+    let web = "That element is web content in a browser; screen.app() does not drive pages.";
+    browser_refused(AppMethod::Drag, json!("drag"), web, "drag").await;
+    browser_refused(AppMethod::Drag, json!("drag_from"), web, "drag").await;
 }
 #[cfg(unix)]
 #[tokio::test]
@@ -365,7 +339,7 @@ async fn browser_filtered_read_is_unverified() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn browser_since_read_is_unverified() {
+async fn browser_diff_read_is_whole_and_allows_native_input() {
     let (engine, dir, _) = browser_fixture("com.google.Chrome").await;
     let base = {
         let inner = engine.inner.lock().await;
@@ -388,22 +362,15 @@ async fn browser_since_read_is_unverified() {
         .expect("diff read");
     let refs = observed.value["elements"].as_array().unwrap();
     let element = refs.iter().find(|e| e["index"] == 6).expect("field")["ref"].clone();
-    let err = engine
+    engine
         .call(bound_ctx(), AppMethod::Click, json!({"elementRef":element}))
         .await
-        .expect_err("diff ancestry unverified");
-    assert_eq!(err.code(), "browser_surface_required");
-    assert!(err.message().contains("could not tell"));
-    assert!(err.nothing_sent());
+        .expect("a whole read verifies the field");
     let calls = std::fs::read_to_string(dir.path().join("browser-calls.jsonl")).unwrap();
-    assert!(calls.lines().any(|line| {
-        let v = serde_json::from_str::<Value>(line).unwrap();
-        v["tool"] == "get_window_state" && v["args"]["since"].is_string()
-    }));
     assert!(
         !calls
             .lines()
-            .any(|line| serde_json::from_str::<Value>(line).unwrap()["tool"] == "click")
+            .any(|line| serde_json::from_str::<Value>(line).unwrap()["args"]["since"].is_string())
     );
 }
 
