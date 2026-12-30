@@ -14,20 +14,13 @@ use goat2_aside_acp::config::AsideAcpConfig;
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, watch};
 
-use crate::support::TestClient;
+use crate::support::{TestClient, cli_config};
 
 pub fn config(dir: &Path, aside_bin: PathBuf, api_url: Option<String>) -> AsideAcpConfig {
     AsideAcpConfig {
-        aside_bin,
         api_token: api_url.as_ref().map(|_| "test-rc-token".to_owned()),
         api_url: api_url.unwrap_or_else(|| "https://api.aside.com".to_owned()),
-        account: None,
-        profile: None,
-        host: None,
-        caller_agent: "other".to_owned(),
-        state_dir: dir.join("state"),
-        models_config_path: dir.join("missing-models.toml"),
-        aside_home: None,
+        ..cli_config(dir, aside_bin)
     }
 }
 

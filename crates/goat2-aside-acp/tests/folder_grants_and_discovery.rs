@@ -2,6 +2,9 @@
 //! read-only CLI discovery (`account list`, `host list`, `host profiles`), strict path/host
 //! validation, ambient env isolation, and zero PII/secret leakage.
 
+#[allow(dead_code)]
+mod support;
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -17,23 +20,9 @@ use goat2_aside_acp::remote::{
     RemoteControlClient, validate_folder_grant_path, validate_path_segment,
 };
 use serde_json::{Value, json};
+use support::cli_config;
 use tokio::net::TcpListener;
 use tokio::sync::Mutex;
-
-fn base_config(dir: &Path, aside_bin: PathBuf) -> AsideAcpConfig {
-    AsideAcpConfig {
-        aside_bin,
-        api_token: None,
-        api_url: "https://api.aside.com".to_owned(),
-        account: None,
-        profile: None,
-        host: None,
-        caller_agent: "other".to_owned(),
-        state_dir: dir.join("state"),
-        models_config_path: dir.join("missing-models.toml"),
-        aside_home: None,
-    }
-}
 
 async fn serve(app: Router) -> (String, tokio::task::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
@@ -167,7 +156,7 @@ async fn folder_grants_list_and_revoke_over_allowlisted_trpc_and_reject_traversa
     let cfg = AsideAcpConfig {
         api_token: Some("opaque_secret_tok_987654".to_owned()),
         api_url,
-        ..base_config(dir.path(), "nonexistent-aside".into())
+        ..cli_config(dir.path(), "nonexistent-aside".into())
     };
 
     let client = RemoteControlClient::from_config(&cfg).expect("client");
@@ -248,7 +237,7 @@ async fn folder_grants_fails_closed_on_unknown_shape_and_false_revoke_reply() {
     let cfg = AsideAcpConfig {
         api_token: Some("opaque_secret_tok_112233".to_owned()),
         api_url,
-        ..base_config(dir.path(), "nonexistent-aside".into())
+        ..cli_config(dir.path(), "nonexistent-aside".into())
     };
     let client = RemoteControlClient::from_config(&cfg).expect("client");
     assert!(
@@ -285,7 +274,7 @@ async fn remote_errors_never_leak_opaque_api_token() {
     let cfg = AsideAcpConfig {
         api_token: Some(token.to_owned()),
         api_url,
-        ..base_config(dir.path(), "nonexistent-aside".into())
+        ..cli_config(dir.path(), "nonexistent-aside".into())
     };
     let report = collect_diagnostics(&cfg).await;
     let rendered = report.grants_error.expect("grants error");
@@ -380,7 +369,7 @@ esac"#,
         account: Some("u0".to_owned()),
         host: Some("local".to_owned()),
         profile: Some("prof-default".to_owned()),
-        ..base_config(dir.path(), cli)
+        ..cli_config(dir.path(), cli)
     };
 
     let accounts = list_accounts(&cfg).await.expect("accounts");
@@ -452,7 +441,7 @@ echo '{{"accounts":[]}}'"#,
     let cfg = AsideAcpConfig {
         api_token: None,
         api_url: "https://api.aside.com".to_owned(),
-        ..base_config(dir.path(), cli)
+        ..cli_config(dir.path(), cli)
     };
     let accounts = list_accounts(&cfg).await.expect("accounts");
     assert!(accounts.is_empty());
@@ -470,13 +459,13 @@ async fn cli_discovery_rejects_flag_injection_selectors() {
     let cli = fake_cli(dir.path(), "echo '{}'");
     let bad_cfg = AsideAcpConfig {
         account: Some("--evil".to_owned()),
-        ..base_config(dir.path(), cli.clone())
+        ..cli_config(dir.path(), cli.clone())
     };
     assert!(list_hosts(&bad_cfg).await.is_err());
 
     let bad_host_cfg = AsideAcpConfig {
         host: Some("-x".to_owned()),
-        ..base_config(dir.path(), cli)
+        ..cli_config(dir.path(), cli)
     };
     assert!(list_profiles(&bad_host_cfg).await.is_err());
 }

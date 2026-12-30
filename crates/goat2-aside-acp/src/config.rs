@@ -104,6 +104,23 @@ impl AsideAcpConfig {
         cfg
     }
 
+    /// A local CLI without a token, on paths nothing reads.
+    #[cfg(test)]
+    pub(crate) fn for_test() -> Self {
+        Self {
+            aside_bin: "aside".into(),
+            api_token: None,
+            api_url: DEFAULT_ASIDE_API_URL.to_owned(),
+            account: None,
+            profile: None,
+            host: None,
+            caller_agent: "other".to_owned(),
+            state_dir: "unused".into(),
+            models_config_path: "unused".into(),
+            aside_home: None,
+        }
+    }
+
     /// Resolve defaults and environment variables without CLI overrides.
     pub fn from_env() -> Self {
         let home = home_dir();
@@ -283,16 +300,9 @@ mod tests {
     #[test]
     fn debug_redacts_api_token() {
         let cfg = AsideAcpConfig {
-            aside_bin: PathBuf::from("aside"),
             api_token: Some("secret-token-should-not-appear".to_owned()),
-            api_url: DEFAULT_ASIDE_API_URL.to_owned(),
             account: Some("u0".to_owned()),
-            profile: None,
-            host: None,
-            caller_agent: "other".to_owned(),
-            state_dir: PathBuf::from("/tmp/state"),
-            models_config_path: PathBuf::from("/tmp/models.toml"),
-            aside_home: None,
+            ..AsideAcpConfig::for_test()
         };
         let rendered = format!("{cfg:?}");
         assert!(!rendered.contains("secret-token-should-not-appear"));
@@ -335,16 +345,8 @@ speeds = ["standard", "fast", "ultrafast"]
     #[test]
     fn without_token_scrubs_opaque_token_and_diagnostic_patterns() {
         let cfg = AsideAcpConfig {
-            aside_bin: PathBuf::from("aside"),
             api_token: Some("opaque_aside_tok_8877".to_owned()),
-            api_url: DEFAULT_ASIDE_API_URL.to_owned(),
-            account: None,
-            profile: None,
-            host: None,
-            caller_agent: "other".to_owned(),
-            state_dir: PathBuf::from("/tmp/state"),
-            models_config_path: PathBuf::from("/tmp/models.toml"),
-            aside_home: None,
+            ..AsideAcpConfig::for_test()
         };
         let scrubbed =
             cfg.without_token("failed with opaque_aside_tok_8877 and Bearer abcdefgh12345678");

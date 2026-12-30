@@ -879,16 +879,9 @@ mod tests {
 
     fn client(api_url: String) -> RemoteControlClient {
         RemoteControlClient::from_config(&AsideAcpConfig {
-            aside_bin: "aside".into(),
             api_token: Some("test-rc-token".to_owned()),
             api_url,
-            account: None,
-            profile: None,
-            host: None,
-            caller_agent: "other".to_owned(),
-            state_dir: "unused".into(),
-            models_config_path: "unused".into(),
-            aside_home: None,
+            ..AsideAcpConfig::for_test()
         })
         .expect("client")
     }

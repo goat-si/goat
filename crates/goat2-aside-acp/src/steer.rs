@@ -201,6 +201,12 @@ impl TurnPrompts {
         self.lock().rerun.is_some()
     }
 
+    /// A steer was sent to Aside in this turn.
+    pub(crate) fn steered(&self) -> bool {
+        let prompts = self.lock();
+        prompts.dispatched.is_some() || prompts.unproven.is_some() || !prompts.taken.is_empty()
+    }
+
     pub(crate) fn take_said(&self) -> Vec<String> {
         std::mem::take(&mut self.lock().taken)
     }
@@ -408,16 +414,9 @@ mod tests {
         let (writer, _updates) = mpsc::unbounded_channel();
         let ctx = ServerContext::new(
             crate::config::AsideAcpConfig {
-                aside_bin: "aside".into(),
-                api_token: None,
-                api_url: crate::config::DEFAULT_ASIDE_API_URL.to_owned(),
-                account: None,
-                profile: None,
-                host: None,
-                caller_agent: "other".to_owned(),
                 state_dir: dir.path().to_path_buf(),
                 models_config_path: dir.path().join("none.toml"),
-                aside_home: None,
+                ..crate::config::AsideAcpConfig::for_test()
             },
             writer,
         );
