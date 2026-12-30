@@ -220,12 +220,14 @@ fn table(obj: &Object) -> ChartTable {
     if let Some(head) = records.first()
         && columns.is_empty()
     {
+        // A workspace build keeps the order of the document, the apps get sorted keys.
         columns = head
             .keys()
             .filter(|key| !is_banned_key(key))
-            .take(MAX_TABLE_COLUMNS)
             .cloned()
             .collect();
+        columns.sort_unstable();
+        columns.truncate(MAX_TABLE_COLUMNS);
     }
     let rows = records
         .iter()

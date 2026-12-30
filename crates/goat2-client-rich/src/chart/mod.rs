@@ -544,12 +544,13 @@ mod tests {
             serde_json::json!(table.rows),
             serde_json::json!([["a", 1.0, true, null], ["b"]])
         );
-        let records = chart(r#"{"kind":"table","data":[{"p95":38,"__proto__":1},{"p95":"64"}]}"#);
+        let records =
+            chart(r#"{"kind":"table","data":[{"p95":38,"api":"a","__proto__":1},{"p95":"64"}]}"#);
         let records = records.table.unwrap();
-        assert_eq!(records.columns, ["p95"]);
+        assert_eq!(records.columns, ["api", "p95"]);
         assert_eq!(
             serde_json::json!(records.rows),
-            serde_json::json!([[38.0], [64.0]])
+            serde_json::json!([["a", 38.0], [null, 64.0]])
         );
 
         for empty in [

@@ -50,7 +50,7 @@ enum GoatChartFallbackName {
         case "Points": text = GoatL10n.sourceTextInContext("chart", "Points")
         default:
             let words = name.split(separator: " ")
-            guard words.count == 2, let number = Int(words[1]) else { return name }
+            guard words.count == 2, let number = Int(words[1]), number > 0 else { return name }
             switch words[0] {
             case "Series": text = GoatL10n.sourceText("Series \(number)")
             case "Metric": text = GoatL10n.sourceText("Metric \(number)")
