@@ -146,7 +146,13 @@ pub(super) fn open_connection(path: &Path) -> Result<Connection> {
     owner_only(path);
     conn.busy_timeout(Duration::from_secs(5))?;
     let journal = Journal::prepare(&conn, "offline-trust")?;
+    goat2_thread_store::sqlite_space::prefer_incremental(&conn)?;
     let mode = journal.apply(&conn, "FULL")?;
+    conn.pragma_update(
+        None,
+        "journal_size_limit",
+        goat2_thread_store::sqlite_space::JOURNAL_SIZE_LIMIT_BYTES,
+    )?;
     if !mode.eq_ignore_ascii_case(journal.mode()) {
         tracing::warn!(%mode, "the offline trust store did not switch its journal");
     }

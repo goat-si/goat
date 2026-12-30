@@ -457,7 +457,7 @@ impl ExternalIndex {
         source: &ExternalSource,
     ) -> Result<MemoryExternalSourceStatus, ExternalError> {
         let (file_count, bytes): (i64, i64) = self.conn.query_row(
-            "SELECT COUNT(*), COALESCE(SUM(LENGTH(CAST(content AS BLOB))), 0) FROM files WHERE source_id = ?1",
+            "SELECT COUNT(*), COALESCE(SUM(octet_length(content)), 0) FROM files WHERE source_id = ?1",
             params![source.id],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
