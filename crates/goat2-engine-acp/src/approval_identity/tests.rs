@@ -72,7 +72,6 @@ fn missing_identity_is_ordinary_unless_something_says_screen() {
         resolve(Some("c1"), &permission, None, None),
         Resolution::Ordinary
     );
-    // A canonical screen token with nothing that names the call's server and tool completely.
     let screen =
         payload(json!({"toolCallId":"c1", "title":"Run screen.run?", "rawInput":{"code":"x"}}));
     assert!(screen.screen && screen.full.is_none(), "{screen:?}");
@@ -99,8 +98,6 @@ fn missing_call_id_refuses_any_identified_or_screen_call() {
 
 #[test]
 fn partial_updates_never_complete_an_identity() {
-    // Server without tool, tool without server: neither identifies the call. GOAT's server
-    // without a tool could be any GOAT tool, so it is refused; another server's is ordinary.
     for (partial, refused) in [
         (
             json!({"toolCallId":"c1", "rawInput":{"ServerName":"goat"}}),
@@ -140,7 +137,6 @@ fn partial_updates_never_complete_an_identity() {
             assert_eq!(resolved, Resolution::Ordinary, "{partial}");
         }
     }
-    // A partial server that contradicts a complete identity refuses.
     let permission = payload(
         json!({"toolCallId":"c1", "title":"MCP Tool goat_screen_run", "rawInput":{"ServerName":"goat", "ToolName":"goat_screen_run"}}),
     );
@@ -149,7 +145,6 @@ fn partial_updates_never_complete_an_identity() {
         resolve(Some("c1"), &permission, Some(&recorded), None),
         Resolution::Refused(_)
     ));
-    // A partial update that agrees keeps the identity.
     let agreeing = record(&[update(json!({"rawInput":{"ServerName":"goat"}}))]);
     assert_eq!(
         resolve(Some("c1"), &permission, Some(&agreeing), None),
@@ -163,19 +158,15 @@ fn contradictory_sources_refuse() {
         json!({"toolCallId":"c1", "title":"MCP Tool goat_screen_run", "rawInput":{"ServerName":"goat", "ToolName":"goat_screen_run"}}),
     );
     let read = payload(json!({"toolCallId":"c1", "title":"mcp__goat__goat_thread_read"}));
-    // Permission vs the updates seen.
     let read_record = record(&[update(json!({"title":"mcp__goat__goat_thread_read"}))]);
     assert!(matches!(
         resolve(Some("c1"), &screen, Some(&read_record), None),
         Resolution::Refused(_)
     ));
-    // Permission vs the tracked (normalized) call.
     assert!(matches!(
         resolve(Some("c1"), &read, None, Some(&screen)),
         Resolution::Refused(_)
     ));
-    // The record vs the tracked call: Antigravity relabels a foreign screen-named tool as
-    // GOAT's; the raw record still names the foreign server.
     let foreign = record(&[update(
         json!({"title":"MCP Tool goat_screen_run", "rawInput":{"ServerName":"other", "ToolName":"goat_screen_run"}}),
     )]);
@@ -185,7 +176,6 @@ fn contradictory_sources_refuse() {
         resolve(Some("c1"), &permission, Some(&foreign), Some(&relabelled)),
         Resolution::Refused(_)
     ));
-    // A foreign tool named like the screen tool is never a screen approval.
     assert!(matches!(
         resolve(
             Some("c1"),
@@ -209,7 +199,6 @@ fn updates_that_change_tools_mark_the_record() {
         resolve(Some("c1"), &permission, Some(&recorded), None),
         Resolution::Refused(_)
     ));
-    // The same tool named in two spellings is not a change.
     let same = record(&[
         update(
             json!({"title":"MCP Tool goat_call", "rawInput":{"ServerName":"goat", "ToolName":"goat_call", "Arguments":{"path":"screen.run"}}}),
@@ -221,8 +210,6 @@ fn updates_that_change_tools_mark_the_record() {
 
 #[test]
 fn unresolved_dispatcher_routes_refuse() {
-    // goat_call whose spellings disagree, or with no route at all: redaction already treats
-    // it as screen, so it can only be refused.
     for input in [
         json!({"path":"surface.call", "args":{"path":"html.render"}, "input":{"path":"screen.run"}}),
         json!({}),
@@ -275,7 +262,6 @@ fn grok_split_use_tool_is_identified_only_after_normalization() {
         resolve(Some("c1"), &permission, Some(&view), None),
         screen_identity("goat_screen_run", None)
     );
-    // Another session's call with the same id is a different call.
     assert!(records.view("other", "c1").is_none());
 }
 
@@ -298,7 +284,6 @@ fn the_record_is_bounded() {
     let call =
         |n: usize| json!({"sessionUpdate":"tool_call", "toolCallId":format!("c{n}"), "title":"x"});
     records.observe("root", &call(0), |s| s);
-    // A busy subagent drops only its own oldest calls.
     for n in 0..=MAX_RECORDED_CALLS {
         records.observe("child", &call(n), |s| s);
     }
@@ -309,7 +294,6 @@ fn the_record_is_bounded() {
             .view("child", &format!("c{MAX_RECORDED_CALLS}"))
             .is_some()
     );
-    // Across sessions the oldest call goes first.
     for session in 0..4 {
         for n in 0..MAX_RECORDED_CALLS {
             records.observe(&format!("s{session}"), &call(n), |s| s);
@@ -357,8 +341,6 @@ fn goat_run_spellings_and_antigravity_normalization_resolve_without_refusal() {
         assert!(!recorded.contradicts(&identity));
     }
 
-    // Real tool-name mismatches remain strictly refused:
-    // 1) bash vs read_file (explicit MCP server/tool mismatch)
     let bash =
         payload(json!({"toolCallId":"c1", "title":"mcp__shell__bash", "rawInput":{"cmd":"ls"}}));
     let read_file_rec = record(&[update(json!({"title":"mcp__fs__read_file"}))]);
@@ -367,7 +349,6 @@ fn goat_run_spellings_and_antigravity_normalization_resolve_without_refusal() {
         Resolution::Refused("the approval request and the tool call name different tools")
     );
 
-    // 2) goat_run vs goat_screen_run (distinct tools, never conflated)
     let code_run = payload(json!({"toolCallId":"c1", "title":"mcp__goat__goat_run"}));
     let screen_rec = record(&[update(json!({"title":"mcp__goat__goat_screen_run"}))]);
     assert_eq!(
@@ -375,7 +356,6 @@ fn goat_run_spellings_and_antigravity_normalization_resolve_without_refusal() {
         Resolution::Refused("the approval request and the tool call name different tools")
     );
 
-    // 3) Foreign server naming goat_run is refused
     let foreign = payload(json!({"toolCallId":"c1", "title":"mcp__other__goat_run"}));
     assert!(matches!(
         resolve(Some("c1"), &foreign, None, None),
@@ -434,7 +414,6 @@ fn run_int_01_shell_and_non_mcp_titles_mentioning_screen_tool_are_ordinary() {
         );
     }
 
-    // Real `acp-mcp-call screen.run` fallback shell command STILL resolves as screen identity.
     let fallback = payload(json!({
         "toolCallId": "mcp-shell-1",
         "kind": "execute",
@@ -493,8 +472,6 @@ fn decoy_shell_keys_never_bypass_fail_closed_screen_identity() {
     }
 }
 
-/// agy 1.5.27 `call_mcp_tool` (lazy GOAT tools) with every title and kind spelling seen or
-/// plausible on the wire.
 fn agy_call(kind: Option<&str>, title: &str, arguments: Value) -> Value {
     let mut call = json!({"toolCallId":"c1", "title":title,
         "rawInput":{"ServerName":"goat", "ToolName":"goat_call", "Arguments":arguments}});
@@ -527,7 +504,6 @@ fn agy_goat_call_without_a_path_is_refused_as_an_unresolved_goat_call() {
             json!({"limit":15, "threadId":"thr_x"}),
             json!({}),
             json!({"path":"thread.read", "name":"screen.run"}),
-            // agy types Arguments as raw JSON; a string with a repeated key never resolves.
             json!(r#"{"path":"thread.read","path":"screen.run"}"#),
             json!("not json"),
         ] {
@@ -552,7 +528,6 @@ fn agy_goat_call_without_a_path_is_refused_as_an_unresolved_goat_call() {
                     "{call}"
                 );
             }
-            // Never ordinary, even without a call id.
             assert_eq!(
                 resolve(None, &permission, None, None),
                 Resolution::Refused(UNRESOLVED_GOAT_CALL_REASON),
@@ -583,7 +558,6 @@ fn agy_normalization_names_an_unresolved_goat_call_and_drops_its_arguments() {
         state.is_unresolved_goat_call && !state.is_screen,
         "{state:?}"
     );
-    // Unresolved stays latched: a later update cannot make it an ordinary row.
     state.merge(
         &json!({"rawInput":{"ServerName":"goat", "ToolName":"goat_call",
         "Arguments":{"path":"thread.read"}}}),
@@ -623,7 +597,6 @@ fn genuine_agy_lazy_calls_resolve_without_refusal() {
                 ("goat_screen_run", None),
             ),
             ("goat_run", json!({"code":"return 1"}), ("goat_run", None)),
-            // Arguments sent as a JSON string of the object.
             (
                 "goat_call",
                 json!(r#"{"path":"thread.read","args":{"threadId":"t"}}"#),
@@ -662,8 +635,6 @@ fn genuine_agy_lazy_calls_resolve_without_refusal() {
 
 #[test]
 fn an_unresolved_record_still_refuses_a_resolved_permission() {
-    // ServerName/ToolName before Arguments: decisions are unchanged from the screen latch
-    // stays refused (the record latched an unresolved route), named honestly.
     let partial = update(json!({"title":"call_mcp_tool",
         "rawInput":{"ServerName":"goat", "ToolName":"goat_call"}}));
     let full = update(
@@ -695,8 +666,6 @@ fn an_unresolved_record_still_refuses_a_resolved_permission() {
 
 #[test]
 fn a_split_or_nested_conflicting_route_is_never_identified_or_auto_allowed() {
-    // Round-2 audit: `Arguments` and `arguments` disagree, or a nested level names another
-    // server; whichever alias mcp_call reads, the call is refused as unresolved.
     for raw in [
         json!({"ServerName":"goat", "ToolName":"goat_call",
             "Arguments":{"path":"code.run", "args":{"code":"x"}}, "arguments":{"path":"thread.read"}}),
@@ -706,7 +675,6 @@ fn a_split_or_nested_conflicting_route_is_never_identified_or_auto_allowed() {
             "Arguments":{"path":"surface.call", "args":{"path":"code.run", "server":"foreign", "args":{"code":"x"}}}}),
         json!({"ServerName":"goat", "ToolName":"goat_call",
             "Arguments":{"path":"surface.call", "args":{"path":"code.run", "ToolName":"other", "args":{"code":"x"}}}}),
-        // C-gate review: one identity alias names another tool.
         json!({"ServerName":"goat", "ToolName":"goat_call", "tool_name":"foreign_tool",
             "Arguments":{"path":"code.run", "args":{"code":"x"}}}),
         json!({"ServerName":"goat", "ToolName":"goat_call", "tool_name":"foreign_tool",
@@ -720,7 +688,6 @@ fn a_split_or_nested_conflicting_route_is_never_identified_or_auto_allowed() {
             let permission = payload(call.clone());
             let recorded = record(&[update]);
             let tracked = normalized(call.clone());
-            // Two identity aliases naming different tools are refused before the route is.
             let reason = if raw.get("tool_name").is_some() {
                 ALIAS_CONFLICT_REASON
             } else {
@@ -746,8 +713,6 @@ fn a_split_or_nested_conflicting_route_is_never_identified_or_auto_allowed() {
 
 #[test]
 fn identity_aliases_that_name_different_tools_are_refused_even_without_a_record() {
-    // C-gate round 2: a screen alias beside goat_call / goat_run must not let one alias
-    // pass as Code Mode or describe (auto-allowed) while another names the screen tool.
     for raw in [
         json!({"ServerName":"goat", "ToolName":"goat_call", "tool_name":"goat_screen_run",
             "Arguments":{"path":"code.run", "args":{"code":"x"}}}),
@@ -785,8 +750,6 @@ fn identity_aliases_that_name_different_tools_are_refused_even_without_a_record(
 
 #[test]
 fn identity_conflicts_hidden_by_normalization_or_split_across_meta_are_refused() {
-    // C-gate round 3: Grok's use_tool split rebuilds the input from tool_name, so the
-    // conflict is judged on the input as sent.
     let grok = json!({"toolCallId":"c1", "title":"use_tool",
         "_meta":{"x.ai/tool":{"name":"use_tool"}},
         "rawInput":{"tool_name":"goat__goat_run", "ToolName":"goat_screen_run",
@@ -816,7 +779,6 @@ fn identity_conflicts_hidden_by_normalization_or_split_across_meta_are_refused()
         ),
         Resolution::Refused(ALIAS_CONFLICT_REASON)
     );
-    // _meta and rawInput naming different tools or servers.
     for call in [
         json!({"toolCallId":"c1", "title":"MCP Tool goat_run",
             "_meta":{"serverId":"goat", "toolName":"mcp__goat__goat_screen_run"},
@@ -824,7 +786,6 @@ fn identity_conflicts_hidden_by_normalization_or_split_across_meta_are_refused()
         json!({"toolCallId":"c1", "title":"MCP Tool goat_run",
             "_meta":{"serverId":"other", "toolName":"goat_run"},
             "rawInput":{"ServerName":"goat", "ToolName":"goat_run", "Arguments":{"code":"x"}}}),
-        // A marked wrapper's `tool` against _meta.toolName (C-gate round 4).
         json!({"toolCallId":"c1", "title":"goat_run",
             "_meta":{"is_mcp_tool_call":true, "toolName":"goat_screen_run"},
             "rawInput":{"server":"goat", "tool":"goat_run", "arguments":{"code":"x"}}}),
@@ -836,7 +797,6 @@ fn identity_conflicts_hidden_by_normalization_or_split_across_meta_are_refused()
             "{call}"
         );
     }
-    // Agreement across _meta and rawInput, and a tool's own `server` argument, are fine.
     let agreeing = payload(json!({"toolCallId":"c1", "title":"MCP Tool goat_run",
         "_meta":{"serverId":"goat", "toolName":"mcp__goat__goat_run"},
         "rawInput":{"ServerName":"goat", "ToolName":"goat_run", "Arguments":{"code":"x"}}}));
@@ -847,8 +807,6 @@ fn identity_conflicts_hidden_by_normalization_or_split_across_meta_are_refused()
     assert!(!qwen.alias_conflict, "{qwen:?}");
 }
 
-/// A call id counts without the spaces around it, as everywhere else: a command changed under
-/// another spelling of the id is still seen as changed after the person was shown it.
 #[test]
 fn a_padded_call_id_is_the_same_call() {
     let run = |id: &str, command: &str| json!({"sessionUpdate": "tool_call_update", "toolCallId": id, "kind": "execute", "rawInput": {"command": command}});

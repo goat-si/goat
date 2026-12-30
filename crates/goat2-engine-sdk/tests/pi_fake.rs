@@ -88,7 +88,7 @@ fn input(text: &str) -> Vec<EngineInput> {
 
 async fn check_steer_settlement(message: &str, interrupt: bool, completed: bool) {
     let mut h = start("pi-steer-settlement").await;
-    let turn = accepted(h.session.start_turn(input("hang"), &settings()).await);
+    let turn = accepted_prompt(&h, "hang").await;
     let mut inputs = input(message);
     inputs[0].input_id = InputId::from("steer-1");
     let mut second = input("second").remove(0);
@@ -136,12 +136,12 @@ async fn compact_start_and_steer_use_rpc_and_complete() {
         (" /compact  keep decisions  ", "keep decisions"),
         ("/compact ack-first", "ack-first"),
     ] {
-        accepted(h.session.start_turn(input(command), &settings()).await);
+        accepted_prompt(&h, command).await;
         let events = finished(&mut h).await;
         assert!(events.iter().any(|e| matches!(e, EngineEvent::ItemCompleted { item, .. } if matches!(&item.body, TurnItemBody::Compaction { summary: Some(value), .. } if value == summary))));
         assert_outcome(&events, TurnOutcome::Done);
     }
-    let turn = accepted(h.session.start_turn(input("hang"), &settings()).await);
+    let turn = accepted_prompt(&h, "hang").await;
     assert_eq!(
         h.session.steer(&turn, input("/compact steer notes")).await,
         SteerResult::Accepted
@@ -155,11 +155,7 @@ async fn compact_start_and_steer_use_rpc_and_complete() {
 #[tokio::test]
 async fn compact_rejection_and_interrupt_are_visible() {
     let mut h = start("pi-compact-negative").await;
-    accepted(
-        h.session
-            .start_turn(input("/compact reject"), &settings())
-            .await,
-    );
+    accepted_prompt(&h, "/compact reject").await;
     // Pi's own error text is never passed on; the reason is fixed.
     let events = finished(&mut h).await;
     assert!(
@@ -167,7 +163,7 @@ async fn compact_rejection_and_interrupt_are_visible() {
         "{events:?}"
     );
     assert!(!format!("{events:?}").contains("compact rejected"));
-    let turn = accepted(h.session.start_turn(input("hang"), &settings()).await);
+    let turn = accepted_prompt(&h, "hang").await;
     // A compact steer is accepted once written; Pi's later rejection settles it Cancelled.
     assert_eq!(
         h.session.steer(&turn, input("/compact reject")).await,
@@ -195,11 +191,7 @@ async fn compact_rejection_and_interrupt_are_visible() {
     h.session.shutdown().await;
 
     let mut h = start("pi-compact-interrupt").await;
-    let turn = accepted(
-        h.session
-            .start_turn(input("/compact wait"), &settings())
-            .await,
-    );
+    let turn = accepted_prompt(&h, "/compact wait").await;
     h.session.interrupt(&turn).await.unwrap();
     assert_outcome(&finished(&mut h).await, TurnOutcome::Interrupted);
     h.session.shutdown().await;
@@ -208,7 +200,7 @@ async fn compact_rejection_and_interrupt_are_visible() {
 #[tokio::test]
 async fn interrupt_compact_steer_while_ack_pending() {
     let mut h = start("pi-compact-steer-interrupt").await;
-    let turn = accepted(h.session.start_turn(input("hang"), &settings()).await);
+    let turn = accepted_prompt(&h, "hang").await;
     {
         let session = &h.session;
         // Pi took the compact at compaction_start, before its dialog opened.
@@ -235,17 +227,13 @@ async fn interrupt_compact_steer_while_ack_pending() {
 #[tokio::test]
 async fn compact_waits_for_ack_after_settlement_and_dialog() {
     let mut h = start("pi-compact-late").await;
-    accepted(
-        h.session
-            .start_turn(input("/compact late"), &settings())
-            .await,
-    );
+    accepted_prompt(&h, "/compact late").await;
     assert_eq!(opened(&mut h).await, "compact-ack");
     assert!(h.events.try_recv().is_err());
     reply(&h, "compact-ack", "ok").await.unwrap();
     assert_outcome(&finished(&mut h).await, TurnOutcome::Done);
 
-    let turn = accepted(h.session.start_turn(input("hang"), &settings()).await);
+    let turn = accepted_prompt(&h, "hang").await;
     {
         let session = &h.session;
         // Pi took the compact at compaction_start; the turn still waits for the compact reply.
@@ -282,11 +270,7 @@ async fn compact_waits_for_ack_after_settlement_and_dialog() {
 #[tokio::test]
 async fn changed_session_file_exits_before_settlement() {
     let mut h = start("pi-session-drift").await;
-    accepted(
-        h.session
-            .start_turn(input("change-session"), &settings())
-            .await,
-    );
+    accepted_prompt(&h, "change-session").await;
     assert!(
         matches!(finished(&mut h).await.last(), Some(EngineEvent::Exited { reason }) if reason.contains("session file"))
     );
@@ -301,11 +285,7 @@ async fn start(id: &str) -> EngineHandle {
 
 async fn assert_stream_kind(kind: ContentStreamKind, expected: &[&str]) {
     let mut h = start("pi-stream-kinds").await;
-    let turn = accepted(
-        h.session
-            .start_turn(input("stream-kinds"), &settings())
-            .await,
-    );
+    let turn = accepted_prompt(&h, "stream-kinds").await;
     let events = finished(&mut h).await;
     let deltas: Vec<_> = events
         .iter()
@@ -347,7 +327,7 @@ async fn command_output_deltas_complete_on_same_item() {
 #[tokio::test]
 async fn usage_is_emitted_before_turn_finished() {
     let mut h = start("pi-usage").await;
-    let turn = accepted(h.session.start_turn(input("usage"), &settings()).await);
+    let turn = accepted_prompt(&h, "usage").await;
     let events = finished(&mut h).await;
     assert_eq!(events.iter().filter(|event| matches!(event, EngineEvent::TokenUsage { turn_id: Some(id), usage } if id == &turn && usage.used_tokens == 80 && usage.max_tokens == Some(1000) && usage.input_tokens == Some(65) && usage.cached_input_tokens == Some(10) && usage.output_tokens == Some(15))).count(), 1, "{events:?}");
     assert!(events.iter().any(|event| matches!(event, EngineEvent::TokenUsage { turn_id: Some(id), usage } if id == &turn && usage.used_tokens == 90 && usage.max_tokens == Some(1000) && usage.input_tokens == Some(65) && usage.cached_input_tokens == Some(10) && usage.output_tokens == Some(15) && usage.cost.is_none())), "{events:?}");
@@ -361,7 +341,7 @@ async fn usage_is_emitted_before_turn_finished() {
 #[tokio::test]
 async fn malformed_usage_does_not_fail_turn() {
     let mut h = start("pi-bad-usage").await;
-    accepted(h.session.start_turn(input("bad-usage"), &settings()).await);
+    accepted_prompt(&h, "bad-usage").await;
     let events = finished(&mut h).await;
     assert!(
         !events
@@ -399,6 +379,10 @@ async fn finished(h: &mut EngineHandle) -> Vec<EngineEvent> {
         }
     }
 }
+async fn accepted_prompt(handle: &EngineHandle, text: &str) -> String {
+    accepted(handle.session.start_turn(input(text), &settings()).await)
+}
+
 fn accepted(result: TurnStartResult) -> String {
     match result {
         TurnStartResult::Accepted { turn_id } => turn_id,
@@ -463,7 +447,7 @@ async fn structured_compact_is_a_prompt_with_context_and_image() {
         payload["images"],
         serde_json::json!([{"type":"image","data":"AAEC/w==","mimeType":"image/png"}])
     );
-    let turn = accepted(h.session.start_turn(input("hang"), &settings()).await);
+    let turn = accepted_prompt(&h, "hang").await;
     let mut steer = input("/compact\n\n<context>chosen tab</context>");
     steer[0].kind = goat2_engine_api::classify_input(&EngineDriver::Pi, "/compact", true);
     steer[0]
@@ -553,7 +537,7 @@ async fn attachments_round_trip_prompt_and_steer() {
         path.display()
     )));
     assert!(message.contains("[Attached file \"missing.dat\" is unavailable: could not resolve a saved path for attachment 'missing'.]"));
-    let turn = accepted(h.session.start_turn(input("hang"), &settings()).await);
+    let turn = accepted_prompt(&h, "hang").await;
     let mut steer = input("inspect-steer");
     steer[0]
         .attachments
@@ -605,7 +589,7 @@ async fn unreadable_image_is_declined() {
     assert!(
         matches!(h.session.start_turn(inputs.clone(), &settings()).await, TurnStartResult::Declined { reason } if reason.contains("Unable to read attachment"))
     );
-    let turn = accepted(h.session.start_turn(input("hang"), &settings()).await);
+    let turn = accepted_prompt(&h, "hang").await;
     assert!(
         matches!(h.session.steer(&turn, inputs).await, SteerResult::Declined { reason } if reason.contains("Unable to read attachment"))
     );
@@ -615,7 +599,7 @@ async fn unreadable_image_is_declined() {
 #[tokio::test]
 async fn plain_turn_streams_and_finishes() {
     let mut h = start("pi-plain").await;
-    accepted(h.session.start_turn(input("hello"), &settings()).await);
+    accepted_prompt(&h, "hello").await;
     let events = finished(&mut h).await;
     assert_eq!(text(&events), "echo: hello");
     assert!(
@@ -630,7 +614,7 @@ async fn plain_turn_streams_and_finishes() {
 #[tokio::test]
 async fn tool_call_is_completed() {
     let mut h = start("pi-tool").await;
-    accepted(h.session.start_turn(input("tool"), &settings()).await);
+    accepted_prompt(&h, "tool").await;
     let events = finished(&mut h).await;
     assert!(events.iter().any(|e| matches!(e, EngineEvent::ItemCompleted { item, .. } if matches!(item.body, TurnItemBody::DynamicTool { .. }))));
     assert_eq!(text(&events), "tool complete");
@@ -639,7 +623,7 @@ async fn tool_call_is_completed() {
 
 async fn dialog(prompt: &str, expected: RequestKind, answer: RequestAnswer, result: &str) {
     let mut h = start(prompt).await;
-    accepted(h.session.start_turn(input(prompt), &settings()).await);
+    accepted_prompt(&h, prompt).await;
     let key = loop {
         if let EngineEvent::RequestOpened { key, kind, .. } = next(&mut h).await {
             assert_eq!(kind, expected);
@@ -682,11 +666,7 @@ async fn question_and_approval_round_trip() {
 #[tokio::test]
 async fn expired_dialog_sends_cancel_and_rejects_late_answer() {
     let mut h = start("pi-expiry").await;
-    accepted(
-        h.session
-            .start_turn(input("approval-expire"), &settings())
-            .await,
-    );
+    accepted_prompt(&h, "approval-expire").await;
     let events = finished(&mut h).await;
     assert!(
         events
@@ -713,7 +693,7 @@ async fn expired_dialog_sends_cancel_and_rejects_late_answer() {
 #[tokio::test]
 async fn structured_numeric_answer_uses_custom_followup() {
     let mut h = start("pi-structured").await;
-    accepted(h.session.start_turn(input("structured"), &settings()).await);
+    accepted_prompt(&h, "structured").await;
     let key = loop {
         if let EngineEvent::RequestOpened {
             key,
@@ -788,11 +768,7 @@ async fn reply(
 #[tokio::test]
 async fn identical_parallel_custom_answers_are_fifo_and_capacity_is_retryable() {
     let mut h = start("pi-custom-batch").await;
-    accepted(
-        h.session
-            .start_turn(input("structured-batch"), &settings())
-            .await,
-    );
+    accepted_prompt(&h, "structured-batch").await;
     for n in 0..9 {
         assert_eq!(opened(&mut h).await, format!("select-{n}"));
     }
@@ -832,7 +808,7 @@ async fn ordinary_approval_and_decline_are_not_cached_and_cache_is_session_local
         RequestOutcome::Decline,
         RequestOutcome::AcceptForSession,
     ] {
-        accepted(h.session.start_turn(input("approval"), &settings()).await);
+        accepted_prompt(&h, "approval").await;
         let key = opened(&mut h).await;
         h.session
             .answer_request(
@@ -848,12 +824,7 @@ async fn ordinary_approval_and_decline_are_not_cached_and_cache_is_session_local
         finished(&mut h).await;
     }
     let mut other = start("pi-approval-other-session").await;
-    accepted(
-        other
-            .session
-            .start_turn(input("approval"), &settings())
-            .await,
-    );
+    accepted_prompt(&other, "approval").await;
     let key = opened(&mut other).await;
     other
         .session
@@ -875,7 +846,7 @@ async fn ordinary_approval_and_decline_are_not_cached_and_cache_is_session_local
 #[tokio::test]
 async fn approval_for_session_is_reused() {
     let mut h = start("pi-approval-cache").await;
-    accepted(h.session.start_turn(input("approval"), &settings()).await);
+    accepted_prompt(&h, "approval").await;
     let key = loop {
         if let EngineEvent::RequestOpened { key, .. } = next(&mut h).await {
             break key;
@@ -893,7 +864,7 @@ async fn approval_for_session_is_reused() {
         .await
         .unwrap();
     assert_eq!(text(&finished(&mut h).await), "answer: true");
-    accepted(h.session.start_turn(input("approval"), &settings()).await);
+    accepted_prompt(&h, "approval").await;
     let events = finished(&mut h).await;
     assert!(
         !events
@@ -909,7 +880,7 @@ async fn factory_for_driver_starts_both_profiles() {
     for driver in [EngineDriver::Pi, EngineDriver::Omo] {
         let factory = PiFactory::for_driver(driver).unwrap();
         let mut h = factory.start(spec("pi-driver-factory")).await.unwrap();
-        accepted(h.session.start_turn(input("hello"), &settings()).await);
+        accepted_prompt(&h, "hello").await;
         assert_eq!(text(&finished(&mut h).await), "echo: hello");
         h.session.shutdown().await;
     }
@@ -919,7 +890,7 @@ async fn factory_for_driver_starts_both_profiles() {
 #[tokio::test]
 async fn steer_and_abort() {
     let mut h = start("pi-abort").await;
-    let turn = accepted(h.session.start_turn(input("hang"), &settings()).await);
+    let turn = accepted_prompt(&h, "hang").await;
     assert_eq!(
         h.session.steer(&turn, input("more")).await,
         SteerResult::Accepted
@@ -940,7 +911,7 @@ async fn steer_and_abort() {
 #[tokio::test]
 async fn steer_returns_unknown_when_process_dies_before_ack() {
     let mut h = start("pi-steer-crash").await;
-    let turn = accepted(h.session.start_turn(input("hang"), &settings()).await);
+    let turn = accepted_prompt(&h, "hang").await;
     let steer = h.session.steer(&turn, input("crash-steer"));
     tokio::pin!(steer);
     let result = tokio::select! {
@@ -965,7 +936,7 @@ async fn resume_uses_persisted_session_path() {
     });
     let mut h = factory(PiProfile::Pi).start(s).await.expect("resume");
     assert_eq!(h.engine_ref.id, "/tmp/fake-resume.jsonl");
-    accepted(h.session.start_turn(input("hello"), &settings()).await);
+    accepted_prompt(&h, "hello").await;
     assert_eq!(text(&finished(&mut h).await), "echo: hello");
     h.session.shutdown().await;
 }
@@ -991,11 +962,7 @@ async fn reserved_args_rejected_and_mcp_extension_materialized() {
         .start(config)
         .await
         .expect("fake starts");
-    accepted(
-        h.session
-            .start_turn(input("inspect-launch"), &settings())
-            .await,
-    );
+    accepted_prompt(&h, "inspect-launch").await;
     assert_eq!(text(&finished(&mut h).await), "launch-ok");
     h.session.shutdown().await;
 }
@@ -1009,7 +976,7 @@ async fn crash_is_isolated() {
         finished(&mut dead).await.last(),
         Some(EngineEvent::Exited { .. })
     ));
-    accepted(live.session.start_turn(input("alive"), &settings()).await);
+    accepted_prompt(&live, "alive").await;
     assert_eq!(text(&finished(&mut live).await), "echo: alive");
     dead.session.shutdown().await;
     live.session.shutdown().await;
@@ -1115,13 +1082,9 @@ async fn prompt_dialog_can_open_before_acknowledgment() {
 #[tokio::test]
 async fn command_only_and_late_ack_both_settle_once() {
     let mut h = start("pi-ack-order").await;
-    accepted(
-        h.session
-            .start_turn(input("command-only"), &settings())
-            .await,
-    );
+    accepted_prompt(&h, "command-only").await;
     assert_outcome(&finished(&mut h).await, TurnOutcome::Done);
-    accepted(h.session.start_turn(input("late-ack"), &settings()).await);
+    accepted_prompt(&h, "late-ack").await;
     let events = finished(&mut h).await;
     assert_eq!(text(&events), "late");
     assert_eq!(
@@ -1137,11 +1100,7 @@ async fn command_only_and_late_ack_both_settle_once() {
 #[tokio::test]
 async fn slash_command_without_disposition_settles() {
     let mut h = start("pi-consumed-command").await;
-    accepted(
-        h.session
-            .start_turn(input("/consumed-no-disposition"), &settings())
-            .await,
-    );
+    accepted_prompt(&h, "/consumed-no-disposition").await;
     let events = finished(&mut h).await;
     assert_outcome(&events, TurnOutcome::Done);
     h.session.shutdown().await;
@@ -1156,7 +1115,7 @@ async fn settled_before_compaction_recovery_keeps_turn_open() {
         "stale-agent-recovery",
     ] {
         let mut h = start(scenario).await;
-        accepted(h.session.start_turn(input(scenario), &settings()).await);
+        accepted_prompt(&h, scenario).await;
         let events = finished(&mut h).await;
         assert_eq!(text(&events), "recovered", "{scenario}");
         assert_outcome(&events, TurnOutcome::Done);
@@ -1167,7 +1126,7 @@ async fn settled_before_compaction_recovery_keeps_turn_open() {
 #[tokio::test]
 async fn concurrent_dialog_responses_are_sent_only_once() {
     let mut h = start("pi-concurrent-dialog").await;
-    accepted(h.session.start_turn(input("question"), &settings()).await);
+    accepted_prompt(&h, "question").await;
     let key = match next(&mut h).await {
         EngineEvent::RequestOpened { key, .. } => key,
         other => panic!("expected dialog: {other:?}"),
@@ -1189,11 +1148,7 @@ async fn concurrent_dialog_responses_are_sent_only_once() {
 #[tokio::test]
 async fn background_subagent_update_is_projected_after_turn_settles() {
     let mut h = start("pi-background").await;
-    accepted(
-        h.session
-            .start_turn(input("async-subagent"), &settings())
-            .await,
-    );
+    accepted_prompt(&h, "async-subagent").await;
     assert_eq!(text(&finished(&mut h).await), "spawned");
     assert!(matches!(
         next(&mut h).await,
@@ -1208,11 +1163,7 @@ async fn background_subagent_update_is_projected_after_turn_settles() {
 #[tokio::test]
 async fn rejected_abort_does_not_claim_interruption() {
     let mut h = start("pi-rejected-abort").await;
-    let turn = accepted(
-        h.session
-            .start_turn(input("hang-reject-abort"), &settings())
-            .await,
-    );
+    let turn = accepted_prompt(&h, "hang-reject-abort").await;
     assert!(h.session.interrupt(&turn).await.is_err());
     assert_outcome(&finished(&mut h).await, TurnOutcome::Done);
     h.session.shutdown().await;
@@ -1221,16 +1172,12 @@ async fn rejected_abort_does_not_claim_interruption() {
 #[tokio::test]
 async fn background_dialog_is_session_scoped_and_answered() {
     let mut h = start("pi-background-dialog").await;
-    accepted(
-        h.session
-            .start_turn(input("background-dialog"), &settings())
-            .await,
-    );
+    accepted_prompt(&h, "background-dialog").await;
     assert_eq!(text(&finished(&mut h).await), "done");
     assert!(
         matches!(next(&mut h).await, EngineEvent::SessionRequestOpened { key, .. } if key == "background-1")
     );
-    accepted(h.session.start_turn(input("ordinary"), &settings()).await);
+    accepted_prompt(&h, "ordinary").await;
     assert_eq!(text(&finished(&mut h).await), "echo: ordinary");
     h.session
         .answer_request(
@@ -1246,11 +1193,7 @@ async fn background_dialog_is_session_scoped_and_answered() {
     assert!(
         matches!(next(&mut h).await, EngineEvent::RequestClosed { key } if key == "background-1")
     );
-    accepted(
-        h.session
-            .start_turn(input("verify-background-answer"), &settings())
-            .await,
-    );
+    accepted_prompt(&h, "verify-background-answer").await;
     assert_eq!(text(&finished(&mut h).await), "background answer: true");
     h.session.shutdown().await;
 }
@@ -1258,21 +1201,13 @@ async fn background_dialog_is_session_scoped_and_answered() {
 #[tokio::test]
 async fn normal_turn_adopts_background_wake_once() {
     let mut h = start("pi-adopt-normal").await;
-    accepted(
-        h.session
-            .start_turn(input("background-wake"), &settings())
-            .await,
-    );
+    accepted_prompt(&h, "background-wake").await;
     finished(&mut h).await;
     let key = match next(&mut h).await {
         EngineEvent::ContinuationRequested { key, .. } => key,
         e => panic!("expected wake: {e:?}"),
     };
-    let turn = accepted(
-        h.session
-            .start_turn(input("adopt-prompt"), &settings())
-            .await,
-    );
+    let turn = accepted_prompt(&h, "adopt-prompt").await;
     let events = finished(&mut h).await;
     assert!(
         events
@@ -1298,21 +1233,13 @@ async fn normal_turn_adopts_background_wake_once() {
 #[tokio::test]
 async fn adopted_buffered_settle_waits_for_prompt_settle() {
     let mut h = start("pi-adopt-gated").await;
-    accepted(
-        h.session
-            .start_turn(input("background-wake"), &settings())
-            .await,
-    );
+    accepted_prompt(&h, "background-wake").await;
     finished(&mut h).await;
     assert!(matches!(
         next(&mut h).await,
         EngineEvent::ContinuationRequested { .. }
     ));
-    accepted(
-        h.session
-            .start_turn(input("adopt-gated"), &settings())
-            .await,
-    );
+    accepted_prompt(&h, "adopt-gated").await;
     loop {
         match next(&mut h).await {
             EngineEvent::RequestOpened { key, .. } if key == "adopt-gate" => break,
@@ -1338,11 +1265,7 @@ async fn adopted_buffered_settle_waits_for_prompt_settle() {
 #[tokio::test]
 async fn background_wake_is_adopted_once() {
     let mut h = start("pi-background-wake").await;
-    accepted(
-        h.session
-            .start_turn(input("background-wake"), &settings())
-            .await,
-    );
+    accepted_prompt(&h, "background-wake").await;
     assert_eq!(text(&finished(&mut h).await), "done");
     let key = match next(&mut h).await {
         EngineEvent::ContinuationRequested { key, .. } => key,
@@ -1366,11 +1289,7 @@ async fn background_wake_is_adopted_once() {
 #[tokio::test]
 async fn background_wake_is_withdrawn_when_process_exits() {
     let mut h = start("pi-background-wake-drop").await;
-    accepted(
-        h.session
-            .start_turn(input("background-wake-drop"), &settings())
-            .await,
-    );
+    accepted_prompt(&h, "background-wake-drop").await;
     assert_eq!(text(&finished(&mut h).await), "done");
     let key = match next(&mut h).await {
         EngineEvent::ContinuationRequested { key, .. } => key,
@@ -1411,11 +1330,7 @@ async fn background_wake_is_withdrawn_when_process_exits() {
 #[tokio::test]
 async fn steer_after_rejected_start_is_not_accepted_unsettled() {
     let mut h = start("pi-start-reject-steer").await;
-    let turn = accepted(
-        h.session
-            .start_turn(input("hold-start-reject"), &settings())
-            .await,
-    );
+    let turn = accepted_prompt(&h, "hold-start-reject").await;
     let mut steer = input("queued");
     steer[0].input_id = InputId::from("steer-1");
     let result = h.session.steer(&turn, steer).await;
@@ -1444,11 +1359,7 @@ async fn steer_after_rejected_start_is_not_accepted_unsettled() {
 #[tokio::test]
 async fn start_prompt_user_message_does_not_read_queued_steer() {
     let mut h = start("pi-start-user-steer").await;
-    let turn = accepted(
-        h.session
-            .start_turn(input("hold-start-user"), &settings())
-            .await,
-    );
+    let turn = accepted_prompt(&h, "hold-start-user").await;
     let mut steer = input("queued");
     steer[0].input_id = InputId::from("steer-1");
     assert_eq!(h.session.steer(&turn, steer).await, SteerResult::Accepted);
@@ -1499,11 +1410,7 @@ async fn runtime_mode_reaches_pi_and_omo_with_unknown_as_most_restrictive() {
 #[tokio::test]
 async fn rejected_prompt_and_steer_never_pass_pi_error_text() {
     let mut h = start("pi-reject-secret").await;
-    accepted(
-        h.session
-            .start_turn(input("reject-secret"), &settings())
-            .await,
-    );
+    accepted_prompt(&h, "reject-secret").await;
     let events = finished(&mut h).await;
     assert!(
         matches!(events.last(), Some(EngineEvent::TurnFinished { outcome: TurnOutcome::Failed { reason }, .. }) if reason == "Pi sign-in required: the provider rejected the credentials."),
@@ -1515,7 +1422,7 @@ async fn rejected_prompt_and_steer_never_pass_pi_error_text() {
             .any(|e| matches!(e, EngineEvent::AuthRequired { .. }))
     );
     assert!(!format!("{events:?}").contains("SECRET123"), "{events:?}");
-    let turn = accepted(h.session.start_turn(input("hang"), &settings()).await);
+    let turn = accepted_prompt(&h, "hang").await;
     let steer = h.session.steer(&turn, input("decline-secret")).await;
     assert!(
         matches!(&steer, SteerResult::Declined { reason } if reason == "Pi rejected the steer."),
@@ -1645,11 +1552,7 @@ async fn subagent_gate_is_goat_owned_per_session_and_removed_at_the_end() {
                 .insert("GOAT_SUBAGENT_GATE".into(), "/caller/gate".into());
         }
         let mut h = factory(profile).start(gated).await.expect("fake starts");
-        accepted(
-            h.session
-                .start_turn(input("inspect-subagent-gate"), &settings())
-                .await,
-        );
+        accepted_prompt(&h, "inspect-subagent-gate").await;
         let reply = text(&finished(&mut h).await);
         let (path, value) = reply
             .strip_prefix("gate: ")
@@ -1682,11 +1585,7 @@ async fn subagent_gate_writes_off_when_native_subagent_limit_is_zero() {
         let mut gated = spec("pi-subagent-gate-off");
         gated.native_subagent_limit = Some(0);
         let mut h = factory(profile).start(gated).await.expect("fake starts");
-        accepted(
-            h.session
-                .start_turn(input("inspect-subagent-gate"), &settings())
-                .await,
-        );
+        accepted_prompt(&h, "inspect-subagent-gate").await;
         let reply = text(&finished(&mut h).await);
         let (path, value) = reply
             .strip_prefix("gate: ")
@@ -1713,12 +1612,7 @@ async fn external_mcp_config_file_is_private_filtered_redacted_and_cleaned_up() 
         .start(empty_spec)
         .await
         .expect("fake starts");
-    accepted(
-        h_empty
-            .session
-            .start_turn(input("inspect-external-mcp"), &settings())
-            .await,
-    );
+    accepted_prompt(&h_empty, "inspect-external-mcp").await;
     let empty_reply = text(&finished(&mut h_empty).await);
     assert_eq!(empty_reply, "extmcp: |");
     h_empty.session.shutdown().await;
@@ -1760,11 +1654,7 @@ async fn external_mcp_config_file_is_private_filtered_redacted_and_cleaned_up() 
         .start(populated)
         .await
         .expect("fake starts");
-    accepted(
-        h.session
-            .start_turn(input("inspect-external-mcp"), &settings())
-            .await,
-    );
+    accepted_prompt(&h, "inspect-external-mcp").await;
     let events = finished(&mut h).await;
     let reply = text(&events);
     let (path, raw_redacted) = reply
@@ -1920,7 +1810,7 @@ async fn image_recovery_on_prompt_rejection() {
     );
     let payload: serde_json::Value = serde_json::from_str(&text(&events)).unwrap();
     assert_eq!(payload["images"][0]["mimeType"], "image/jpeg");
-    let turn = accepted(h.session.start_turn(input("hang"), &settings()).await);
+    let turn = accepted_prompt(&h, "hang").await;
     assert_eq!(h.session.steer(&turn, inputs).await, SteerResult::Accepted);
     std::fs::remove_file(path).unwrap();
     h.session.interrupt(&turn).await.unwrap();
@@ -1961,11 +1851,7 @@ async fn image_recovery_exhaustion_has_a_nonretryable_code() {
             ..
         })
     ));
-    accepted(
-        h.session
-            .start_turn(input("inspect-attachments"), &settings())
-            .await,
-    );
+    accepted_prompt(&h, "inspect-attachments").await;
     assert_outcome(&finished(&mut h).await, TurnOutcome::Done);
     h.session.shutdown().await;
 }

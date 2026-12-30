@@ -3,6 +3,7 @@
 //! Split out of `remote_dispatch.rs` (PART_HOT W3 slice 5); items keep their `remote_dispatch::` paths.
 
 use super::*;
+use crate::mcp::refusal;
 
 pub(super) async fn handle_remote_list(
     host: &Host,
@@ -15,20 +16,13 @@ pub(super) async fn handle_remote_list(
         return e;
     }
     if !access.is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::RemoteThreads)) {
-        return SurfaceResult::err(
-            ErrorCode::PermissionDenied,
+        return refusal::denied(
             "not_authorized",
             "Peer caller is not authorized to list threads",
-            false,
         );
     }
     if args.host.is_some() || args.all_hosts == Some(true) {
-        return SurfaceResult::err(
-            ErrorCode::InvalidRequest,
-            "invalid_params",
-            "peer lists cannot target another host",
-            false,
-        );
+        return refusal::invalid_params("peer lists cannot target another host");
     }
     // The remote caller is not a local thread; default to browsing all projects.
     if args.project_id.is_none() && args.all_projects.is_none() {
@@ -81,12 +75,7 @@ pub(super) async fn handle_remote_read_options(
     access: Option<&PeerAccess>,
 ) -> SurfaceResult {
     if args.host.is_some() {
-        return SurfaceResult::err(
-            ErrorCode::InvalidRequest,
-            "invalid_params",
-            "peer reads cannot target another host",
-            false,
-        );
+        return refusal::invalid_params("peer reads cannot target another host");
     }
     let card = match peer_readable_card(host, peer, &caller_thread_id, &args.thread_id, access) {
         Ok(card) => card,
@@ -120,12 +109,7 @@ pub(super) fn peer_readable_card(
     match authorize_peer_thread(host, peer, caller_thread_id, thread_id) {
         Err(_) if full_peer => host.store().card(thread_id).ok_or_else(|| {
             let message = "remote thread not found";
-            Box::new(SurfaceResult::err(
-                ErrorCode::NotFound,
-                "thread_not_found",
-                message,
-                false,
-            ))
+            Box::new(refusal::not_found("thread_not_found", message))
         }),
         bound_or_refused => bound_or_refused,
     }
@@ -141,12 +125,7 @@ pub(super) async fn handle_remote_wait(
     access: Option<&PeerAccess>,
 ) -> SurfaceResult {
     if args.host.is_some() {
-        return SurfaceResult::err(
-            ErrorCode::InvalidRequest,
-            "invalid_params",
-            "peer waits cannot target another host",
-            false,
-        );
+        return refusal::invalid_params("peer waits cannot target another host");
     }
     match peer_readable_card(host, peer, &caller_thread_id, &args.thread_id, access) {
         Ok(card) if args.reply_mode() => host.reply_wait_on(&card, &args).await,
@@ -213,8 +192,7 @@ pub async fn handle_remote_stop(
         if let Some(ref c) = ceiling
             && crate::bot::routing::exceeds(c, &card.engine.runtime_mode)
         {
-            return SurfaceResult::err(
-                ErrorCode::PermissionDenied,
+            return refusal::denied(
                 "runtime_mode_ceiling",
                 format!(
                     "Thread {} runs in {} mode, above caller ceiling {}.",
@@ -222,7 +200,6 @@ pub async fn handle_remote_stop(
                     card.engine.runtime_mode.as_str(),
                     c.as_str()
                 ),
-                false,
             );
         }
         let clamped = reason
@@ -251,12 +228,7 @@ pub async fn handle_remote_stop(
         let svc = host.mesh_state().remote_dispatch();
         svc.pause_point("remote_force_stop").await;
         if !host.send(&card.id, msg) {
-            return SurfaceResult::err(
-                ErrorCode::NotFound,
-                "thread_not_found",
-                format!("thread {} not found", card.id),
-                false,
-            );
+            return refusal::not_found("thread_not_found", format!("thread {} not found", card.id));
         }
         let mut torn_down = false;
         let answer = match tokio::time::timeout(Duration::from_millis(500), &mut rx).await {
@@ -419,12 +391,7 @@ pub async fn handle_remote_cancel(
             }
         }
         (None, None) => {
-            return SurfaceResult::err(
-                ErrorCode::InvalidRequest,
-                "invalid_request",
-                "cancel_thread names no thread",
-                false,
-            );
+            return refusal::invalid("invalid_request", "cancel_thread names no thread");
         }
     };
     let card = match authorize_peer_thread(host, peer, &caller_thread_id, &thread_id) {
@@ -501,12 +468,7 @@ pub async fn handle_remote_interrupt(
         valid_id_token(r.as_str())
     });
     if !named_run_ok || reason.as_ref().is_some_and(|r| r.chars().count() > 2000) {
-        return SurfaceResult::err(
-            ErrorCode::InvalidRequest,
-            "invalid_params",
-            "invalid runId or a reason over 2000 characters",
-            false,
-        );
+        return refusal::invalid_params("invalid runId or a reason over 2000 characters");
     }
     let (card, peer_ceiling) = match peer_control_target(
         host,

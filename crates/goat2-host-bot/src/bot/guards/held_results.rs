@@ -25,9 +25,8 @@ use goat2_host_ports::bot::held_results::{
 };
 
 use super::super::receipt_lang::ReceiptLang;
-use super::Guards;
+use super::guards;
 use super::reply_sink::Book;
-use crate::bot::HostBots as _;
 use crate::core::Host;
 use crate::core::actor::{Msg, NewInput};
 
@@ -44,13 +43,6 @@ impl Book for HeldResults {
     fn save(&self, path: &std::path::Path) -> std::io::Result<()> {
         HeldResults::save(self, path)
     }
-}
-
-fn guards(host: &Host) -> std::sync::MutexGuard<'_, Guards> {
-    host.bot_services()
-        .guards
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// Run `f` on the held results and write them when it says they changed. A write that failed is

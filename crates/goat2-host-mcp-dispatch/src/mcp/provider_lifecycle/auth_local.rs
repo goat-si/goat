@@ -4,6 +4,7 @@
 //! into local `ProviderAuthRespond` / `ProviderAuthComplete` with zero raw secrets or full OAuth
 //! URLs entering model context.
 
+use crate::mcp::refusal;
 use std::collections::BTreeMap;
 use std::time::Duration;
 
@@ -73,11 +74,9 @@ fn lookup_local_driver(host: &Host, instance_id: &str) -> Result<String, Surface
         .find(|e| e.instance_id.as_str() == instance_id)
         .map(|e| e.driver)
         .ok_or_else(|| {
-            SurfaceResult::err(
-                ErrorCode::NotFound,
+            refusal::not_found(
                 "provider_not_found",
                 format!("Provider instance '{instance_id}' was not found."),
-                false,
             )
         })
 }
@@ -108,11 +107,9 @@ pub(super) async fn handle_login(
             .into_iter()
             .find(|e| e.instance_id.as_str() == args.instance_id)
         else {
-            return SurfaceResult::err(
-                ErrorCode::NotFound,
+            return refusal::not_found(
                 "provider_not_found",
                 format!("Provider instance '{}' was not found.", args.instance_id),
-                false,
             );
         };
         if let Some(flow) = &entry.auth_flow {
@@ -163,11 +160,9 @@ pub(super) async fn handle_login(
         Err(res) => return res,
     };
     if for_aside && driver == "acpRegistry" {
-        return SurfaceResult::err(
-            ErrorCode::InvalidRequest,
+        return refusal::invalid(
             "aside_unsupported_for_registry",
             "Aside handoff is only supported for allowlisted first-party providers.",
-            false,
         );
     }
     if for_aside && let Some(refused) = refused_without_aside() {
@@ -191,12 +186,7 @@ pub(super) async fn handle_login(
             machine: None,
         },
         _ => {
-            return SurfaceResult::err(
-                ErrorCode::InvalidRequest,
-                "invalid_action",
-                "action must be start, status, or cancel",
-                false,
-            );
+            return refusal::invalid("invalid_action", "action must be start, status, or cancel");
         }
     };
 
@@ -216,12 +206,7 @@ pub(super) async fn handle_login(
         }
     };
     let Some(mut state) = value.auth_state.map(|state| *state) else {
-        return SurfaceResult::err(
-            ErrorCode::Internal,
-            "missing_auth_state",
-            "Host did not return an auth state.",
-            false,
-        );
+        return refusal::internal("missing_auth_state", "Host did not return an auth state.");
     };
 
     let mut fenced = Some(fenced);
@@ -252,12 +237,7 @@ pub(super) async fn handle_login(
                 "untrusted_auth_url",
                 json!({ "driver": driver }),
             );
-            return SurfaceResult::err(
-                ErrorCode::FailedPrecondition,
-                "untrusted_auth_url",
-                reason,
-                false,
-            );
+            return refusal::precondition("untrusted_auth_url", reason);
         }
     };
 
@@ -329,17 +309,10 @@ pub(super) async fn handle_login(
 
 fn map_secret_use_error(err: UseError<&'static str>) -> SurfaceResult {
     match err {
-        UseError::Fill(msg) => SurfaceResult::err(
-            ErrorCode::InvalidRequest,
-            "invalid_secret_value",
-            msg,
-            false,
-        ),
-        UseError::Secret(_) => SurfaceResult::err(
-            ErrorCode::InvalidRequest,
+        UseError::Fill(msg) => refusal::invalid("invalid_secret_value", msg),
+        UseError::Secret(_) => refusal::invalid(
             "invalid_secret_ref",
             "secretRef is unavailable, expired, or not permitted for provider authentication.",
-            false,
         ),
     }
 }
@@ -371,12 +344,7 @@ pub(super) async fn handle_auth_respond(
                 Some("accept") => ProviderAuthBrowserAction::Accept,
                 Some("decline") => ProviderAuthBrowserAction::Decline,
                 _ => {
-                    return SurfaceResult::err(
-                        ErrorCode::InvalidRequest,
-                        "invalid_params",
-                        "browserAction must be 'accept' or 'decline'",
-                        false,
-                    );
+                    return refusal::invalid_params("browserAction must be 'accept' or 'decline'");
                 }
             };
             ClientFrame::ProviderAuthRespond {
@@ -391,11 +359,9 @@ pub(super) async fn handle_auth_respond(
         }
         "callback_secret_ref" => {
             let Some(secrets) = host.secret_requests() else {
-                return SurfaceResult::err(
-                    ErrorCode::Unavailable,
+                return refusal::unavailable(
                     "secrets_unavailable",
                     "SecretRequests service is not available on this host.",
-                    false,
                 );
             };
             let secret_ref = SecretRef::new(args.secret_ref.clone().unwrap_or_default());
@@ -437,11 +403,9 @@ pub(super) async fn handle_auth_respond(
                     match serde_json::from_value(json!(secret_val)) {
                         Ok(u) => u,
                         Err(_) => {
-                            return SurfaceResult::err(
-                                ErrorCode::InvalidRequest,
+                            return refusal::invalid(
                                 "invalid_callback_url",
                                 "Callback URL is not valid.",
-                                false,
                             );
                         }
                     };
@@ -457,11 +421,9 @@ pub(super) async fn handle_auth_respond(
         }
         "secret_ref" => {
             let Some(secrets) = host.secret_requests() else {
-                return SurfaceResult::err(
-                    ErrorCode::Unavailable,
+                return refusal::unavailable(
                     "secrets_unavailable",
                     "SecretRequests service is not available on this host.",
-                    false,
                 );
             };
             let mut values = BTreeMap::new();
@@ -520,11 +482,9 @@ pub(super) async fn handle_auth_respond(
         }
         "terminal_secret_ref" => {
             let Some(secrets) = host.secret_requests() else {
-                return SurfaceResult::err(
-                    ErrorCode::Unavailable,
+                return refusal::unavailable(
                     "secrets_unavailable",
                     "SecretRequests service is not available on this host.",
-                    false,
                 );
             };
             let secret_ref = SecretRef::new(args.secret_ref.clone().unwrap_or_default());
@@ -552,12 +512,7 @@ pub(super) async fn handle_auth_respond(
             }
         }
         _ => {
-            return SurfaceResult::err(
-                ErrorCode::InvalidRequest,
-                "invalid_params",
-                "unsupported responseKind",
-                false,
-            );
+            return refusal::invalid_params("unsupported responseKind");
         }
     };
 
@@ -577,12 +532,7 @@ pub(super) async fn handle_auth_respond(
         }
     };
     let Some(state) = value.auth_state else {
-        return SurfaceResult::err(
-            ErrorCode::Internal,
-            "missing_auth_state",
-            "Host did not return an auth state.",
-            false,
-        );
+        return refusal::internal("missing_auth_state", "Host did not return an auth state.");
     };
     audit_lifecycle(
         host,

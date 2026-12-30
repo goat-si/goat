@@ -1,11 +1,12 @@
 //! `thread.diff` MCP operation: checkpoint and worktree diffs with bounded patches and untracked files.
 
+use crate::mcp::refusal;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
-use crate::api::{Caller, ErrorCode, SurfaceResult};
+use crate::api::{Caller, SurfaceResult};
 use crate::checkpoint::{
     capture::is_work_tree,
     diff::{
@@ -266,23 +267,16 @@ pub(super) async fn handle_thread_diff(host: &Host, caller: &Caller, args: Value
                 Ok(Ok(diff)) => Some(diff),
                 Ok(Err(refusal)) => return *refusal,
                 Err(err) => {
-                    return SurfaceResult::err(
-                        ErrorCode::Internal,
-                        "internal",
-                        err.to_string(),
-                        false,
-                    );
+                    return refusal::internal("internal", err.to_string());
                 }
             }
         }
     };
 
     if !cwd.exists() || !is_work_tree(&cwd).await {
-        return SurfaceResult::err(
-            ErrorCode::FailedPrecondition,
+        return refusal::precondition(
             "not_a_git_repo",
             "Thread workspace is not a git repository.",
-            false,
         );
     }
 
@@ -312,12 +306,7 @@ pub(super) async fn handle_thread_diff(host: &Host, caller: &Caller, args: Value
         {
             Ok(out) => out,
             Err(err) => {
-                return SurfaceResult::err(
-                    ErrorCode::FailedPrecondition,
-                    "checkpoint_diff_failed",
-                    err.to_string(),
-                    false,
-                );
+                return refusal::precondition("checkpoint_diff_failed", err.to_string());
             }
         };
         let stats = parse_raw_numstat(&raw_bytes);
@@ -342,12 +331,7 @@ pub(super) async fn handle_thread_diff(host: &Host, caller: &Caller, args: Value
             match capped_patch(&cwd, &from_ref, &to_ref, false, &[None], max_patch_bytes).await {
                 Ok((p, t)) => (Some(p), t),
                 Err(err) => {
-                    return SurfaceResult::err(
-                        ErrorCode::FailedPrecondition,
-                        "checkpoint_diff_failed",
-                        err.to_string(),
-                        false,
-                    );
+                    return refusal::precondition("checkpoint_diff_failed", err.to_string());
                 }
             }
         } else {
@@ -407,20 +391,10 @@ pub(super) async fn handle_thread_diff(host: &Host, caller: &Caller, args: Value
     {
         Ok(out) if out.code == 0 => out,
         Ok(out) => {
-            return SurfaceResult::err(
-                ErrorCode::FailedPrecondition,
-                "diff_failed",
-                out.stderr.trim().to_owned(),
-                false,
-            );
+            return refusal::precondition("diff_failed", out.stderr.trim().to_owned());
         }
         Err(err) => {
-            return SurfaceResult::err(
-                ErrorCode::FailedPrecondition,
-                "diff_failed",
-                err.to_string(),
-                false,
-            );
+            return refusal::precondition("diff_failed", err.to_string());
         }
     };
 
@@ -491,20 +465,10 @@ pub(super) async fn handle_thread_diff(host: &Host, caller: &Caller, args: Value
         {
             Ok(out) if out.code == 0 => out,
             Ok(out) => {
-                return SurfaceResult::err(
-                    ErrorCode::FailedPrecondition,
-                    "diff_failed",
-                    out.stderr.trim().to_owned(),
-                    false,
-                );
+                return refusal::precondition("diff_failed", out.stderr.trim().to_owned());
             }
             Err(err) => {
-                return SurfaceResult::err(
-                    ErrorCode::FailedPrecondition,
-                    "diff_failed",
-                    err.to_string(),
-                    false,
-                );
+                return refusal::precondition("diff_failed", err.to_string());
             }
         };
         (patch_out.stdout, patch_out.truncated)
@@ -530,7 +494,7 @@ pub(super) async fn handle_thread_diff(host: &Host, caller: &Caller, args: Value
     {
         Ok(res) => res,
         Err(err) => {
-            return SurfaceResult::err(ErrorCode::Internal, "internal", err.to_string(), false);
+            return refusal::internal("internal", err.to_string());
         }
     };
 

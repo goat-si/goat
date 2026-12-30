@@ -1,6 +1,7 @@
 //! `bot.list`, `bot.read`, `bot.create` and `bot.update` host handlers.
 
 use super::*;
+use crate::mcp::refusal;
 
 // ------------------------------------------------------------------ 2. bot.*
 
@@ -40,14 +41,12 @@ pub(super) fn handle_bot_read(host: &Host, args: Value) -> SurfaceResult {
     }
     let bot_id = BotId::new(args.bot_id.trim());
     let Some(bot) = host.roster_bot(&bot_id) else {
-        return SurfaceResult::err(
-            ErrorCode::NotFound,
+        return refusal::not_found(
             "bot_not_found",
             format!(
                 "Bot '{}' was not found.",
                 crate::secrets::redact::redact_text(bot_id.as_str())
             ),
-            false,
         );
     };
     let mut out = json!({ "bot": bot });
@@ -77,22 +76,18 @@ pub(super) fn validate_host_model_selection(
     }
     match host.provider_registry().instance(instance_id) {
         None => {
-            return Err(SurfaceResult::err(
-                ErrorCode::InvalidRequest,
+            return Err(refusal::invalid(
                 "invalid_model_selection",
                 format!(
                     "Provider instance '{}' was not found.",
                     crate::secrets::redact::redact_text(instance_id)
                 ),
-                false,
             ));
         }
         Some(instance) if !instance.enabled => {
-            return Err(SurfaceResult::err(
-                ErrorCode::InvalidRequest,
+            return Err(refusal::invalid(
                 "invalid_model_selection",
                 format!("Provider instance '{instance_id}' is disabled."),
-                false,
             ));
         }
         Some(_) => {}
@@ -101,8 +96,7 @@ pub(super) fn validate_host_model_selection(
         .provider_registry()
         .model_elsewhere(instance_id, &selection.model)
     {
-        return Err(SurfaceResult::err(
-            ErrorCode::InvalidRequest,
+        return Err(refusal::invalid(
             "invalid_model_selection",
             format!(
                 "Model '{}' belongs to provider '{}'; choose a model for '{}'.",
@@ -110,7 +104,6 @@ pub(super) fn validate_host_model_selection(
                 other,
                 instance_id
             ),
-            false,
         ));
     }
     Ok(())
@@ -199,11 +192,9 @@ pub(super) async fn handle_bot_create(host: &Host, caller: &Caller, args: Value)
     };
 
     let Some(bot_id) = created.bot_id else {
-        return SurfaceResult::err(
-            ErrorCode::Internal,
+        return refusal::internal(
             "bot_create_failed",
             "Host did not return a bot identifier after creating the bot.",
-            false,
         );
     };
 
@@ -331,8 +322,7 @@ pub(super) fn check_bot_update_runtime_mode(
         .as_ref()
         .is_none_or(|limit| crate::bot::routing::exceeds(limit, mode))
     {
-        return Err(SurfaceResult::err(
-            ErrorCode::PermissionDenied,
+        return Err(refusal::denied(
             "runtime_mode_escalation_denied",
             format!(
                 "Bot runtime mode {} is broader than this thread's mode {}.",
@@ -341,7 +331,6 @@ pub(super) fn check_bot_update_runtime_mode(
                     .as_ref()
                     .map_or("unknown", goat2_contracts::RuntimeMode::as_str)
             ),
-            false,
         ));
     }
     Ok(())
@@ -361,11 +350,9 @@ pub(super) async fn handle_bot_update(host: &Host, caller: &Caller, args: Value)
         return invalid_params("botId must be a non-empty string");
     }
     if args.is_empty_patch() {
-        return SurfaceResult::err(
-            ErrorCode::InvalidRequest,
+        return refusal::invalid(
             "empty_patch",
             "bot.update requires at least one field to update.",
-            false,
         );
     }
     if let Some(ref name) = args.name
@@ -386,14 +373,12 @@ pub(super) async fn handle_bot_update(host: &Host, caller: &Caller, args: Value)
 
     let bot_id = BotId::new(args.bot_id.trim());
     let Some(target) = host.roster_bot(&bot_id) else {
-        return SurfaceResult::err(
-            ErrorCode::NotFound,
+        return refusal::not_found(
             "bot_not_found",
             format!(
                 "Bot '{}' was not found.",
                 crate::secrets::redact::redact_text(bot_id.as_str())
             ),
-            false,
         );
     };
 
@@ -405,12 +390,7 @@ pub(super) async fn handle_bot_update(host: &Host, caller: &Caller, args: Value)
         if target.role == BotRole::Main
             && crate::bot::registry::face_for(&target.role, face.clone()) != target.face
         {
-            return SurfaceResult::err(
-                ErrorCode::PermissionDenied,
-                "not_allowed",
-                "The main bot's face cannot be changed.",
-                false,
-            );
+            return refusal::denied("not_allowed", "The main bot's face cannot be changed.");
         }
     }
 
@@ -467,11 +447,9 @@ pub(super) async fn handle_bot_update(host: &Host, caller: &Caller, args: Value)
     };
 
     let Some(profile) = updated.bot.map(|b| *b).or_else(|| host.roster_bot(&bot_id)) else {
-        return SurfaceResult::err(
-            ErrorCode::NotFound,
+        return refusal::not_found(
             "bot_not_found",
             format!("Bot '{bot_id}' was not found after update."),
-            false,
         );
     };
 

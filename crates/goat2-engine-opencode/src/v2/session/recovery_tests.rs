@@ -53,26 +53,35 @@ pub(super) fn prompt_id(fake: &Fake) -> Value {
     fake.calls_of("session.prompt")[0]["id"].clone()
 }
 
-#[tokio::test]
-async fn interrupt_waits_for_active_child_interruption_before_settling_the_parent() {
-    let fake = Fake::new().await;
-    let (sink, session) = open(&fake).await;
+async fn start_turn_with_child(fake: &Fake, session: &super::Session) -> String {
     let turn = turn_id(&session.start_turn(input("i", "hold"), settings()).await);
     tick().await;
     fake.emit(
         "session.created",
         json!({"sessionID": "child", "parentID": me()}),
     );
-    tick().await;
-    active(&fake, json!({"child": {"type": "running"}}));
-    let gate = fake.hold_interrupt(None);
-    let stopping = spawn_interrupt(&session, &turn);
-    gate.reached().await;
+    turn
+}
+
+async fn interrupt_parent(fake: &Fake) {
     fake.emit(
         "session.execution.interrupted",
         json!({"sessionID": me(), "reason": "user"}),
     );
     tick().await;
+}
+
+#[tokio::test]
+async fn interrupt_waits_for_active_child_interruption_before_settling_the_parent() {
+    let fake = Fake::new().await;
+    let (sink, session) = open(&fake).await;
+    let turn = start_turn_with_child(&fake, &session).await;
+    tick().await;
+    active(&fake, json!({"child": {"type": "running"}}));
+    let gate = fake.hold_interrupt(None);
+    let stopping = spawn_interrupt(&session, &turn);
+    gate.reached().await;
+    interrupt_parent(&fake).await;
     assert!(sink.finished().is_empty());
     gate.release();
     stopping.await.unwrap().unwrap();
@@ -86,12 +95,7 @@ async fn interrupt_waits_for_active_child_interruption_before_settling_the_paren
 async fn an_unconfirmed_child_interruption_fails_the_session_instead_of_claiming_success() {
     let fake = Fake::new().await;
     let (sink, session) = open(&fake).await;
-    let turn = turn_id(&session.start_turn(input("i", "hold"), settings()).await);
-    tick().await;
-    fake.emit(
-        "session.created",
-        json!({"sessionID": "child", "parentID": me()}),
-    );
+    let turn = start_turn_with_child(&fake, &session).await;
     tick().await;
     active(&fake, json!({"child": {"type": "running"}}));
     fake.with(|st| st.failed_interrupt = Some("child".into()));
@@ -186,11 +190,7 @@ async fn interrupt_includes_a_child_discovered_while_the_root_stop_is_in_flight(
         json!({"sessionID": "late-child", "parentID": me()}),
     );
     active(&fake, json!({"late-child": {"type": "running"}}));
-    fake.emit(
-        "session.execution.interrupted",
-        json!({"sessionID": me(), "reason": "user"}),
-    );
-    tick().await;
+    interrupt_parent(&fake).await;
     assert!(sink.finished().is_empty());
     gate.release();
     stopping.await.unwrap().unwrap();
@@ -210,12 +210,7 @@ async fn child_interrupt_acknowledgement_alone_does_not_settle_a_still_active_ch
         .start(params(), sink.clone(), held(gate.clone(), reached))
         .await
         .unwrap();
-    let turn = turn_id(&session.start_turn(input("i", "hold"), settings()).await);
-    tick().await;
-    fake.emit(
-        "session.created",
-        json!({"sessionID": "child", "parentID": me()}),
-    );
+    let turn = start_turn_with_child(&fake, &session).await;
     tick().await;
     active(&fake, json!({"child": {"type": "running"}}));
     fake.with(|st| {
@@ -223,11 +218,7 @@ async fn child_interrupt_acknowledgement_alone_does_not_settle_a_still_active_ch
     });
     let stopping = spawn_interrupt(&session, &turn);
     tick().await;
-    fake.emit(
-        "session.execution.interrupted",
-        json!({"sessionID": me(), "reason": "user"}),
-    );
-    tick().await;
+    interrupt_parent(&fake).await;
     assert!(sink.finished().is_empty());
     tokio::time::timeout(Duration::from_secs(10), waits.recv())
         .await
@@ -248,12 +239,7 @@ async fn the_child_stop_confirmation_deadline_fails_the_session_visibly() {
         .start(params(), sink.clone(), held(Signal::new(), reached))
         .await
         .unwrap();
-    let turn = turn_id(&session.start_turn(input("i", "hold"), settings()).await);
-    tick().await;
-    fake.emit(
-        "session.created",
-        json!({"sessionID": "child", "parentID": me()}),
-    );
+    let turn = start_turn_with_child(&fake, &session).await;
     tick().await;
     active(&fake, json!({"child": {"type": "running"}}));
     fake.with(|st| {
@@ -442,12 +428,7 @@ async fn reconnect_backfill_and_buffered_compaction_events_yield_one_completed_i
 async fn a_child_restarted_during_root_interruption_is_stopped_again() {
     let fake = Fake::new().await;
     let (sink, session) = open(&fake).await;
-    let turn = turn_id(&session.start_turn(input("i", "hold"), settings()).await);
-    tick().await;
-    fake.emit(
-        "session.created",
-        json!({"sessionID": "child", "parentID": me()}),
-    );
+    let turn = start_turn_with_child(&fake, &session).await;
     active(&fake, json!({"child": {"type": "running"}}));
     tick().await;
     let gate = fake.hold_interrupt(Some(me()));
@@ -455,11 +436,7 @@ async fn a_child_restarted_during_root_interruption_is_stopped_again() {
     gate.reached().await;
     active(&fake, json!({"child": {"type": "running"}}));
     fake.emit("session.execution.started", json!({"sessionID": "child"}));
-    fake.emit(
-        "session.execution.interrupted",
-        json!({"sessionID": me(), "reason": "user"}),
-    );
-    tick().await;
+    interrupt_parent(&fake).await;
     gate.release();
     stopping.await.unwrap().unwrap();
     assert!(sink.wait_until(|s| s.finished() == ["interrupted"]).await);
@@ -581,23 +558,14 @@ async fn conflicting_terminal_text_during_replay_fails_the_owning_session_visibl
 async fn a_second_child_check_detects_a_restart_even_if_its_start_event_is_delayed() {
     let fake = Fake::new().await;
     let (_, session) = open(&fake).await;
-    let turn = turn_id(&session.start_turn(input("i", "hold"), settings()).await);
-    tick().await;
-    fake.emit(
-        "session.created",
-        json!({"sessionID": "child", "parentID": me()}),
-    );
+    let turn = start_turn_with_child(&fake, &session).await;
     active(&fake, json!({"child": {"type": "running"}}));
     tick().await;
     let gate = fake.hold_interrupt(Some(me()));
     let stopping = spawn_interrupt(&session, &turn);
     gate.reached().await;
     active(&fake, json!({"child": {"type": "running"}}));
-    fake.emit(
-        "session.execution.interrupted",
-        json!({"sessionID": me(), "reason": "user"}),
-    );
-    tick().await;
+    interrupt_parent(&fake).await;
     gate.release();
     stopping.await.unwrap().unwrap();
     assert_eq!(
@@ -649,11 +617,7 @@ async fn interrupt_rescans_children_restarted_while_recovery_events_are_buffered
         json!({"a": {"type": "running"}, "b": {"type": "running"}}),
     );
     fake.emit("session.execution.started", json!({"sessionID": "a"}));
-    fake.emit(
-        "session.execution.interrupted",
-        json!({"sessionID": me(), "reason": "user"}),
-    );
-    tick().await;
+    interrupt_parent(&fake).await;
     child_b.release();
     stopping.await.unwrap().unwrap();
     assert_eq!(

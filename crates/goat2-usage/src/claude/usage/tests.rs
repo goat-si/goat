@@ -189,62 +189,46 @@ fn rate_limit_event_scales_fraction_and_merges_windows() {
 
     // Canonical sort order: Session < Weekly (by id) < Monthly < Other.
     let mut out_of_order = Vec::new();
-    merge_usage_window(
-        &mut out_of_order,
-        ProviderUsageWindow {
-            id: "monthly_spend".into(),
-            kind: UsageWindowKind::Monthly,
-            label: "Monthly spend".into(),
-            model_ids: None,
-            used_percent: 10.0,
-            resets_at: None,
-            window_duration_mins: None,
-            exhausted: None,
-            observed_at: None,
-        },
-    );
-    merge_usage_window(
-        &mut out_of_order,
-        ProviderUsageWindow {
-            id: "seven_day_sonnet".into(),
-            kind: UsageWindowKind::Weekly,
-            label: "Weekly · Sonnet".into(),
-            model_ids: None,
-            used_percent: 20.0,
-            resets_at: None,
-            window_duration_mins: Some(WEEKLY_WINDOW_MINS),
-            exhausted: None,
-            observed_at: None,
-        },
-    );
-    merge_usage_window(
-        &mut out_of_order,
-        ProviderUsageWindow {
-            id: "seven_day".into(),
-            kind: UsageWindowKind::Weekly,
-            label: "Weekly".into(),
-            model_ids: None,
-            used_percent: 15.0,
-            resets_at: None,
-            window_duration_mins: Some(WEEKLY_WINDOW_MINS),
-            exhausted: None,
-            observed_at: None,
-        },
-    );
-    merge_usage_window(
-        &mut out_of_order,
-        ProviderUsageWindow {
-            id: "five_hour".into(),
-            kind: UsageWindowKind::Session,
-            label: "Session".into(),
-            model_ids: None,
-            used_percent: 5.0,
-            resets_at: None,
-            window_duration_mins: Some(SESSION_WINDOW_MINS),
-            exhausted: None,
-            observed_at: None,
-        },
-    );
+    use UsageWindowKind::{Monthly, Session, Weekly};
+    for (id, kind, label, used_percent, window_duration_mins) in [
+        ("monthly_spend", Monthly, "Monthly spend", 10.0, None),
+        (
+            "seven_day_sonnet",
+            Weekly,
+            "Weekly · Sonnet",
+            20.0,
+            Some(WEEKLY_WINDOW_MINS),
+        ),
+        (
+            "seven_day",
+            Weekly,
+            "Weekly",
+            15.0,
+            Some(WEEKLY_WINDOW_MINS),
+        ),
+        (
+            "five_hour",
+            Session,
+            "Session",
+            5.0,
+            Some(SESSION_WINDOW_MINS),
+        ),
+    ] {
+        merge_usage_window(
+            &mut out_of_order,
+            ProviderUsageWindow {
+                id: id.into(),
+                kind,
+                label: label.into(),
+                model_ids: None,
+                used_percent,
+                resets_at: None,
+                window_duration_mins,
+                exhausted: None,
+                observed_at: None,
+            },
+        );
+    }
     let ids: Vec<&str> = out_of_order.iter().map(|w| w.id.as_str()).collect();
     assert_eq!(
         ids,

@@ -1,8 +1,3 @@
-//! `EngineFactory::probe_instance` and per-instance homes through the real factory with the fake agent:
-//! an instance's launch settings apply to its probe as `SessionSpec.launch` applies to its sessions,
-//! and an instance's private home holds the per-account state the driver keeps (the Antigravity
-//! profile), for probes and sessions alike.
-
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -64,8 +59,6 @@ mod script;
 #[cfg(unix)]
 use script::write_script;
 
-/// The instance's binary replaces the factory's, and its variables go over the factory's probe
-/// launch: the factory's own probe (no instance) still finds nothing.
 #[tokio::test]
 async fn the_instance_launch_applies_to_a_cli_probe() {
     let dir = tempfile::tempdir().unwrap();
@@ -105,7 +98,6 @@ async fn the_instance_launch_applies_to_a_cli_probe() {
     assert_eq!(instance.version.as_deref(), Some("1.0.52"));
 }
 
-/// A registry agent's probe session starts the instance's program with its variables.
 #[tokio::test]
 async fn the_instance_launch_applies_to_a_probe_session() {
     let dir = tempfile::tempdir().unwrap();
@@ -138,8 +130,6 @@ async fn the_instance_launch_applies_to_a_probe_session() {
     );
 }
 
-/// An Antigravity instance's profile is prepared in its home (private folders, the sign-in
-/// method in settings.json), never in the default profile, and the result names no home.
 #[tokio::test]
 async fn an_antigravity_probe_uses_the_instance_home() {
     let dir = tempfile::tempdir().unwrap();
@@ -170,7 +160,6 @@ async fn an_antigravity_probe_uses_the_instance_home() {
     assert!(!shown.contains(home.to_str().unwrap()), "{shown}");
 }
 
-/// A session of that instance runs the agent with the profile in its home.
 #[tokio::test]
 async fn an_antigravity_session_uses_the_instance_home() {
     let dir = tempfile::tempdir().unwrap();
@@ -231,10 +220,6 @@ async fn an_antigravity_session_uses_the_instance_home() {
     assert!(!base.exists(), "the default profile is left alone");
 }
 
-/// GOAT 1 showed Antigravity as "Not installed" while its threads ran agy. In GOAT 2 the probe and a
-/// session find agy the same way: with the runtime not resolved at host start (the factory then
-/// launches a bare `agy`), both look it up on the instance's PATH, so the probe reports it
-/// installed exactly when a session can start it.
 #[cfg(unix)]
 #[tokio::test]
 async fn the_probe_and_a_session_find_agy_the_same_way() {
@@ -277,8 +262,6 @@ async fn the_probe_and_a_session_find_agy_the_same_way() {
     }
 }
 
-/// The runtime runs alone when it is the agy CLI and with its harness otherwise (v1
-/// isAntigravityCli, fromExternal).
 #[test]
 fn an_external_installation_finds_its_harness() {
     let cli = AntigravityInstallation::external("/opt/bin/agy".into());
@@ -322,10 +305,6 @@ fn antigravity_session(cwd: &Path, home: Option<&Path>, env: &[(&str, &str)]) ->
     }
 }
 
-/// v1 onSessionStarted (AntigravityProvider.ts:499-560) and checkAntigravityProvider (:428-466):
-/// the probe never starts the runtime, so before any session the account is unchecked; once a
-/// session opened, the row is ready, signed in, with the session's models (the one it opened
-/// with is the default, aliased `antigravity-default`, with its thinking levels).
 #[tokio::test]
 async fn an_antigravity_session_tells_the_probe_the_account_and_models() {
     let dir = tempfile::tempdir().unwrap();
@@ -338,8 +317,6 @@ async fn an_antigravity_session_tells_the_probe_the_account_and_models() {
     assert_eq!(before.status, ServerProviderState::Warning, "{before:?}");
     assert_eq!(before.auth.status, ServerProviderAuthStatus::Unknown);
     assert!(before.models.is_empty());
-    // The probe started its background catalog check; let it end so the thread session below is
-    // the last word.
     heard.changed().await;
 
     let handle = factory
@@ -386,9 +363,6 @@ async fn an_antigravity_session_tells_the_probe_the_account_and_models() {
     );
 }
 
-/// v1 onAuthRequired (AntigravityProvider.ts:687-698, 760): a session that asks for sign-in turns
-/// the row to "Sign in with Google", without models; a second instance's profile keeps its own
-/// state (the default instance's row is untouched).
 #[tokio::test]
 async fn an_antigravity_sign_in_request_tells_the_probe_only_for_that_profile() {
     let dir = tempfile::tempdir().unwrap();
@@ -429,8 +403,6 @@ async fn an_antigravity_sign_in_request_tells_the_probe_only_for_that_profile() 
     );
 }
 
-/// What the host hears from the Antigravity accounts: the instances whose row changed outside a
-/// probe (a background catalog check ended, its outcome already recorded).
 #[derive(Default)]
 struct Heard {
     ids: std::sync::Mutex<Vec<String>>,
@@ -452,7 +424,6 @@ impl Heard {
         self.ids.lock().unwrap().clone()
     }
 
-    /// Wait for the next change (a notice sent before the wait counts).
     async fn changed(&self) {
         tokio::time::timeout(std::time::Duration::from_secs(20), self.changed.notified())
             .await
@@ -482,10 +453,6 @@ fn catalog_factory_with(
     (factory, log, heard)
 }
 
-/// v1 refreshModels (AntigravityDriver.ts:827-875) as the probe's background check: the first
-/// probe shows "Checking Antigravity availability." at once, a disposable session lists the
-/// account's models, the host hears the instance changed, and later probes show the row ready
-/// without starting the agent again.
 #[tokio::test]
 async fn an_antigravity_probe_lists_the_models_before_any_thread() {
     let dir = tempfile::tempdir().unwrap();
@@ -520,7 +487,6 @@ async fn an_antigravity_probe_lists_the_models_before_any_thread() {
     assert!(!requests.contains("\"session/prompt\""));
 }
 
-/// v1 onAuthRequired during the check: the row says "Sign in with Google", never "unknown".
 #[tokio::test]
 async fn an_antigravity_check_that_needs_sign_in_shows_sign_in() {
     let dir = tempfile::tempdir().unwrap();
@@ -547,13 +513,10 @@ async fn an_antigravity_check_that_needs_sign_in_shows_sign_in() {
     assert_eq!(heard.ids(), ["antigravity"]);
 }
 
-/// A check that fails says so on the row (v1 REFRESH_FAILED) and is not started again by every
-/// probe.
 #[cfg(unix)]
 #[tokio::test]
 async fn a_failed_antigravity_check_shows_why() {
     let dir = tempfile::tempdir().unwrap();
-    // The runtime notes each start, then runs the fake agent (which exits at once).
     let starts = dir.path().join("starts");
     let runtime = dir.path().join("counted-runtime");
     write_script(
@@ -581,8 +544,6 @@ async fn a_failed_antigravity_check_shows_why() {
     );
     assert_eq!(failed.status, ServerProviderState::Warning);
     assert!(failed.installed);
-    // A probe that started the check again would show "Checking" at once (it claims the check
-    // before it spawns it).
     for _ in 0..3 {
         let again = factory.probe().await.unwrap();
         assert_eq!(again.message, failed.message);
@@ -591,17 +552,11 @@ async fn a_failed_antigravity_check_shows_why() {
     assert_eq!(heard.ids(), ["antigravity"]);
 }
 
-/// v1 makeAntigravityAuth with the agy CLI's code login (AntigravityAuth.ts:336-434, 553-583;
-/// AntigravityDriver.ts:508-603): a profile that is not signed in shows "Sign in with Google";
-/// settings sign-in runs `agy acp --login`, shows Google's link with a code field, asks again
-/// for a code that is not one, sends the code, then a session confirms the account and the row is
-/// ready with its models.
 #[tokio::test]
 async fn antigravity_signs_in_from_settings_with_the_cli_code() {
     use goat2_contracts::{ProviderAuthInteraction, ProviderAuthPhase, ProviderAuthResponse};
     let dir = tempfile::tempdir().unwrap();
     let state = dir.path().join("signed-in");
-    // The agy CLI (by its name, `agy.exe` on Windows) signs in with `--login`.
     #[cfg(unix)]
     let agy = {
         let agy = dir.path().join("agy");
@@ -696,12 +651,6 @@ async fn antigravity_signs_in_from_settings_with_the_cli_code() {
     assert!(heard.ids().iter().any(|id| id == "antigravity"));
 }
 
-/// Review 2 of refresh_models (P2): cancelling a settings sign-in while its catalog check runs
-/// gives that check up, so a refresh afterwards starts a new one (before, the check stayed
-/// running under the aborted sign-in's claim and every refresh only queued behind it). The
-/// runtime reports each catalog start on a FIFO, then waits on a FIFO of that start's own (so
-/// the release reaches only the new check): nothing sleeps. It also counts its starts, so the
-/// test proves no other agy process ran; every wait is bounded only as a hang guard.
 #[cfg(unix)]
 #[tokio::test]
 async fn a_cancelled_sign_in_check_leaves_refresh_working() {
@@ -718,11 +667,6 @@ async fn a_cancelled_sign_in_check_leaves_refresh_working() {
                 .success()
         );
     }
-    // The agy CLI: its --login and --version run at once; catalog check n reports its start, then waits.
-    // The script starts no child process before its FIFO opens (no `$(...)`, only builtins): a
-    // child's exit sends the shell SIGCHLD, and macOS /bin/sh (bash 3.2) gives up a FIFO open the
-    // signal interrupts ("Interrupted system call") and runs the next line, so under load a check
-    // could skip its start report or its gate and this test waited out a hang guard.
     let agy = dir.path().join("agy");
     let count = dir.path().join("count");
     let first = dir.path().join("first");
@@ -746,7 +690,6 @@ async fn a_cancelled_sign_in_check_leaves_refresh_working() {
         ],
     );
     let guard = std::time::Duration::from_secs(20);
-    // Returns once a catalog check has started the runtime (it blocks until this reads).
     let check_started = |what: &'static str| {
         let fifo = started.clone();
         let (done, read) = tokio::sync::oneshot::channel();
@@ -771,7 +714,6 @@ async fn a_cancelled_sign_in_check_leaves_refresh_working() {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let started_flow = factory.auth_start(&instance, None, tx).await.unwrap();
     let flow_id = started_flow.flow_id.clone().unwrap();
-    // Google's link proves the login started; a flow that ends first says how it ended.
     let mut last = None;
     loop {
         let Ok(next) = tokio::time::timeout(guard, rx.recv()).await else {
@@ -808,7 +750,6 @@ async fn a_cancelled_sign_in_check_leaves_refresh_working() {
         "{checking:?}"
     );
     check_started("the refresh starts a new catalog check").await;
-    // Opening the FIFO waits for the second check to read it; a thread keeps that wait bounded.
     let (released, release) = tokio::sync::oneshot::channel();
     let second = gate(2);
     std::thread::spawn(move || {

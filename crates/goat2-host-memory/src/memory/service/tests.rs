@@ -91,9 +91,7 @@ impl crate::memory::dream::DreamLeaderOracle for FollowerOracle {
 /// same ceiling withdraws nothing already gathered).
 #[tokio::test]
 async fn the_policy_generation_moves_only_when_memory_is_withdrawn_or_a_ceiling_changes() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let svc = MemoryService::open(dir.path().to_path_buf(), "dev-test", true, false)
-        .expect("open service");
+    let (_dir, svc) = open_svc("dev-test", false);
     let thread = ThreadId::new("ceiling-thread");
     let g0 = svc.policy_generation();
     svc.update_settings(true, true);
@@ -146,9 +144,7 @@ async fn the_policy_generation_moves_only_when_memory_is_withdrawn_or_a_ceiling_
 /// back (a frozen block built before a turn-off is never reused, also after a restart).
 #[tokio::test]
 async fn the_withdrawal_epoch_moves_on_every_turn_off_and_survives_a_reopen() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let svc = MemoryService::open(dir.path().to_path_buf(), "dev-test", true, false)
-        .expect("open service");
+    let (dir, svc) = open_svc("dev-test", false);
     let e0 = svc.withdrawal_epoch();
     svc.update_settings(true, false);
     assert_eq!(svc.withdrawal_epoch(), e0, "on stays on");
@@ -372,11 +368,7 @@ async fn a_ceiling_that_changes_and_comes_back_revokes_older_frozen_blocks() {
 /// new writes until it is done, and never waits forever on a write that does not finish.
 #[tokio::test(start_paused = true)]
 async fn the_send_fence_orders_writes_and_pauses_with_a_bound() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let svc = Arc::new(
-        MemoryService::open(dir.path().to_path_buf(), "dev-test", true, false)
-            .expect("open service"),
-    );
+    let (_dir, svc) = open_svc("dev-test", false);
     // No write in flight: the pause takes the fence at once.
     let pause = svc.send_fence_pause().await.expect("free fence");
     // A write that starts now waits for the change to be stored.
@@ -400,11 +392,7 @@ async fn the_send_fence_orders_writes_and_pauses_with_a_bound() {
 /// generation only after it, and is refused (nothing changed) when the write outlasts the bound.
 #[tokio::test(start_paused = true)]
 async fn a_ceiling_change_waits_for_admitted_writes_or_is_refused() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let svc = Arc::new(
-        MemoryService::open(dir.path().to_path_buf(), "dev-test", true, false)
-            .expect("open service"),
-    );
+    let (_dir, svc) = open_svc("dev-test", false);
     let thread = ThreadId::new("ceiling-fence");
     svc.set_thread_ceiling(thread.clone(), MemoryAccessCeiling::Read)
         .await
@@ -1669,9 +1657,7 @@ async fn failed_prewarm_error_state_is_not_retried_on_session_start_or_search() 
 #[tokio::test]
 async fn refresh_status_now_populates_all_v2_runtime_fields_and_stage_subscriber_broadcasts_live_transitions()
  {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let svc = MemoryService::open(dir.path().to_path_buf(), "home-mac", true, false)
-        .expect("open service");
+    let (_dir, svc) = open_svc("home-mac", false);
 
     // Initial snapshot from open() already has live v2 fields populated.
     let initial = svc.watch_status().borrow().clone();
@@ -2075,9 +2061,7 @@ async fn stale_pending_l1_approval_auto_expires_on_startup_and_dream_start() {
 #[tokio::test]
 async fn watcher_suppresses_remove_revert_forget_remote_sync_and_retention_and_exposes_tombstone_progress()
  {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let svc = MemoryService::open(dir.path().to_path_buf(), "home-mac", true, true)
-        .expect("open service");
+    let (_dir, svc) = open_svc("home-mac", true);
     svc.register_trusted_peer("laptop-peer");
     // Seed the pre-existing expired episodic shard before starting the watcher so
     // `seed_from_disk()` tracks it and Step 4 exercises only `prune_expired_episodic`

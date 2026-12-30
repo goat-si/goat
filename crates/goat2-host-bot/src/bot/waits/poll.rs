@@ -29,11 +29,7 @@ pub(super) fn persist_mutation(host: &Host, state: &mut WaitsState, before: Wait
 }
 
 pub(super) fn fire(host: &Host, id: &str, reason: &str, now: Now) {
-    let mut state = host
-        .bot_services()
-        .waits
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut state = lock_waits(host);
     let Some(index) = state.entries.iter().position(|entry| entry.wait_id == id) else {
         return;
     };
@@ -110,11 +106,7 @@ pub(super) async fn poll_entry(
                         fire(host, &entry.wait_id, "matched", now);
                         return;
                     }
-                    let mut state = host
-                        .bot_services()
-                        .waits
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let mut state = lock_waits(host);
                     let Some(index) = state
                         .entries
                         .iter()
@@ -167,11 +159,7 @@ pub(super) async fn poll_entry(
                 fire(host, &entry.wait_id, "matched", now);
                 return;
             }
-            let mut state = host
-                .bot_services()
-                .waits
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut state = lock_waits(host);
             let Some(index) = state
                 .entries
                 .iter()
@@ -195,11 +183,7 @@ pub(super) fn update_url_error(
     reason: String,
     retry_after: Option<std::time::Duration>,
 ) {
-    let mut state = host
-        .bot_services()
-        .waits
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut state = lock_waits(host);
     let Some(index) = state.entries.iter().position(|entry| entry.wait_id == id) else {
         return;
     };
@@ -335,11 +319,7 @@ pub(super) async fn deliver(host: &Host, wake: PendingWake, now: Now) {
 }
 
 pub(super) fn settle_wake(host: &Host, wake: &PendingWake, now: Now, success: bool) {
-    let mut state = host
-        .bot_services()
-        .waits
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut state = lock_waits(host);
     let Some(index) = state.pending.iter().position(|w| {
         w.effective_wait_id() == wake.effective_wait_id()
             && w.effective_bot_id() == wake.effective_bot_id()
@@ -369,11 +349,7 @@ pub(crate) async fn tick_once(host: &Host, now: Now) {
     use futures_util::future::join_all;
     let _tick = host.bot_services().waits_tick.lock().await;
     let (mut entries, policy) = {
-        let state = host
-            .bot_services()
-            .waits
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let state = lock_waits(host);
         if !state.loaded {
             return;
         }
@@ -407,10 +383,7 @@ pub(crate) async fn tick_once(host: &Host, now: Now) {
     )
     .await;
     let wakes = {
-        host.bot_services()
-            .waits
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        lock_waits(host)
             .pending
             .iter()
             .filter(|wake| due(&wake.next_attempt_at, now))

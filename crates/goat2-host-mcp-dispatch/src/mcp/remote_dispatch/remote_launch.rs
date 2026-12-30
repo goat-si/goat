@@ -3,6 +3,7 @@
 //! Split out of `remote_dispatch.rs` (PART_HOT W3 slice 5); items keep their `remote_dispatch::` paths.
 
 use super::*;
+use crate::mcp::refusal;
 
 #[allow(clippy::too_many_arguments)] // reason: one operation's fields, as its callers hold them (moved unchanged)
 pub(super) async fn launch_on_remote_peer(
@@ -104,11 +105,9 @@ pub(super) async fn launch_on_remote_peer(
             })
     {
         let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
-        return SurfaceResult::err(
-            ErrorCode::PermissionDenied,
+        return refusal::denied(
             "not_allowed",
             format!("Peer '{peer_host}' cannot preserve the requested interaction mode."),
-            false,
         );
     }
     let peer_chooses = client.supports_multi_account_settings;
@@ -135,12 +134,7 @@ pub(super) async fn launch_on_remote_peer(
             Some(_) => match host.store().card(&caller.thread_id) {
                 Some(card) => Some(card),
                 None => {
-                    return SurfaceResult::err(
-                        ErrorCode::NotFound,
-                        "thread_not_found",
-                        "calling thread not found",
-                        false,
-                    );
+                    return refusal::not_found("thread_not_found", "calling thread not found");
                 }
             },
             None => None,
@@ -149,11 +143,9 @@ pub(super) async fn launch_on_remote_peer(
             host.is_thread_in_plan_mode(&caller.thread_id)
                 || current.engine.runtime_mode != caller_runtime_mode
         }) {
-            return SurfaceResult::err(
-                ErrorCode::PermissionDenied,
+            return refusal::denied(
                 "not_allowed",
                 "The calling thread's modes changed during remote launch; retry the request.",
-                false,
             );
         }
         match caller_brain_stamp(host, caller) {

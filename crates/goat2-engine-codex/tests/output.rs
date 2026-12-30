@@ -1,6 +1,3 @@
-//! Live command output never shows GOAT's secrets, also split across chunks, and stays bounded
-//! (src/output.rs).
-
 use goat2_engine_codex::output::{
     CommandOutput, LIMIT_NOTICE, LIVE_OUTPUT_LIMIT, OutputRedaction, REDACTED_CREDENTIAL,
 };
@@ -12,7 +9,6 @@ fn redaction() -> OutputRedaction {
     OutputRedaction::new(TOKEN, &[HOME.to_string()])
 }
 
-/// Stream `chunks`, then complete: everything shown, in order.
 fn stream(chunks: &[&str]) -> String {
     let r = redaction();
     let mut out = CommandOutput::default();
@@ -61,7 +57,6 @@ fn ordinary_output_streams_at_once() {
         out.push(&r, "héllo wörld ✓\n").as_deref(),
         Some("héllo wörld ✓\n")
     );
-    // Nothing to hide: no needles, nothing held.
     let mut plain = CommandOutput::default();
     let none = OutputRedaction::new("", &[]);
     assert_eq!(plain.push(&none, "/").as_deref(), Some("/"));
@@ -71,10 +66,8 @@ fn ordinary_output_streams_at_once() {
 fn what_could_still_be_a_secret_waits_and_completes_safely() {
     let r = redaction();
     let mut out = CommandOutput::default();
-    // "/" could start the private home: held until more arrives.
     assert_eq!(out.push(&r, "cd /").as_deref(), Some("cd "));
     assert_eq!(out.push(&r, "tmp\n").as_deref(), Some("/tmp\n"));
-    // A short tail at completion is shown; a long one (most of the token) is not.
     assert_eq!(out.push(&r, "path /U"), Some(String::from("path ")));
     assert_eq!(out.finish(&r).as_deref(), Some("/U"));
     let mut out = CommandOutput::default();
@@ -115,7 +108,6 @@ fn the_limit_never_cuts_a_character() {
 
 #[test]
 fn a_secret_that_starts_another_is_replaced_the_same_however_chunks_fall() {
-    // The private home is a prefix of the token here: each is replaced whole at every split.
     let r = OutputRedaction::new("abcdefgh12", &["abcdef".to_string()]);
     for (line, want) in [
         ("x abcdefgh12 y\n", "x [redacted] y\n"),
@@ -134,14 +126,12 @@ fn a_secret_that_starts_another_is_replaced_the_same_however_chunks_fall() {
 
 #[test]
 fn a_complete_short_secret_held_at_completion_is_still_replaced() {
-    // "abc" could still grow into the token when the command completes: held, then replaced.
     let r = OutputRedaction::new("abcxyz-token", &["abc".to_string()]);
     let mut out = CommandOutput::default();
     assert_eq!(out.push(&r, "q abc").as_deref(), Some("q "));
     assert_eq!(out.finish(&r).as_deref(), Some("<instance home>"));
 }
 
-/// A tool output re-read whole (get_turn_item) obeys the same rule in every string and key.
 #[test]
 fn a_reread_value_hides_the_token_and_home_everywhere() {
     let mut value = serde_json::json!({
@@ -157,8 +147,6 @@ fn a_reread_value_hides_the_token_and_home_everywhere() {
     assert_eq!(value["nested"][1], 3);
 }
 
-/// A credential-named key's whole value is replaced, an object or a list included, also below
-/// other keys (pen-cc-03 review of 11fdd7c: {"password": {"value": ...}} kept the password).
 #[test]
 fn a_credential_named_value_is_replaced_whole_at_any_depth() {
     let marker = goat2_secret_redaction::replacement();
@@ -177,9 +165,6 @@ fn a_credential_named_value_is_replaced_whole_at_any_depth() {
         })
     );
 }
-/// Scrubbed metadata stays within the contract's bound: a credential-named value shorter than
-/// the replacement marker grows, and a result pushed over 8,192 bytes is no metadata
-/// (pen-cc-03 round 2).
 #[test]
 fn scrubbed_metadata_over_the_bound_is_dropped() {
     use goat2_contracts::{
@@ -193,7 +178,6 @@ fn scrubbed_metadata_over_the_bound_is_dropped() {
         Some(Box::new(serde_json::from_value(value).unwrap()))
     };
     let base = compact_tool_output_bytes(&meta(0).unwrap());
-    // Exactly at the bound after the marker replaces "x": kept, with the marker.
     let mut at = meta(COMPACT_TOOL_OUTPUT_MAX_BYTES - base - growth);
     scrub_output_meta(&mut at, &redaction);
     let at = at.expect("kept at the bound");
@@ -202,19 +186,15 @@ fn scrubbed_metadata_over_the_bound_is_dropped() {
         COMPACT_TOOL_OUTPUT_MAX_BYTES
     );
     assert_eq!(at.extra["token"], goat2_secret_redaction::replacement());
-    // One byte more: over the bound once scrubbed, so dropped.
     let mut over = meta(COMPACT_TOOL_OUTPUT_MAX_BYTES - base - growth + 1);
     scrub_output_meta(&mut over, &redaction);
     assert!(over.is_none());
-    // Nothing to scrub: unchanged.
     let mut clean: Option<Box<CompactToolOutput>> = Some(Box::new(
         serde_json::from_value(serde_json::json!({"threadId": "thr-1"})).unwrap(),
     ));
     scrub_output_meta(&mut clean, &redaction);
     assert_eq!(clean.unwrap().thread_id.as_deref(), Some("thr-1"));
 }
-/// Credential-shaped keys pass the text rules as values do; two keys redacted alike stay apart
-/// (pen-cc-02 final review of b657833).
 #[test]
 fn a_credential_shaped_key_is_redacted_and_keys_never_merge() {
     let marker = goat2_secret_redaction::replacement();
@@ -234,9 +214,6 @@ fn a_credential_shaped_key_is_redacted_and_keys_never_merge() {
     numbers.sort();
     assert_eq!(numbers, [1, 2]);
 }
-/// The live rule replaces secrets in keys too, and two keys it makes alike stay apart: the
-/// session token as one key and its marker as another keep both values (pen-cc-01 and the
-/// final review of 13b).
 #[test]
 fn keys_the_live_rule_makes_alike_keep_both_values() {
     use goat2_engine_codex::output::OutputRedaction;
@@ -260,9 +237,6 @@ fn keys_the_live_rule_makes_alike_keep_both_values() {
     assert_eq!(values, [1, 2, 3, 4]);
 }
 
-/// A finished command's output is redacted whole and then kept whole or omitted, never cut (lane
-/// E): no part of a token can be left at a cut, and a replacement that makes the text longer than
-/// the bound omits it.
 #[test]
 fn a_finished_commands_output_is_redacted_whole_and_never_cut() {
     use goat2_contracts::{TurnItem, TurnItemBody};
@@ -283,7 +257,6 @@ fn a_finished_commands_output_is_redacted_whole_and_never_cut() {
         } => (output.clone(), *output_omitted),
         other => panic!("{other:?}"),
     };
-    // Within the bound: whole, the token replaced.
     let mut small = item(format!("{}{TOKEN}{}", "a".repeat(5_000), "z".repeat(5_000)));
     goat2_engine_codex::output::scrub_tool_call(&mut small, &redaction());
     let (kept, omitted) = output(&small);
@@ -291,7 +264,6 @@ fn a_finished_commands_output_is_redacted_whole_and_never_cut() {
     assert_eq!(omitted, None);
     assert_eq!(kept.len(), 10_000 + REDACTED_CREDENTIAL.len());
     assert!(!kept.contains(&TOKEN[..8]) && !kept.contains(&TOKEN[TOKEN.len() - 8..]));
-    // Past the bound: omitted, never cut.
     let mut big = item(format!("{TOKEN}{}", "z".repeat(OUTPUT_KEEP_BYTES)));
     goat2_engine_codex::output::scrub_tool_call(&mut big, &redaction());
     assert_eq!(output(&big), (None, Some(true)));

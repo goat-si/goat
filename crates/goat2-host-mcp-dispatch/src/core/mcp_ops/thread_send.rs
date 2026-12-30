@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::core::scope_ceiling;
+use crate::mcp::refusal;
 
 /// `messagePreview` of a `thread.send` result. The host's whole redaction (registered values too) reads
 /// the full text before the cut: a cut value no longer matches.
@@ -732,11 +733,9 @@ impl McpSurface {
                     .as_ref()
                     .and_then(|client| client.runtime_mode_ceiling())
                 else {
-                    return SurfaceResult::err(
-                        ErrorCode::PermissionDenied,
+                    return refusal::denied(
                         "capability_denied",
                         "This tool changes the environment, and this MCP client was approved for read-only access.",
-                        false,
                     );
                 };
                 ceiling
@@ -815,20 +814,10 @@ impl McpSurface {
                 SurfaceResult::ok(value)
             }
             Err(r) if r.code == crate::api::Reason::RuntimeModeEscalationDenied => {
-                SurfaceResult::err(
-                    ErrorCode::PermissionDenied,
-                    "runtime_mode_escalation_denied",
-                    r.message,
-                    false,
-                )
+                refusal::denied("runtime_mode_escalation_denied", r.message)
             }
             Err(r) if r.code == crate::api::Reason::InteractionModeEscalationDenied => {
-                SurfaceResult::err(
-                    ErrorCode::PermissionDenied,
-                    "interaction_mode_escalation_denied",
-                    r.message,
-                    false,
-                )
+                refusal::denied("interaction_mode_escalation_denied", r.message)
             }
             Err(r)
                 if matches!(

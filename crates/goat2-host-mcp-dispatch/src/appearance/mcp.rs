@@ -1,5 +1,6 @@
 //! MCP handlers for `appearance.theme_read`, `appearance.theme_set`, and `machine.color_set`.
 
+use crate::mcp::refusal;
 use goat2_contracts::{
     AppearanceRestylingGuide, AppearanceThemeReadResult, AppearanceThemeSetInput,
     AppearanceThemeSetResult, CssSanitizerErrorCode, CssSanitizerRejection, MachineColorRecord,
@@ -117,24 +118,16 @@ pub fn precheck(host: &Host, path: &str, args: &serde_json::Value) -> Result<(),
         "appearance.theme_set" | "theme.set" => {
             let decoded: AppearanceThemeSetInput =
                 serde_json::from_value(args.clone()).map_err(|err| {
-                    SurfaceResult::err(
-                        ErrorCode::InvalidRequest,
-                        "invalid_params",
-                        format!("invalid appearance.theme_set arguments: {err}"),
-                        false,
-                    )
+                    refusal::invalid_params(format!(
+                        "invalid appearance.theme_set arguments: {err}"
+                    ))
                 })?;
             validate_theme_set_args(host, &decoded).map(|_| ())
         }
         "machine.color_set" => {
             let decoded: MachineColorSetInput =
                 serde_json::from_value(args.clone()).map_err(|err| {
-                    SurfaceResult::err(
-                        ErrorCode::InvalidRequest,
-                        "invalid_params",
-                        format!("invalid machine.color_set arguments: {err}"),
-                        false,
-                    )
+                    refusal::invalid_params(format!("invalid machine.color_set arguments: {err}"))
                 })?;
             validate_machine_color_set_args(host, &decoded).map(|_| ())
         }
@@ -145,11 +138,9 @@ pub fn precheck(host: &Host, path: &str, args: &serde_json::Value) -> Result<(),
 fn serialize_result<T: serde::Serialize>(value: &T) -> SurfaceResult {
     match serde_json::to_value(value) {
         Ok(v) => SurfaceResult::ok(v),
-        Err(err) => SurfaceResult::err(
-            ErrorCode::Internal,
+        Err(err) => refusal::internal(
             "serialization_failed",
             format!("failed to serialize appearance payload: {err}"),
-            false,
         ),
     }
 }
@@ -196,15 +187,10 @@ pub async fn theme_read(host: &Host, css_offset: Option<u32>) -> SurfaceResult {
         .unwrap_or_default();
     if let Some(offset) = css_offset {
         let Some(page) = css_page(&css, offset) else {
-            return SurfaceResult::err(
-                ErrorCode::InvalidRequest,
-                "invalid_params",
-                format!(
-                    "cssOffset must come from cssPage.nextOffset; the CSS has {} bytes",
-                    css.len()
-                ),
-                false,
-            );
+            return refusal::invalid_params(format!(
+                "cssOffset must come from cssPage.nextOffset; the CSS has {} bytes",
+                css.len()
+            ));
         };
         return serialize_result(&AppearanceThemeReadResult {
             enable_agent_theme_writes,
@@ -268,7 +254,7 @@ pub async fn theme_set(
     let (saved, review) = match host.appearance_store().apply_agent_write(validated.write) {
         Ok(done) => done,
         Err(err) => {
-            return SurfaceResult::err(ErrorCode::Internal, "appearance_write_failed", err, false);
+            return refusal::internal("appearance_write_failed", err);
         }
     };
     // The host reverts at the deadline unless the person keeps it, with or without open windows.
@@ -324,7 +310,7 @@ pub async fn machine_color_set(
 
     let Some(valid) = validated else {
         if let Err(err) = host.appearance_store().clear_machine_color() {
-            return SurfaceResult::err(ErrorCode::Internal, "appearance_write_failed", err, false);
+            return refusal::internal("appearance_write_failed", err);
         }
         return serialize_result(&MachineColorSetResult {
             machine_color: None,
@@ -340,7 +326,7 @@ pub async fn machine_color_set(
     let saved = match host.appearance_store().set_machine_color(record) {
         Ok(saved) => saved,
         Err(err) => {
-            return SurfaceResult::err(ErrorCode::Internal, "appearance_write_failed", err, false);
+            return refusal::internal("appearance_write_failed", err);
         }
     };
 

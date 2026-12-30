@@ -1,8 +1,3 @@
-//! Catalog tests ported from v1 `AcpRegistrySupport.test.ts`, `.binaryInstall.test.ts`,
-//! `.noInstall.test.ts` and `.npmShim.test.ts` with the `AcpRegistrySupport.testkit.ts` setup:
-//! platform `linux`/`x64`, the fake npm and uv scripts from v1 (`testing/*.fixture.sh`, verbatim) on
-//! a temp PATH, and a 127.0.0.1 HTTP server standing in for `https://registry.test`.
-
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -33,7 +28,6 @@ const UV_FIXTURE: &str = include_str!("testing/uv.fixture.sh");
 
 type Routes = Arc<Mutex<HashMap<String, (u16, Vec<u8>)>>>;
 
-/// A one-request-per-connection HTTP/1.1 server on 127.0.0.1 with mutable routes.
 #[derive(Clone)]
 struct Server {
     origin: String,
@@ -112,7 +106,6 @@ impl Server {
     }
 }
 
-/// Maps `https://registry.test` onto the local server; the catalog still sees HTTPS URLs.
 #[derive(Clone)]
 struct Rewrite {
     origin: String,
@@ -205,7 +198,6 @@ fn catalog(dir: &Path, server: &Server, env: Environment) -> AcpRegistryCatalog<
     catalog_with(dir, server, env, "linux")
 }
 
-/// v1 `AcpRegistrySupport.testkit.ts:59-104` `makeFakeNpmToolchain`.
 struct Toolchain {
     environment: Environment,
     executable_path: PathBuf,
@@ -237,7 +229,6 @@ fn fake_npm(root: &Path) -> Toolchain {
         log_path,
     }
 }
-/// v1 `AcpRegistrySupport.testkit.ts:106-134` `makeFakeUvToolchain`.
 fn fake_uv(root: &Path) -> Toolchain {
     let toolchain_bin = root.join("fake-uv/bin");
     let global_bin = root.join("tools/example-agent/1.2.3/python/bin");
@@ -279,8 +270,6 @@ fn leftovers(dir: &Path) -> Vec<String> {
         .unwrap_or_default()
 }
 
-// ---- binary installs over HTTP ----
-
 #[tokio::test]
 async fn installs_a_verified_tar_gz_binary_over_http_and_reuses_it() {
     let dir = tempfile::tempdir().unwrap();
@@ -314,7 +303,6 @@ async fn installs_a_verified_tar_gz_binary_over_http_and_reuses_it() {
     assert_eq!(resolved.spawn.env["AGENT_MODE"], "acp");
     assert_eq!(resolved.spawn.cwd, Path::new("/workspace"));
     assert_eq!(resolved.distribution, LaunchKind::Binary);
-    // The download's archive mode was 0644; the command is made executable.
     use std::os::unix::fs::PermissionsExt;
     assert_eq!(
         std::fs::metadata(&installed).unwrap().permissions().mode() & 0o777,
@@ -369,9 +357,6 @@ async fn installs_a_zip_binary() {
     assert!(resolved.spawn.command.ends_with("linux-x86_64/dist/agent"));
 }
 
-/// Files under `root` that this process still has open for writing. Linux: `/proc/self/fd`
-/// links and the access mode in `/proc/self/fdinfo`. macOS has no `/proc`; `fcntl(F_GETPATH)`
-/// and `F_GETFL` over the fd table give the same answer.
 fn open_for_writing_under(root: &Path) -> Vec<PathBuf> {
     let root = std::fs::canonicalize(root).unwrap();
     let mut found = Vec::new();
@@ -396,7 +381,6 @@ fn open_for_writing_under(root: &Path) -> Vec<PathBuf> {
     #[cfg(target_os = "macos")]
     {
         use std::os::unix::ffi::OsStrExt;
-        // SAFETY: fcntl reads on fds of this process; F_GETPATH writes at most MAXPATHLEN bytes.
         let limit = unsafe { libc::getdtablesize() };
         for fd in 0..limit {
             let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
@@ -417,8 +401,6 @@ fn open_for_writing_under(root: &Path) -> Vec<PathBuf> {
     found
 }
 
-/// Linux ETXTBSY guard: once an install returns, no file in the published directory is still open
-/// for writing in the host, for raw downloads and both in-process extractors.
 #[tokio::test]
 async fn a_published_install_leaves_no_file_open_for_writing() {
     for (url, archive, cmd) in [
@@ -458,7 +440,6 @@ async fn a_published_install_leaves_no_file_open_for_writing() {
     }
 }
 
-// v1 AcpRegistrySupport.test.ts:909-950.
 #[tokio::test]
 async fn rejects_a_download_that_does_not_match_its_sha256() {
     let dir = tempfile::tempdir().unwrap();
@@ -510,9 +491,6 @@ async fn rejects_an_archive_with_a_traversal_entry() {
     assert!(leftovers(dir.path()).is_empty());
 }
 
-/// Round 7 part 6a.1: an extraction error names the entry relative to the destination, as tar's
-/// own stderr does in v1 (AcpRegistrySupport.ts:1411-1416); the tools directory, which lives under
-/// the home directory, stays out of the detail.
 #[tokio::test]
 async fn an_extraction_error_does_not_name_the_destination() {
     let dir = tempfile::tempdir().unwrap();
@@ -541,8 +519,6 @@ async fn an_extraction_error_does_not_name_the_destination() {
     assert!(leftovers(dir.path()).is_empty());
 }
 
-/// Final review 6 finding C1: an archive that would expand past the extraction limit is refused
-/// as invalid and leaves nothing behind (v1 extracts it whole, AcpRegistrySupport.ts:1402-1416).
 #[tokio::test]
 async fn rejects_an_archive_that_expands_past_the_limit() {
     let dir = tempfile::tempdir().unwrap();
@@ -568,7 +544,6 @@ async fn rejects_an_archive_that_expands_past_the_limit() {
     );
 }
 
-// v1 AcpRegistrySupport.binaryInstall.test.ts:147-207.
 #[tokio::test]
 async fn leaves_an_outside_file_alone_when_the_command_links_to_it() {
     use std::os::unix::fs::PermissionsExt;
@@ -603,7 +578,6 @@ async fn leaves_an_outside_file_alone_when_the_command_links_to_it() {
     );
 }
 
-// v1 AcpRegistrySupport.test.ts:990-1026.
 #[tokio::test]
 async fn rejects_unsafe_command_paths_before_downloading() {
     let dir = tempfile::tempdir().unwrap();
@@ -650,7 +624,6 @@ async fn reports_download_failures_and_missing_commands() {
     );
 }
 
-// v1 AcpRegistrySupport.binaryInstall.test.ts:25-80.
 #[tokio::test]
 async fn installs_the_current_version_when_a_cached_index_pins_a_removed_build() {
     let dir = tempfile::tempdir().unwrap();
@@ -689,7 +662,6 @@ async fn installs_the_current_version_when_a_cached_index_pins_a_removed_build()
     assert_eq!(server.count("/registry.json"), 1);
 }
 
-// v1 AcpRegistrySupport.binaryInstall.test.ts:82-145.
 #[tokio::test]
 async fn keeps_a_prepared_binary_ready_after_the_registry_advances() {
     let dir = tempfile::tempdir().unwrap();
@@ -753,7 +725,6 @@ async fn keeps_a_prepared_binary_ready_after_the_registry_advances() {
     assert!(!dir.path().join("tools/example-agent").exists());
 }
 
-// v1 AcpRegistrySupport.test.ts:1297-1389,1460-1509.
 #[tokio::test]
 async fn keeps_reserved_or_referenced_binaries_on_uninstall() {
     let dir = tempfile::tempdir().unwrap();
@@ -764,14 +735,12 @@ async fn keeps_reserved_or_referenced_binaries_on_uninstall() {
     let c = catalog(dir.path(), &server, base_env());
     c.prepare(&prepare_input()).await.unwrap();
     let input = prepare_input();
-    // Just prepared: another client is about to save it.
     assert!(
         !c.uninstall_managed_binary(&input, &[])
             .await
             .unwrap()
             .removed
     );
-    // A configured instance still uses it (and inspection consumes the reservation).
     assert!(
         !c.uninstall_managed_binary(&input, &[settings()])
             .await
@@ -823,9 +792,6 @@ async fn prepared_binary_reservations_expire_after_thirty_seconds() {
     );
 }
 
-// ---- npm (npx distribution) ----
-
-// v1 AcpRegistrySupport.test.ts:349-406.
 #[tokio::test]
 async fn installs_an_npm_package_into_the_managed_prefix_and_launches_its_command() {
     let dir = tempfile::tempdir().unwrap();
@@ -868,7 +834,6 @@ async fn installs_an_npm_package_into_the_managed_prefix_and_launches_its_comman
     );
     assert!(commands.contains("install --global @example/acp@V1.2.3"));
 
-    // A missing npm bin link must not select an unrelated command from the user's PATH.
     let user_bin = dir.path().join("user-bin");
     executable(&user_bin.join("example-agent"), "#!/bin/sh\n");
     std::fs::remove_file(&npm.executable_path).unwrap();
@@ -900,12 +865,9 @@ async fn installs_an_npm_package_into_the_managed_prefix_and_launches_its_comman
     );
 }
 
-// v1 AcpRegistrySupport.test.ts:408-446.
 #[tokio::test]
 async fn uses_the_managed_prefix_despite_a_system_owned_npm_prefix() {
     use std::os::unix::fs::PermissionsExt;
-    /// Gives the read-only directory its write bit back however the test ends, so the temporary
-    /// directory can always be removed.
     struct Writable(PathBuf);
     impl Drop for Writable {
         fn drop(&mut self) {
@@ -936,7 +898,6 @@ async fn uses_the_managed_prefix_despite_a_system_owned_npm_prefix() {
     assert_eq!(resolved.spawn.command, npm.global_bin.join("example-agent"));
 }
 
-// v1 AcpRegistrySupport.npmShim.test.ts:18-43.
 #[tokio::test]
 async fn installs_with_an_npm_that_ignores_npm_config_prefix() {
     let dir = tempfile::tempdir().unwrap();
@@ -958,7 +919,6 @@ async fn installs_with_an_npm_that_ignores_npm_config_prefix() {
     assert_eq!(resolved.spawn.command, npm.executable_path);
 }
 
-// v1 AcpRegistrySupport.npmShim.test.ts:45-75.
 #[tokio::test]
 async fn names_the_npm_shim_when_npm_cannot_install_into_the_managed_prefix() {
     let dir = tempfile::tempdir().unwrap();
@@ -986,10 +946,6 @@ async fn names_the_npm_shim_when_npm_cannot_install_into_the_managed_prefix() {
     );
 }
 
-/// Final review 6 finding C2 (v1 AcpRegistrySupport.ts:760-790 puts the manager's path and the raw
-/// stderr tail in the message): a failed npm install names the manager `npm` and its stderr is
-/// cleaned before it is kept: the home directory becomes `~`, tokens and sign-in links are
-/// replaced.
 #[tokio::test]
 async fn failed_install_messages_hide_the_manager_path_home_and_secrets() {
     let dir = tempfile::tempdir().unwrap();
@@ -1032,7 +988,6 @@ async fn failed_install_messages_hide_the_manager_path_home_and_secrets() {
     assert!(detail.contains("[sign-in-url]"), "{detail}");
 }
 
-/// C2: the shim message names both prefixes from `~` when they are under the home directory.
 #[tokio::test]
 async fn the_shim_message_names_home_prefixes_from_tilde() {
     let dir = tempfile::tempdir().unwrap();
@@ -1064,7 +1019,6 @@ async fn the_shim_message_names_home_prefixes_from_tilde() {
     );
 }
 
-// v1 AcpRegistrySupport.test.ts:498-529.
 #[tokio::test]
 async fn keeps_only_the_end_of_a_failed_install_output() {
     let dir = tempfile::tempdir().unwrap();
@@ -1094,7 +1048,6 @@ async fn keeps_only_the_end_of_a_failed_install_output() {
     assert!(tail.chars().count() <= 1_000);
 }
 
-// v1 AcpRegistrySupport.noInstall.test.ts:72-105.
 #[tokio::test]
 async fn resolves_prepared_packages_for_probes_without_installing_missing_ones() {
     let dir = tempfile::tempdir().unwrap();
@@ -1147,7 +1100,6 @@ async fn resolves_prepared_packages_for_probes_without_installing_missing_ones()
     assert_eq!(server.count("/registry.json"), 0);
 }
 
-// v1 AcpRegistrySupport.noInstall.test.ts:43-70.
 #[tokio::test]
 async fn does_not_download_a_missing_binary_for_a_probe() {
     let dir = tempfile::tempdir().unwrap();
@@ -1175,9 +1127,6 @@ async fn does_not_download_a_missing_binary_for_a_probe() {
     assert!(server.requests.lock().unwrap().is_empty());
 }
 
-// ---- uv (uvx distribution) ----
-
-// v1 AcpRegistrySupport.test.ts:531-567 and AcpRegistrySupport.noInstall.test.ts:20-41.
 #[tokio::test]
 async fn installs_with_uv_and_launches_the_managed_command_over_a_path_namesake() {
     let dir = tempfile::tempdir().unwrap();
@@ -1221,7 +1170,6 @@ async fn installs_with_uv_and_launches_the_managed_command_over_a_path_namesake(
         dir.path().join("tools/example-agent/1.2.3/python").display(),
         uv.global_bin.display()
     )));
-    // A recorded install is checked with uv, not reinstalled.
     c.resolve(
         &settings(),
         Path::new("/w"),
@@ -1275,9 +1223,6 @@ async fn reports_a_missing_package_manager() {
     );
 }
 
-// ---- local commands, overrides and presets ----
-
-// v1 AcpRegistrySupport.test.ts:116-292.
 #[tokio::test]
 async fn resolves_local_commands_without_the_registry() {
     let dir = tempfile::tempdir().unwrap();
@@ -1365,7 +1310,6 @@ async fn resolves_local_commands_without_the_registry() {
     assert!(server.requests.lock().unwrap().is_empty());
 }
 
-// v1 AcpRegistrySupport.ts:1557-1566 on a win32 host.
 #[tokio::test]
 async fn rejects_windows_batch_wrappers_for_local_commands() {
     let dir = tempfile::tempdir().unwrap();
@@ -1395,7 +1339,6 @@ async fn rejects_windows_batch_wrappers_for_local_commands() {
     );
 }
 
-// v1 AcpRegistrySupport.test.ts:294-347.
 #[tokio::test]
 async fn command_overrides_keep_registry_arguments_and_environment() {
     let dir = tempfile::tempdir().unwrap();
@@ -1452,7 +1395,6 @@ async fn command_overrides_keep_registry_arguments_and_environment() {
         .detail,
         "ACP Registry agent example-agent requires 'nope', but it is not available on this provider instance's PATH."
     );
-    // Round 7 part 6b.2: a home directory in the override is written as ~.
     let mut home_env = env.clone();
     home_env.insert("HOME".into(), "/Users/alice".into());
     let under_home = RegistrySettings {
@@ -1493,7 +1435,6 @@ async fn resolves_local_presets() {
     );
     assert!(launch.flavor.local);
     assert_eq!(launch.flavor.agent_id, "omp");
-    // The agent runs with exactly the resolved environment (final review finding 3).
     assert_eq!(
         launch.flavor.command.env,
         launch
@@ -1522,8 +1463,6 @@ async fn resolves_local_presets() {
         Reason::RunnerUnavailable
     );
 }
-
-// ---- catalog edges ----
 
 #[tokio::test]
 async fn registry_errors_name_the_agent_and_platform() {
@@ -1616,8 +1555,6 @@ async fn search_hides_agents_whose_package_manager_is_missing() {
         query: "".into(),
         limit: None,
     };
-    // Hermetic: the search looks package managers up on the catalog's environment only, so PATH
-    // holds an empty folder here (base_env's /usr/bin may hold the host's npm, as on Linux).
     let empty_bin = dir.path().join("empty-bin");
     std::fs::create_dir_all(&empty_bin).unwrap();
     let no_managers: Environment = [("PATH".to_owned(), empty_bin.display().to_string())].into();
@@ -1631,11 +1568,9 @@ async fn search_hides_agents_whose_package_manager_is_missing() {
         .map(|a| a.id)
         .collect();
     assert_eq!(ids, ["bin-agent"]);
-    // Searches within five minutes reuse the fetched index.
     without_npm.search(&input).await.unwrap();
     assert_eq!(server.count("/registry.json"), 1);
     let npm = fake_npm(dir.path());
-    // The fake toolchain's folder and the empty one: npm is the fake one.
     let mut environment = npm.environment;
     environment.insert(
         "PATH".into(),
@@ -1724,9 +1659,6 @@ async fn launch_gives_antigravity_a_run_temp_directory_and_claude_its_v2_flag() 
     assert!(launch.flavor.command.env.iter().any(|(k, _)| k == "PATH"));
 }
 
-/// Round 7 part 6b.1: a local agent's engine ref (written to the thread log as
-/// `RunStarted.engine_ref`) names the executable, never its absolute path (v1 adapter.ts:213-215
-/// keeps the command out of the session identity).
 #[tokio::test]
 async fn a_local_agent_id_has_no_path() {
     let dir = tempfile::tempdir().unwrap();
@@ -1749,8 +1681,6 @@ async fn a_local_agent_id_has_no_path() {
     assert!(!agent_id.contains('/') && !agent_id.contains(&dir.path().display().to_string()));
 }
 
-/// The host's UI bearer token (GOAT2_HOST_TOKEN) carried over from the host snapshot does not reach
-/// a registry agent's environment, as lane B's driver keeps it out (round 7 part 2.1).
 #[test]
 fn a_base_environment_holding_the_host_token_does_not_pass_it_to_the_agent() {
     let base: Environment = [
@@ -1774,10 +1704,6 @@ fn a_base_environment_holding_the_host_token_does_not_pass_it_to_the_agent() {
     assert!(command.env.iter().any(|(k, _)| k == "PATH"));
 }
 
-/// The agent process gets exactly the environment the registry resolved: a variable the GOAT
-/// process holds outside the host snapshot is not inherited, and a snapshot value wins over the
-/// process's own (v1 AcpRegistrySupport.ts:1739-1743,1840-1856 spawns with the whole resolved
-/// environment; final review finding 3).
 #[tokio::test]
 async fn the_agent_process_gets_exactly_the_resolved_environment() {
     let outside = std::env::vars()
@@ -1802,7 +1728,6 @@ async fn the_agent_process_gets_exactly_the_resolved_environment() {
     let resolved = launch.resolved.spawn.env.clone();
     assert!(!resolved.contains_key(&outside));
     let factory = crate::AcpEngineFactory::new(Arc::new(launch.flavor)).for_probe();
-    // The script exits without speaking ACP; the start fails after it wrote its environment.
     assert!(
         factory
             .start_inner(crate::probe::probe_spec(dir.path(), None))
@@ -1820,7 +1745,6 @@ async fn the_agent_process_gets_exactly_the_resolved_environment() {
         "the agent inherited {outside} from the GOAT process"
     );
     assert_eq!(child.get("PATH"), resolved.get("PATH"));
-    // /bin/sh itself adds PWD, SHLVL, OLDPWD and _.
     for name in child.keys() {
         assert!(
             resolved.contains_key(name) || ["PWD", "SHLVL", "OLDPWD", "_"].contains(&name.as_str()),
@@ -1849,7 +1773,6 @@ case "$line" in *'"initialize"'*) echo received > initialized ;; esac
     let preset = LocalPreset::find("omp").unwrap().settings();
     let launch = c.launch(&preset, dir.path(), None, false).await.unwrap();
     let factory = crate::AcpEngineFactory::new(Arc::new(launch.flavor));
-    // Both processes exit without completing setup. Only the second checks args and initialize.
     assert!(
         factory
             .start_acp(crate::probe::probe_spec(dir.path(), None))
