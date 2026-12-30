@@ -40,7 +40,6 @@ import si.goat.mobile.features.bots.chat.GoatBotFullSnapshot
 import si.goat.mobile.features.bots.chat.GoatBotFullViewModel
 import si.goat.mobile.features.bots.chat.GoatBotSendContext
 import si.goat.mobile.features.bots.chat.PreviewGoatBotFullService
-import si.goat.mobile.features.bots.chat.buildBotSendContextRecords
 import si.goat.mobile.features.bots.chat.buildGoatBotComposerRenderSlice
 import si.goat.mobile.features.bots.chat.rememberGoatBotComposerTriggerController
 import si.goat.mobile.features.settings.M4CResult
@@ -87,7 +86,7 @@ class Beta27BotRecipientSendTest {
         override suspend fun resolveProposal(proposalId: String, accept: Boolean) = M4CResult.Success(tab.await())
     }
 
-    private fun toOps(text: String, thread: String = "thr_a") = GoatBotSendContext(thread, buildBotSendContextRecords(ops, text))
+    private fun toOps(text: String, thread: String = "thr_a") = GoatBotSendContext(thread, recipientRecords(ops))
 
     /** Since beta .33 the words wait in the chat they were written in, and the chat that opened instead has none. */
     private fun TestScope.assertWaitsInItsOwnChat(service: Chat, vm: GoatBotFullViewModel, text: String) {

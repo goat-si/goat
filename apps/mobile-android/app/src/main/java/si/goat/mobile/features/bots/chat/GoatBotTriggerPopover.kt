@@ -2,7 +2,7 @@ package si.goat.mobile.features.bots.chat
 
 import si.goat.mobile.R
 import si.goat.mobile.designsystem.l10n.threadCopy
-import si.goat.mobile.features.threads.detail.ComposerContextWireCodec
+import si.goat.mobile.features.threads.detail.ComposerContextWire
 import si.goat.mobile.features.threads.detail.CrossThreadBot
 import si.goat.mobile.features.threads.detail.CrossThreadBotFace
 import androidx.compose.foundation.background
@@ -57,7 +57,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.CoroutineScope
 import java.util.Locale
-import si.goat.mobile.core.auth.NewTaskContextWireRecord
+import si.goat.mobile.features.threads.detail.ComposerContextWireRecord
 import si.goat.mobile.core.ffi.DirectCrossThreadUniFfi
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.designsystem.components.goatDropShadow
@@ -228,7 +228,7 @@ internal fun rememberGoatBotComposerTriggerController(
     // Kept beside the text by the view model: a target of its own would be lost while the text stays.
     val targetBot = slice.target
     val resources = LocalContext.current.resources
-    var stagedThreads by remember(slice.conversationKey) { mutableStateOf<List<NewTaskContextWireRecord.Thread>>(emptyList()) }
+    var stagedThreads by remember(slice.conversationKey) { mutableStateOf<List<ComposerContextWireRecord.Thread>>(emptyList()) }
     var triggerSources by remember(slice.environmentId, slice.botId) { mutableStateOf(GoatBotTriggerSources(currentBotId = slice.botId)) }
     var lastSendGen by remember(slice.conversationKey) { mutableIntStateOf(slice.sendGeneration) }
 
@@ -367,8 +367,12 @@ internal fun rememberGoatBotComposerTriggerController(
                 viewModel.reportAttachmentError("Cannot address ${effectiveTarget.name} until this bot session is ready.")
                 return@send
             }
-            val contextRecords = buildBotSendContextRecords(effectiveTarget, outgoingText, stagedThreads)
-            if (contextRecords.length() > 0 || typed is GoatBotTypedAddress.Bot) {
+            val message = prepareBotSend(effectiveTarget, outgoingText, stagedThreads, slice.environmentId)
+            if (message == null) {
+                viewModel.reportAttachmentError(ComposerContextWire.REFUSED)
+                return@send
+            }
+            if (message.contextRecords.length() > 0 || typed is GoatBotTypedAddress.Bot) {
                 if (effectiveTarget != null && coreClient == null) {
                     viewModel.reportAttachmentError("Addressing ${effectiveTarget.name} requires a connected host.")
                     return@send
@@ -376,8 +380,8 @@ internal fun rememberGoatBotComposerTriggerController(
                 viewModel.send(
                     GoatBotSendContext(
                         threadId = slice.activeThreadId,
-                        contextRecords = contextRecords,
-                        text = if (typed is GoatBotTypedAddress.Bot) ComposerContextWireCodec.expandCapabilityMentionsForSend(outgoingText) else null,
+                        contextRecords = message.contextRecords,
+                        text = message.text,
                     ),
                 )
             } else {

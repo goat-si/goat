@@ -60,20 +60,44 @@ final class Build23CapabilityMentionTests: XCTestCase {
 
     /// C-Gate P1: a message that waited on the phone reached the host with raw links and without its instructions.
     func testAMessageQueuedOfflineSendsWhatADirectSendDoes() async throws {
+        try requireSharedCore()
         let (client, bridge, reconnect) = try await makeOfflineClient()
         let draft = "Open \(Self.browserLink) for [Fix](goat-thread://v1/t9)"
         let entry = try await client.queueOutboxMessage(threadID: "\(Self.env)::thr", text: draft, attachments: [])
         XCTAssertEqual(ThreadUserMessageText.plain(entry.text), "Open @Browser for @Fix")
         reconnect()
         _ = try await client.retryOutboxMessage(entryID: entry.id)
-        let expected = ComposerContextSerializer.prepareForSend(text: draft, currentEnvironmentID: Self.env)
+        let expected = try ComposerContextWire.prepare(draft, target: Self.env)
         let payload = try sent("send_input", bridge)
         XCTAssertEqual(payload["text"] as? String, expected.text)
         XCTAssertEqual((payload["contextRecords"] as? [[String: Any]])?.compactMap { $0["threadId"] as? String }, ["t9"])
     }
 
+    /// An older build wrote these words around the mention. The message is prepared again and keeps the tab, which only its record names.
+    func testAMessageAnOlderBuildQueuedKeepsItsRecords() async throws {
+        try requireSharedCore()
+        let (client, _, _) = try await makeOfflineClient()
+        let tab: [String: Any] = ["kind": "tab", "mentionId": "tab_1", "tabId": "t1", "title": "Docs", "url": "https://goat.dev"]
+        let thread: [String: Any] = [
+            "kind": "thread", "mentionId": "thread_t9", "threadId": "t9", "title": "Fix", "machine": ["nodeId": "studio-1", "name": "Mac Studio"],
+        ]
+        let queued: [String: Any] = [
+            "threadId": "thr", "contextRecords": [tab, thread],
+            "text": "[Docs](https://goat.dev) [Thread: Fix](thread:studio-1:t9) [Capability: Browser; ref=capability_browser]\n\n"
+                + "<goat_context version=\"1\">\n<context kind=\"capability\" id=\"capability_browser\">\nold words\n</context>\n</goat_context>",
+        ]
+        let json = LiveGoatCoreClientProjections.encodeJSON(queued)
+        let sent = try await client.prepareOutboxPayloadForSend(
+            environmentID: Self.env, threadID: "thr", payloadObj: queued, fallbackPayloadJSON: json, entryID: "outbox-1"
+        )
+        let payload = try XCTUnwrap(LiveGoatCoreClientProjections.parseJSONObject(sent.paramsJSON))
+        XCTAssertNotEqual(payload["text"] as? String, queued["text"] as? String)
+        XCTAssertEqual(payload["contextRecords"] as? NSArray, [tab, thread] as NSArray)
+    }
+
     /// C-Gate P1: saving an edited queued message dropped the capability.
     func testAnEditedQueuedMessageKeepsItsCapability() async throws {
+        try requireSharedCore()
         let (client, bridge, reconnect) = try await makeOfflineClient()
         let threadID = "\(Self.env)::thr"
         let entry = try await client.queueOutboxMessage(threadID: threadID, text: "Open \(Self.browserLink)", attachments: [])
@@ -85,7 +109,7 @@ final class Build23CapabilityMentionTests: XCTestCase {
         let queued = try XCTUnwrap(bridge.outboxEntries.first { $0.entryID == entry.id })
         reconnect()
         _ = try await client.retryOutboxMessage(entryID: queued.entryID)
-        let expected = ComposerContextSerializer.prepareForSend(text: "Open \(Self.browserLink) now").text
+        let expected = try ComposerContextWire.prepare("Open \(Self.browserLink) now").text
         XCTAssertEqual(try sent("send_input", bridge)["text"] as? String, expected)
 
         // One the host already holds.
@@ -93,20 +117,21 @@ final class Build23CapabilityMentionTests: XCTestCase {
         XCTAssertEqual(try sent("edit_queued", bridge)["text"] as? String, expected)
     }
 
-    func testStoredLinksAndEditedMessagesOpenClean() {
+    func testStoredLinksAndEditedMessagesOpenClean() throws {
         let vm = makeViewModel()
         vm.draftText = "Go [@Browser](capability:browser)now"
         XCTAssertEqual(vm.composerText, "Go @Browser now")
         vm.composerText = "Go @Browser now!"
-        XCTAssertEqual(ComposerContextSerializer.extractChips(from: vm.draftText).count, 1)
+        XCTAssertEqual(vm.draftText, "Go [@Browser](capability:browser) now!")
+        try requireSharedCore()
 
-        let sent = ComposerContextSerializer.prepareForSend(text: "Open \(Self.browserLink) here").text
+        let sent = try ComposerContextWire.prepare("Open \(Self.browserLink) here").text
         let entry = OutboxMessageEntry(
             id: "q1", threadID: "thr", text: sent, attachments: [], createdAt: Date()
         )
         vm.beginEditingQueuedMessage(entry)
         XCTAssertEqual(vm.composerText, "Open @Browser here")
-        XCTAssertEqual(ComposerContextSerializer.prepareForSend(text: vm.draftText).text, sent)
+        XCTAssertEqual(try ComposerContextWire.prepare(vm.draftText).text, sent)
         vm.cancelEditingQueuedMessage()
         XCTAssertEqual(vm.composerText, "Go @Browser now!")
 
@@ -114,6 +139,6 @@ final class Build23CapabilityMentionTests: XCTestCase {
         edit.rewindEditedText = ThreadUserMessageText.draft(sent)
         XCTAssertEqual(edit.composerText, "Open @Browser here")
         edit.composerText = "Open @Browser there"
-        XCTAssertEqual(ComposerContextSerializer.prepareForSend(text: edit.rewindEditedText).text, sent.replacingOccurrences(of: "here\n", with: "there\n"))
+        XCTAssertEqual(try ComposerContextWire.prepare(edit.rewindEditedText).text, sent.replacingOccurrences(of: "here\n", with: "there\n"))
     }
 }

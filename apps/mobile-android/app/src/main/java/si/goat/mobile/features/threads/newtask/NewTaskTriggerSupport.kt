@@ -24,8 +24,10 @@ import org.json.JSONObject
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
-import si.goat.mobile.core.auth.NewTaskContextWireCodec
-import si.goat.mobile.core.auth.NewTaskContextWireRecord
+import si.goat.mobile.core.rpc.MobileWireFfi
+import si.goat.mobile.features.threads.detail.ComposerContextWire
+import si.goat.mobile.features.threads.detail.ComposerContextWireRecord
+import si.goat.mobile.features.threads.detail.ComposerMachineRef
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.features.devtools.CoreValueResult
@@ -89,7 +91,7 @@ internal object NewTaskTriggerSupport {
     ): JSONObject? {
         if (!isFleetTarget) return null
         val nodeId = environmentId.trim()
-        if (!NewTaskContextWireCodec.isValidMachineNodeId(nodeId)) return null
+        if (!MobileWireFfi.isValidHostEnvironmentId(nodeId)) return null
         val label = coreClient.newTaskCatalog.value.environment(nodeId)?.label?.trim()
             ?.takeIf { it.isNotEmpty() }
             ?: coreClient.workspace.value.hosts.firstOrNull { it.id == nodeId }?.name?.trim()?.takeIf { it.isNotEmpty() }
@@ -337,12 +339,12 @@ internal object NewTaskTriggerSupport {
         row: ComposerPopoverRow,
         apps: List<DesktopTarget>,
         threads: List<ThreadCandidate>,
-    ): NewTaskContextWireRecord? = when {
+    ): ComposerContextWireRecord? = when {
         row.id.startsWith("app:") -> {
             val bundleId = row.id.removePrefix("app:")
             val app = apps.firstOrNull { it.bundleId == bundleId }
-            NewTaskContextWireRecord.App(
-                mentionId = NewTaskContextWireCodec.sanitizeMentionId("app_$bundleId"),
+            ComposerContextWireRecord.App(
+                mentionId = ComposerContextWire.mentionId("app", bundleId),
                 appBundleId = bundleId,
                 name = app?.name ?: row.title,
             )
@@ -350,14 +352,12 @@ internal object NewTaskTriggerSupport {
         row.id.startsWith("thread:") -> {
             val tid = row.id.removePrefix("thread:")
             val thread = threads.firstOrNull { it.threadId == tid }
-            val remoteNodeId = thread?.machineName?.let { thread.environmentId }
-                ?.takeIf { NewTaskContextWireCodec.isValidMachineNodeId(it) }
-            NewTaskContextWireRecord.Thread(
-                mentionId = NewTaskContextWireCodec.sanitizeMentionId("thr_$tid"),
+            val environmentId = thread?.environmentId.orEmpty()
+            ComposerContextWireRecord.Thread(
+                mentionId = ComposerContextWire.mentionId("thr", tid),
                 threadId = tid,
                 title = thread?.title ?: row.title,
-                machineNodeId = remoteNodeId,
-                machineName = if (remoteNodeId != null) thread?.machineName else null,
+                machine = thread?.machineName?.takeIf { MobileWireFfi.isValidHostEnvironmentId(environmentId) }?.let { ComposerMachineRef(environmentId, it) },
             )
         }
         else -> null

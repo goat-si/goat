@@ -3,7 +3,7 @@ package si.goat.mobile.features.threads.newtask
 import si.goat.mobile.navigation.GoatThreadRef
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
-import si.goat.mobile.core.auth.NewTaskContextWireRecord
+import si.goat.mobile.features.threads.detail.ComposerContextWireRecord
 import kotlinx.coroutines.Job
 import java.util.UUID
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -121,7 +121,7 @@ data class NewTaskDraftState(
     /** The host's idempotency key of the start; a new one after a definite answer. */
     val startKey: String = requestId,
     /** The apps and threads mentioned in [text], sent with it. */
-    val contextRecords: List<NewTaskContextWireRecord> = emptyList(),
+    val contextRecords: List<ComposerContextWireRecord> = emptyList(),
     /** RN creationMetadata.commandId: the idempotency key of this draft's relayed start. */
     val commandId: String = UUID.randomUUID().toString(),
 ) {

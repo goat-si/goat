@@ -52,7 +52,6 @@ import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowContentResolver
 import si.goat.mobile.app.CutoverMigrationState
-import si.goat.mobile.core.auth.NewTaskContextWireRecord
 import si.goat.mobile.core.ffi.NativeChangeKind
 import si.goat.mobile.core.ffi.NativeClientChange
 import si.goat.mobile.core.models.*
@@ -64,6 +63,8 @@ import si.goat.mobile.features.adaptive.keyboard.*
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.liveview.LiveViewHostRpc
 import si.goat.mobile.features.prs.data.*
+import si.goat.mobile.features.threads.detail.ComposerContextWireRecord
+import si.goat.mobile.features.threads.detail.ComposerMachineRef
 import si.goat.mobile.features.threads.AttachmentKind
 import si.goat.mobile.features.threads.ComposerAttachment
 import si.goat.mobile.features.threads.ComposerModelOption
@@ -798,8 +799,8 @@ class Beta21NewTaskScreensTest {
     fun p155_aSavedQueuedDraftKeepsItsModelAccountAndMentions() {
         val prefs = ApplicationProvider.getApplicationContext<Context>().getSharedPreferences("a7-queue", Context.MODE_PRIVATE)
         val persistence = SharedPreferencesNewTaskDraftPersistence(prefs)
-        val mention = NewTaskContextWireRecord.Thread("thr_1", "1", "Old work", "node-1", "Studio")
-        val app = NewTaskContextWireRecord.App("app_x", "com.x", "X")
+        val mention = ComposerContextWireRecord.Thread("thr_1", "1", "Old work", ComposerMachineRef("node-1", "Studio"))
+        val app = ComposerContextWireRecord.App("app_x", "com.x", "X")
         val saved = NewTaskDraftState(
             requestId = "r", project = NewTaskProjectRef("mac", "p-mac"), text = "go",
             selection = UI_MODEL.defaultSelection().copy(providerInstanceId = "codex-work"),
@@ -809,9 +810,10 @@ class Beta21NewTaskScreensTest {
         persistence.save(saved, 1L)
         val loaded = persistence.load().single().first
         assertEquals(saved.queued, loaded.queued)
-        assertEquals(saved.contextRecords, loaded.contextRecords)
         assertEquals(saved.sent to "key-2", loaded.sent to loaded.startKey)
         assertEquals("codex-work", loaded.selection?.providerInstanceId)
+        assumeRustLibrary()
+        assertEquals(saved.contextRecords, loaded.contextRecords)
     }
 
     private companion object {

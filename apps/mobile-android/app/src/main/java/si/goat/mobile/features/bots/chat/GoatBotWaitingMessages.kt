@@ -10,7 +10,7 @@ import si.goat.mobile.core.rpc.QuotedReplies
 import si.goat.mobile.core.rpc.quoteContext
 import si.goat.mobile.features.settings.M4CResult
 import si.goat.mobile.features.threads.detail.ComposerContextDisplay
-import si.goat.mobile.features.threads.detail.ComposerContextWireCodec
+import si.goat.mobile.features.threads.detail.ComposerContextWire
 
 /** Retry, Edit and Discard of the person's messages that failed or wait for their turn. */
 internal class GoatBotWaitingMessages(
@@ -104,7 +104,7 @@ internal class GoatBotWaitingMessages(
         scope.launch {
             try {
                 writeMutex.withLock {
-                    val typed = ComposerContextWireCodec.expandCapabilityMentionsForSend(written.trim())
+                    val typed = ComposerContextWire.expandCapabilityMentionsForSend(written.trim())
                     // A quote that was written above the words is part of the text the computer holds.
                     val text = QuotedReplies.written(now.editingQueuedQuote?.takeIf { it.isWrittenInText }, typed)
                     val failure = GoatBotQueueCalls.failure(calls.edit(threadId, inputId, text))

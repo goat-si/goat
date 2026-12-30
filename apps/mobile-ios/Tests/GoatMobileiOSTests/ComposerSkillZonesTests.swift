@@ -22,17 +22,17 @@ final class ComposerSkillZonesTests: XCTestCase {
         guard case .insert(let link)? = ComposerMentionSource.rows(trigger: try trigger("@tab:"), candidates: candidates).first?.action else {
             return XCTFail("No link")
         }
-        func send(_ tabs: ComposerTabMentionRegistry) -> PreparedComposerSendPayload {
-            ComposerContextSerializer.prepareForSend(text: "See \(link) now", currentEnvironmentID: nil, threadRegistry: .shared, tabRegistry: tabs)
-        }
-        XCTAssertEqual(send(registry).text, "See [Docs &#91;beta&#93;](https://goat.dev/a_%28b%29) now")
-        XCTAssertEqual(send(registry).wireContextRecords as? [[String: String]], [
+        try requireSharedCore()
+        func send(_ tabs: ComposerTabMentionRegistry) throws -> ComposerContextWire.Prepared { try ComposerContextWire.prepare("See \(link) now", tabs: tabs) }
+        XCTAssertEqual(try send(registry).text, "See [Docs &#91;beta&#93;](https://goat.dev/a_%28b%29) now")
+        XCTAssertEqual(try send(registry).contextRecords as? [[String: String]], [
             ["kind": "tab", "mentionId": ComposerTabMentionRegistry.mentionID(tabID: "t.1", scope: "thr"), "tabId": "t.1", "title": "Docs [beta]", "url": "https://goat.dev/a_(b)"],
         ])
-        XCTAssertEqual(send(ComposerTabMentionRegistry()).text, "See Docs (beta) now", "Without its address a tab is only a name")
+        XCTAssertEqual(try send(ComposerTabMentionRegistry()).text, "See Docs (beta) now", "Without its address a tab is only a name")
     }
 
     func testTheTabsOfTwoThreadsAndLookalikeIDsStayApart() throws {
+        try requireSharedCore()
         let registry = ComposerTabMentionRegistry()
         func link(_ id: String, _ scope: String) throws -> String {
             let tab = RemoteBrowserTab(id: id, owner: .agent, title: "T", url: "https://\(scope)-\(id.replacingOccurrences(of: ".", with: "0")).example")
@@ -40,9 +40,7 @@ final class ComposerSkillZonesTests: XCTestCase {
             return link
         }
         let links = try [link("a.b", "one"), link("a_b", "one"), link("a.b", "two")]
-        let sent = links.map {
-            ComposerContextSerializer.prepareForSend(text: $0, currentEnvironmentID: nil, threadRegistry: .shared, tabRegistry: registry).text
-        }
+        let sent = try links.map { try ComposerContextWire.prepare($0, tabs: registry).text }
         XCTAssertEqual(sent, ["[T](https://one-a0b.example)", "[T](https://one-a_b.example)", "[T](https://two-a0b.example)"])
     }
 }

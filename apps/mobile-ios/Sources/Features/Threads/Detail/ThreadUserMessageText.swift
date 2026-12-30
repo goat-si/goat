@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(GoatClientCore)
+import GoatClientCore
+#endif
 
 /// What a person's message reads like. The host stores a message that picked `@Browser` with a marker
 /// (`[Capability: Browser; ref=capability_browser]`) and, after the text, a `<goat_context version="1">` block of instructions
@@ -22,7 +25,15 @@ enum ThreadUserMessageText {
 
     // MARK: - Threads
 
-    /// `[Thread: Fix login](thread:thr_1)`, what a sent mention reads like (`ComposerContextSerializer.prepareForSend`).
+    /// The title in `[Thread: title](thread:id)`.
+    static func title(ofSentThreadLabel label: String) -> String {
+        var title = label.trimmingCharacters(in: .whitespaces)
+        for noun in ["Thread: ", "Bot: "] where title.hasPrefix(noun) { title.removeFirst(noun.count); break }
+        return title.replacingOccurrences(of: "&#91;", with: "[").replacingOccurrences(of: "&#93;", with: "]")
+            .replacingOccurrences(of: #"\\"#, with: #"\"#)
+    }
+
+    /// `[Thread: Fix login](thread:thr_1)`, what a sent mention reads like (`ComposerContextWire.prepare`).
     private static let threadLinkRegex = try? NSRegularExpression(pattern: #"(?<!!)\[(?:Thread|Bot): ([^\[\]\n]{1,512})\]\(thread:([^\s):/]+)\)"#)
 
     /// The form a picked thread has. A title with brackets and a thread that names its machine stay as sent: the composer reads
@@ -30,7 +41,7 @@ enum ThreadUserMessageText {
     private static func threadReferences(in text: String) -> String {
         guard text.contains("](thread:") else { return text }
         return replacing(threadLinkRegex, in: text) { source, match in
-            let title = ComposerContextSerializer.title(ofSentThreadLabel: source.substring(with: match.range(at: 1)))
+            let title = title(ofSentThreadLabel: source.substring(with: match.range(at: 1)))
             let target = source.substring(with: match.range(at: 2))
             guard !title.contains(where: "[]".contains) else { return nil }
             return "[\(title)](goat-thread://v1/\(target.removingPercentEncoding ?? target))"
@@ -61,7 +72,7 @@ enum ThreadUserMessageText {
         return replacing(appLinkRegex, in: text) { source, match in
             let target = source.substring(with: match.range(at: 2))
             // The composer has no reference for a single window, so that link stays as it is.
-            guard !target.contains(":"), let id = ComposerContextSerializer.appContextID(forAppID: target.removingPercentEncoding ?? target) else { return nil }
+            guard !target.contains(":"), let id = composerAppContextId(appId: target.removingPercentEncoding ?? target) else { return nil }
             // The form `ComposerMentionSource` inserts for an app.
             return "[\(unescaped(source.substring(with: match.range(at: 1))))](goat-context://v1/capability/\(id))"
         }
@@ -85,7 +96,7 @@ enum ThreadUserMessageText {
         _ regex: NSRegularExpression?, in text: String, _ make: (NSString, NSTextCheckingResult) -> String?
     ) -> String {
         guard let regex else { return text }
-        let source = text as NSString, code = ComposerContextSerializer.closedCodeRanges(in: text)
+        let source = text as NSString, code = ComposerContextWire.codeRanges(in: text)
         var result = "", cursor = 0
         for match in regex.matches(in: text, range: NSRange(location: 0, length: source.length)) {
             let start = match.range.location, end = NSMaxRange(match.range)
@@ -141,7 +152,7 @@ enum ThreadUserMessageText {
         }
 
         let bodySource = body as NSString
-        let code = ComposerContextSerializer.closedCodeRanges(in: body)
+        let code = ComposerContextWire.codeRanges(in: body)
         var used: Set<String> = [], result = "", cursor = 0
         for match in markerRegex.matches(in: body, range: NSRange(location: 0, length: bodySource.length)) {
             let range = match.range, end = NSMaxRange(match.range), id = bodySource.substring(with: match.range(at: 1))

@@ -336,6 +336,16 @@ val inboxRequiredUniFfiExports = listOf(
     "func_inbox_request_state_new",
     "func_inbox_request_transition",
 )
+// Context records and links of the composers (composer_subagent_ffi/context_wire.rs). The codec is only in Rust.
+val composerContextRequiredUniFfiExports = listOf(
+    "func_composer_closed_code_ranges",
+    "func_composer_context_mention_id",
+    "func_composer_decode_context_records",
+    "func_composer_encode_context_records",
+    "func_composer_format_context_reference",
+    "func_composer_link_plain_mentions",
+    "func_composer_serialize_tab_link",
+)
 // Cloud agents of a paired computer (cloud_agents ffi).
 val cloudAgentsRequiredUniFfiExports = listOf(
     "func_cloud_agent_request_json",
@@ -447,7 +457,7 @@ val threadReadsRequiredUniFfiExports = listOf(
     "func_threads_show_unread",
 )
 val requiredUniFfiExports = wave20RequiredUniFfiExports + wave21RequiredUniFfiExports + wave22RequiredUniFfiExports +
-    remoteBranchingRequiredUniFfiExports + botFaceRequiredUniFfiExports + crossThreadRequiredUniFfiExports +
+    remoteBranchingRequiredUniFfiExports + botFaceRequiredUniFfiExports + crossThreadRequiredUniFfiExports + composerContextRequiredUniFfiExports +
     inboxRequiredUniFfiExports + botRosterRequiredUniFfiExports + cloudAgentsRequiredUniFfiExports + threadGroupsRequiredUniFfiExports +
     terminalErgonomicsRequiredUniFfiExports + approvalLinkRequiredUniFfiExports + quotedReplyRequiredUniFfiExports +
     replyArtifactsRequiredUniFfiExports + skillRankingRequiredUniFfiExports + workflowRequiredUniFfiExports + agentApprovalsRequiredUniFfiExports +

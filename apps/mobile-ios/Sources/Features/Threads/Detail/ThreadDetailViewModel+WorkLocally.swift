@@ -22,10 +22,10 @@ extension ThreadDetailViewModel {
             }
         let text = parts.map { $0.text.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }.joined(separator: "\n\n")
         let attachments = parts.flatMap(\.attachments)
-        guard !text.isEmpty || !attachments.isEmpty else { return nil }
+        guard !text.isEmpty || !attachments.isEmpty, let prepared = try? ComposerContextWire.prepare(text) else { return nil }
         return WaitingMessages(
             // One instruction block at the end, whatever the messages held, or the bubble shows them raw.
-            inputIDs: parts.map(\.id), text: ComposerContextSerializer.prepareForSend(text: text).text, attachments: attachments, title: detail.summary.title,
+            inputIDs: parts.map(\.id), text: prepared.text, attachments: attachments, title: detail.summary.title,
             projectID: detail.summary.projectID, projectRoot: detail.summary.projectWorkspaceRoot
         )
     }

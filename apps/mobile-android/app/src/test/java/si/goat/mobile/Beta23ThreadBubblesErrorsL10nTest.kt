@@ -52,7 +52,6 @@ import si.goat.mobile.features.threads.agents.projectThreadAgentsSheetSections
 import si.goat.mobile.features.threads.attach.resolve
 import si.goat.mobile.features.threads.composer.ComposerInlineTokenVisualTransformation
 import si.goat.mobile.features.threads.composer.ComposerMentionLinks
-import si.goat.mobile.features.threads.detail.ComposerContextWireCodec
 import si.goat.mobile.features.threads.detail.ThreadFeedLoadState
 import si.goat.mobile.features.threads.detail.ThreadUserMessageFooter
 import si.goat.mobile.features.threads.detail.ThreadUserMessageRow
@@ -164,8 +163,7 @@ class Beta23ThreadBubblesErrorsL10nTest : Beta22ThreadSteerSyncHarness() {
         bubble("# Plan\n\n- first\n- second\n\n| A | B |\n|---|---|\n| 1 | 2 |") {
             for (part in listOf("Plan", "first", "second", "A", "2")) assertTrue("$part in ${texts()}", has(part))
         }
-        val sent = ComposerContextWireCodec.expandCapabilityMentionsForSend("[@Browser](capability:browser) 네이버 열어줘\n\n> 인용")
-        assertTrue("goat_context" in sent)
+        val sent = sentWith("[Capability: Browser; ref=capability_browser] 네이버 열어줘\n\n> 인용", "browser")
         bubble(sent) {
             assertTrue("The name of the mention: ${texts()}", has("@Browser 네이버 열어줘"))
             assertTrue("인용 in ${texts()}", has("인용"))

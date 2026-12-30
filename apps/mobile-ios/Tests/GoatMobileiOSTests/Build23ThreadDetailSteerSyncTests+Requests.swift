@@ -25,7 +25,8 @@ final class Build23ThreadDetailSteerSyncRequestTests: XCTestCase {
         XCTAssertTrue(ThreadPendingRequests.approvals(in: model.messages).isEmpty, "the approval must not stay open")
     }
 
-    func testDeclineWithFeedbackSendsAMentionLikeAMessageDoes() async {
+    func testDeclineWithFeedbackSendsAMentionLikeAMessageDoes() async throws {
+        try requireSharedCore()
         let spy = RequestSpyClient(messages: [approvalMessage("appr-1", supportsFeedback: true)])
         let model = await loadedModel(spy)
         let draft = "Check it in [Browser](goat-context://v1/capability/capability_browser)"
@@ -34,7 +35,7 @@ final class Build23ThreadDetailSteerSyncRequestTests: XCTestCase {
         let sent = await model.sendDraft()
 
         XCTAssertTrue(sent)
-        XCTAssertEqual(spy.events, ["feedback thr-parent mac-studio appr-1: \(ComposerContextSerializer.prepareForSend(text: draft).text)"])
+        XCTAssertEqual(spy.events, ["feedback thr-parent mac-studio appr-1: \(try ComposerContextWire.prepare(draft).text)"])
         XCTAssertEqual(model.draftText, "")
     }
 

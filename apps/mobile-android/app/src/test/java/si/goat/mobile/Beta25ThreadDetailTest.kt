@@ -70,7 +70,7 @@ import si.goat.mobile.features.threads.composer.ComposerMentionLinks
 import si.goat.mobile.features.threads.composer.ComposerReviewComments
 import si.goat.mobile.features.threads.codeCellApproval
 import si.goat.mobile.features.threads.detail.ComposerContextDisplay
-import si.goat.mobile.features.threads.detail.ComposerContextWireCodec
+import si.goat.mobile.features.threads.detail.ComposerContextWire
 import si.goat.mobile.features.threads.detail.ComposerContextWireRecord
 import si.goat.mobile.features.threads.detail.StandingInstructionsParser
 import si.goat.mobile.features.threads.detail.ThreadDraftStore
@@ -112,8 +112,6 @@ class Beta25ThreadDetailTest : Beta22ThreadSteerSyncHarness() {
         assertEquals("Look at this", draft.body)
         val typed = draft.withBody("Look at this again")
         assertEquals("Look at this again $threadLink", typed)
-        val record = ComposerContextWireCodec.collectReferencedContextRecords(typed).single() as ComposerContextWireRecord.Thread
-        assertEquals("thr-9", record.threadId)
         // A space at the end stays while the person goes on typing.
         for (words in listOf("", " ", "a", "a ", "a\n", "a\n\n")) {
             assertEquals(words, ThreadMentionDraft.of(ThreadMentionDraft.compose(words, draft.chips)).body)
@@ -131,22 +129,21 @@ class Beta25ThreadDetailTest : Beta22ThreadSteerSyncHarness() {
         val link = "[Thread: Fix `login` and `logout`](thread:thr-9)"
         assertEquals("thr-9", ComposerMentionLinks.threadIdOf(ComposerMentionLinks.find(link).single().target))
         assertEquals("", ThreadMentionDraft.of(link).body)
-        assertEquals(1, ComposerContextWireCodec.collectReferencedContextRecords(link).size)
         // Quoted as code, the whole link is only an example.
         val example = "Write `[Thread: A](thread:thr-1)`"
         assertTrue(ComposerMentionLinks.find(example).isEmpty())
-        assertTrue(ComposerContextWireCodec.collectReferencedContextRecords(example).isEmpty())
         assertEquals(example, ThreadMentionDraft.of(example).body)
     }
 
     @Test
     fun aMentionInsertedForATitleWithBackticksOrBracketsComesBackWhole() {
+        assumeRustLibrary()
         for (title in listOf("Use `a`", "One `tick", "[WIP] list", "back\\slash", "x".repeat(400))) {
-            val link = ComposerContextWireCodec.formatThreadMention(title, "thr-1", remoteHostNodeId = null).trim()
+            val link = ComposerContextWire.link(ComposerContextWireRecord.Thread("thr_1", "thr-1", title)).trim()
             val draft = ThreadMentionDraft.of("Hi $link")
             assertEquals(title, "Hi", draft.body)
             assertEquals(title, 1, draft.chips.size)
-            assertEquals("$title keeps its record", 1, ComposerContextWireCodec.collectReferencedContextRecords("Hi $link").size)
+            assertEquals("$title keeps its record", 1, threadWire("Hi $link").contextRecords.length())
         }
     }
 
@@ -181,7 +178,7 @@ class Beta25ThreadDetailTest : Beta22ThreadSteerSyncHarness() {
         assertEquals("Fix the build", target.rawMarkdown)
         assertEquals("Fix the build", target.editText)
         assertEquals("Fix the build", promptAsTitle(body))
-        assertEquals("@Browser go", ComposerContextDisplay.forReading(ComposerContextWireCodec.expandCapabilityMentionsForSend("[@Browser](capability:browser) go")))
+        assertEquals("@Browser go", ComposerContextDisplay.forReading(sentWith("[Capability: Browser; ref=capability_browser] go", "browser")))
     }
 
     // ---- Links (owner request, A-11, A-18, A-27, D1-NEW-02, D1-NEW-07) ----

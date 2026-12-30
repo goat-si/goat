@@ -74,7 +74,6 @@ import si.goat.mobile.features.threads.agents.MentionKind
 import si.goat.mobile.features.threads.agents.ProviderSlashCommand
 import si.goat.mobile.features.threads.agents.SlashCommandContext
 import si.goat.mobile.features.threads.agents.TriggerCandidate
-import si.goat.mobile.features.threads.detail.ComposerContextWireCodec
 import si.goat.mobile.features.threads.detail.ComposerContextWireContext
 import si.goat.mobile.features.threads.detail.ComposerContextWireRecord
 import si.goat.mobile.features.threads.detail.ComposerMachineRef
@@ -321,83 +320,8 @@ class Beta19ComposerTriggersW5ATest {
     }
 
     @Test
-    fun contextWireCodecExpandsCapabilitiesWithFixedPhoneUriAndSerializesContextRecords() {
-        val raw = "Check [@Phone](capability:phone), [@Browser](capability:browser), [@Computer](capability:computer-use), " +
-            "and `[@Phone](capability:phone)` with [@Safari](app:com.apple.Safari) and [Thread: Fix parser](thread:thr-42)"
-        val prepared = ComposerContextWireCodec.prepareForWire(
-            text = raw,
-            trackedRecords = listOf(
-                ComposerContextWireRecord.App(
-                    mentionId = "app_safari",
-                    appBundleId = "com.apple.Safari",
-                    name = "Safari",
-                ),
-                ComposerContextWireRecord.Thread(
-                    mentionId = "thr_42",
-                    threadId = "thr-42",
-                    title = "Fix parser",
-                ),
-                // Unreferenced record must be dropped when token was deleted from draft
-                ComposerContextWireRecord.Thread(
-                    mentionId = "thr_deleted",
-                    threadId = "thr-deleted",
-                    title = "Deleted",
-                ),
-            ),
-        )
-
-        assertTrue(prepared.text.contains("[Capability: Phone; ref=capability_phone]"))
-        assertTrue(prepared.text.contains("<goat_context version=\"1\">"))
-        assertTrue(prepared.text.contains("<context kind=\"capability\" id=\"capability_phone\">"))
-        assertTrue(prepared.text.contains("<context kind=\"capability\" id=\"capability_browser\">"))
-        assertTrue(prepared.text.contains("<context kind=\"capability\" id=\"capability_computer-use\">"))
-        assertFalse("Must never emit broken phone-capability URI", prepared.text.contains("phone-capability/capability_phone"))
-        assertTrue("Inline code must remain untouched", prepared.text.contains("`[@Phone](capability:phone)`"))
-
-        assertEquals(2, prepared.contextRecords.size)
-        val jsonArr = ComposerContextWireCodec.toJsonArray(prepared.contextRecords)
-        assertEquals(2, jsonArr.length())
-        assertEquals("app", jsonArr.getJSONObject(0).getString("kind"))
-        assertEquals("com.apple.Safari", jsonArr.getJSONObject(0).getString("appBundleId"))
-        assertEquals("thread", jsonArr.getJSONObject(1).getString("kind"))
-        assertEquals("thr-42", jsonArr.getJSONObject(1).getString("threadId"))
-        assertFalse("Local thread must omit machine field", jsonArr.getJSONObject(1).has("machine"))
-
-        // Bare prose filenames (@browser.ts, @phone.kt, @browser/foo) MUST NOT be rewritten
-        val prose = "Edit @browser.ts and @phone.kt in @browser/index.ts"
-        assertEquals(prose, ComposerContextWireCodec.expandCapabilityMentionsForSend(prose))
-
-        // Code block quoting </goat_context> must never receive injected XML inside the fence
-        val withQuotedEnvelope = "```xml\n<goat_context version=\"1\">\n</goat_context>\n```\nUse [@Phone](capability:phone)"
-        val expandedQuoted = ComposerContextWireCodec.expandCapabilityMentionsForSend(withQuotedEnvelope)
-        assertTrue(expandedQuoted.startsWith("```xml\n<goat_context version=\"1\">\n</goat_context>\n```\nUse [Capability: Phone; ref=capability_phone]"))
-        assertTrue(expandedQuoted.endsWith("</goat_context>"))
-
-        // Local thread link must NOT inherit a remote tracked thread's MachineRef, and invalid nodeId is rejected
-        val localWithRemoteTracked = ComposerContextWireCodec.collectReferencedContextRecords(
-            text = "See [Thread: Local](thread:same-id) and [Thread: Bad](thread:bad%20host:other-id)",
-            trackedRecords = listOf(
-                ComposerContextWireRecord.Thread("thr_r", "same-id", "Remote", ComposerMachineRef("studio-1", "Mac Studio")),
-            ),
-        )
-        assertEquals(1, localWithRemoteTracked.size)
-        val localRec = localWithRemoteTracked.single() as ComposerContextWireRecord.Thread
-        assertEquals("same-id", localRec.threadId)
-        assertNull("Local thread mention must never leak remote MachineRef", localRec.machine)
-
-        // Passthrough Tab/Bot records must respect code fences and drop unreferenced/deleted mentions
-        val fencedPassthrough = ComposerContextWireCodec.collectReferencedContextRecords(
-            text = "Quoted `tab_1` in code only",
-            trackedRecords = listOf(
-                ComposerContextWireRecord.Tab("tab_1", "t-1", "Docs"),
-                ComposerContextWireRecord.Bot("bot_1", "b-1", "Shuffle"),
-            ),
-        )
-        assertTrue("Fenced/unreferenced passthrough records must be dropped", fencedPassthrough.isEmpty())
-    }
-
-    @Test
     fun sendInputAndCreateSideChatEmitContextRecordsAndGoatContextEnvelope() = runTest(UnconfinedTestDispatcher()) {
+        assumeRustLibrary()
         val bridge = FakeNativeClientBridge()
         val workspaceFlow = MutableStateFlow(WorkspaceSnapshot(CoreConnectionState.Disconnected, null, "G", 0, emptyList(), emptyList(), emptyList(), emptyList()))
         val threadFlows = ConcurrentHashMap<String, MutableStateFlow<ThreadDetailSnapshot?>>()

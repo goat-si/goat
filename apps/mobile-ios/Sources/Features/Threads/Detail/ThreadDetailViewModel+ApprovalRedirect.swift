@@ -54,7 +54,7 @@ extension ThreadDetailViewModel {
                 try await responder.declineThreadApprovalRequest(
                     threadID: self.threadID, machineID: self.machineID, requestID: first.decisionID,
                     // Feedback has no field for a quote.
-                    feedback: ComposerContextSerializer.prepareForSend(text: quote?.fallbackText(feedback) ?? feedback).text
+                    feedback: ComposerContextWire.prepare(quote?.fallbackText(feedback) ?? feedback).text
                 )
             }
             guard answered else { return .blocked }

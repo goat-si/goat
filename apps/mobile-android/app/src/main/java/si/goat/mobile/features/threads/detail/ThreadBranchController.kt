@@ -258,7 +258,7 @@ internal class ThreadBranchController(
         val current = edit ?: return
         if (!canSend(state.value, current) || !mutating.compareAndSet(expect = false, update = true)) return
         edit = current.copy(error = null)
-        val typed = ComposerContextWireCodec.expandCapabilityMentionsForSend(
+        val typed = ComposerContextWire.expandCapabilityMentionsForSend(
             ComposerSecretReferences.outgoingText(current.draft.text.trim(), current.secretNames),
         )
         // The computer keeps a quote that has a field of its own. One that was written above the words goes back there.

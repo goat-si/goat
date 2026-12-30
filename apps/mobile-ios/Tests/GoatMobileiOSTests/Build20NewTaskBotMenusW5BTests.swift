@@ -115,72 +115,21 @@ final class Build20NewTaskBotMenusW5BTests: XCTestCase {
         XCTAssertTrue(source.contains("composerFloatingMenus"), "NewTaskDraftComposer must mount floating trigger menus")
     }
 
-    func testNewTaskContextWireSerializesCanonicalRecordsAndCapabilityEnvelope() throws {
-        let raw = """
-        Check [Fix parser](goat-thread://v1/thr-1) and [Safari](goat-context://v1/app/com.apple.Safari) with [Phone](goat-context://v1/capability/capability_phone) and `[Ignored](goat-thread://v1/thr-ignored)`
-        ```
-        [Browser](goat-context://v1/capability/capability_browser)
-        ```
-        """
-        let prepared = ComposerContextWireSerializer.prepareForSend(
-            text: raw,
-            remoteMachineForThread: { threadID in
-                threadID == "thr-1" ? ComposerContextWireMachine(nodeID: "mac-studio-1", name: "Mac Studio") : nil
-            }
-        )
-
-        // Zero goat-context:// URIs leak into wire text outside code
-        XCTAssertFalse(prepared.text.contains("goat-context://v1/app/"))
-        XCTAssertFalse(prepared.text.contains("goat-context://v1/capability/capability_phone"))
-        XCTAssertTrue(prepared.text.contains("[Capability: Phone; ref=capability_phone]"))
-        XCTAssertTrue(prepared.text.contains("<goat_context version=\"1\">"))
-        XCTAssertTrue(prepared.text.contains("id=\"capability_phone\""))
-        // Code spans and fences stay untouched
-        XCTAssertTrue(prepared.text.contains("`[Ignored](goat-thread://v1/thr-ignored)`"))
-        XCTAssertTrue(prepared.text.contains("[Browser](goat-context://v1/capability/capability_browser)"))
-
-        // Canonical contextRecords (thread + app, excluding code-span thread)
-        XCTAssertEqual(prepared.contextRecords.count, 2)
-        let threadRec = try XCTUnwrap(prepared.contextRecords.first { ($0["kind"] as? String) == "thread" })
-        XCTAssertEqual(threadRec["threadId"] as? String, "thr-1")
-        XCTAssertEqual(threadRec["title"] as? String, "Fix parser")
-        let machine = try XCTUnwrap(threadRec["machine"] as? [String: Any])
-        XCTAssertEqual(machine["nodeId"] as? String, "mac-studio-1")
-        XCTAssertEqual(machine["name"] as? String, "Mac Studio")
-
-        let appRec = try XCTUnwrap(prepared.contextRecords.first { ($0["kind"] as? String) == "app" })
-        XCTAssertEqual(appRec["appBundleId"] as? String, "com.apple.Safari")
-        XCTAssertEqual(appRec["name"] as? String, "Safari")
-
-        // All mentionIds satisfy Rust ASCII [A-Za-z0-9_-] <= 128 contract
-        for rec in prepared.contextRecords {
-            let mentionID = try XCTUnwrap(rec["mentionId"] as? String)
-            XCTAssertFalse(mentionID.isEmpty)
-            XCTAssertLessThanOrEqual(mentionID.count, 128)
-            XCTAssertTrue(mentionID.unicodeScalars.allSatisfy {
-                ("a"..."z").contains($0) || ("A"..."Z").contains($0) || ("0"..."9").contains($0) || $0 == "_" || $0 == "-"
-            })
-        }
-    }
-
-    func testNewTaskContextWireCapsAt32AndOmitsMachineForLocalThreads() throws {
-        let links = (0..<40).map { "[T\($0)](goat-thread://v1/thr-\($0))" }.joined(separator: " ")
-        let prepared = ComposerContextWireSerializer.prepareForSend(text: links)
-        XCTAssertEqual(prepared.contextRecords.count, 32)
-        XCTAssertNil(prepared.contextRecords.first?["machine"])
-    }
-
     func testLiveStartThreadWireHelperAttachesContextRecords() throws {
+        try requireSharedCore()
         var params: [String: Any] = ["kind": "user", "text": "Look at [Main](goat-thread://v1/thr-99)"]
-        LiveGoatCoreClient.applyStartThreadContextWire(
+        try LiveGoatCoreClient.applyStartThreadContextWire(
             to: &params,
             text: "Look at [Main](goat-thread://v1/thr-99) [Computer](goat-context://v1/capability/capability_computer-use)",
-            remoteMachineForThread: { _ in nil }
+            target: "env",
+            machineOfThread: { ComposerContextWire.machine($0 == "thr-99" ? "studio-1" : "env", name: "Mac Studio", target: "env") }
         )
         let records = try XCTUnwrap(params["contextRecords"] as? [[String: Any]])
         XCTAssertEqual(records.count, 1)
         XCTAssertEqual(records[0]["kind"] as? String, "thread")
         XCTAssertEqual(records[0]["threadId"] as? String, "thr-99")
+        XCTAssertEqual(records[0]["machine"] as? [String: String], ["nodeId": "studio-1", "name": "Mac Studio"])
+        XCTAssertNil(ComposerContextWire.machine("env", name: "Here", target: "env"), "A thread of the target computer names no machine")
         let wireText = try XCTUnwrap(params["text"] as? String)
         XCTAssertTrue(wireText.contains("<goat_context version=\"1\">"))
         XCTAssertFalse(wireText.contains("goat-context://"))
@@ -298,7 +247,8 @@ final class Build20NewTaskBotMenusW5BTests: XCTestCase {
     }
 
     func testLiveGoatBotSendPayloadEmitsBotAndThreadContextRecords() throws {
-        let payload = LiveGoatCoreClient.buildGoatBotSendPayload(
+        try requireSharedCore()
+        let payload = try LiveGoatCoreClient.buildGoatBotSendPayload(
             chatID: "chat-main",
             text: "Summarize [Deploy PR](goat-thread://v1/thr-42)",
             remoteMachine: nil,
@@ -464,28 +414,6 @@ final class Build20NewTaskBotMenusW5BTests: XCTestCase {
 
     // MARK: - 6. C-Gate Round 1 Regression Proofs (P0-1..P2-3)
 
-    func testCGateP01RemoteTargetLocalThreadOmitsMachine() {
-        // Thread living on remote machine M relayed via paired host P must omit `machine` when targeting M
-        XCTAssertNil(
-            ComposerContextWireSerializer.resolveRemoteMachine(
-                remoteMachineNodeID: "mac-remote",
-                remoteMachineName: "Mac Remote",
-                transportEnvironmentID: "mac-paired",
-                transportLabel: "Mac Paired",
-                targetEnvironmentID: "mac-remote"
-            )
-        )
-        // Thread living on paired host P when targeting M DOES emit machine P
-        let resolved = ComposerContextWireSerializer.resolveRemoteMachine(
-            remoteMachineNodeID: nil,
-            remoteMachineName: nil,
-            transportEnvironmentID: "mac-paired",
-            transportLabel: "Mac Paired",
-            targetEnvironmentID: "mac-remote"
-        )
-        XCTAssertEqual(resolved, ComposerContextWireMachine(nodeID: "mac-paired", name: "Mac Paired"))
-    }
-
     func testCGateP02BotTargetBridgeRetainsAcrossRetryAndClearsSourceBubbleOnSuccess() async throws {
         let target = GoatBotComposerTarget(botID: "env-1::bot-shuffle", name: "셔플")
         let key = "test-retry-\(UUID().uuidString)"
@@ -505,34 +433,6 @@ final class Build20NewTaskBotMenusW5BTests: XCTestCase {
         try await waitUntil { vm.rows.map(\.id) == initialRowIDs }
         let sentCount = await service.count("send")
         XCTAssertEqual(sentCount, 1)
-    }
-
-    func testCGateP11SerializerDisambiguatesMentionIDsValidatesMachineRefAndStripsUnknownContext() throws {
-        // Colliding bundle IDs: com.foo.bar vs com_foo_bar must get distinct mentionIds
-        let text = "[App1](goat-context://v1/app/com.foo.bar) [App2](goat-context://v1/app/com_foo_bar) [Secret](goat-context://v1/unknown/xyz)"
-        let prepared = ComposerContextWireSerializer.prepareForSend(text: text)
-        XCTAssertEqual(prepared.typedRecords.count, 2)
-        XCTAssertNotEqual(prepared.typedRecords[0].mentionID, prepared.typedRecords[1].mentionID)
-        XCTAssertFalse(prepared.text.contains("goat-context://"))
-        XCTAssertTrue(prepared.text.contains("[@App1](app:com.foo.bar)"))
-        XCTAssertTrue(prepared.text.contains("[@App2](app:com_foo_bar)"))
-        XCTAssertTrue(prepared.text.contains("Secret"))
-
-        // MachineRef rejects non-alphanumeric leading char and strips U+2028/U+2029
-        XCTAssertNil(ComposerContextWireMachine(nodeID: "-bad-leading", name: "Bad").wireObject)
-        XCTAssertNil(ComposerContextWireMachine(nodeID: ".bad-dot", name: "Bad").wireObject)
-        let cleanMachine = try XCTUnwrap(ComposerContextWireMachine(nodeID: "mac-1", name: "Studio\u{2028}Pro").wireObject)
-        XCTAssertEqual(cleanMachine["name"] as? String, "StudioPro")
-
-        // Title seed strips raw goat-context:// app link to plain label
-        XCTAssertEqual(
-            ComposerContextWireSerializer.plainTextForTitleSeed("Check [Safari](goat-context://v1/app/com.apple.Safari)"),
-            "Check Safari"
-        )
-
-        // App candidate escapes parentheses in bundle ID
-        let parenApp = NewTaskComposerTriggerLogic.appCandidates([NewTaskMentionApp(bundleID: "App(1)", name: "MyApp")])
-        XCTAssertEqual(parenApp.first?.action, .insert("[MyApp](goat-context://v1/app/App%281%29)"))
     }
 
     func testCGateP12SingleBotUnknownHandleAndSlashSkillPrefix() async throws {
