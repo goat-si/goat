@@ -37,7 +37,7 @@ final class Build26ThreadStateTests: XCTestCase {
 
     func testAKeyNeverLeavesAThreadThatHasNotLoadedWithoutAsking() async throws {
         let key = "sk-" + ["Ab3De5Gh", "7Jk9Mn2P", "q4Rs6Tu8"].joined()
-        let host = try await SlowNetHost()
+        let host = try await SlowNetHost(connected: false)
         await host.socketState("closed")
         let vm = host.screen()
         await vm.load()
