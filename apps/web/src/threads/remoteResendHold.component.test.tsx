@@ -23,14 +23,13 @@ import { ThreadColumn } from "./ThreadMode.tsx";
 import { V1StartedThreadCanvas, V1StartedThreadDetailsProvider, V1ThreadDetailsPopover } from "../details/V1ThreadDetailsPopover.tsx";
 import { useWorktreeHandoffFeedback } from "./WorktreeHandoff.tsx";
 import { HostProvider } from "../host/HostProvider.tsx";
+import { handoffEntries, startedCard } from "../host/__tests__/fakeHostFixtures.ts";
 import { HostClient } from "../host/client.ts";
-import { demoProviderEntries } from "../host/fakeProviders.ts";
 import { memoryStorage } from "../host/outbox.ts";
 import { BotChatTestTransport, installTimelineDomShims } from "../bot-home/botChatTestHarness.tsx";
 import type { ClientFrame, HostFrame, ThreadCard } from "../host/wire.ts";
 import { ProvidersProvider } from "../providers/context.tsx";
 import { hostProviderPort } from "../providers/hostProviderPort.ts";
-import type { ServerProviderEntry } from "../providers/wire.ts";
 import { line } from "../host/fakeHost.ts";
 import { threadKey } from "../host/threadIdentity.ts";
 
@@ -64,61 +63,6 @@ afterEach(() => {
   if (origFonts) Object.defineProperty(document, "fonts", origFonts);
   else Reflect.deleteProperty(document, "fonts");
 });
-
-function handoffEntries(): ServerProviderEntry[] {
-  return demoProviderEntries("2026-12-01T00:00:00Z").map((entry) => {
-    const { message: _drop, ...probeRest } = entry.probe;
-    return {
-      ...entry,
-      capabilities: {
-        ...entry.capabilities,
-        sessions: {
-          ...entry.capabilities.sessions,
-          supportsProviderSwitchingViaHandoff: true,
-        },
-      },
-      ...(entry.instanceId === "claudeAgent"
-        ? {
-            probe: {
-              ...probeRest,
-              status: "ready" as const,
-              auth: { status: "authenticated" as const },
-            },
-          }
-        : {}),
-    };
-  });
-}
-
-function startedCard(patch: Partial<ThreadCard> = {}): ThreadCard {
-  return {
-    id: "t-started",
-    kind: "user",
-    title: "Started thread",
-    projectId: null,
-    botId: null,
-    parent: null,
-    engine: {
-      providerInstanceId: "codex",
-      modelSelection: { instanceId: "codex", model: "gpt-6.1-sol" },
-      runtimeMode: "full-access",
-      cwd: "/tmp/demo",
-    },
-    engineRef: { driver: "codex", id: "sess-1" },
-    status: "idle",
-    needsYou: null,
-    latestAnswerExcerpt: "Finished initial step.",
-    latestRunCompletedAt: "2026-12-01T00:00:00Z",
-    children: { running: 0, total: 0 },
-    followUpMode: "steer",
-    archivedAt: null,
-    updatedAt: "2026-12-01T00:00:01Z",
-    epoch: "e1",
-    appliedSeq: 2,
-    cardSeq: 2,
-    ...patch,
-  } as ThreadCard;
-}
 
 function mountThreadColumn(card: ThreadCard, { details = false } = {}) {
   const transport = new BotChatTestTransport();

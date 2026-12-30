@@ -31,14 +31,13 @@ import { DEFAULT_HOST_SETTINGS } from "@goat2/client";
 import { newChatStarter } from "../mux/newChatTerminal.ts";
 import { ThreadColumn } from "./ThreadMode.tsx";
 import { HostProvider } from "../host/HostProvider.tsx";
+import { handoffEntries, startedCard } from "../host/__tests__/fakeHostFixtures.ts";
 import { HostClient } from "../host/client.ts";
-import { demoProviderEntries } from "../host/fakeProviders.ts";
 import { memoryStorage } from "../host/outbox.ts";
-import type { ConnectionState, Transport } from "../host/transport.ts";
+import { BotChatTestTransport as ScriptedTransport, installTimelineDomShims } from "../bot-home/botChatTestHarness.tsx";
 import type { ClientFrame, HostFrame, ThreadCard } from "../host/wire.ts";
 import { ProvidersProvider } from "../providers/context.tsx";
 import { hostProviderPort } from "../providers/hostProviderPort.ts";
-import type { ServerProviderEntry } from "../providers/wire.ts";
 import { item as makeItem } from "../host/fakeHost.ts";
 import { threadKey } from "../host/threadIdentity.ts";
 import { selectCodexModel } from "../test/testSelectModel.ts";
@@ -50,10 +49,7 @@ import "../composer/ComposerTriggerMenu.tsx";
 vi.setConfig({ testTimeout: 30_000 });
 
 const origRangeRect = Range.prototype.getBoundingClientRect;
-const origMatchMedia = window.matchMedia;
-const origRAF = globalThis.requestAnimationFrame;
-const origCAF = globalThis.cancelAnimationFrame;
-const origRO = globalThis.ResizeObserver;
+let restoreTimeline: () => void;
 const origScrollIntoView = HTMLElement.prototype.scrollIntoView;
 const origFonts = Object.getOwnPropertyDescriptor(document, "fonts");
 
@@ -62,28 +58,7 @@ beforeEach(() => {
   window.localStorage.clear();
   resetNewThreadWorkspace();
   gate.enabled = true;
-  window.matchMedia = vi.fn((query: string) => ({
-    matches: false,
-    media: query,
-    onchange: null,
-    addEventListener: vi.fn(),
-    removeEventListener: vi.fn(),
-    addListener: vi.fn(),
-    removeListener: vi.fn(),
-    dispatchEvent: vi.fn(() => false),
-  })) as unknown as typeof window.matchMedia;
-  globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => {
-    cb(0);
-    return 1;
-  }) as typeof requestAnimationFrame;
-  globalThis.cancelAnimationFrame = vi.fn() as unknown as typeof cancelAnimationFrame;
-  if (typeof globalThis.ResizeObserver === "undefined") {
-    globalThis.ResizeObserver = class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    } as unknown as typeof ResizeObserver;
-  }
+  restoreTimeline = installTimelineDomShims();
   HTMLElement.prototype.scrollIntoView = vi.fn();
 });
 
@@ -95,95 +70,11 @@ afterEach(() => {
   cleanup = null;
   document.body.innerHTML = "";
   Range.prototype.getBoundingClientRect = origRangeRect;
-  window.matchMedia = origMatchMedia;
-  globalThis.requestAnimationFrame = origRAF;
-  globalThis.cancelAnimationFrame = origCAF;
-  globalThis.ResizeObserver = origRO;
+  restoreTimeline();
   HTMLElement.prototype.scrollIntoView = origScrollIntoView;
   if (origFonts) Object.defineProperty(document, "fonts", origFonts);
   else Reflect.deleteProperty(document, "fonts");
 });
-
-class ScriptedTransport implements Transport {
-  state: ConnectionState = "open";
-  sent: ClientFrame[] = [];
-  private frameCbs = new Set<(f: HostFrame) => void>();
-  private stateCbs = new Set<(s: ConnectionState) => void>();
-  send(frame: ClientFrame) {
-    this.sent.push(frame);
-  }
-  onFrame(cb: (f: HostFrame) => void) {
-    this.frameCbs.add(cb);
-    return () => {
-      this.frameCbs.delete(cb);
-    };
-  }
-  onState(cb: (s: ConnectionState) => void) {
-    this.stateCbs.add(cb);
-    return () => {
-      this.stateCbs.delete(cb);
-    };
-  }
-  emit(frame: HostFrame) {
-    for (const cb of this.frameCbs) cb(frame);
-  }
-  close() {}
-}
-
-function handoffEntries(): ServerProviderEntry[] {
-  return demoProviderEntries("2026-12-01T00:00:00Z").map((entry) => {
-    const { message: _drop, ...probeRest } = entry.probe;
-    return {
-      ...entry,
-      capabilities: {
-        ...entry.capabilities,
-        sessions: {
-          ...entry.capabilities.sessions,
-          supportsProviderSwitchingViaHandoff: true,
-        },
-      },
-      ...(entry.instanceId === "claudeAgent"
-        ? {
-            probe: {
-              ...probeRest,
-              status: "ready" as const,
-              auth: { status: "authenticated" as const },
-            },
-          }
-        : {}),
-    };
-  });
-}
-
-function startedCard(patch: Partial<ThreadCard> = {}): ThreadCard {
-  return {
-    id: "t-started",
-    kind: "user",
-    title: "Started thread",
-    projectId: null,
-    botId: null,
-    parent: null,
-    engine: {
-      providerInstanceId: "codex",
-      modelSelection: { instanceId: "codex", model: "gpt-6.1-sol" },
-      runtimeMode: "full-access",
-      cwd: "/tmp/demo",
-    },
-    engineRef: { driver: "codex", id: "sess-1" },
-    status: "idle",
-    needsYou: null,
-    latestAnswerExcerpt: "Finished initial step.",
-    latestRunCompletedAt: "2026-12-01T00:00:00Z",
-    children: { running: 0, total: 0 },
-    followUpMode: "steer",
-    archivedAt: null,
-    updatedAt: "2026-12-01T00:00:01Z",
-    epoch: "e1",
-    appliedSeq: 2,
-    cardSeq: 2,
-    ...patch,
-  } as ThreadCard;
-}
 
 function mountThreadColumn(opts: { storageScope?: string; providerHandoff?: true; card?: ThreadCard | null; supported?: boolean; persistence?: boolean }) {
   const transport = new ScriptedTransport();
@@ -228,17 +119,27 @@ function mountThreadColumn(opts: { storageScope?: string; providerHandoff?: true
   );
   if (!providersSub) throw new Error("Expected subscribe_providers frame");
 
-  const entries = handoffEntries();
   const selection = startedCard().engine.modelSelection;
-  if (opts.persistence) {
-    const model = entries.find((entry) => entry.instanceId === selection.instanceId)!.probe.models.find((item) => item.slug === selection.model)!;
-    model.capabilities!.optionDescriptors!.push({ type: "boolean", id: "persistenceMode", label: "Persistence mode" });
-  }
+  const supported = opts.supported ?? true;
+  const entries = handoffEntries();
+  const catalog = entries.find((entry) => entry.instanceId === selection.instanceId)!.probe.models;
+  const models = opts.persistence ? catalog.map((model) => {
+    if (model.slug !== selection.model) return model;
+    const optionDescriptors = [
+      ...model.capabilities!.optionDescriptors!,
+      { type: "boolean" as const, id: "persistenceMode", label: "Persistence mode" },
+    ];
+    return { ...model, capabilities: { ...model.capabilities, optionDescriptors } };
+  }) : catalog;
   act(() => {
     transport.emit({
       type: "providers",
       subId: providersSub.subId,
-      providers: entries.map((p) => p.instanceId === selection.instanceId ? { ...p, showInteractionModeToggle: opts.supported ?? true, planMode: { supported: opts.supported ?? true } } : p),
+      providers: entries.map((entry) => ({
+        ...entry,
+        ...(entry.probe.models === catalog ? { probe: { ...entry.probe, models } } : {}),
+        ...(entry.instanceId === selection.instanceId ? { showInteractionModeToggle: supported, planMode: { supported } } : {}),
+      })),
       ...(opts.providerHandoff ? { providerHandoff: true } : {}),
     });
   });
