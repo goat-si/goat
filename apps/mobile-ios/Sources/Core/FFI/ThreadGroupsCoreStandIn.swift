@@ -24,6 +24,173 @@ struct FfiThreadGroup: Sendable, Equatable, Hashable {
     var isStale: Bool
 }
 
+struct FfiReadRoute: Sendable, Equatable, Hashable { var hostId: String, nodeId: String? }
+struct FfiReadMark: Sendable, Equatable, Hashable {
+    var key: String, route: FfiReadRoute, machineName: String?, threadId: String, seq: UInt64
+}
+struct FfiReadCommand: Sendable, Equatable {
+    var token: UInt64, hostId, method: String, isBatch: Bool, paramsJson: String, marks: [FfiReadMark]
+}
+struct FfiReadOutcome: Sendable, Equatable { var read, refused: [FfiReadMark] }
+struct FfiWaitingRead: Sendable, Equatable { var key: String, seq: UInt64 }
+
+protocol ReadQueueHandleProtocol: AnyObject, Sendable {
+    func save() -> String
+    func note(marks: [FfiReadMark]) -> [String]
+    func forget(keys: [String])
+    func forgetHost(hostId: String)
+    func hostReady(hostId: String, connection: String, takesBatches: Bool, forwardsReads: Bool)
+    func hostGone(hostId: String)
+    func machineBack(route: FfiReadRoute) -> Bool
+    func machineHeard(route: FfiReadRoute, nowMs: UInt64) -> Bool
+    func nextCommands() -> [FfiReadCommand]
+    func finish(token: UInt64, isBatch: Bool, answerJson: String?, errorCode: String?, nowMs: UInt64) -> FfiReadOutcome
+    func routes() -> [FfiReadRoute]
+    func waiting() -> [FfiWaitingRead]
+}
+
+/// domains/thread_reads/queue.rs.
+final class ReadQueueHandle: ReadQueueHandleProtocol, @unchecked Sendable {
+    private struct Waiting { var mark: FfiReadMark, sent: (token: UInt64, seq: UInt64)? }
+    private struct Host { let connection: String, takesBatches, forwardsReads: Bool }
+    private struct Saved: Codable { var version = 1, reads: [Read]; struct Read: Codable { let key, hostID: String, nodeID, name: String?, threadID: String, seq: UInt64 } }
+
+    private let lock = NSRecursiveLock()
+    private var held: [String: Waiting] = [:], hosts: [String: Host] = [:], away: [FfiReadRoute: UInt64] = [:]
+    private var unbatched: Set<FfiReadRoute> = [], lastToken: UInt64 = 0
+
+    init(saved: String?) {
+        let reads = saved.flatMap { try? JSONDecoder().decode(Saved.self, from: Data($0.utf8)) }?.reads ?? []
+        _ = note(marks: reads.map {
+            FfiReadMark(key: $0.key, route: FfiReadRoute(hostId: $0.hostID, nodeId: $0.nodeID), machineName: $0.name, threadId: $0.threadID, seq: $0.seq)
+        })
+    }
+
+    func save() -> String {
+        let reads = lock.withLock { held.values.map(\.mark) }.map {
+            Saved.Read(key: $0.key, hostID: $0.route.hostId, nodeID: $0.route.nodeId, name: $0.machineName, threadID: $0.threadId, seq: $0.seq)
+        }
+        return (try? JSONEncoder().encode(Saved(reads: reads))).map { String(decoding: $0, as: UTF8.self) } ?? ""
+    }
+
+    func note(marks: [FfiReadMark]) -> [String] {
+        lock.withLock {
+            marks.compactMap { mark in
+                if var waiting = held[mark.key] {
+                    if waiting.mark.route != mark.route { waiting.sent = nil }
+                    let seq = max(waiting.mark.seq, mark.seq)
+                    waiting.mark = mark
+                    waiting.mark.seq = seq
+                    held[mark.key] = waiting
+                    return nil
+                }
+                guard mark.seq > 0, held.count < 5_000 else { return mark.key }
+                held[mark.key] = Waiting(mark: mark, sent: nil)
+                return nil
+            }
+        }
+    }
+
+    func forget(keys: [String]) { lock.withLock { for key in keys { held[key] = nil } } }
+
+    func forgetHost(hostId: String) {
+        lock.withLock {
+            hostGone(hostId: hostId)
+            held = held.filter { $0.value.mark.route.hostId != hostId }
+            startOver(hostId)
+        }
+    }
+
+    func hostReady(hostId: String, connection: String, takesBatches: Bool, forwardsReads: Bool) {
+        lock.withLock {
+            if hosts[hostId]?.connection != connection { hostGone(hostId: hostId); startOver(hostId) }
+            hosts[hostId] = Host(connection: connection, takesBatches: takesBatches, forwardsReads: forwardsReads)
+        }
+    }
+
+    private func startOver(_ hostID: String) {
+        away = away.filter { $0.key.hostId != hostID }
+        unbatched = unbatched.filter { $0.hostId != hostID }
+    }
+
+    func hostGone(hostId: String) {
+        lock.withLock {
+            hosts[hostId] = nil
+            for (key, waiting) in held where waiting.mark.route.hostId == hostId { held[key]?.sent = nil }
+        }
+    }
+
+    func machineBack(route: FfiReadRoute) -> Bool { lock.withLock { away.removeValue(forKey: route) != nil } }
+    func machineHeard(route: FfiReadRoute, nowMs: UInt64) -> Bool {
+        lock.withLock { away[route].map { nowMs >= $0 + 30_000 } == true && machineBack(route: route) }
+    }
+
+    func nextCommands() -> [FfiReadCommand] {
+        lock.withLock {
+            Dictionary(grouping: held.values, by: \.mark.route).flatMap { route, all -> [FfiReadCommand] in
+                guard let host = hosts[route.hostId], away[route] == nil, route.nodeId == nil || host.forwardsReads else { return [] }
+                let busy = Set(all.compactMap { $0.sent?.token }).count
+                let ready = all.filter { $0.sent == nil }.map(\.mark).sorted { $0.key < $1.key }
+                let takesBatches = host.takesBatches && !unbatched.contains(route)
+                if takesBatches, busy > 0 || ready.isEmpty { return [] }
+                if takesBatches, ready.count > 1 { return [command(route, Array(ready.prefix(500)), isBatch: true)] }
+                return ready.prefix(max(0, 4 - busy)).map { command(route, [$0], isBatch: false) }
+            }
+        }
+    }
+
+    private func command(_ route: FfiReadRoute, _ marks: [FfiReadMark], isBatch: Bool) -> FfiReadCommand {
+        lastToken += 1
+        for mark in marks { held[mark.key]?.sent = (lastToken, mark.seq) }
+        let entries = marks.map { ["threadId": $0.threadId, "seq": $0.seq] as [String: Any] }
+        var params: [String: Any] = isBatch ? ["entries": entries] : entries[0]
+        if let nodeID = route.nodeId { params["machine"] = ["nodeId": nodeID, "name": marks[0].machineName ?? nodeID] }
+        let json = (try? JSONSerialization.data(withJSONObject: params)).map { String(decoding: $0, as: UTF8.self) } ?? "{}"
+        return FfiReadCommand(
+            token: lastToken, hostId: route.hostId, method: isBatch ? "mark_read_many" : "mark_read", isBatch: isBatch, paramsJson: json, marks: marks
+        )
+    }
+
+    func finish(token: UInt64, isBatch: Bool, answerJson: String?, errorCode: String?, nowMs: UInt64) -> FfiReadOutcome {
+        lock.withLock {
+            let sent = held.values.filter { $0.sent?.token == token }.map { waiting in
+                var mark = waiting.mark
+                mark.seq = waiting.sent?.seq ?? mark.seq
+                return mark
+            }
+            for mark in sent { held[mark.key]?.sent = nil }
+            let passing = [
+                "unavailable", "peer_unreachable", "internal", "unknown_outcome", "outcome_unknown", "resource_exhausted", "deadline_exceeded", "timeout",
+            ]
+            if answerJson == nil, errorCode.map(passing.contains) ?? true {
+                for mark in sent { away[mark.route] = nowMs }
+                return FfiReadOutcome(read: [], refused: [])
+            }
+            if answerJson == nil, isBatch, let errorCode,
+               ["failed_precondition", "remote_outdated", "invalid_request", "bad_frame", "remote_unsupported"].contains(errorCode) {
+                unbatched.formUnion(sent.map(\.route))
+                return FfiReadOutcome(read: [], refused: [])
+            }
+            for mark in sent where held[mark.key].map({ $0.mark.seq <= mark.seq }) ?? false { held[mark.key] = nil }
+            guard let answerJson else { return FfiReadOutcome(read: [], refused: sent) }
+            guard isBatch else { return FfiReadOutcome(read: sent, refused: []) }
+            let answer = try? JSONSerialization.jsonObject(with: Data(answerJson.utf8)) as? [String: Any]
+            guard let failed = (answer?["markReadMany"] as? [String: Any])?["failed"] as? [[String: Any]] else {
+                return FfiReadOutcome(read: [], refused: sent)
+            }
+            let missing = Set(failed.compactMap { $0["threadId"] as? String })
+            return FfiReadOutcome(read: sent.filter { !missing.contains($0.threadId) }, refused: sent.filter { missing.contains($0.threadId) })
+        }
+    }
+
+    func routes() -> [FfiReadRoute] { lock.withLock { Array(Set(held.values.map(\.mark.route))) } }
+    func waiting() -> [FfiWaitingRead] { lock.withLock { held.map { FfiWaitingRead(key: $0.key, seq: $0.value.mark.seq) } } }
+}
+
+func threadShowsUnread(cardUnread: Bool, appliedSeq: UInt64, readHere: UInt64?) -> Bool {
+    cardUnread && readHere.map { appliedSeq > $0 } ?? true
+}
+
 struct FfiSheetThread: Sendable, Equatable, Hashable {
     var machineId, threadId: String
     var running, needsYou, unread, archived: Bool

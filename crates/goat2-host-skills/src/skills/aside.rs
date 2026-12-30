@@ -1,5 +1,4 @@
-//! Aside's skills: the ones the signed-in account wrote. From Aside's folder only accounts.json is
-//! opened besides them, never its credentials, its database or the skills it ships.
+//! Read only `accounts.json` and the selected account's own skills from Aside's home.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -14,7 +13,6 @@ use super::read_entries_lenient;
 use super::roots::DiscoveredSkillRoot;
 use super::safe_fs::{is_plain_component, read_user_config};
 
-/// Configured Aside account selection from provider settings or environment.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) enum ConfiguredAccount {
     /// No explicit override configured; fall back to `accounts.json` (default `0`).
@@ -67,8 +65,7 @@ pub(super) fn roots(aside_home: &Path, configured: &ConfiguredAccount) -> Vec<Di
         .collect()
 }
 
-/// Ensures `aside_home/u/<id>` has no symlink components along `u` or `<id>` and resolves to
-/// exactly `canonicalize(aside_home)/u/<id>` so intra-home symlinks cannot cross account folders.
+/// Reject links in both `u` and the account ID to prevent crossing accounts.
 fn confined_account_dir(aside_home: &Path, id: &str) -> Option<(PathBuf, PathBuf)> {
     let real_home = fs::canonicalize(aside_home).ok()?;
     let u_dir = aside_home.join("u");
@@ -84,9 +81,7 @@ fn confined_account_dir(aside_home: &Path, id: &str) -> Option<(PathBuf, PathBuf
     (real_account == expected).then_some((account, real_account))
 }
 
-/// Reads the configured `asideAccount` from GOAT's `<dataDir>/provider-instances.json` if an
-/// enabled Aside provider instance specifies one. Fails closed on unreadable/malformed config or
-/// non-string values.
+/// Fail closed on unreadable provider settings or an invalid `asideAccount`.
 pub(super) fn configured_account(data_dir: Option<&Path>) -> ConfiguredAccount {
     let Some(data_dir) = data_dir else {
         return ConfiguredAccount::Unset;
@@ -100,8 +95,7 @@ pub(super) fn configured_account(data_dir: Option<&Path>) -> ConfiguredAccount {
     let Some(instances) = parsed.as_array() else {
         return ConfiguredAccount::Invalid;
     };
-    // Select the canonical enabled Aside instance first ("aside"), else the first enabled Aside
-    // instance, so a secondary instance never hijacks the default slot.
+    // Prefer the canonical enabled instance so a secondary account cannot take its place.
     let enabled_aside = |inst: &&Value| {
         inst.get("driver").and_then(Value::as_str) == Some("aside")
             && inst.get("enabled").and_then(Value::as_bool) != Some(false)
@@ -115,8 +109,7 @@ pub(super) fn configured_account(data_dir: Option<&Path>) -> ConfiguredAccount {
     let Some(inst) = selected else {
         return ConfiguredAccount::Unset;
     };
-    // Mirrors aside-acp's account_selector(): an API token binds its own account and ignores
-    // asideAccount.
+    // As in aside-acp, an API token selects its own account.
     if inst
         .get("secretConfig")
         .and_then(Value::as_array)
@@ -169,8 +162,7 @@ fn current_account(aside_home: &Path) -> Option<u64> {
     }
 }
 
-/// Whether Aside itself keeps this skill off its list: switched off, for one site, hidden, or
-/// internal. Unfinished frontmatter counts as hidden, since the reason may be in the missing part.
+/// Honor Aside visibility flags. Treat incomplete headers as hidden.
 pub(super) fn is_hidden(contents: &str) -> bool {
     is_aside_hidden_frontmatter(contents)
 }

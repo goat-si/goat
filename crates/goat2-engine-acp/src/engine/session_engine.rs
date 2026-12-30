@@ -8,6 +8,9 @@ impl EngineSession for AcpSession {
     fn reports_turn_started(&self) -> bool {
         true
     }
+    fn set_goat_turn(&self, goat_turn: Option<String>) {
+        *self.shared.goat_turn.lock().expect("goat turn") = goat_turn;
+    }
     fn live_capabilities(&self) -> Option<ProviderCapabilities> {
         self.shared.init.get()?;
         Some(self.negotiated_capabilities())

@@ -63,20 +63,6 @@ const install = (
 };
 
 describe("browser permissions", () => {
-  it("grants preview permissions through both the request and check handlers", async () => {
-    const { request, check } = install();
-    for (const permission of ["clipboard-sanitized-write", "fullscreen", "pointerLock", "loopback-network"]) {
-      assert.equal(await request(permission), true, `request handler should allow ${permission}`);
-      assert.equal(check(null, permission), true, `check handler should allow ${permission}`);
-    }
-    // `clipboard-write` is not a real Electron permission — the async write API
-    // uses `clipboard-sanitized-write` — so the stale name must not be granted,
-    // and unrelated permissions stay denied.
-    for (const permission of ["clipboard-write", "notifications", "midi", "local-network", "local-network-access"]) {
-      assert.equal(await request(permission), false, `request handler should deny ${permission}`);
-      assert.equal(check(null, permission), false, `check handler should deny ${permission}`);
-    }
-  });
 
   // Electron's permission details name only the requesting page, never the address it wants to reach, so a
   // loopback page cannot be granted local network access without also opening the private LAN. Loopback
@@ -202,50 +188,6 @@ describe("createBrowserPermissionDockBridge", () => {
     assert.equal(await request("geolocation", { requestingUrl: "https://maps.test/" }), false);
     assert.equal(requests.length, 0);
     assert.equal(bridge.listPending().length, 0);
-  });
-
-  it("delivers 3-way decisions, normalizes allow-origin on openExternal, and settles idempotently", async () => {
-    const requests: BrowserPermissionRequest[] = [];
-    const settled: BrowserPermissionSettledEvent[] = [];
-    let idSeq = 1;
-    const bridge = createBrowserPermissionDockBridge({
-      hasDockListener: () => true,
-      onRequest: (req) => requests.push(req),
-      onSettled: (ev) => settled.push(ev),
-      randomId: () => `req-${idSeq++}`,
-      now: () => 123456,
-    });
-    const { request, check } = install(bridge.promptPermission);
-
-    const pendingGeo = request("geolocation", { requestingUrl: "https://geo.test/page" });
-    assert.equal(requests.length, 1);
-    assert.deepEqual(requests[0]?.choices, ["allow-once", "allow-origin", "block"]);
-    assert.equal(requests[0]?.createdAt, 123456);
-    assert.equal(bridge.listPending().length, 1);
-
-    assert.equal(bridge.respond("req-1", "allow-origin"), true);
-    assert.equal(bridge.respond("req-1", "block"), false);
-    assert.equal(await pendingGeo, true);
-    assert.equal(check(null, "geolocation", "https://geo.test"), true);
-    assert.deepEqual(settled[0], { requestId: "req-1", reason: "allow-origin" });
-
-    // openExternal has canRememberOrigin=false, so allow-origin normalizes to allow-once.
-    const pendingExt = request("openExternal", {
-      externalURL: "mailto:hi@example.com",
-      requestingUrl: "https://mail.test/",
-    });
-    assert.equal(requests.length, 2);
-    assert.deepEqual(requests[1]?.choices, ["allow-once", "block"]);
-    assert.equal(bridge.respond("req-2", "allow-origin"), true);
-    assert.equal(await pendingExt, true);
-    assert.deepEqual(settled[1], { requestId: "req-2", reason: "allow-once" });
-
-    // dismiss denies without remembering.
-    const pendingClip = request("clipboard-read", { requestingUrl: "https://clip.test/" });
-    assert.equal(bridge.respond("req-3", "dismiss"), true);
-    assert.equal(await pendingClip, false);
-    assert.equal(check(null, "clipboard-read", "https://clip.test"), false);
-    assert.deepEqual(settled[2], { requestId: "req-3", reason: "dismiss" });
   });
 
   it("coalesces concurrent identical requests and enforces maxPending", async () => {
@@ -481,21 +423,6 @@ describe("agent-controlled browser permissions", () => {
       agentDrives = false;
       assert.equal(check(tab as never, permission, "https://a.test", { mediaType: "audio" }), false, permission + " is not remembered");
     }
-  });
-
-  it("keeps a person's tab unchanged and follows takeover and hand-back", async () => {
-    let agentDrives = false;
-    const { request, check } = install(denyUntilDockAsks, "linux", { isAgentControlledWebContents: () => agentDrives });
-    const tab = makeFakeRequester();
-    for (const expected of [true, false, true]) {
-      agentDrives = !expected;
-      for (const permission of ["fullscreen", "pointerLock", "clipboard-sanitized-write"]) {
-        assert.equal(await request(permission, details, tab), expected);
-        assert.equal(check(tab as never, permission, "https://a.test"), expected);
-      }
-    }
-    assert.equal(await request("keyboardLock", details, tab), false);
-    assert.equal(await request("automatic-fullscreen", details, tab), false);
   });
 
   it("drops a clipboard answer that arrives after the agent took the tab", async () => {

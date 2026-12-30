@@ -35,10 +35,10 @@ pub const PROTOCOL_VERSION: u32 = 1;
 /// Longest accepted line in either direction (a batch of vectors or texts stays far below it).
 pub const MAX_LINE_BYTES: usize = 64 * 1024 * 1024;
 /// Idle limit when the host passes none.
-pub const DEFAULT_WORKER_IDLE_EXIT: Duration = Duration::from_secs(240);
-/// Default footprint/RSS recycle ceiling (512 MiB: safely above normal post-indexing footprint
-/// while catching runaway allocator/arena growth).
-pub const DEFAULT_WORKER_MAX_RSS_BYTES: u64 = 512 * 1024 * 1024;
+pub const DEFAULT_WORKER_IDLE_EXIT: Duration = Duration::from_secs(120);
+/// Default footprint/RSS recycle ceiling (384 MiB: safely above normal ~200-310 MiB steady-state
+/// footprint on macOS/Linux while catching runaway ONNX arena or allocator growth).
+pub const DEFAULT_WORKER_MAX_RSS_BYTES: u64 = 384 * 1024 * 1024;
 /// Default maximum worker lifetime (10 minutes) so periodic turns cannot pin a worker forever.
 pub const DEFAULT_WORKER_MAX_AGE: Duration = Duration::from_secs(600);
 /// Inactivity period after a request before trimming freed heap pages once while idle.

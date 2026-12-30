@@ -1,23 +1,9 @@
-//! Same-cell clipboard ownership.
-//!
-//! Strict input guards refuse paste because a paste inserts whatever the person last copied. A
-//! cell may still paste what it copied itself: a copy or cut it sent (from either `screen.app()`
-//! or `screen.tab()`), which moved the system clipboard's change counter forward by at most
-//! `MAX_COPY_CHANGE_DELTA` (1 on macOS, 4 on Windows and Linux; see `ClipboardPlatform`), makes
-//! the cell the owner of that settled counter value. A paste is admitted only while the
-//! counter still equals the owned value, checked when the guard admits the paste and again right
-//! before the paste is sent to the driver. Any other write to the clipboard (the person copying,
-//! another app, a later copy by another cell) moves the counter and revokes ownership for good.
-//! Only the counter is read, never the clipboard's contents.
-//!
-//! Platform counters:
-//! - macOS: `NSPasteboard.generalPasteboard.changeCount`
-//! - Windows: `GetClipboardSequenceNumber()` (`0` -> `None`, fail closed)
-//! - Linux: Wayland `ext_data_control_manager_v1` / `zwlr_data_control_manager_v1` selection
-//!   counter or X11 `XFixes` `CLIPBOARD` selection-notify counter (`None` when unavailable)
-//!
-//! Every path that cannot prove ownership fails closed: an unreadable counter, a copy that did not
-//! move the counter, a copy that moved it by more than `MAX_COPY_CHANGE_DELTA`, or a new cell.
+//! Strict paste requires a settled copy or cut from the same cell (`screen.app` or
+//! `screen.tab`). Read only change counters, never contents. Require a positive advance within
+//! `MAX_COPY_CHANGE_DELTA`, then equality at admission and immediately before dispatch. Any
+//! later write revokes ownership. A new cell or unreadable counter fails closed. Linux uses
+//! Wayland `ext_data_control_manager_v1` or `zwlr_data_control_manager_v1`, or X11 `XFixes`
+//! CLIPBOARD notifications.
 
 #[cfg(any(target_os = "linux", all(unix, test)))]
 mod linux;
@@ -25,10 +11,8 @@ mod linux;
 /// The clipboard counter a host reads, which decides how far one copy may move it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClipboardPlatform {
-    /// `NSPasteboard.changeCount`: one copy is one `clearContents` followed by one write of every
-    /// representation, so the counter moves by exactly 1 however many formats the app puts up.
-    /// Measured on macOS with Chrome 157 (CDP `commands: ["copy"]`, as `tab.press("cmd+c")`
-    /// sends it): +1 per copy with HTML, plain text and Chromium source types on the pasteboard.
+    /// One `clearContents` advances `NSPasteboard.changeCount` once across formats. Measured +1
+    /// for Chrome 157 CDP copy with HTML, plain text and Chromium source types.
     MacOs,
     /// `GetClipboardSequenceNumber()`: every `SetClipboardData` format of one copy can bump it.
     Windows,
@@ -51,9 +35,8 @@ impl ClipboardPlatform {
         Self::Other
     };
 
-    /// Largest forward counter move one guarded copy or cut may make and still be the cell's own.
-    /// Windows and Linux multi-format writes (HTML, RTF, plain text, image) can move the counter up
-    /// to 4 times for one copy; on macOS a second move can only be another writer.
+    /// Allow up to four format writes on Windows or Linux. A second macOS change means another
+    /// writer.
     pub const fn max_copy_change_delta(self) -> i64 {
         match self {
             Self::Windows | Self::Linux => 4,
@@ -62,8 +45,7 @@ impl ClipboardPlatform {
     }
 }
 
-/// Maximum forward clipboard counter delta accepted for a single guarded copy/cut action on this
-/// host (1 on macOS, 4 on Windows and Linux).
+/// Maximum counter advance for one guarded copy or cut on this host.
 pub const MAX_COPY_CHANGE_DELTA: i64 = ClipboardPlatform::HOST.max_copy_change_delta();
 
 /// Reads the system clipboard's change counter.
@@ -72,9 +54,7 @@ pub trait PasteboardChangeCount: Send + Sync {
     fn change_count(&self) -> Option<i64>;
 }
 
-/// The system clipboard of this host (macOS `NSPasteboard.changeCount`, Windows
-/// `GetClipboardSequenceNumber()`, Linux Wayland data-control / X11 `XFixes`).
-/// Unsupported or headless environments answer `None`, so paste stays refused there.
+/// System change counter. Unsupported or headless hosts return `None` and refuse paste.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct SystemPasteboard;
 
@@ -201,9 +181,7 @@ impl CellClipboard {
     }
 }
 
-/// What the next driver dispatch must do with the clipboard counter. Set by the caller that
-/// admitted the input; the dispatch takes it, so a call that never reaches the driver leaves
-/// nothing behind.
+/// Admission sets this for dispatch to consume. Abandoned calls leave no intent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClipboardIntent {
     /// A paste admitted on the cell's own copy: send it only while the counter still equals this.
@@ -217,17 +195,13 @@ pub fn paste_still_owned(owned: i64, now: Option<i64>) -> bool {
     now == Some(owned)
 }
 
-/// How long a sent copy may take to reach the clipboard, how often the counter is read, and the
-/// bounded burst window within which multi-representation writes must quiet down after the first
-/// sequence increment.
+/// Deadline for a sent copy to reach the clipboard and settle.
 pub const COPY_SETTLE_TIMEOUT_MS: u64 = 600;
 pub const COPY_SETTLE_POLL_MS: u64 = 20;
 pub const COPY_BURST_WINDOW_MS: u64 = 100;
 
-/// Reads the counter until it moves away from `before` and stabilizes across one quiet poll within
-/// a bounded multi-representation burst window (`COPY_BURST_WINDOW_MS`), or fails closed (`None`)
-/// if the counter overflows `MAX_COPY_CHANGE_DELTA`, moves backwards, or is still changing when the
-/// burst window or settle deadline expires.
+/// Require one quiet poll after a positive advance. Fail closed on reversal, excessive change or
+/// expiry of either the burst window or settle deadline.
 pub async fn settle_copy(counter: &dyn PasteboardChangeCount, before: Option<i64>) -> Option<i64> {
     settle_copy_within(counter, before, MAX_COPY_CHANGE_DELTA).await
 }

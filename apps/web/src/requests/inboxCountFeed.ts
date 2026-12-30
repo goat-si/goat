@@ -1,8 +1,5 @@
-// The host's person inbox (SubscribeInbox) as the needs-you total reads it (needsYouCount.ts, N-0): one reader per
-// client, shared by the rail bell, the dock badge and the tray, subscribed to client.watchInbox only while one of them
-// listens (the client keeps one wire subscription for all its watchers, InboxBridge's included).
-// A demo client reads no inbox, as InboxBridge does: the demo host answers SubscribeInbox with an empty list it never
-// fills (fake-host/dispatch.ts), so trusting it would zero every local card's count while its threads wait.
+// Share one inbox reader per client while the bell, badge or tray listens.
+// Skip the demo host because its permanently empty inbox would erase local counts.
 import { useSyncExternalStore } from "react";
 import type { InboxFeed } from "@goat2/client";
 import type { ThreadCard } from "../host/wire.ts";
@@ -62,10 +59,7 @@ export function inboxCountReaderFor(client: object): InboxCountReader {
 
 const totals = new WeakMap<object, { readonly feed: InboxFeed | null; readonly total: number }>();
 
-/**
- * needsYouCount over every card, once per card map and inbox: the bell asks on every host change, streamed text included,
- * and the client publishes a new map whenever a card changes.
- */
+/** Cache totals by card map and inbox because the bell checks every host update, including streamed text. */
 export function needsYouTotal(cards: Readonly<Record<string, ThreadCard>>, feed: InboxFeed | null): number {
   const known = totals.get(cards);
   if (known?.feed === feed) return known.total;

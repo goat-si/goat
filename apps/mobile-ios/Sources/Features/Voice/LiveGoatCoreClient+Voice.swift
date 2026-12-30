@@ -107,6 +107,8 @@ public struct RemoteEnvironmentVoiceTranscriber: VoiceAudioTranscribing {
         self.environmentID = environmentID; self.location = .remote(label: label); self.locale = locale; self.client = client
     }
 
+    public var preparesInBackground: Bool { true }
+
     public func prepare() async throws { await client.prewarmVoiceTranscription(environmentID: environmentID) }
 
     public func transcribe(audioURL: URL) async throws -> String {

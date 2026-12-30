@@ -4,9 +4,8 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HostClient } from "../host/client";
-import { FakeHost } from "../host/fakeHost";
+import { defaultFakeHostSettings, FakeHost } from "../host/fakeHost";
 import { demoWorld } from "../host/demoWorld";
-import { defaultFakeHostSettings } from "../host/fakeHost";
 import { HostProvider } from "../host/HostProvider";
 import { memoryStorage } from "../host/outbox";
 import { ComputerUseCursorSettingsCard } from "../settings/ComputerUseCursorSettingsCard";
@@ -154,20 +153,40 @@ describe("agentCursorStore ordering and single-cursor invariant", () => {
 });
 
 describe("BrowserAgentCursorOverlay", () => {
-  function mountOverlay(props: {
-    readonly threadId?: string;
-    readonly tabId?: string | null;
-    readonly runtimeTabId?: string;
-    readonly controller?: "human" | "agent" | "none";
-    readonly client?: HostClient;
-  }) {
-    const threadId = props.threadId ?? "t-cursor";
-    const tabId = props.tabId ?? "tab-1";
-    const runtimeTabId = props.runtimeTabId ?? "goat2-local:t-cursor:tab-1";
+  // Send exact subscription IDs even when the thread is no longer watched.
+  class CursorHost extends FakeHost {
+    sendCursor(snapshot: AgentCursorSnapshot, subId = "s-1") {
+      this.emit({ type: "agent_cursor", subId, threadId: "t-cursor", snapshot });
+    }
+  }
+
+  function cursorHost() {
+    vi.useFakeTimers();
+    const fake = new CursorHost(demoWorld(), { connect: "open" });
+    const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "test" });
+    cleanups.push(() => client.close());
+    return { fake, client };
+  }
+
+  function settleHost(ms: number, action?: () => void) {
+    return act(async () => {
+      action?.();
+      await vi.advanceTimersByTimeAsync(ms);
+    });
+  }
+
+  function overlayRoot() {
     const container = document.createElement("div");
     document.body.append(container);
     const root = createRoot(container);
+    cleanups.push(() => {
+      act(() => root.unmount());
+      container.remove();
+    });
+    return { container, root };
+  }
 
+  function seedSurface(runtimeTabId: string) {
     // Seed surface rect in browserSurfaceStore so normalized coordinates resolve even without layout engine.
     useBrowserSurfaceStore.setState((state) => ({
       byTabId: {
@@ -185,6 +204,21 @@ describe("BrowserAgentCursorOverlay", () => {
         },
       },
     }));
+  }
+
+  function mountOverlay(props: {
+    readonly threadId?: string;
+    readonly tabId?: string | null;
+    readonly runtimeTabId?: string;
+    readonly controller?: "human" | "agent" | "none";
+    readonly client?: HostClient;
+  }) {
+    const threadId = props.threadId ?? "t-cursor";
+    const tabId = props.tabId ?? "tab-1";
+    const runtimeTabId = props.runtimeTabId ?? "goat2-local:t-cursor:tab-1";
+    const { container, root } = overlayRoot();
+
+    seedSurface(runtimeTabId);
 
     const renderWith = (controller: "human" | "agent" | "none") => {
       const overlay = (
@@ -209,32 +243,18 @@ describe("BrowserAgentCursorOverlay", () => {
     };
 
     renderWith(props.controller ?? "agent");
-    cleanups.push(() => {
-      act(() => root.unmount());
-      container.remove();
-    });
     return { container, rerenderController: renderWith, runtimeTabId };
   }
 
   it("wires live HostClient agent_cursor frames without mutating HostSnapshot state", async () => {
-    const fake = new FakeHost(demoWorld(), { connect: "open" });
-    const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "test" });
-    cleanups.push(() => client.close());
+    const { fake, client } = cursorHost();
 
     const { container, runtimeTabId } = mountOverlay({ client });
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 10));
-    });
+    await settleHost(10);
     const stateBefore = client.getSnapshot().state;
 
-    await act(async () => {
-      (fake as unknown as { emit: (frame: unknown) => void }).emit({
-        type: "agent_cursor",
-        subId: "s-1",
-        threadId: "t-cursor",
-        snapshot: makeSnap("moving", 1, { targetId: runtimeTabId, point: { fx: 0.25, fy: 0.5 } }),
-      });
-      await new Promise((resolve) => setTimeout(resolve, 10));
+    await settleHost(10, () => {
+      fake.sendCursor(makeSnap("moving", 1, { targetId: runtimeTabId, point: { fx: 0.25, fy: 0.5 } }));
     });
 
     expect(client.getSnapshot().state).toBe(stateBefore);
@@ -261,9 +281,7 @@ describe("BrowserAgentCursorOverlay", () => {
   });
 
   it("shares a single HostClient agent_cursor subscription across multiple overlays and evicts hidden cache entries", async () => {
-    const fake = new FakeHost(demoWorld(), { connect: "open" });
-    const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "test" });
-    cleanups.push(() => client.close());
+    const { fake, client } = cursorHost();
     const subscribeSpy = vi.spyOn(client, "subscribeAgentCursor");
 
     const first = mountOverlay({ client, tabId: "tab-1", runtimeTabId: "goat2-local:t-cursor:tab-1" });
@@ -271,18 +289,8 @@ describe("BrowserAgentCursorOverlay", () => {
     expect(subscribeSpy).toHaveBeenCalledTimes(1);
 
     await act(async () => {
-      (fake as unknown as { emit: (frame: unknown) => void }).emit({
-        type: "agent_cursor",
-        subId: "s-1",
-        threadId: "t-cursor",
-        snapshot: makeSnap("moving", 1, { targetId: first.runtimeTabId }),
-      });
-      (fake as unknown as { emit: (frame: unknown) => void }).emit({
-        type: "agent_cursor",
-        subId: "s-1",
-        threadId: "t-cursor",
-        snapshot: makeSnap("hidden", 2, { targetId: first.runtimeTabId }),
-      });
+      fake.sendCursor(makeSnap("moving", 1, { targetId: first.runtimeTabId }));
+      fake.sendCursor(makeSnap("hidden", 2, { targetId: first.runtimeTabId }));
     });
 
     // A later subscriber must not be replayed an already-hidden cursor snapshot.
@@ -368,22 +376,12 @@ describe("BrowserAgentCursorOverlay", () => {
   });
 
   it("clears useAgentCursorStore.byThreadId and summariesByThreadId immediately on WebSocket disconnect", async () => {
-    const fake = new FakeHost(demoWorld(), { connect: "open" });
-    const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "test" });
-    cleanups.push(() => client.close());
+    const { fake, client } = cursorHost();
 
     const { container, runtimeTabId } = mountOverlay({ client });
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 10));
-    });
-    await act(async () => {
-      (fake as unknown as { emit: (frame: unknown) => void }).emit({
-        type: "agent_cursor",
-        subId: "s-1",
-        threadId: "t-cursor",
-        snapshot: makeSnap("moving", 1, { targetId: runtimeTabId }),
-      });
-      await new Promise((resolve) => setTimeout(resolve, 10));
+    await settleHost(10);
+    await settleHost(10, () => {
+      fake.sendCursor(makeSnap("moving", 1, { targetId: runtimeTabId }));
     });
 
     expect(Object.keys(useAgentCursorStore.getState().byThreadId)).toEqual(["t-cursor"]);
@@ -391,10 +389,7 @@ describe("BrowserAgentCursorOverlay", () => {
     expect(container.querySelector("[data-agent-cursor]")).not.toBeNull();
 
     // Simulate WebSocket disconnect -> stale cursors must be cleared immediately.
-    await act(async () => {
-      fake.close();
-      await new Promise((resolve) => setTimeout(resolve, 10));
-    });
+    await settleHost(10, () => fake.close());
 
     expect(useAgentCursorStore.getState().byThreadId).toEqual({});
     expect(useAgentCursorStore.getState().summariesByThreadId).toEqual({});
@@ -402,31 +397,21 @@ describe("BrowserAgentCursorOverlay", () => {
   });
 
   it("triggers zero HostSnapshot subscriber notifications on live cursor frames and clears overlays on disconnect and unwatch", async () => {
-    const fake = new FakeHost(demoWorld(), { connect: "open" });
-    const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "test" });
-    cleanups.push(() => client.close());
+    const { fake, client } = cursorHost();
 
     const unwatch = client.watchThread("t-cursor");
     const { container, runtimeTabId } = mountOverlay({ client });
     // Let initial FakeHost cards_caught_up + CARD_PUBLISH_MS (16ms) settle before measuring cursor frames.
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 40));
-    });
+    await settleHost(40);
 
     const snapshotListener = vi.fn();
     const stopSnapshot = client.subscribe(snapshotListener);
     const snapBefore = client.getSnapshot();
 
-    await act(async () => {
+    await settleHost(15, () => {
       for (let seq = 1; seq <= 10; seq++) {
-        (fake as unknown as { emit: (frame: unknown) => void }).emit({
-          type: "agent_cursor",
-          subId: "s-1",
-          threadId: "t-cursor",
-          snapshot: makeSnap("moving", seq, { targetId: runtimeTabId, point: { fx: seq / 10, fy: 0.5 } }),
-        });
+        fake.sendCursor(makeSnap("moving", seq, { targetId: runtimeTabId, point: { fx: seq / 10, fy: 0.5 } }));
       }
-      await new Promise((resolve) => setTimeout(resolve, 15));
     });
 
     expect(snapshotListener).not.toHaveBeenCalled();
@@ -434,28 +419,16 @@ describe("BrowserAgentCursorOverlay", () => {
     expect(container.querySelectorAll("[data-agent-cursor]")).toHaveLength(1);
 
     // Unwatching the thread immediately clears the active overlay cursor.
-    await act(async () => {
-      unwatch();
-      await new Promise((resolve) => setTimeout(resolve, 10));
-    });
+    await settleHost(10, () => unwatch());
     expect(container.querySelector("[data-agent-cursor]")).toBeNull();
 
     // Emit another active cursor, then disconnect: overlay cursor must clear on disconnect too.
-    await act(async () => {
-      (fake as unknown as { emit: (frame: unknown) => void }).emit({
-        type: "agent_cursor",
-        subId: "s-2",
-        threadId: "t-cursor",
-        snapshot: makeSnap("moving", 1, { generation: 2, targetId: runtimeTabId, point: { fx: 0.5, fy: 0.5 } }),
-      });
-      await new Promise((resolve) => setTimeout(resolve, 10));
+    await settleHost(10, () => {
+      fake.sendCursor(makeSnap("moving", 1, { generation: 2, targetId: runtimeTabId, point: { fx: 0.5, fy: 0.5 } }), "s-2");
     });
     expect(container.querySelectorAll("[data-agent-cursor]")).toHaveLength(1);
 
-    await act(async () => {
-      client.close();
-      await new Promise((resolve) => setTimeout(resolve, 10));
-    });
+    await settleHost(10, () => client.close());
     expect(container.querySelector("[data-agent-cursor]")).toBeNull();
     stopSnapshot();
   });
@@ -464,36 +437,13 @@ describe("BrowserAgentCursorOverlay", () => {
     // Seed conflicting localStorage to prove HostSettings takes precedence over orphaned localStorage.
     updateAgentCursorSettings({ showAgentCursor: false, nameLabel: "always" });
 
-    const fake = new FakeHost(demoWorld(), { connect: "open" });
-    const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "test" });
-    cleanups.push(() => client.close());
+    const { fake, client } = cursorHost();
 
     const runtimeTabId = "goat2-local:t-cursor:tab-host-settings";
-    useBrowserSurfaceStore.setState((state) => ({
-      byTabId: {
-        ...state.byTabId,
-        [runtimeTabId]: {
-          rect: { x: 0, y: 0, width: 800, height: 600 },
-          visible: true,
-          zIndex: 30,
-          content: null,
-          fittedSourceContent: null,
-          fitSourceContent: false,
-          cornerRadius: 0,
-          updatedAt: Date.now(),
-          owner: null,
-        },
-      },
-    }));
+    seedSurface(runtimeTabId);
 
     let currentSettings = defaultFakeHostSettings({ showAgentCursor: true, cursorNameLabel: "minimal" });
-    const container = document.createElement("div");
-    document.body.append(container);
-    const root = createRoot(container);
-    cleanups.push(() => {
-      act(() => root.unmount());
-      container.remove();
-    });
+    const { container, root } = overlayRoot();
 
     const renderBoth = () => {
       act(() => {
@@ -519,18 +469,10 @@ describe("BrowserAgentCursorOverlay", () => {
     };
 
     renderBoth();
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 25));
-    });
+    await settleHost(25);
 
-    await act(async () => {
-      (fake as unknown as { emit: (frame: unknown) => void }).emit({
-        type: "agent_cursor",
-        subId: "s-1",
-        threadId: "t-cursor",
-        snapshot: makeSnap("moving", 1, { targetId: runtimeTabId, label: "Scout" }),
-      });
-      await new Promise((resolve) => setTimeout(resolve, 15));
+    await settleHost(15, () => {
+      fake.sendCursor(makeSnap("moving", 1, { targetId: runtimeTabId, label: "Scout" }));
     });
 
     // HostSettings defaults (showAgentCursor: true, cursorNameLabel: "minimal") override orphaned localStorage.
@@ -541,10 +483,7 @@ describe("BrowserAgentCursorOverlay", () => {
     const alwaysNameToggle = container.querySelector<HTMLButtonElement>(
       'button[role="switch"][aria-label="Always show name"]',
     );
-    await act(async () => {
-      alwaysNameToggle!.click();
-      await new Promise((resolve) => setTimeout(resolve, 25));
-    });
+    await settleHost(25, () => alwaysNameToggle!.click());
     renderBoth();
     expect(container.querySelector("[data-agent-cursor-label]")?.textContent).toBe("Scout");
 
@@ -552,18 +491,12 @@ describe("BrowserAgentCursorOverlay", () => {
     const showToggle = container.querySelector<HTMLButtonElement>(
       'button[role="switch"][aria-label="Show agent cursor"]',
     );
-    await act(async () => {
-      showToggle!.click();
-      await new Promise((resolve) => setTimeout(resolve, 25));
-    });
+    await settleHost(25, () => showToggle!.click());
     renderBoth();
     expect(container.querySelector("[data-agent-cursor]")).toBeNull();
 
     // Toggling Show agent cursor -> ON restores the overlay with Always name label intact.
-    await act(async () => {
-      showToggle!.click();
-      await new Promise((resolve) => setTimeout(resolve, 25));
-    });
+    await settleHost(25, () => showToggle!.click());
     renderBoth();
     expect(container.querySelector("[data-agent-cursor]")).not.toBeNull();
     expect(container.querySelector("[data-agent-cursor-label]")?.textContent).toBe("Scout");

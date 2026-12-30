@@ -15,13 +15,13 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import si.goat.mobile.core.auth.b64UrlEncode
 import si.goat.mobile.core.auth.ConnectionRouteKind
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.models.CoreConnectionState
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.core.ffi.NativeChangeKind
 import si.goat.mobile.core.ffi.NativeClientChange
-import si.goat.mobile.core.transport.PairingLinkParser
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.core.ffi.PenPairingHttpResponse
 import si.goat.mobile.features.pairing.pairing.PenPairingOutcome
@@ -32,6 +32,7 @@ import si.goat.mobile.core.storage.CutoverPairedMachineRecord
 import si.goat.mobile.core.storage.CutoverPairedMachineStore
 import si.goat.mobile.core.storage.SecureSecretStore
 import java.io.ByteArrayOutputStream
+import java.io.DataOutputStream
 import java.nio.charset.StandardCharsets
 
 /**
@@ -53,7 +54,6 @@ class M3IntAndroidCutoverDialTest {
         const val PRIV_CLOUD = "migratedCloudKey000000000000000000000000000"
         const val SHARED = "sharedNativeIdentityKey00000000000000000000"
         const val SHARED_KEY = "goat.pen.identity.v1"
-        const val RELAY = "wss://158-180-76-7.sslip.io"
     }
 
     private class MapSecretStore : SecureSecretStore {
@@ -532,27 +532,33 @@ class M3IntAndroidCutoverDialTest {
             snapshot.indexOf("cancel") < snapshot.indexOf("close"),
         )
     }
+}
 
-    private fun buildPenQrV2Link(seed: Int): String {
-        val out = ByteArrayOutputStream()
-        out.write(2)
+private const val RELAY = "wss://158-180-76-7.sslip.io"
+
+internal fun buildPenQrV2Link(
+    seed: Int = 1,
+    scheme: String = "goat2-dev",
+    relay: String = RELAY,
+    directIpv4: ByteArray = byteArrayOf(100, 64, 1, seed.toByte()),
+    directPort: Int = 47021,
+    expiresAtSeconds: Long = 1_766_112_510L + 600L,
+): String {
+    val bytes = ByteArrayOutputStream()
+    DataOutputStream(bytes).use { out ->
+        out.writeByte(2)
         out.write(ByteArray(16) { (seed + it).toByte() })
         out.write(ByteArray(32) { (seed + 16 + it).toByte() })
         out.write(ByteArray(32) { (seed + 48 + it).toByte() })
-        val expiresAt = 1_766_112_510L + 600L
-        out.write(((expiresAt ushr 24) and 0xFF).toInt())
-        out.write(((expiresAt ushr 16) and 0xFF).toInt())
-        out.write(((expiresAt ushr 8) and 0xFF).toInt())
-        out.write((expiresAt and 0xFF).toInt())
-        val relay = RELAY.toByteArray(StandardCharsets.US_ASCII)
-        out.write(1)
-        out.write(relay.size)
-        out.write(relay)
-        out.write(1)
-        out.write(4)
-        out.write(byteArrayOf(100, 64, 1, (seed and 0xFF).toByte()))
-        out.write((47021 ushr 8) and 0xFF)
-        out.write(47021 and 0xFF)
-        return "goat2-dev://pair?pen=${PairingLinkParser.encodeBase64Url(out.toByteArray())}"
+        out.writeInt(expiresAtSeconds.toInt())
+        val relayBytes = relay.toByteArray(StandardCharsets.US_ASCII)
+        out.writeByte(1)
+        out.writeByte(relayBytes.size)
+        out.write(relayBytes)
+        out.writeByte(1)
+        out.writeByte(4)
+        out.write(directIpv4)
+        out.writeShort(directPort)
     }
+    return "$scheme://pair?pen=${b64UrlEncode(bytes.toByteArray())}"
 }

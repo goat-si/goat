@@ -1,28 +1,3 @@
-// Types the desktop browser needs from GOAT v1 @goat/contracts @ 916b5ccc1b2, copied as plain TypeScript
-// (apps/desktop has no Effect/Schema; lane P3-B plan D3):
-// - packages/contracts/src/ipc.ts:656-736 (DesktopPreviewNavStatus, DesktopPreviewColorScheme,
-//   FAVICON_DATA_URL_MAX_LENGTH, DesktopPreviewFavicon, DesktopPreviewTabState, DesktopPreviewOpenLinkEvent,
-//   DesktopPreviewWebviewConfig), :1027-1031 (DesktopPreviewTabDefaults), :1256-1325 (DesktopPreviewBridge subset)
-// - packages/contracts/src/keybindings.ts:4,8,184-198 (KeybindingShortcut, PreviewForwardedShortcut, limits)
-// - packages/contracts/src/previewAutomationSnapshot.ts:93-99 (PreviewAutomationLoadError)
-// - slice 2a: packages/contracts/src/ipc.ts:813-820 (DesktopPreviewScreenshotArtifact), :1074-1076
-//   (DesktopPreviewArtifactInputSchema: a trimmed, non-empty path), :1301-1305 (captureScreenshot, revealArtifact,
-//   copyArtifactToClipboard); packages/contracts/src/previewCapture.ts:1-33 (PreviewCaptureFailure, its encoded
-//   shape and messages)
-// - slice 2b: packages/contracts/src/ipc.ts:707-728 (DesktopPreviewRecordingInput and its event), :794-801
-//   (DesktopPreviewRecordingArtifact), :1078-1082 (the save payload rules, in preview/ipc.ts), :1255
-//   (DESKTOP_PREVIEW_RECORDING_CAPTURE_TRIGGER), :1310-1319 (recording bridge without onFrame: v1's desktop path
-//   records through getDisplayMedia, so no frame fan-out has a caller)
-// GOAT 2 differences (shared contract with the web half, 2026-11-29): no serverTab (no server relay yet),
-// pictureInPicture is always false (no picture-in-picture: PRD decision 2026-11-29), getPreviewConfig has no
-// preloadUrl (main forces the guest preload in will-attach-webview), PreviewForwardedShortcut.command is any
-// string (v1 checked it against its own command list; GOAT 2's web decides its commands). PreviewCaptureFailure
-// has one more reason, "redaction-refused" (GOAT 2: a screenshot is refused when the page could not be checked for
-// secrets, lane P3-B plan 2a / PART3.md P3-B quality gates).
-// Recording (shared contract with the web half, 2026-11-29): two GOAT 2 additions, the "pointer-move" input (the
-// person's pointer in video pixels for the canvas compositor; GOAT 2 draws no cursor inside the page) and
-// recording.onPrivate (the page could not be verified as masked: the compositor draws a private frame).
-
 export type DesktopPreviewNavStatus =
   | { kind: "Idle" }
   | { kind: "Loading"; url: string; title: string }
@@ -39,15 +14,10 @@ export type DesktopPreviewNavStatus =
 
 export type DesktopPreviewColorScheme = "system" | "light" | "dark";
 
-/**
- * GOAT 2: the one persistent guest session (shared contract with the web half, 2026-11-29). main.ts refuses every
- * other <webview> partition in will-attach-webview and installs the permission handlers on this one.
- */
 export const GOAT2_BROWSER_PARTITION = "persist:goat2-browser";
 
 export const FAVICON_DATA_URL_MAX_LENGTH = 8192;
 
-/** GOAT 2 (P4-E): a hibernated tab's last redacted frame, a small JPEG shown while the tab wakes. */
 export interface DesktopPreviewTabPoster {
   readonly dataUrl: string;
   readonly width: number;
@@ -67,24 +37,18 @@ export interface DesktopPreviewTabState {
   canGoBack: boolean;
   canGoForward: boolean;
   zoomFactor: number;
-  /** Always false in GOAT 2 (no picture-in-picture). */
   pictureInPicture: boolean;
   colorScheme: DesktopPreviewColorScheme;
   audioMuted: boolean;
   /** Chromium reports playback even when audioMuted is true. */
   audible: boolean;
-  /** A download owned by this guest is still progressing; absent on older hosts. */
   downloading?: boolean;
   controller: "human" | "agent" | "none";
-  /** A screenshot or stream of the guest is pending, so the client keeps it painting while hidden. */
+  /** Keeps the client painting the guest while hidden during screenshots/streams. */
   capturing: boolean;
-  /** An agent CDP lease or step is active (plus bounded post-step grace); keeps hidden guest painting at 60 Hz. */
   agentActive?: boolean;
-  /** An agent holds the tab, so the person's keyboard focus must not stay in it; absent when it may, and on older hosts. */
   keyboardShielded?: boolean;
-  /** Additive internal IPC signal; absent on older hosts. */
   unresponsive?: boolean;
-  /** Loading has continued for at least ten seconds; absent on older hosts. */
   slowLoading?: boolean;
   favicon?: DesktopPreviewFavicon;
   updatedAt: string;
@@ -209,12 +173,7 @@ export interface DesktopPreviewPickStateEvent {
   readonly active: boolean;
 }
 
-/** GOAT 2 (automation port): open (with url) or close a thread's agent Browser tab; tabId is the registry tab id. */
-/**
- * P3-S: a relayed request's deadline for the renderer. Main and renderer do not share a monotonic clock, so main
- * stamps the time left (expiresInMs) and that moment on the wall clock (deadlineAtMs); the preload drops the request
- * when the wall clock is past deadlineAtMs or disagrees with expiresInMs (a clock step), before the renderer acts.
- */
+/** Main stamps remaining ms and wall-clock deadline so preload can drop expired or clock-stepped requests. */
 export interface DesktopPreviewAgentTabDeadline {
   expiresInMs?: number;
   deadlineAtMs?: number;
@@ -223,7 +182,6 @@ export interface DesktopPreviewAgentTabDeadline {
 export type DesktopPreviewAgentTabRequest =
   | ({ action: "open"; threadKey: string; tabId: string; url: string; profileId?: string } & DesktopPreviewAgentTabDeadline)
   | ({ action: "close"; threadKey: string; tabId: string } & DesktopPreviewAgentTabDeadline)
-  /** Host a hibernated agent tab's guest again (the agent's next step on it; AutomationAgentTabSleep.ts). */
   | ({ action: "wake"; threadKey: string; tabId: string } & DesktopPreviewAgentTabDeadline);
 
 export interface DesktopPreviewWebviewConfig {
@@ -246,7 +204,6 @@ export interface DesktopPreviewDownloadRecord {
   readonly startedAt: number;
   readonly completedAt: number | null;
   readonly webContentsId: number | null;
-  /** Set when the browser refused the download before it started: the rule that refused it. */
   readonly refusedReason?: string;
 }
 
@@ -254,11 +211,9 @@ export interface DesktopPreviewClearDataInput {
   readonly environmentId?: string | undefined;
   readonly profileId?: string | undefined;
   readonly incognito?: boolean | undefined;
-  /** Incognito only: the tab whose own in-memory partition is meant. */
   readonly tabNonce?: string | undefined;
 }
 
-/** Apply zoom and color scheme at creation to avoid flashing browser defaults. */
 export interface DesktopPreviewTabDefaults {
   readonly zoomFactor?: number | undefined;
   readonly colorScheme?: DesktopPreviewColorScheme | undefined;
@@ -282,7 +237,6 @@ export interface PreviewForwardedShortcut {
   readonly shortcut: KeybindingShortcut;
 }
 
-/** Why the tab shows the browser's error page instead of the page it tried to load. */
 export interface PreviewAutomationLoadError {
   readonly url: string;
   readonly code: number;
@@ -305,19 +259,16 @@ export type PreviewCaptureFailureReason =
   | "capture-timeout"
   | "recording-conflict"
   | "capture-failed"
-  /** GOAT 2: the page could not be checked for secrets, so nothing was captured. */
   | "redaction-refused";
 
 export type PreviewCaptureFailureStage = "screenshot" | "capture-page" | "recording-start";
 
-/** v1 PreviewCaptureFailureEncoded: a plain failure crosses IPC and contextBridge without an Error or stack. */
 export interface PreviewCaptureFailureEncoded {
   readonly _tag: "PreviewCaptureFailure";
   readonly reason: PreviewCaptureFailureReason;
   readonly stage: PreviewCaptureFailureStage;
 }
 
-/** window.goat2Desktop.preview: the slice-1 and 2a subset of v1 DesktopPreviewBridge, same names and shapes. */
 export interface DesktopPreviewBridge {
   setForwardedShortcuts: (shortcuts: ReadonlyArray<PreviewForwardedShortcut>) => Promise<void>;
   createTab: (tabId: string, defaults?: DesktopPreviewTabDefaults) => Promise<void>;
@@ -327,7 +278,6 @@ export interface DesktopPreviewBridge {
   requestIdleTabCloseCancel: (tabId: string, id: string, version: number) => Promise<void>;
   finishIdleTabClose: (tabId: string, id: string, version: number) => Promise<boolean>;
   cancelIdleTabClose: (tabId: string, id: string, version: number) => Promise<void>;
-  /** GOAT 2 (P4-E): the redacted poster of a tab inside its begun idle close, or null (Manager.captureIdleTabPoster). */
   captureIdleTabPoster: (tabId: string, id: string, version: number) => Promise<DesktopPreviewTabPoster | null>;
   registerWebview: (tabId: string, guestId: number, reportDraw?: boolean) => Promise<void>;
   navigate: (tabId: string, url: string) => Promise<void>;
@@ -361,7 +311,6 @@ export interface DesktopPreviewBridge {
   };
   onStateChange: (listener: (tabId: string, state: DesktopPreviewTabState) => void) => () => void;
   onOpenLink: (listener: (event: DesktopPreviewOpenLinkEvent) => void) => () => void;
-  /** GOAT 2: the automation port opens or closes an agent Browser tab of a thread (scoped thread key). */
   onAgentTab: (listener: (request: DesktopPreviewAgentTabRequest) => void) => () => void;
   captureScreenshot: (
     tabId: string,
@@ -373,7 +322,6 @@ export interface DesktopPreviewBridge {
     stopScreencast: (tabId: string) => Promise<void>;
     save: (tabId: string, mimeType: string, data: Uint8Array) => Promise<DesktopPreviewRecordingArtifact>;
     onInput: (listener: (event: DesktopPreviewRecordingInputEvent) => void) => () => void;
-    /** GOAT 2: the tab's recording is private while its masks are not verified. */
     onPrivate: (listener: (event: DesktopPreviewRecordingPrivateEvent) => void) => () => void;
   };
   createLocalFilePreviewUrl: (input: {
@@ -473,7 +421,6 @@ export type DesktopPreviewRecordingInput =
     }
   | { readonly type: "key"; readonly label: string | null; readonly held: boolean; readonly width: number }
   | { readonly type: "clear" }
-  /** GOAT 2: the person's pointer in video pixels (guest CSS px * zoom * screen scale), at most one per frame. */
   | { readonly type: "pointer-move"; readonly x: number; readonly y: number };
 
 export interface DesktopPreviewRecordingInputEvent {
@@ -481,7 +428,6 @@ export interface DesktopPreviewRecordingInputEvent {
   readonly input: DesktopPreviewRecordingInput;
 }
 
-/** GOAT 2 (recording.onPrivate). */
 export interface DesktopPreviewRecordingPrivateEvent {
   readonly tabId: string;
   readonly private: boolean;

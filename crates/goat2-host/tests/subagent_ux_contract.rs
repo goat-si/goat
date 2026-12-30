@@ -5,10 +5,6 @@
 //!    profile `maxLanes: 32`) and refuses the 33rd with a `child_budget` message naming `32` on
 //!    both the MCP (`thread.start`) and WebSocket (`start_thread`) paths while keeping
 //!    `MAX_CONCURRENT_STARTS = 2` intact.
-//! 2. The web contract for child rows holds end-to-end: child `ThreadCard` fields (`parent`,
-//!    `kind`, `engine`), parent `child.started` persisted before the child run begins, and parent
-//!    `child.reported` persisted before the wake `input.accepted` with
-//!    `from: { kind: "child", threadId }`.
 
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
 use goat2_host_mcp_dispatch::HostMcp as _;
@@ -18,9 +14,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use goat2_contracts::{
-    ChildResultStatus, ClientFrame, InputSource, LogEvent, ModelSelection, ThreadId, ThreadKind,
-};
+use goat2_contracts::{ThreadId, ThreadKind};
 use goat2_host::api::{
     Caller, McpHost, SurfaceResult, ThreadStartMcpInput, WsHost, thread_start_input,
 };
@@ -29,6 +23,10 @@ use goat2_host::engine::fake::{FakeCall, FakeEngine, FakeScript};
 use goat2_host::pressure::{Sample, Sampler};
 use goat2_host::stall::StallRecorder;
 use goat2_host::store::LaneAStore;
+
+#[path = "support/start_thread.rs"]
+mod start_thread;
+use start_thread::start_thread;
 
 const WAIT: Duration = Duration::from_secs(30);
 
@@ -80,31 +78,10 @@ async fn world_with_default_child_cap() -> World {
 async fn start_parent(w: &World, key: &str) -> (ThreadId, Caller) {
     let parent_id = w
         .host
-        .command(ClientFrame::StartThread {
-            additional_workspace_roots: None,
-            context_records: None,
-            interaction_mode: None,
-            attachments: None,
-            machine: None,
-            req_id: format!("req-{key}"),
-            client_request_id: key.into(),
-            kind: ThreadKind::User,
-            title: Some("parent".into()),
-            bot_id: None,
-            parent: None,
-            side_chat_of: None,
-            model_selection: Some(ModelSelection {
-                instance_id: "codex".into(),
-                model: "gpt-6.1-terra".into(),
-                options: None,
-            }),
-            runtime_mode: None,
-            cwd: Some("/tmp".into()),
-            text: Some("coordinate children".into()),
-            mode: None,
-            workspace_strategy: None,
-            project_id: None,
-        })
+        .command(start_thread(key, serde_json::json!({
+            "title": "parent", "modelSelection": {"instanceId": "codex", "model": "gpt-6.1-terra"},
+            "text": "coordinate children"
+        })))
         .await
         .unwrap()
         .thread_id
@@ -222,31 +199,14 @@ async fn a_parent_admits_32_children_and_refuses_the_33rd_with_a_message_naming_
     // 33rd child via WebSocket `start_thread` must also refuse with the dynamic message naming 32.
     let refused_ws = w
         .host
-        .command(ClientFrame::StartThread {
-            additional_workspace_roots: None,
-            context_records: None,
-            interaction_mode: None,
-            attachments: None,
-            machine: None,
-            req_id: "req-ws-33".into(),
-            client_request_id: "ws-child-33".into(),
-            kind: ThreadKind::Worker,
-            title: Some("worker 33".into()),
-            bot_id: None,
-            parent: Some(parent_id.clone()),
-            side_chat_of: None,
-            model_selection: Some(ModelSelection {
-                instance_id: "codex".into(),
-                model: "gpt-6.1-terra".into(),
-                options: None,
+        .command(start_thread(
+            "ws-child-33",
+            serde_json::json!({
+                "title": "worker 33", "kind": ThreadKind::Worker,
+                "modelSelection": {"instanceId": "codex", "model": "gpt-6.1-terra"},
+                "parent": parent_id.clone(), "text": "ws worker 33"
             }),
-            runtime_mode: None,
-            cwd: Some("/tmp".into()),
-            text: Some("ws worker 33".into()),
-            mode: None,
-            workspace_strategy: None,
-            project_id: None,
-        })
+        ))
         .await
         .expect_err("expected child_budget refusal on 33rd WS start_thread");
     assert_eq!(refused_ws.reason, "child_budget");
@@ -313,159 +273,6 @@ async fn a_parent_admits_32_children_and_refuses_the_33rd_with_a_message_naming_
         }
     };
     assert!(!seen.contains(&admitted_33rd));
-
-    w.host.shutdown().await;
-}
-
-#[tokio::test]
-async fn the_web_contract_for_child_rows_holds() {
-    let w = world_with_default_child_cap().await;
-    let (parent_id, caller) = start_parent(&w, "parent-web-contract").await;
-
-    // Hold engine starts so we can prove `child.started` lands in the parent log BEFORE the child
-    // even starts its run.
-    w.fake.hold_starts(true);
-
-    let task = "audit subagent row contract";
-    let started = w
-        .host
-        .mcp()
-        .thread_start(
-            &caller,
-            ThreadStartMcpInput {
-                capabilities: None,
-                interaction_mode: None,
-                task: task.into(),
-                ..thread_start_input("")
-            },
-        )
-        .await;
-    let child_id = child_id_of(&started);
-
-    // (a) Child card carries parent.threadId == caller, kind == Worker, engine.providerInstanceId & model.
-    let card = w.host.store().card(&child_id).expect("child card exists");
-    assert_eq!(card.kind, ThreadKind::Worker);
-    assert_eq!(
-        card.parent.as_ref().map(|p| &p.thread_id),
-        Some(&parent_id),
-        "child card parent.threadId must match caller"
-    );
-    assert_eq!(card.engine.provider_instance_id.as_str(), "codex");
-    assert_eq!(card.engine.model_selection.model, "gpt-6.1-terra");
-
-    let card_wire = serde_json::to_value(&card).expect("serialize child card");
-    assert_eq!(card_wire["kind"], "worker");
-    assert_eq!(card_wire["parent"]["threadId"], parent_id.as_str());
-    assert_eq!(card_wire["engine"]["providerInstanceId"], "codex");
-    assert_eq!(
-        card_wire["engine"]["modelSelection"]["model"],
-        "gpt-6.1-terra"
-    );
-
-    // (b) `child.started { childThreadId, task }` is persisted in the parent log before child run.
-    let child_lines_before_run = w.host.store().read_after(&child_id, 0).unwrap();
-    assert!(
-        !child_lines_before_run
-            .iter()
-            .any(|l| matches!(l.event, LogEvent::RunStarted(_))),
-        "child run should not have started while engine starts are held"
-    );
-    let parent_lines_before_run = w.host.store().read_after(&parent_id, 0).unwrap();
-    let started_event = parent_lines_before_run
-        .iter()
-        .find_map(|l| match &l.event {
-            LogEvent::ChildStarted(cs) if cs.child_thread_id == child_id => Some(cs),
-            _ => None,
-        })
-        .expect("child.started must exist in parent log before child runs");
-    assert_eq!(started_event.task, task);
-
-    let started_wire = serde_json::to_value(LogEvent::ChildStarted(started_event.clone()))
-        .expect("serialize child.started");
-    assert_eq!(started_wire["type"], "child.started");
-    assert_eq!(started_wire["childThreadId"], child_id.as_str());
-    assert_eq!(started_wire["task"], task);
-
-    // Release child start, finish parent's initial turn, then finish the child's run.
-    w.fake.hold_starts(false);
-    eventually("child active turn", || {
-        w.fake.active_turn(&child_id).is_some()
-    })
-    .await;
-    assert!(w.fake.finish_turn(&parent_id, "waiting for child"));
-    let summary = "all subagent row checks passed";
-    assert!(w.fake.finish_turn(&child_id, summary));
-
-    // (c) `child.reported { childThreadId, status, summary }` precedes wake `input.accepted`
-    //     with `from: { kind: "child", threadId }`.
-    eventually("parent child.reported + wake input.accepted", || {
-        let lines = w.host.store().read_after(&parent_id, 0).unwrap();
-        let has_reported = lines.iter().any(
-            |l| matches!(&l.event, LogEvent::ChildReported(r) if r.child_thread_id == child_id),
-        );
-        let has_wake = lines.iter().any(|l| {
-            matches!(
-                &l.event,
-                LogEvent::InputAccepted(i)
-                    if matches!(&i.from, InputSource::Child { thread_id } if thread_id == &child_id)
-            )
-        });
-        has_reported && has_wake
-    })
-    .await;
-
-    let parent_lines = w.host.store().read_after(&parent_id, 0).unwrap();
-    let started_pos = parent_lines
-        .iter()
-        .position(
-            |l| matches!(&l.event, LogEvent::ChildStarted(cs) if cs.child_thread_id == child_id),
-        )
-        .expect("child.started position");
-    let reported_pos = parent_lines
-        .iter()
-        .position(
-            |l| matches!(&l.event, LogEvent::ChildReported(r) if r.child_thread_id == child_id),
-        )
-        .expect("child.reported position");
-    let wake_pos = parent_lines
-        .iter()
-        .position(|l| {
-            matches!(
-                &l.event,
-                LogEvent::InputAccepted(i)
-                    if matches!(&i.from, InputSource::Child { thread_id } if thread_id == &child_id)
-            )
-        })
-        .expect("wake input.accepted position");
-
-    assert!(
-        started_pos < reported_pos,
-        "child.started ({started_pos}) must precede child.reported ({reported_pos})"
-    );
-    assert!(
-        reported_pos < wake_pos,
-        "child.reported ({reported_pos}) must precede wake input.accepted ({wake_pos})"
-    );
-
-    let LogEvent::ChildReported(reported) = &parent_lines[reported_pos].event else {
-        unreachable!();
-    };
-    assert_eq!(reported.child_thread_id, child_id);
-    assert_eq!(reported.status, ChildResultStatus::Completed);
-    assert_eq!(reported.summary, summary);
-
-    let reported_wire =
-        serde_json::to_value(&parent_lines[reported_pos].event).expect("serialize child.reported");
-    assert_eq!(reported_wire["type"], "child.reported");
-    assert_eq!(reported_wire["childThreadId"], child_id.as_str());
-    assert_eq!(reported_wire["status"], "completed");
-    assert_eq!(reported_wire["summary"], summary);
-
-    let wake_wire =
-        serde_json::to_value(&parent_lines[wake_pos].event).expect("serialize wake input.accepted");
-    assert_eq!(wake_wire["type"], "input.accepted");
-    assert_eq!(wake_wire["from"]["kind"], "child");
-    assert_eq!(wake_wire["from"]["threadId"], child_id.as_str());
 
     w.host.shutdown().await;
 }

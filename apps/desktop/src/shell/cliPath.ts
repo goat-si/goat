@@ -1,25 +1,15 @@
-// Adapted from GOAT v1 packages/shared/src/cliPath.ts (origin/dev 916b5ccc1b2), extended with
-// common version-manager / package-manager shims and Windows user CLI folders so GUI-launched
-// hosts find CLIs even when login-shell probing fails or times out.
+// GUI launches can miss shell shims when the login-shell probe fails or times out.
 const POSIX_PATH_DELIMITER = ":";
 const WIN32_PATH_DELIMITER = ";";
 
-/** VS Code's default for the same probe (application.shellEnvironmentResolutionTimeout). */
 export const POSIX_LOGIN_SHELL_PROBE_TIMEOUT_MS = 10_000;
 
-/** Gaps before each further login-shell probe after one fails; the length bounds the retries. */
 export const LOGIN_SHELL_RETRY_DELAYS_MS: ReadonlyArray<number> = [30_000, 120_000, 600_000];
 
 // Never trimmed: a folder name may end in a space.
 const withoutTrailingSlash = (entry: string): string => entry.replace(/(?<=.)\/+$/u, "");
 const withoutTrailingWinSlash = (entry: string): string => entry.replace(/(?<=[^:\\])[\\/]+$/u, "");
 
-/**
- * Where vendor installers and Node/Rust version managers put CLIs without a shell profile's help:
- * ~/.local/bin, ~/.bun/bin, ~/.npm-global/bin, ~/.volta/bin, ~/.cargo/bin, nodenv/asdf/mise/nvm/fnm
- * stable bin/shim dirs, pnpm global bin, Homebrew, and /usr/local/bin on POSIX; user npm/local/volta/
- * bun/cargo dirs on Windows.
- */
 export function wellKnownCliDirs(
   platform: NodeJS.Platform,
   home: string | undefined,
@@ -68,12 +58,8 @@ export function wellKnownCliDirs(
   ];
 }
 
-/**
- * Adds the well-known folders after everything already on PATH, so they never reorder or shadow
- * what the person's shell chose. They are added whether or not they exist yet: an installer run
- * later creates them. A missing PATH stays missing, since naming only these would hide /usr/bin.
- * The existing value is never rewritten: an empty component means the working directory.
- */
+// Append even missing directories for future installs. Preserve shell precedence and empty entries (cwd).
+// Leave an unset PATH alone or the fallback list would hide system tools.
 export function appendWellKnownCliDirs<Value extends string | null | undefined>(
   pathValue: Value,
   platform: NodeJS.Platform,

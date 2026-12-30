@@ -33,7 +33,6 @@ export interface AccountCardActions {
 export function AccountCardList({ accounts, view, current, now, busy, actions }: {
   readonly accounts: ReadonlyArray<ServerProviderEntry>;
   readonly view: AccountView;
-  /** The account whose page this is. */
   readonly current: string;
   readonly now: number;
   readonly busy: boolean;
@@ -78,7 +77,6 @@ function AccountCard({ e, accounts, view, position, current, now, busy, actions 
 }) {
   const t = useWebT();
   const [renaming, setRenaming] = useState(false);
-  // Closing the name field gives the focus back to the button that opened it.
   const refocus = useRef(false);
   const stopRenaming = () => { refocus.current = true; setRenaming(false); };
   const parts = titleParts(e);

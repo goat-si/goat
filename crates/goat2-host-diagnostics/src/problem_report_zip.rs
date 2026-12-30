@@ -1,11 +1,7 @@
-//! The Problem Report bundle as a `.zip` download (Settings › Developer, `POST
-//! /diagnostics/problem-report.zip`).
-//!
-//! The archive holds only what [`crate::problem_report::build_problem_report`] already built and
-//! redacted on the host, in readable parts: `README.md` (the bundle's Markdown summary),
-//! `report.json` (the whole bundle) and, when the bundle has them, `diagnostics.json`,
-//! `thread-outline.json` and `transcript.json`. Entries carry no local file times (the zip
-//! default, 1980-01-01), so the same bundle always gives the same bytes.
+//! `POST /diagnostics/problem-report.zip` packages only the redacted output of
+//! [`crate::problem_report::build_problem_report`]. Include `README.md`, `report.json` and
+//! any diagnostics, thread outline or transcript as JSON. Fixed 1980-01-01 timestamps keep
+//! archive bytes deterministic.
 
 use std::io::Write as _;
 

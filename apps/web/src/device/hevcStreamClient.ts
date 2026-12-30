@@ -16,11 +16,8 @@ export const GHEV_FLAG_HAS_PARAM_SETS = 2;
 export const GHEV_FLAG_DISCONTINUITY = 4;
 export const GHEV_FLAG_HVCC_LENGTH_PREFIXED = 8;
 
-/**
- * Unwrap a 16-byte PFWS v1 frame envelope:
- * [magic: "PFWS"][version: u8 = 1][flags: u8][reserved: u16][control_epoch: u64 BE][payload...]
- * Returns `null` if the header is truncated, has zero payload bytes, or carries an unsupported version.
- */
+// PFWS v1 requires a nonempty payload after its 16-byte header.
+// [magic: PFWS][version: u8 = 1][flags: u8][reserved: u16][control_epoch: u64 BE][payload...]
 export function unwrapPfwsFrame(packet: Uint8Array): Uint8Array | null {
   if (
     packet.length < 4 ||
@@ -90,13 +87,8 @@ export function parseHevcLengthPrefixedNalus(data: Uint8Array): Uint8Array[] {
   return nalus;
 }
 
-/**
- * Parse VPS/SPS/PPS parameter-set NALUs from an ISO/IEC 14496-15
- * `HEVCDecoderConfigurationRecord` (`hvcC`) payload.
- * Returns `null` unless `record` is a valid 4-byte-length-prefixed `hvcC`
- * record whose `numOfArrays` layout consumes `record.length` exactly and
- * yields at least one parameter-set NALU.
- */
+// Accept ISO/IEC 14496-15 hvcC records with four-byte NAL length prefixes only.
+// The declared arrays must consume the record exactly and yield at least one VPS, SPS or PPS.
 export function parseHevcDecoderConfigurationRecordNalus(record: Uint8Array): Uint8Array[] | null {
   if (record.length < 23 || record[0] !== 1 || ((record[21] ?? 0) & 3) !== 3) {
     return null;

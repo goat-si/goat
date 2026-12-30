@@ -20,6 +20,7 @@ use crate::session_options::{handle_set_config_option, handle_set_mode};
 use crate::state::{ActiveSessionJournalEntry, StateStore, StoredSessionRecord};
 use crate::steer::TurnPrompts;
 use crate::turn::handle_session_prompt;
+use crate::turn_id::{OpenPrompts, Scrubber};
 use crate::usage::AsideUsageSummary;
 
 const AGENT_NAME: &str = "aside-acp";
@@ -76,6 +77,7 @@ pub(crate) struct ServerContext {
     pub(crate) pending_client_requests: Mutex<HashMap<String, oneshot::Sender<Value>>>,
     pub(crate) next_outbound_id: AtomicU64,
     pub(crate) writer_tx: mpsc::UnboundedSender<Value>,
+    pub(crate) open_prompts: OpenPrompts,
 }
 
 impl ServerContext {
@@ -92,6 +94,7 @@ impl ServerContext {
             pending_client_requests: Mutex::new(HashMap::new()),
             next_outbound_id: AtomicU64::new(1),
             writer_tx,
+            open_prompts: OpenPrompts::default(),
         }
     }
 
@@ -389,21 +392,32 @@ where
     W: AsyncWrite + Unpin + Send + 'static,
 {
     let (writer_tx, mut writer_rx) = mpsc::unbounded_channel::<Value>();
+    let ctx = Arc::new(ServerContext::new(config, writer_tx));
+    let mut scrubber = Scrubber::new(ctx.open_prompts.clone());
     let writer_task = tokio::spawn(async move {
-        while let Some(msg) = writer_rx.recv().await {
-            if let Ok(mut line) = serde_json::to_string(&msg) {
-                line.push('\n');
-                if writer.write_all(line.as_bytes()).await.is_err() {
-                    break;
+        loop {
+            let received = writer_rx.recv().await;
+            let ended = received.is_none();
+            let messages = match received {
+                Some(msg) => scrubber.pass(msg),
+                None => scrubber.rest(),
+            };
+            for msg in messages {
+                if let Ok(mut line) = serde_json::to_string(&msg) {
+                    line.push('\n');
+                    if writer.write_all(line.as_bytes()).await.is_err() {
+                        return;
+                    }
+                    if writer.flush().await.is_err() {
+                        return;
+                    }
                 }
-                if writer.flush().await.is_err() {
-                    break;
-                }
+            }
+            if ended {
+                return;
             }
         }
     });
-
-    let ctx = Arc::new(ServerContext::new(config, writer_tx));
 
     // Recover orphaned sessions BEFORE accepting turns so new prompts never race orphan cleanup.
     ctx.sweep_orphaned_sessions().await;
@@ -482,6 +496,9 @@ async fn admit_and_spawn_prompt(ctx: &Arc<ServerContext>, id: Option<Value>, par
         }
         return;
     };
+    if let Some(id) = &id {
+        ctx.open_prompts.note(id, &session_id);
+    }
 
     if ctx.deleting_sessions.lock().await.contains(&session_id) {
         if let Some(req_id) = id {

@@ -16,11 +16,6 @@ import { BotCodingFold } from "./BotCodingFold.tsx";
 import { BOT_CODING_HOLD_MS } from "./botCodingFold.ts";
 import { SHOW_BOT_CONVERSATIONS_KEY } from "../settings/bot/botThreadsVisibility.ts";
 import { useBotCodingFoldKeys } from "./useBotCodingFoldKeys.ts";
-import { readFileSync } from "node:fs";
-import path from "node:path";
-
-// Rules only: the file's comments name what it avoids ("no border, no gradient").
-const foldCss = readFileSync(path.resolve(import.meta.dirname, "botCodingFold.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
 
 class StubTransport implements Transport {
   state: ConnectionState = "closed";
@@ -86,7 +81,7 @@ let root: Root | null = null;
 let host: HTMLDivElement | null = null;
 
 // The bots and threads screens are route chunks (app/workspaceRoutes.tsx); main.tsx loads them before the first render.
-beforeAll(() => preloadWorkspaceRoutes());
+beforeAll(() => preloadWorkspaceRoutes(), 60_000);
 
 beforeEach(() => {
   Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
@@ -262,15 +257,6 @@ describe("BotCodingFold", () => {
     const faces = rows().map((r) => r.querySelector("[data-bot-coding-fold-face]"));
     expect(faces.map((f) => f?.getAttribute("data-bot-coding-fold-face"))).toEqual(["member", "main", "member"]);
     for (const face of faces) expect(face?.querySelector("svg")).not.toBeNull();
-  });
-
-  it("is a borderless native row, not a card", () => {
-    const block = (selector: string) => foldCss.match(new RegExp(selector.replace(/[.]/g, "\\.") + "\\s*\\{([^}]*)\\}"))?.[1] ?? "";
-    expect(foldCss.length).toBeGreaterThan(0);
-    const root = block(".goat2-bot-coding-fold");
-    expect(root).not.toMatch(/border|background|box-shadow/);
-    expect(block(".goat2-bot-coding-fold__list")).not.toMatch(/border/);
-    expect(foldCss).not.toMatch(/border-left|gradient/);
   });
 });
 

@@ -1,8 +1,6 @@
 import { useLatestRef } from "../lib/useLatest.ts";
-// Unified Allowed Apps & Revoke card for Settings > Computer use (C5-47).
-// Strictly gated on `host_status.computerUseApps`: sends zero commands when false/null,
-// scans all non-archived local conversations with bounded concurrency,
-// and revokes per-thread Always-allow grants via `revoke_computer_use_app`.
+// Local scans and revocations require host_status.computerUseApps. Remotes use remoteComputerUse.
+// Bound concurrency because the scan covers every unarchived thread on the selected machine.
 import { useEffect, useRef, useState } from "react";
 import type { ComputerUseApp, MachineRef, ThreadCard, ThreadId } from "@goat2/contracts-rs";
 import type { CommandBody } from "../host/wire.ts";

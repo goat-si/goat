@@ -1,6 +1,5 @@
-//! watch.snapshot (pen/internal/daemon/snapshot.go): one line per published change, the whole member list every
-//! time, written as json.Marshal writes it plus LF. The Rust daemon writes "impl":"rust" first in every frame
-//! (switch contract, blueprint "On the default path"); Go never writes it.
+//! `watch.snapshot` sends the full member list per change (pen/internal/daemon/snapshot.go).
+//! Each `json.Marshal` line ends with LF. Only Rust writes `"impl":"rust"` first.
 
 use super::reply::{IMPL_RUST, NameRef};
 use serde::Serialize;
@@ -15,7 +14,6 @@ pub const TOO_MANY_SNAPSHOT_WATCHERS: &str = "too many snapshot watchers";
 /// SnapshotRelay (snapshot.go:31-37): a relay and its uplink's state. source is absent for a configured relay.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
 pub struct SnapshotRelay {
-    /// Relay URL.
     pub url: String,
     /// connecting, up or replaced.
     pub uplink: String,
@@ -27,16 +25,12 @@ pub struct SnapshotRelay {
 /// SnapshotMember (snapshot.go:39-48); user and hostKeys are always present.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
 pub struct SnapshotMember {
-    /// Node id.
     #[serde(rename = "nodeId")]
     pub node_id: String,
-    /// Signing key.
     #[serde(rename = "signPub")]
     pub sign_pub: String,
-    /// Noise key.
     #[serde(rename = "noisePub")]
     pub noise_pub: String,
-    /// Name.
     pub name: String,
     /// Login user.
     pub user: String,
@@ -47,16 +41,13 @@ pub struct SnapshotMember {
     pub online: bool,
 }
 
-/// Snapshot (snapshot.go:10-29) without its constant t; [Snapshot::line] writes it. Go makes members, revoked and
-/// relays non-nil, so they encode as [] when empty.
+/// [Snapshot::line] adds `t`. Empty members, revoked and relays encode as `[]` (snapshot.go:10-29).
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
 pub struct Snapshot {
     /// Generation, raised once per published change.
     #[serde(rename = "gen")]
     pub generation: u64,
-    /// Mesh id.
     pub mesh: String,
-    /// This node's id.
     #[serde(rename = "self")]
     pub self_id: String,
     /// Members, sorted.
@@ -68,10 +59,8 @@ pub struct Snapshot {
     /// Direct listener: "off", "failed" or its address.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub direct: String,
-    /// Why the listener failed.
     #[serde(rename = "directError", skip_serializing_if = "String::is_empty")]
     pub direct_error: String,
-    /// directError's code.
     #[serde(rename = "directErrorCode", skip_serializing_if = "String::is_empty")]
     pub direct_error_code: String,
     /// Mode in force: off, tailnet or lan.
@@ -83,8 +72,7 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
-    /// snapshotLineLocked (snapshot.go:56-71): json.Marshal plus LF. rust_impl writes "impl":"rust" as the first
-    /// member; the Rust daemon sets it on every frame.
+    /// `snapshotLineLocked` (snapshot.go:56-71). Set `rust_impl` on every Rust frame.
     pub fn line(&self, rust_impl: bool) -> Vec<u8> {
         #[derive(Serialize)]
         struct Frame<'a> {

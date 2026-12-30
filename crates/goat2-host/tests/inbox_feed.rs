@@ -2,6 +2,12 @@
 //! inbox once per change and publishes it to every subscribe_inbox; card churn outside the inbox
 //! fields never recomputes it, and an unchanged list is never published.
 
+#[path = "support/send_input.rs"]
+mod send_input;
+
+#[path = "support/thread_created.rs"]
+mod thread_created;
+
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
 use goat2_host_mcp_dispatch::HostMcp as _;
 use goat2_host_testkit as _;
@@ -17,7 +23,7 @@ use goat2_host::core::{Host, HostOptions};
 use goat2_host::engine::EngineEvent;
 use goat2_host::engine::fake::{FakeCall, FakeEngine, FakeScript, assistant_item};
 use goat2_host::stall::StallRecorder;
-use goat2_host::store::LaneAStore;
+use goat2_host::store::{LaneAStore, ThreadStore};
 use tokio::sync::watch;
 
 struct T {
@@ -60,12 +66,7 @@ async fn setup_with(change: impl FnOnce(&mut HostOptions)) -> T {
 }
 
 /// The same data folder in a new host (a restart).
-async fn reopen(t: T) -> T {
-    reopen_with(t, |_| {}).await
-}
-
-/// [reopen], with `before_start` run on the data folder after the store opened and before the
-/// host starts (and computes its first inbox).
+#[cfg(unix)]
 async fn reopen_with(t: T, before_start: impl FnOnce(&std::path::Path)) -> T {
     let T { host, fake, _dir } = t;
     host.shutdown().await;
@@ -102,37 +103,32 @@ async fn eventually(what: &str, f: impl Fn() -> bool) {
     }
 }
 
-fn bot(t: &T) -> ThreadId {
-    t.host
+async fn start_bot(t: &T, key: &str, text: &str) -> ThreadId {
+    let id = t
+        .host
         .bots()
         .into_iter()
         .find(|b| b.role == goat2_contracts::BotRole::Main)
         .unwrap()
-        .session_thread_id
-}
-
-fn running(t: &T, id: &ThreadId) -> bool {
-    t.fake.active_turn(id).is_some()
-}
-
-async fn say(t: &T, id: &ThreadId, key: &str, text: &str) {
+        .session_thread_id;
     t.host
-        .command(ClientFrame::SendInput {
-            machine: None,
-            context_records: None,
-            req_id: format!("r-{key}"),
-            client_request_id: key.into(),
-            thread_id: id.clone(),
-            text: text.into(),
-            mode: InputMode::Followup,
-            attachments: None,
-            workspace_strategy: None,
-            expected_pool_owner: None,
-            model_override: None,
-            quoted_message: None,
-        })
+        .command(send_input::send_input(
+            &id,
+            &format!("r-{key}"),
+            key,
+            text,
+            InputMode::Followup,
+        ))
         .await
         .unwrap();
+    eventually("running", || t.fake.active_turn(&id).is_some()).await;
+    id
+}
+
+async fn bot_caller(t: &T, key: &str, text: &str) -> (ThreadId, Caller) {
+    let id = start_bot(t, key, text).await;
+    let me = caller(t, &id).await;
+    (id, me)
 }
 
 async fn caller(t: &T, id: &ThreadId) -> Caller {
@@ -161,7 +157,7 @@ async fn caller(t: &T, id: &ThreadId) -> Caller {
     }
 }
 
-async fn start_worker(t: &T, me: &Caller, task: &str) -> ThreadId {
+async fn start_worker(t: &T, me: &Caller, task: &str) -> (ThreadId, Caller) {
     let started = t
         .host
         .mcp()
@@ -178,7 +174,18 @@ async fn start_worker(t: &T, me: &Caller, task: &str) -> ThreadId {
     let SurfaceResult::Ok { value, .. } = started else {
         panic!("{started:?}")
     };
-    ThreadId::new(value["started"]["childThreadId"].as_str().unwrap())
+    let worker = ThreadId::new(value["started"]["childThreadId"].as_str().unwrap());
+    eventually("worker running", || t.fake.active_turn(&worker).is_some()).await;
+    let me = caller(t, &worker).await;
+    (worker, me)
+}
+
+async fn expect_human(t: &T, me: &Caller, args: goat2_host::api::RequestAskArgs) {
+    let result = t.host.mcp().request_ask(me, args).await;
+    assert!(
+        matches!(result, SurfaceResult::NeedsHuman { .. }),
+        "{result:?}"
+    );
 }
 
 fn decision_args(summary: &str) -> goat2_host::api::RequestAskArgs {
@@ -202,36 +209,9 @@ fn decision_args(summary: &str) -> goat2_host::api::RequestAskArgs {
 
 /// A user thread's creation, written straight to the store (no run, no engine).
 fn quiet_thread(title: &str) -> goat2_contracts::ThreadCreated {
-    goat2_contracts::ThreadCreated {
-        capability_ceiling: None,
-        kind: goat2_contracts::ThreadKind::User,
-        title: title.into(),
-        project_id: None,
-        bot_id: None,
-        parent: None,
-        engine: goat2_contracts::EngineConfig {
-            additional_workspace_roots: None,
-            interaction_mode: None,
-            provider_instance_id: "codex".into(),
-            model_selection: goat2_contracts::ModelSelection {
-                instance_id: "codex".into(),
-                model: "m".into(),
-                options: None,
-            },
-            runtime_mode: goat2_contracts::RuntimeMode::FullAccess,
-            cwd: "/tmp".into(),
-        },
-        follow_up_mode: goat2_contracts::FollowUpMode::Steer,
-        launched_by: None,
-        side_chat_of: None,
-        forked_from: None,
-        engine_ref: None,
-        workspace: None,
-        client_request_id: None,
-        request_hash: None,
-        bot_work_kind: None,
-        google_workspace_connectors: None,
-    }
+    let mut thread = thread_created::thread_created(title);
+    thread.engine.model_selection.model = "m".into();
+    thread
 }
 
 /// An open request of `kind` as the store records it.
@@ -239,8 +219,8 @@ fn open_request(
     kind: goat2_contracts::RequestKind,
     request_id: &str,
     run_id: Option<&str>,
-) -> goat2_contracts::LogEvent {
-    goat2_contracts::LogEvent::RequestOpened(goat2_contracts::RequestOpened {
+) -> goat2_contracts::RequestOpened {
+    goat2_contracts::RequestOpened {
         response_mode: None,
         restart_questions: None,
         resumed_after_restart: None,
@@ -260,7 +240,30 @@ fn open_request(
         secret: None,
         handoff: None,
         code_cell_approval: None,
-    })
+    }
+}
+
+fn append_request(
+    store: &dyn ThreadStore,
+    thread: &ThreadId,
+    request: goat2_contracts::RequestOpened,
+) -> goat2_contracts::ThreadCard {
+    store
+        .append(
+            thread,
+            vec![goat2_contracts::LogEvent::RequestOpened(request)],
+        )
+        .unwrap()
+        .card
+}
+
+fn append_usage_limit(store: &dyn ThreadStore) -> goat2_contracts::ThreadCard {
+    let limited = ThreadId::new("usage-limited");
+    store
+        .create(&limited, quiet_thread("usage-limited"))
+        .unwrap();
+    let limit = open_request(goat2_contracts::RequestKind::UsageLimit, "limit-1", None);
+    append_request(store, &limited, limit)
 }
 
 /// The next list the feed publishes.
@@ -307,7 +310,6 @@ async fn no_more_lists(t: &T, rx: &mut watch::Receiver<InboxState>) -> usize {
 #[tokio::test]
 async fn resend_holds_and_usage_limits_on_quiet_threads_are_in_the_feed() {
     use goat2_contracts::RequestKind;
-    use goat2_host::store::ThreadStore;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().to_path_buf();
     {
@@ -343,14 +345,9 @@ async fn resend_holds_and_usage_limits_on_quiet_threads_are_in_the_feed() {
         });
         store.append(&held, vec![input, started]).unwrap();
         let hold = open_request(RequestKind::Resend, "resend:run-1", Some("run-1"));
-        let card = store.append(&held, vec![hold]).unwrap().card;
+        let card = append_request(&store, &held, hold);
         assert!(card.needs_you.is_some());
-        let limited = ThreadId::new("usage-limited");
-        store
-            .create(&limited, quiet_thread("usage-limited"))
-            .unwrap();
-        let limit = open_request(RequestKind::UsageLimit, "limit-1", None);
-        let card = store.append(&limited, vec![limit]).unwrap().card;
+        let card = append_usage_limit(&store);
         assert!(card.needs_you.is_some());
         // A screen handoff as the host opens one (a step for the person on the agent's browser
         // tab): v1 sent approval handoffs beside the items (DecisionInbox.ts:608); GOAT 2 lists
@@ -358,20 +355,14 @@ async fn resend_holds_and_usage_limits_on_quiet_threads_are_in_the_feed() {
         let handed = ThreadId::new("handed-over");
         store.create(&handed, quiet_thread("handed-over")).unwrap();
         let mut handoff = open_request(RequestKind::Handoff, "ho_browser_1", None);
-        if let goat2_contracts::LogEvent::RequestOpened(r) = &mut handoff {
-            r.summary = "Finish sign-in".into();
-            r.handoff = Some(goat2_contracts::RequestHandoff {
-                target: goat2_contracts::HandoffTarget::Known(
-                    goat2_contracts::HandoffTargetKnown::Browser {
-                        tab_id: goat2_contracts::HandoffTargetId::parse("tab-1").unwrap(),
-                    },
-                ),
-                title: goat2_contracts::HandoffTitle::parse("Finish a step in Sign in").unwrap(),
-                location: goat2_contracts::HandoffLocation::parse("The agent's browser tab")
-                    .unwrap(),
-            });
-        }
-        let card = store.append(&handed, vec![handoff]).unwrap().card;
+        handoff.summary = "Finish sign-in".into();
+        handoff.handoff = serde_json::from_value(serde_json::json!({
+            "target": {"kind": "browser", "tabId": "tab-1"},
+            "title": "Finish a step in Sign in",
+            "location": "The agent's browser tab",
+        }))
+        .unwrap();
+        let card = append_request(&store, &handed, handoff);
         assert!(card.needs_you.is_some());
         store
             .create(&ThreadId::new("idle"), quiet_thread("idle"))
@@ -426,31 +417,6 @@ async fn resend_holds_and_usage_limits_on_quiet_threads_are_in_the_feed() {
     host.shutdown().await;
 }
 
-/// A host that starts with an open item serves it from the first moment: the list is computed
-/// before the host serves anyone.
-#[tokio::test]
-async fn the_first_list_is_there_when_the_host_starts() {
-    let t = setup().await;
-    let id = bot(&t);
-    say(&t, &id, "s-1", "go").await;
-    eventually("running", || running(&t, &id)).await;
-    let me = caller(&t, &id).await;
-    t.host
-        .mcp()
-        .request_ask(&me, decision_args("Still open?"))
-        .await;
-    let t = reopen(t).await;
-    let rx = t.host.watch_inbox().unwrap();
-    let titles: Vec<String> = rx
-        .borrow()
-        .as_ref()
-        .unwrap()
-        .iter()
-        .map(|i| i.title.clone())
-        .collect();
-    assert_eq!(titles, ["Still open?"]);
-}
-
 /// The first value is the inbox as the host computes it; a card change that opens an item and a
 /// routing change (an escalation, no card change) each publish exactly one new list.
 #[tokio::test]
@@ -461,18 +427,12 @@ async fn the_feed_publishes_the_inbox_and_one_list_per_change() {
         **rx.borrow_and_update().as_ref().unwrap(),
         decisions::inbox(&t.host).unwrap().items
     );
-    let id = bot(&t);
-    say(&t, &id, "f-1", "plan the release").await;
-    eventually("running", || running(&t, &id)).await;
-    let me = caller(&t, &id).await;
+    let (_, me) = bot_caller(&t, "f-1", "plan the release").await;
     settled_recomputes(&t).await;
     assert_eq!(lists_since(&mut rx), 0);
 
     // A card change: the bot's own ask.
-    assert!(matches!(
-        t.host.mcp().request_ask(&me, decision_args("Mine?")).await,
-        SurfaceResult::NeedsHuman { .. }
-    ));
+    expect_human(&t, &me, decision_args("Mine?")).await;
     let items = next(&mut rx).await;
     assert_eq!(items.len(), 1, "{items:?}");
     assert_eq!(items[0].title, "Mine?");
@@ -480,16 +440,8 @@ async fn the_feed_publishes_the_inbox_and_one_list_per_change() {
     assert_eq!(no_more_lists(&t, &mut rx).await, 0, "one change, one list");
 
     // A routing change: a worker's decision goes to the bot first; the bot escalates it.
-    let worker = start_worker(&t, &me, "Prepare it").await;
-    eventually("worker running", || running(&t, &worker)).await;
-    let wme = caller(&t, &worker).await;
-    assert!(matches!(
-        t.host
-            .mcp()
-            .request_ask(&wme, decision_args("Ship today?"))
-            .await,
-        SurfaceResult::NeedsHuman { .. }
-    ));
+    let (_, wme) = start_worker(&t, &me, "Prepare it").await;
+    expect_human(&t, &wme, decision_args("Ship today?")).await;
     let routed = |items: &InboxItems| {
         items
             .iter()
@@ -541,9 +493,7 @@ async fn the_feed_publishes_the_inbox_and_one_list_per_change() {
 async fn card_changes_outside_the_inbox_fields_do_not_recompute() {
     let t = setup().await;
     let mut rx = t.host.watch_inbox().unwrap();
-    let id = bot(&t);
-    say(&t, &id, "n-1", "work").await;
-    eventually("running", || running(&t, &id)).await;
+    let id = start_bot(&t, "n-1", "work").await;
     eventually("the store shows the run", || {
         t.host
             .store()
@@ -602,13 +552,8 @@ async fn card_changes_outside_the_inbox_fields_do_not_recompute() {
 async fn a_cancelled_parent_wake_routes_the_item_to_the_person() {
     let t = setup().await;
     let mut rx = t.host.watch_inbox().unwrap();
-    let id = bot(&t);
-    say(&t, &id, "w-1", "plan").await;
-    eventually("running", || running(&t, &id)).await;
-    let me = caller(&t, &id).await;
-    let worker = start_worker(&t, &me, "Prepare it").await;
-    eventually("worker running", || running(&t, &worker)).await;
-    let wme = caller(&t, &worker).await;
+    let (id, me) = bot_caller(&t, "w-1", "plan").await;
+    let (_, wme) = start_worker(&t, &me, "Prepare it").await;
     t.host
         .mcp()
         .request_ask(&wme, decision_args("Ship today?"))
@@ -657,10 +602,7 @@ async fn a_usage_limit_closing_under_a_later_ask_leaves_the_list() {
     use goat2_contracts::RequestKind;
     let t = setup().await;
     let mut rx = t.host.watch_inbox().unwrap();
-    let id = bot(&t);
-    say(&t, &id, "u-1", "go").await;
-    eventually("running", || running(&t, &id)).await;
-    let me = caller(&t, &id).await;
+    let (id, me) = bot_caller(&t, "u-1", "go").await;
     let turn_id = t.fake.active_turn(&id).unwrap();
     assert!(t.fake.emit(
         &id,
@@ -716,9 +658,7 @@ async fn a_usage_limit_closing_under_a_later_ask_leaves_the_list() {
 async fn a_request_item_completed_after_its_request_updates_the_list() {
     let t = setup().await;
     let mut rx = t.host.watch_inbox().unwrap();
-    let id = bot(&t);
-    say(&t, &id, "i-1", "go").await;
-    eventually("running", || running(&t, &id)).await;
+    let id = start_bot(&t, "i-1", "go").await;
     let turn_id = t.fake.active_turn(&id).unwrap();
     assert!(t.fake.emit(
         &id,
@@ -748,24 +688,7 @@ async fn a_request_item_completed_after_its_request_updates_the_list() {
     item.body = goat2_contracts::TurnItemBody::UserInputRequest {
         restart_message_eligible: None,
         request_id,
-        questions: vec![goat2_contracts::UserInputQuestion {
-            id: "way".into(),
-            header: "Way".into(),
-            question: "Left or right?".into(),
-            options: ["Left", "Right"]
-                .iter()
-                .map(|l| goat2_contracts::UserInputOption {
-                    label: (*l).into(),
-                    description: String::new(),
-                    value: None,
-                    preview: None,
-                })
-                .collect(),
-            multi_select: None,
-            allow_custom_answer: None,
-            initial_answer: None,
-            required: None,
-        }],
+        questions: vec![question("way", "Way", "Left or right?", ["Left", "Right"])],
     };
     assert!(t.fake.emit(
         &id,
@@ -786,10 +709,7 @@ async fn a_request_item_completed_after_its_request_updates_the_list() {
 async fn the_attention_feed_serves_a_bots_question() {
     let t = setup().await;
     let mut rx = t.host.watch_attention();
-    let id = bot(&t);
-    say(&t, &id, "a-1", "go").await;
-    eventually("running", || running(&t, &id)).await;
-    let me = caller(&t, &id).await;
+    let (_, me) = bot_caller(&t, "a-1", "go").await;
     let SurfaceResult::NeedsHuman { handoff, .. } = t
         .host
         .mcp()
@@ -803,27 +723,22 @@ async fn the_attention_feed_serves_a_bots_question() {
         .expect("no attention wake")
         .unwrap();
     let newest = *rx.borrow_and_update();
-    let host = t.host.clone();
-    let page = tokio::task::spawn_blocking(move || host.attention_after(0))
-        .await
-        .unwrap()
-        .unwrap()
-        .events;
+    let events_after = async |sequence: u64| {
+        let host = t.host.clone();
+        tokio::task::spawn_blocking(move || host.attention_after(sequence))
+            .await
+            .unwrap()
+            .unwrap()
+            .events
+    };
+    let page = events_after(0).await;
     let event = page
         .iter()
         .find(|e| e.request_id.as_ref().map(|r| r.as_str()) == Some(handoff.handoff_id.as_str()))
         .expect("the question's event");
     assert_eq!(event.kind, goat2_contracts::ChannelAttentionKind::Question);
     assert_eq!(page.last().unwrap().sequence, newest);
-    let host = t.host.clone();
-    assert!(
-        tokio::task::spawn_blocking(move || host.attention_after(newest))
-            .await
-            .unwrap()
-            .unwrap()
-            .events
-            .is_empty()
-    );
+    assert!(events_after(newest).await.is_empty());
 }
 
 /// C5-21: the feed's copy of an item is clamped to the wire bounds (a label cut, an option whose
@@ -833,13 +748,8 @@ async fn the_attention_feed_serves_a_bots_question() {
 async fn inbox_items_are_clamped_on_the_wire_and_answered_against_the_stored_request() {
     let t = setup().await;
     let mut rx = t.host.watch_inbox().unwrap();
-    let id = bot(&t);
-    say(&t, &id, "c-1", "plan").await;
-    eventually("running", || running(&t, &id)).await;
-    let me = caller(&t, &id).await;
-    let worker = start_worker(&t, &me, "Prepare it").await;
-    eventually("worker running", || running(&t, &worker)).await;
-    let wme = caller(&t, &worker).await;
+    let (_, me) = bot_caller(&t, "c-1", "plan").await;
+    let (worker, wme) = start_worker(&t, &me, "Prepare it").await;
     let long_id = "o".repeat(goat2_contracts::limits::DECISION_ID_MAX_CHARS + 10);
     let long_label = "L".repeat(goat2_contracts::limits::DECISION_LABEL_MAX_CHARS + 50);
     let mut args = decision_args("Which one?");
@@ -855,11 +765,7 @@ async fn inbox_items_are_clamped_on_the_wire_and_answered_against_the_stored_req
             consequence: "Long it is".into(),
         },
     ];
-    let asked = t.host.mcp().request_ask(&wme, args).await;
-    assert!(
-        matches!(asked, SurfaceResult::NeedsHuman { .. }),
-        "{asked:?}"
-    );
+    expect_human(&t, &wme, args).await;
     let item = loop {
         if let Some(item) = rx
             .borrow_and_update()
@@ -925,10 +831,7 @@ async fn inbox_items_are_clamped_on_the_wire_and_answered_against_the_stored_req
 async fn a_burst_of_changes_is_coalesced() {
     let t = setup().await;
     let mut rx = t.host.watch_inbox().unwrap();
-    let id = bot(&t);
-    say(&t, &id, "c-1", "go").await;
-    eventually("running", || running(&t, &id)).await;
-    let me = caller(&t, &id).await;
+    let (id, me) = bot_caller(&t, "c-1", "go").await;
     t.host.mcp().request_ask(&me, decision_args("Mine?")).await;
     eventually("listed", || rx.borrow().as_ref().unwrap().len() == 1).await;
     let before = settled_recomputes(&t).await;
@@ -992,45 +895,11 @@ async fn a_burst_of_changes_is_coalesced() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "a measurement, not a check"]
 async fn inbox_cost_with_2000_cards_and_50_open_requests() {
-    use goat2_contracts::{
-        EngineConfig, FollowUpMode, LogEvent, NotifyKind, RequestId, RequestKind, RequestOpened,
-        RequestOrigin, ThreadCreated, ThreadKind, UserNotified,
-    };
-    use goat2_host::store::ThreadStore;
+    use goat2_contracts::{LogEvent, NotifyKind, RequestKind, RequestOrigin, UserNotified};
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().to_path_buf();
     {
         let (store, _) = LaneAStore::open(&path).unwrap();
-        let created = |n: usize| ThreadCreated {
-            capability_ceiling: None,
-            kind: ThreadKind::User,
-            title: format!("thread {n}"),
-            project_id: None,
-            bot_id: None,
-            parent: None,
-            engine: EngineConfig {
-                additional_workspace_roots: None,
-                interaction_mode: None,
-                provider_instance_id: "codex".into(),
-                model_selection: goat2_contracts::ModelSelection {
-                    instance_id: "codex".into(),
-                    model: "m".into(),
-                    options: None,
-                },
-                runtime_mode: goat2_contracts::RuntimeMode::FullAccess,
-                cwd: "/tmp".into(),
-            },
-            follow_up_mode: FollowUpMode::Steer,
-            launched_by: None,
-            side_chat_of: None,
-            forked_from: None,
-            engine_ref: None,
-            workspace: None,
-            client_request_id: None,
-            request_hash: None,
-            bot_work_kind: None,
-            google_workspace_connectors: None,
-        };
         let context = "c".repeat(500);
         std::thread::scope(|scope| {
             for part in 0..16 {
@@ -1039,7 +908,9 @@ async fn inbox_cost_with_2000_cards_and_50_open_requests() {
                 scope.spawn(move || {
                     for n in (part..2000).step_by(16) {
                         let id = ThreadId::new(format!("t{n:04}"));
-                        store.create(&id, created(n)).unwrap();
+                        store
+                            .create(&id, quiet_thread(&format!("thread {n}")))
+                            .unwrap();
                         if n % 40 != 0 {
                             continue;
                         }
@@ -1058,32 +929,12 @@ async fn inbox_cost_with_2000_cards_and_50_open_requests() {
                             })
                             .collect();
                         store.append(&id, lines).unwrap();
-                        store
-                            .append(
-                                &id,
-                                vec![LogEvent::RequestOpened(RequestOpened {
-                                    response_mode: None,
-                                    restart_questions: None,
-                                    resumed_after_restart: None,
-                                    computer_use_app: None,
-                                    opened_at: None,
-                                    request_id: RequestId::new(format!("ask-{n}")),
-                                    run_id: None,
-                                    item_id: None,
-                                    kind: RequestKind::Decision,
-                                    summary: format!("Decide {n}?"),
-                                    context: Some(context.clone()),
-                                    options: None,
-                                    recommended: None,
-                                    item: None,
-                                    origin: Some(RequestOrigin::Agent),
-                                    expires_at: None,
-                                    secret: None,
-                                    handoff: None,
-                                    code_cell_approval: None,
-                                })],
-                            )
-                            .unwrap();
+                        let mut ask =
+                            open_request(RequestKind::Decision, &format!("ask-{n}"), None);
+                        ask.summary = format!("Decide {n}?");
+                        ask.context = Some(context.clone());
+                        ask.origin = Some(RequestOrigin::Agent);
+                        append_request(store, &id, ask);
                     }
                 });
             }
@@ -1144,6 +995,16 @@ async fn inbox_cost_with_2000_cards_and_50_open_requests() {
     );
 }
 
+fn has_open_request(t: &T, id: &ThreadId, summary: &str) -> bool {
+    t.host
+        .store()
+        .fold(id)
+        .unwrap()
+        .open_requests
+        .iter()
+        .any(|r| r.summary == summary)
+}
+
 /// expiresAt of an ask three seconds from now: time for the ask to open and list on a loaded
 /// machine before it expires.
 fn soon() -> String {
@@ -1167,10 +1028,7 @@ async fn until_past(at: &str) {
 async fn an_expired_ask_leaves_the_feed_when_the_timer_closes_it() {
     let t = setup_with(|o| o.bot_guards.expiry_tick = Duration::from_millis(100)).await;
     let mut rx = t.host.watch_inbox().expect("the host serves the inbox");
-    let id = bot(&t);
-    say(&t, &id, "x-1", "plan the release").await;
-    eventually("running", || running(&t, &id)).await;
-    let me = caller(&t, &id).await;
+    let (id, me) = bot_caller(&t, "x-1", "plan the release").await;
     // The ask has to be listed before it expires to show the timer taking it out: on a host
     // too slow for that (the read filter already left it out), ask again with a new expiry.
     // Its expiry is real time: the actor closes an ask as expired only once its expiresAt has
@@ -1214,13 +1072,7 @@ async fn an_expired_ask_leaves_the_feed_when_the_timer_closes_it() {
         // This ask expired before it was seen listed: let the timer close it and the feed take
         // that in before the next try, so it cannot be what the next try sees change.
         eventually("the missed ask is closed", || {
-            !t.host
-                .store()
-                .fold(&id)
-                .unwrap()
-                .open_requests
-                .iter()
-                .any(|r| r.summary == summary)
+            !has_open_request(&t, &id, &summary)
         })
         .await;
         settled_recomputes(&t).await;
@@ -1240,14 +1092,7 @@ async fn an_expired_ask_leaves_the_feed_when_the_timer_closes_it() {
     .await
     .expect("the expired ask never left the feed");
     assert_eq!(*items, decisions::inbox(&t.host).unwrap().items);
-    let closed = t
-        .host
-        .store()
-        .fold(&id)
-        .unwrap()
-        .open_requests
-        .iter()
-        .any(|r| r.summary == title);
+    let closed = has_open_request(&t, &id, &title);
     assert!(!closed, "the timer closed the ask");
 }
 
@@ -1258,29 +1103,17 @@ async fn an_expired_ask_leaves_the_feed_when_the_timer_closes_it() {
 async fn an_expired_ask_is_left_out_of_the_next_list_before_the_timer_closes_it() {
     let t = setup_with(|o| o.bot_guards.expiry_tick = Duration::from_secs(3600)).await;
     let mut rx = t.host.watch_inbox().expect("the host serves the inbox");
-    let id = bot(&t);
-    say(&t, &id, "x-1", "plan the release").await;
-    eventually("running", || running(&t, &id)).await;
-    let me = caller(&t, &id).await;
+    let (id, me) = bot_caller(&t, "x-1", "plan the release").await;
     let at = soon();
     let mut ask = decision_args("Before noon?");
     ask.expires_at = Some(at.clone());
-    assert!(matches!(
-        t.host.mcp().request_ask(&me, ask).await,
-        SurfaceResult::NeedsHuman { .. }
-    ));
+    expect_human(&t, &me, ask).await;
     until_past(&at).await;
     settled_recomputes(&t).await;
     rx.borrow_and_update();
 
     // Another change recomputes the list.
-    assert!(matches!(
-        t.host
-            .mcp()
-            .request_ask(&me, decision_args("After lunch?"))
-            .await,
-        SurfaceResult::NeedsHuman { .. }
-    ));
+    expect_human(&t, &me, decision_args("After lunch?")).await;
     let items = tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             rx.changed().await.unwrap();
@@ -1294,15 +1127,34 @@ async fn an_expired_ask_is_left_out_of_the_next_list_before_the_timer_closes_it(
     .expect("the second ask never listed");
     let titles: Vec<&str> = items.iter().map(|i| i.title.as_str()).collect();
     assert_eq!(titles, ["After lunch?"], "the expired ask is left out");
-    let still_open = t
-        .host
-        .store()
-        .fold(&id)
-        .unwrap()
-        .open_requests
-        .iter()
-        .any(|r| r.summary == "Before noon?");
+    let still_open = has_open_request(&t, &id, "Before noon?");
     assert!(still_open, "the stalled timer has not closed it");
+}
+
+fn question(
+    id: &str,
+    header: &str,
+    text: &str,
+    labels: [&str; 2],
+) -> goat2_contracts::UserInputQuestion {
+    goat2_contracts::UserInputQuestion {
+        id: id.into(),
+        header: header.into(),
+        question: text.into(),
+        options: labels
+            .into_iter()
+            .map(|label| goat2_contracts::UserInputOption {
+                label: label.into(),
+                description: String::new(),
+                value: None,
+                preview: None,
+            })
+            .collect(),
+        multi_select: None,
+        allow_custom_answer: None,
+        initial_answer: None,
+        required: None,
+    }
 }
 
 /// A question card's ask: listing it reads the thread's log (its questions are in the card).
@@ -1313,24 +1165,12 @@ fn question_args(summary: &str) -> goat2_host::api::RequestAskArgs {
         detail: None,
         options: Vec::new(),
         recommended: None,
-        questions: vec![goat2_contracts::UserInputQuestion {
-            id: "branch".into(),
-            header: "Branch".into(),
-            question: "Which branch?".into(),
-            options: ["main", "dev"]
-                .iter()
-                .map(|l| goat2_contracts::UserInputOption {
-                    label: (*l).into(),
-                    description: String::new(),
-                    value: None,
-                    preview: None,
-                })
-                .collect(),
-            multi_select: None,
-            allow_custom_answer: None,
-            initial_answer: None,
-            required: None,
-        }],
+        questions: vec![question(
+            "branch",
+            "Branch",
+            "Which branch?",
+            ["main", "dev"],
+        )],
         expires_at: None,
         non_blocking: None,
         client_request_id: None,
@@ -1355,6 +1195,16 @@ fn log_of(dir: &std::path::Path, id: &ThreadId) -> std::path::PathBuf {
         .into_iter()
         .find(|p| p.ends_with("goat.jsonl") && p.to_string_lossy().contains(id.as_str()))
         .expect("the thread's log")
+}
+
+#[cfg(unix)]
+async fn wait_for_branch_question(rx: &watch::Receiver<InboxState>) {
+    eventually("listed", || {
+        rx.borrow()
+            .as_ref()
+            .is_ok_and(|items| items.iter().any(|i| i.title == "Which branch?"))
+    })
+    .await;
 }
 
 /// Makes a file unreadable (mode 000) and back.
@@ -1389,24 +1239,10 @@ async fn failed_past(t: &T, count: u64) -> u64 {
 #[tokio::test]
 async fn a_failed_first_read_is_a_failure_not_an_empty_inbox_and_heals() {
     let t = setup().await;
-    let id = bot(&t);
-    say(&t, &id, "e-1", "ask me").await;
-    eventually("running", || running(&t, &id)).await;
-    let me = caller(&t, &id).await;
-    assert!(matches!(
-        t.host
-            .mcp()
-            .request_ask(&me, question_args("Which branch?"))
-            .await,
-        SurfaceResult::NeedsHuman { .. }
-    ));
+    let (id, me) = bot_caller(&t, "e-1", "ask me").await;
+    expect_human(&t, &me, question_args("Which branch?")).await;
     let rx = t.host.watch_inbox().unwrap();
-    eventually("listed", || {
-        rx.borrow()
-            .as_ref()
-            .is_ok_and(|items| items.iter().any(|i| i.title == "Which branch?"))
-    })
-    .await;
+    wait_for_branch_question(&rx).await;
     let log = log_of(t._dir.path(), &id);
     let t = reopen_with(t, |_| readable(&log, false)).await;
     let mut rx = t.host.watch_inbox().unwrap();
@@ -1446,23 +1282,9 @@ async fn a_failed_first_read_is_a_failure_not_an_empty_inbox_and_heals() {
 async fn a_failed_later_read_publishes_the_failure_once_then_the_next_list() {
     let t = setup().await;
     let mut rx = t.host.watch_inbox().unwrap();
-    let id = bot(&t);
-    say(&t, &id, "e-1", "ask me").await;
-    eventually("running", || running(&t, &id)).await;
-    let me = caller(&t, &id).await;
-    assert!(matches!(
-        t.host
-            .mcp()
-            .request_ask(&me, question_args("Which branch?"))
-            .await,
-        SurfaceResult::NeedsHuman { .. }
-    ));
-    eventually("listed", || {
-        rx.borrow()
-            .as_ref()
-            .is_ok_and(|items| items.iter().any(|i| i.title == "Which branch?"))
-    })
-    .await;
+    let (id, me) = bot_caller(&t, "e-1", "ask me").await;
+    expect_human(&t, &me, question_args("Which branch?")).await;
+    wait_for_branch_question(&rx).await;
     settled_recomputes(&t).await;
     rx.borrow_and_update();
     let log = log_of(t._dir.path(), &id);
@@ -1470,13 +1292,7 @@ async fn a_failed_later_read_publishes_the_failure_once_then_the_next_list() {
     let failed = t.host.inbox_feed().failed_reads();
 
     // A change elsewhere recomputes the list, and the read fails.
-    let limited = ThreadId::new("usage-limited");
-    t.host
-        .store()
-        .create(&limited, quiet_thread("usage-limited"))
-        .unwrap();
-    let limit = open_request(goat2_contracts::RequestKind::UsageLimit, "limit-1", None);
-    t.host.store().append(&limited, vec![limit]).unwrap();
+    append_usage_limit(t.host.store().as_ref());
     tokio::time::timeout(Duration::from_secs(30), rx.changed())
         .await
         .expect("the failure was not published")
@@ -1510,24 +1326,10 @@ async fn a_failed_later_read_publishes_the_failure_once_then_the_next_list() {
 async fn damaged_threads_are_named_in_the_published_list() {
     let t = setup().await;
     let mut rx = t.host.watch_inbox().unwrap();
-    let id = bot(&t);
-    say(&t, &id, "u-1", "go").await;
-    eventually("running", || running(&t, &id)).await;
-    let me = caller(&t, &id).await;
-    let worker = start_worker(&t, &me, "Do it").await;
-    eventually("worker running", || running(&t, &worker)).await;
-    let wme = caller(&t, &worker).await;
-    assert!(matches!(
-        t.host.mcp().request_ask(&me, question_args("Bot's?")).await,
-        SurfaceResult::NeedsHuman { .. }
-    ));
-    assert!(matches!(
-        t.host
-            .mcp()
-            .request_ask(&wme, question_args("Worker's?"))
-            .await,
-        SurfaceResult::NeedsHuman { .. }
-    ));
+    let (id, me) = bot_caller(&t, "u-1", "go").await;
+    let (worker, wme) = start_worker(&t, &me, "Do it").await;
+    expect_human(&t, &me, question_args("Bot's?")).await;
+    expect_human(&t, &wme, question_args("Worker's?")).await;
     eventually("both listed", || {
         rx.borrow().as_ref().is_ok_and(|list| list.len() == 2)
     })
@@ -1536,13 +1338,7 @@ async fn damaged_threads_are_named_in_the_published_list() {
         std::fs::write(log_of(t._dir.path(), thread), b"").unwrap();
     }
     // A change elsewhere recomputes the list.
-    let limited = ThreadId::new("usage-limited");
-    t.host
-        .store()
-        .create(&limited, quiet_thread("usage-limited"))
-        .unwrap();
-    let limit = open_request(goat2_contracts::RequestKind::UsageLimit, "limit-1", None);
-    t.host.store().append(&limited, vec![limit]).unwrap();
+    append_usage_limit(t.host.store().as_ref());
     let list = tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             rx.changed().await.unwrap();

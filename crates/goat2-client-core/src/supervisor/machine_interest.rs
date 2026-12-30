@@ -11,13 +11,12 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
-use super::catalog::MAX_HOST_IDENT_BYTES;
 use super::events::{SocketEvictionReason, SocketRole};
 use super::hub_failover::HubFailoverState;
 use super::types::{
     DIRECT_SOCKET_BACKGROUND_CLOSE_MS, DIRECT_SOCKET_LAN_IDLE_CLOSE_MS,
-    DIRECT_SOCKET_RELAY_IDLE_CLOSE_MS, DIRECT_SOCKET_SWITCH_GRACE_MS, MAX_CATALOG_HOSTS, RouteKind,
-    SupervisorError,
+    DIRECT_SOCKET_RELAY_IDLE_CLOSE_MS, DIRECT_SOCKET_SWITCH_GRACE_MS, MAX_CATALOG_HOSTS,
+    MAX_HOST_IDENT_BYTES, RouteKind, SupervisorError, normalize_optional_host_id,
 };
 
 /// Wire-level machine interest priority (`Focus > Visible > Summary`).
@@ -187,9 +186,10 @@ pub(crate) fn normalize_interest_input(
             reason: format!("exceeds maximum catalog size of {MAX_CATALOG_HOSTS}"),
         });
     }
-    let route_environment_id = clean_opt_id(input.route_environment_id, "route_environment_id")?;
-    let explicit_peer_id = clean_opt_id(input.explicit_peer_id, "explicit_peer_id")?;
-    let persisted_focused_environment_id = clean_opt_id(
+    let route_environment_id =
+        normalize_optional_host_id(input.route_environment_id, "route_environment_id")?;
+    let explicit_peer_id = normalize_optional_host_id(input.explicit_peer_id, "explicit_peer_id")?;
+    let persisted_focused_environment_id = normalize_optional_host_id(
         input.persisted_focused_environment_id,
         "persisted_focused_environment_id",
     )?;
@@ -621,23 +621,6 @@ pub(crate) fn idle_close_ms(route_kind: RouteKind) -> u64 {
     } else {
         DIRECT_SOCKET_RELAY_IDLE_CLOSE_MS
     }
-}
-
-fn clean_opt_id(raw: Option<String>, field: &str) -> Result<Option<String>, SupervisorError> {
-    let Some(raw) = raw else {
-        return Ok(None);
-    };
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Ok(None);
-    }
-    if trimmed.len() > MAX_HOST_IDENT_BYTES {
-        return Err(SupervisorError::InvalidInput {
-            field: field.into(),
-            reason: format!("exceeds {MAX_HOST_IDENT_BYTES} byte limit"),
-        });
-    }
-    Ok(Some(trimmed.to_owned()))
 }
 
 fn dedup_preserving_order(ids: Vec<String>) -> Vec<String> {

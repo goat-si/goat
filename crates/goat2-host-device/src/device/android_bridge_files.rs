@@ -4,9 +4,9 @@
 use std::time::Duration;
 
 use base64::Engine as _;
+use goat2_host_kit::primitives::{is_lower_hex as is_hex, sha256_hex};
 use goat2_phone::MAX_PHONE_FILE_BYTES;
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
 
 use super::{AndroidBridgeSession, BridgeCommand, BridgeError};
 
@@ -47,13 +47,6 @@ struct FilePutResult {
     received: u64,
     #[serde(default)]
     saved_as: Option<String>,
-}
-
-fn is_hex(text: &str, len: usize) -> bool {
-    text.len() == len
-        && text
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 impl PhoneFile {
@@ -112,7 +105,7 @@ impl AndroidBridgeSession {
             }
             bytes.extend_from_slice(&data);
         }
-        if hex(&Sha256::digest(&bytes)) != file.sha256 {
+        if sha256_hex(&bytes) != file.sha256 {
             return Err(BridgeError::refused("file_rejected"));
         }
         Ok((file, bytes))
@@ -149,7 +142,7 @@ impl AndroidBridgeSession {
         let pass = self.client.admit(epoch)?;
         let _one = self.input.lock().await;
         let transfer_id = uuid::Uuid::new_v4().simple().to_string();
-        let sha256 = hex(&Sha256::digest(bytes));
+        let sha256 = sha256_hex(bytes);
         let mut sent = 0;
         loop {
             let end = bytes.len().min(sent + PUT_BYTES);
@@ -184,10 +177,6 @@ impl AndroidBridgeSession {
             sent = end;
         }
     }
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 #[cfg(test)]

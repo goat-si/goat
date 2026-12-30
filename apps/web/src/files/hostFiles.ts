@@ -1,8 +1,5 @@
 import { webT } from "../i18n/index";
-// GOAT 2 Files tab (lane P3-F): the host calls behind v1's project file atoms (seam/state/projects.ts) and asset URLs
-// (seam/state/assets.ts). The mounted Files surface installs its host client here; every call answers v1's result
-// shape or fails with v1's error (ProjectReadFileError / ProjectWriteFileError carrying the host's v1
-// ProjectFileFailure reason), so the lifted viewer, query state and save coordinator run unchanged.
+// Adapt host file calls to the viewer and save coordinator's expected results and ProjectFileFailure reasons.
 import {
   type ProjectFileFailure,
   type ProjectListEntriesResult,

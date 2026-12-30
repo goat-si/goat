@@ -247,3 +247,204 @@ async fn an_agent_sets_reads_moves_and_removes_a_start() {
     assert!(removed["nextRunAt"].as_str().unwrap() < "2099");
     host.shutdown().await;
 }
+
+mod schedule_test_filter_tests {
+    use super::super::*;
+    use crate::HostMcp as _;
+    use goat2_host_ports::scheduled_tasks::semantic_filter::{
+        ClassificationRequest, ClassificationVerdict, ClassifierError, EventClassifier,
+    };
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct MatchingClassifier {
+        calls: AtomicUsize,
+    }
+
+    #[async_trait::async_trait]
+    impl EventClassifier for MatchingClassifier {
+        async fn classify(
+            &self,
+            _: &ClassificationRequest,
+        ) -> Result<ClassificationVerdict, ClassifierError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok(ClassificationVerdict {
+                matches: true,
+                confidence: 0.95,
+                reason: "The sample is a failed CI run".into(),
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn schedule_test_filter_uses_the_installed_classifier() {
+        let fixture = super::super::task_cancel_pending_start_tests::fixture(|_| {}).await;
+        let classifier = Arc::new(MatchingClassifier {
+            calls: AtomicUsize::new(0),
+        });
+        fixture
+            .host
+            .bot_state()
+            .scheduled_tasks()
+            .set_event_classifier(classifier.clone());
+        let args = serde_json::from_value(json!({
+            "prompt": "CI {{body.conclusion}}",
+            "filters": [{"path": "body.action", "op": "equals", "value": "completed"}],
+            "semanticFilter": {"instruction": "A failed CI run", "minConfidence": 0.8},
+            "deliveryMode": "post",
+            "sample": {"body": {"action": "completed", "conclusion": "failure"}}
+        }))
+        .unwrap();
+        let args: crate::mcp::schedule::ScheduleTestFilterArgs = args;
+
+        let result = fixture
+            .host
+            .mcp()
+            .schedule_test_filter(&fixture.caller, args.clone())
+            .await;
+        let SurfaceResult::Ok { value, .. } = result else {
+            panic!("dry run failed: {result:?}");
+        };
+        assert_eq!(classifier.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(value["dryRun"], true);
+        assert_eq!(value["filtersPassed"], true);
+        assert_eq!(value["semanticFilter"]["evaluated"], true);
+        assert_eq!(value["wouldFire"], true);
+        assert_eq!(value["deliveryMode"], "post");
+        assert_eq!(value["target"]["kind"], "bound_thread");
+        assert_eq!(value["target"]["threadId"], fixture.parent.as_str());
+        assert_eq!(value["rendered"]["text"], "CI failure");
+
+        // The sample of a chat with Google Workspace data does not reach the background model.
+        fixture
+            .host
+            .note_workspace_data(&fixture.parent, &["gmail".to_owned()].into())
+            .unwrap();
+        let set_mode = |mode| {
+            let changed = goat2_contracts::ThreadChanged {
+                runtime_mode: Some(mode),
+                ..Default::default()
+            };
+            let line = goat2_contracts::LogEvent::ThreadChanged(Box::new(changed));
+            (fixture.host.append(&fixture.parent, vec![line])).unwrap();
+        };
+        set_mode(goat2_contracts::RuntimeMode::ApprovalRequired);
+        let refused = fixture
+            .host
+            .mcp()
+            .schedule_test_filter(&fixture.caller, args.clone())
+            .await;
+        assert!(matches!(refused, SurfaceResult::Error { error }
+        if error.reason == goat2_contracts::GOOGLE_AI_TRANSFER_BLOCKED));
+        assert_eq!(classifier.calls.load(Ordering::SeqCst), 1);
+
+        // Full access does not stop it, also where no background model is set up.
+        set_mode(goat2_contracts::RuntimeMode::FullAccess);
+        let run = (fixture.host.mcp())
+            .schedule_test_filter(&fixture.caller, args)
+            .await;
+        assert!(matches!(run, SurfaceResult::Ok { .. }), "{run:?}");
+        assert_eq!(classifier.calls.load(Ordering::SeqCst), 2);
+    }
+}
+
+mod workspace_memory_tests {
+    use super::super::{Host, McpHost, SurfaceResult, task_cancel_pending_start_tests::fixture};
+    use crate::HostMcp as _;
+    use crate::api::Caller;
+    use goat2_host_ports::core::workspace_data::WorkspaceData as _;
+    use serde_json::json;
+
+    /// The refusal reason of each way a chat can write what other chats later read.
+    async fn reasons(host: &Host, caller: &Caller) -> Vec<Option<String>> {
+        let mcp = host.mcp();
+        let remember = json!({"scope": "user", "text": "words of a mail"});
+        let edit = json!({"path": "user/notes.md", "content": "words of a mail"});
+        let note = json!({"note": "words of a mail"});
+        let results = [
+            mcp.memory_remember(caller, serde_json::from_value(remember).unwrap())
+                .await,
+            mcp.memory_edit(caller, serde_json::from_value(edit).unwrap())
+                .await,
+            mcp.bot_notes_change(caller, serde_json::from_value(note).unwrap())
+                .await,
+        ];
+        results
+            .into_iter()
+            .map(|result| match result {
+                SurfaceResult::Error { error } => Some(error.reason),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The chats of the fixture run in full access, which is checked only on a person's word.
+    fn turn_the_check_on(host: &Host) {
+        host.settings_store()
+            .update(|s| s.enforce_workspace_transfer_in_full_access = true)
+            .unwrap();
+    }
+
+    /// decision.answer and queue.edit put the caller's words into another chat's next turn.
+    #[tokio::test]
+    async fn a_marked_chat_puts_no_words_into_another_chat() {
+        let fx = fixture(|_| {}).await;
+        let opened: goat2_contracts::LogEvent = serde_json::from_value(json!({
+        "type": "request.opened", "requestId": "req-1", "kind": "decision",
+        "summary": "Which database?", "options": [{"id": "pg", "label": "Postgres", "consequence": "one more server"}]
+    }))
+    .unwrap();
+        fx.host.append(&fx.child, vec![opened]).unwrap();
+        fx.host
+            .note_workspace_data(&fx.parent, &["gmail".to_owned()].into())
+            .unwrap();
+        turn_the_check_on(&fx.host);
+        let mcp = fx.host.mcp();
+        let listed = mcp
+            .decision_list(&fx.caller, serde_json::from_value(json!({})).unwrap())
+            .await;
+        let SurfaceResult::Ok { value, .. } = listed else {
+            panic!("{listed:?}");
+        };
+        let id = value["items"][0]["id"].as_str().expect("the open decision");
+        let answer = json!({"id": id, "text": "words of a mail", "reason": "words of a mail"});
+        let answered = mcp
+            .decision_answer(&fx.caller, serde_json::from_value(answer).unwrap())
+            .await;
+        let edited = crate::mcp::extra_dispatch::handle_host(
+            &fx.host,
+            &fx.caller,
+            "queue.edit",
+            json!({"threadId": fx.child, "queuedRunId": "in-1", "text": "words of a mail"}),
+        )
+        .await
+        .unwrap();
+        for refused in [answered, edited] {
+            assert!(
+                matches!(&refused, SurfaceResult::Error { error }
+                if error.reason.starts_with("google_ai_transfer_")),
+                "{refused:?}"
+            );
+        }
+        let log = serde_json::to_string(&fx.host.store().read_after(&fx.child, 0).unwrap());
+        assert!(!log.unwrap().contains("words of a mail"));
+        fx.host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_marked_chat_writes_nothing_that_other_chats_read() {
+        let fx = fixture(|_| {}).await;
+        let blocked = Some(goat2_contracts::GOOGLE_AI_TRANSFER_BLOCKED.to_owned());
+        // Control: whatever else these calls answer, it is not this refusal.
+        let before = reasons(&fx.host, &fx.caller).await;
+        assert!(!before.contains(&blocked), "{before:?}");
+        fx.host
+            .note_workspace_data(&fx.parent, &["gmail".to_owned()].into())
+            .unwrap();
+        let free = reasons(&fx.host, &fx.caller).await;
+        assert!(!free.contains(&blocked), "{free:?}");
+        turn_the_check_on(&fx.host);
+        assert_eq!(reasons(&fx.host, &fx.caller).await, vec![blocked; 3]);
+        fx.host.shutdown().await;
+    }
+}

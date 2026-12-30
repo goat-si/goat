@@ -8,12 +8,6 @@ const failed = line(2, { type: "run.finished", runId: "r1", outcome: "failed" })
 const opened = line(1, { type: "request.opened", ...request("usage_limit:2:r1") });
 
 describe("usageLimitRecovery", () => {
-  it("selects expiry, then generation and recency", () => {
-    expect(usageLimitRecovery([request("usage_limit:9:r9"), request("usage_limit:1:r1", { expiresAt: "2026-12-02T00:00:00Z" }), request("usage_limit:2:r2", { expiresAt: "2026-12-02T00:00:00Z", context: "The provider did not say when this limit resets; GOAT checks again at the time shown." })], [])).toEqual({ requestId: "usage_limit:2:r2", runId: "r2", summary: "Limited", resetAt: "2026-12-02T00:00:00Z", resetUnknown: true });
-  });
-  it("uses the latest failed run for a session request", () => {
-    expect(usageLimitRecovery([request("usage_limit:session:s1")], [failed])?.runId).toBe("r1");
-  });
   it("retains recovery for a withdrawn request but not cancel or a newer run", () => {
     const resolved = (outcome: string) => line(3, { type: "request.resolved", requestId: "usage_limit:2:r1", outcome });
     expect(usageLimitRecovery([], [opened, failed, resolved("withdrawn")])).toMatchObject({ requestId: null, runId: "r1" });

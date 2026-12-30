@@ -31,6 +31,11 @@ const task = (id: string, title: string, extra: Record<string, unknown> = {}) =>
 });
 type Task = ReturnType<typeof task>;
 
+const computerTasks = (home: Task[] = [], remote: Task[] = []) => ({ [A.nodeId]: home, [B.nodeId]: remote });
+const morning = () => task("t1", "Morning brief");
+const nightly = (id = "t2", extra?: Record<string, unknown>) => task(id, "Nightly build", extra);
+const both = (remoteId = "t2") => computerTasks([morning()], [nightly(remoteId)]);
+
 interface World {
   readonly tasks: Record<string, Task[]>;
   readonly bState?: "online" | "offline";
@@ -79,6 +84,10 @@ function makeHost(world: World) {
       if (frame.type === "subscribe_host_status") {
         subs.status = (frame as { subId: string }).subId;
         emit(status(world.remoteRoutines !== false));
+        return;
+      }
+      if (frame.type === "subscribe_fleet_summary") {
+        emit({ type: "error", subId: (frame as { subId: string }).subId, code: "unknown_frame", message: "unknown variant `subscribe_fleet_summary`" } as unknown as HostFrame);
         return;
       }
       if (frame.type === "subscribe_fleet") {
@@ -159,7 +168,7 @@ const lists = (sent: readonly Sent[], nodeId: string | null) =>
 
 describe("Routines computer picker", () => {
   it("shows every computer's routines grouped under the computer that runs them", async () => {
-    const page = await open({ tasks: { [A.nodeId]: [task("t1", "Morning brief")], [B.nodeId]: [task("t1", "Nightly build")] } });
+    const page = await open({ tasks: both("t1") });
     expect(page.q('[data-settings-scope-trigger="all"]')?.textContent).toContain("All computers");
     const groupA = page.q('[data-routines-computer="node-a"]')!;
     const groupB = page.q('[data-routines-computer="node-b"]')!;
@@ -172,7 +181,7 @@ describe("Routines computer picker", () => {
   });
 
   it("asks only the chosen computer, and the picker switches between them", async () => {
-    const page = await open({ tasks: { [A.nodeId]: [task("t1", "Morning brief")], [B.nodeId]: [task("t2", "Nightly build")] } }, B.nodeId);
+    const page = await open({ tasks: both() }, B.nodeId);
     expect(page.main().textContent).toContain("Nightly build");
     expect(page.main().textContent).not.toContain("Morning brief");
     expect(lists(page.sent, null)).toHaveLength(0);
@@ -184,14 +193,14 @@ describe("Routines computer picker", () => {
   });
 
   it("stays out of the way with a home host that cannot reach routines on other computers", async () => {
-    const page = await open({ remoteRoutines: false, tasks: { [A.nodeId]: [task("t1", "Morning brief")], [B.nodeId]: [task("t2", "Nightly build")] } });
+    const page = await open({ remoteRoutines: false, tasks: both() });
     expect(page.q("[data-settings-scope-trigger]")).toBeNull();
     expect(page.main().textContent).toContain("Morning brief");
     expect(page.sent.filter((frame) => frame.machine !== undefined)).toEqual([]);
   });
 
   it("never shows this computer's routines in place of a chosen one that the home host cannot reach", async () => {
-    const page = await open({ remoteRoutines: false, tasks: { [A.nodeId]: [task("t1", "Morning brief")], [B.nodeId]: [task("t2", "Nightly build")] } }, B.nodeId);
+    const page = await open({ remoteRoutines: false, tasks: both() }, B.nodeId);
     expect(page.selected()).toBe("node-b");
     expect(page.q("[data-settings-scope-trigger]")?.textContent).toContain("Computer B");
     expect(page.main().textContent).toContain("This computer runs an older GOAT 2. Update it to see the routines on Computer B.");
@@ -207,7 +216,7 @@ describe("Routines computer picker", () => {
 
 describe("Changes go to the computer that owns the routine", () => {
   it("pauses by the routine's own id, although both computers use the same id", async () => {
-    const page = await open({ tasks: { [A.nodeId]: [task("t1", "Morning brief")], [B.nodeId]: [task("t1", "Nightly build")] } });
+    const page = await open({ tasks: both("t1") });
     const row = page.q('[data-routines-computer="node-b"] [data-routine-row]');
     await page.click(row?.querySelector<HTMLElement>('[role="switch"]'));
     expect(page.sent.find((frame) => frame.type === "update_scheduled_task")).toMatchObject({ scheduledTaskId: "t1", enabled: false, machine: B });
@@ -215,7 +224,8 @@ describe("Changes go to the computer that owns the routine", () => {
   });
 
   it("opens a thread named by another computer's routine as that computer's thread", async () => {
-    const page = await open({ tasks: { [A.nodeId]: [], [B.nodeId]: [task("t2", "Nightly build", { createdBy: { kind: "agent", threadId: "thr_9", threadTitle: "Release" } })] } }, B.nodeId);
+    const createdBy = { kind: "agent", threadId: "thr_9", threadTitle: "Release" };
+    const page = await open({ tasks: computerTasks([], [nightly("t2", { createdBy })]) }, B.nodeId);
     await page.click(page.main().querySelector<HTMLElement>("[data-routine-attribution] button"));
     expect(page.opened).toHaveLength(1);
     expect(page.opened[0]).toContain("node-b");
@@ -225,7 +235,8 @@ describe("Changes go to the computer that owns the routine", () => {
 
 describe("An empty list says which computer, and where the routines are", () => {
   it("names the computer and switches to the one that has routines in one click", async () => {
-    const page = await open({ tasks: { [A.nodeId]: ["1", "2", "3", "4"].map((n) => task("t" + n, "Routine " + n)), [B.nodeId]: [] } }, B.nodeId);
+    const tasks = computerTasks(["1", "2", "3", "4"].map((n) => task("t" + n, "Routine " + n)));
+    const page = await open({ tasks }, B.nodeId);
     expect(page.main().textContent).toContain("No routines on Computer B");
     const elsewhere = page.q('[data-routines-elsewhere="node-a"]');
     expect(elsewhere?.textContent).toContain("Computer A has 4 routines");
@@ -235,11 +246,11 @@ describe("An empty list says which computer, and where the routines are", () => 
   });
 
   it("says one routine in the singular, and nothing about a computer that has none", async () => {
-    const one = await open({ tasks: { [A.nodeId]: [], [B.nodeId]: [task("t1", "Nightly build")] } }, A.nodeId);
+    const one = await open({ tasks: computerTasks([], [nightly("t1")]) }, A.nodeId);
     expect(one.main().textContent).toContain("No routines on Computer A");
     expect(one.main().textContent).toContain("Computer B has 1 routine");
     expect(one.main().textContent).not.toContain("1 routines");
-    const none = await open({ tasks: { [A.nodeId]: [], [B.nodeId]: [] } }, A.nodeId);
+    const none = await open({ tasks: computerTasks() }, A.nodeId);
     expect(none.main().textContent).toContain("No routines on Computer A");
     expect(none.q("[data-routines-elsewhere]")).toBeNull();
   });
@@ -247,37 +258,37 @@ describe("An empty list says which computer, and where the routines are", () => 
 
 describe("A computer that cannot answer never looks empty", () => {
   it("says the chosen computer is offline and asks it nothing", async () => {
-    const page = await open({ bState: "offline", tasks: { [A.nodeId]: [task("t1", "Morning brief")], [B.nodeId]: [] } }, B.nodeId);
+    const page = await open({ bState: "offline", tasks: computerTasks([morning()]) }, B.nodeId);
     expect(page.main().textContent).toContain("Computer B is offline");
     expect(page.main().textContent).not.toContain("No routines on");
     expect(lists(page.sent, B.nodeId)).toHaveLength(0);
   });
 
   it("keeps the others' routines and names the offline computer when all are shown", async () => {
-    const page = await open({ bState: "offline", tasks: { [A.nodeId]: [task("t1", "Morning brief")], [B.nodeId]: [] } });
+    const page = await open({ bState: "offline", tasks: computerTasks([morning()]) });
     expect(page.main().textContent).toContain("Morning brief");
     expect(page.q('[data-routines-unreached="node-b"]')?.textContent).toContain("Computer B is offline");
   });
 
   it("passes on that a computer needs an update", async () => {
-    const page = await open({ bOutdated: true, tasks: { [A.nodeId]: [], [B.nodeId]: [] } }, B.nodeId);
+    const page = await open({ bOutdated: true, tasks: computerTasks() }, B.nodeId);
     expect(page.main().textContent).toContain("Computer B runs an older GOAT 2");
     expect(page.main().textContent).not.toContain("No routines on");
   });
 
   it("claims nothing about a computer that did not answer when every other one is empty", async () => {
-    const page = await open({ bState: "offline", tasks: { [A.nodeId]: [], [B.nodeId]: [task("t2", "Nightly build")] } });
+    const page = await open({ bState: "offline", tasks: computerTasks([], [nightly()]) });
     expect(page.container.textContent).toContain("No routines on the computers that answered");
     expect(page.container.textContent).not.toContain("No routines on any computer");
     expect(page.q('[data-routines-unreached="node-b"]')?.textContent).toContain("Computer B is offline");
-    const all = await open({ tasks: { [A.nodeId]: [], [B.nodeId]: [] } });
+    const all = await open({ tasks: computerTasks() });
     expect(all.main().textContent).toContain("No routines on any computer");
   });
 
   it("does not wait longer for a computer's bots than for its routines", async () => {
     vi.useFakeTimers();
     try {
-      const page = await open({ botsNeverAnswer: true, tasks: { [A.nodeId]: [task("t1", "Morning brief")], [B.nodeId]: [task("t2", "Nightly build")] } });
+      const page = await open({ botsNeverAnswer: true, tasks: both() });
       await act(async () => { await vi.advanceTimersByTimeAsync(COMPUTER_ANSWER_MS); });
       await settle();
       expect(page.main().textContent).toContain("Morning brief");
@@ -290,14 +301,15 @@ describe("What stays on the owning computer", () => {
   const appEvent = { schedule: { type: "app_event", provider: "github", connectionId: "conn-1", eventType: "issue_opened", config: {}, sameConversation: false } };
 
   it("offers an app event's attempts only where they can be read", async () => {
-    const page = await open({ tasks: { [A.nodeId]: [task("t1", "Triage here", appEvent)], [B.nodeId]: [task("t2", "Triage there", appEvent)] } });
+    const tasks = computerTasks([task("t1", "Triage here", appEvent)], [task("t2", "Triage there", appEvent)]);
+    const page = await open({ tasks });
     expect(page.q('[data-routines-computer="node-a"] [data-app-event-attempts-open]')).toBeTruthy();
     expect(page.q('[data-routines-computer="node-b"] [data-routine-row]')).toBeTruthy();
     expect(page.q('[data-routines-computer="node-b"] [data-app-event-attempts-open]')).toBeNull();
   });
 
   it("says where team routines are instead of showing this computer's under another one", async () => {
-    const page = await open({ tasks: { [A.nodeId]: [task("t1", "Morning brief")], [B.nodeId]: [task("t2", "Nightly build")] } }, B.nodeId);
+    const page = await open({ tasks: both() }, B.nodeId);
     await page.click(page.q('[data-routines-surface-tab="team"]'));
     expect(page.q('[role="status"][data-team-routines-elsewhere]')?.textContent).toBe("Team routines show on the computer that keeps them");
     expect(page.sent.some((frame) => frame.type.includes("team_routine"))).toBe(false);
@@ -334,8 +346,6 @@ async function submit(form: HTMLFormElement) {
 }
 
 describe("What changes while the page is open", () => {
-  const both = () => ({ [A.nodeId]: [task("t1", "Morning brief")], [B.nodeId]: [task("t2", "Nightly build")] });
-
   it("keeps the chosen computer when the home host stops reaching it", async () => {
     const page = await open({ tasks: both() }, B.nodeId);
     expect(page.main().textContent).toContain("Nightly build");
@@ -356,7 +366,7 @@ describe("What changes while the page is open", () => {
   });
 
   it("links to a computer by its new name", async () => {
-    const page = await open({ tasks: { [A.nodeId]: [], [B.nodeId]: [task("t2", "Nightly build")] } }, A.nodeId);
+    const page = await open({ tasks: computerTasks([], [nightly()]) }, A.nodeId);
     expect(page.q('[data-routines-elsewhere="node-b"]')?.textContent).toContain("Computer B has 1 routine");
     page.setB({ ...B, name: "Studio" });
     await settle();
@@ -375,7 +385,7 @@ describe("What changes while the page is open", () => {
 
 describe("New routine on another computer", () => {
   it("never makes a drafted routine on a computer the person did not choose", async () => {
-    const page = await open({ tasks: { [A.nodeId]: [task("t1", "Morning brief")], [B.nodeId]: [] } });
+    const page = await open({ tasks: computerTasks([morning()]) });
     await page.click(page.q("[data-routines-sidebar-new]"));
     const form = () => page.main().querySelector("form")!;
     await fill(form(), { routineComputer: "node-b", routineTitle: "Release check", routinePrompt: "Check the release" });
@@ -395,7 +405,7 @@ describe("New routine on another computer", () => {
   });
 
   it("refuses a computer the store does not have instead of using another", async () => {
-    const host = makeHost({ tasks: { [A.nodeId]: [], [B.nodeId]: [] } });
+    const host = makeHost({ tasks: computerTasks() });
     const here = { nodeId: A.nodeId, name: A.name, ref: A, isLocal: true, online: true, state: "online" } as never;
     const store = createComputersRoutinesStore(host.client, [here]);
     const result = await store.createRoutine({ computerId: "node-b", title: "x", prompt: "y", enabled: true, schedule: { type: "interval", everyMs: 3_600_000 }, notificationPolicy: "all_runs", boundThreadId: null } as never);
@@ -405,7 +415,7 @@ describe("New routine on another computer", () => {
   });
 
   it("creates it there, and offers no trigger whose secret would have to cross", async () => {
-    const page = await open({ tasks: { [A.nodeId]: [], [B.nodeId]: [] } }, B.nodeId);
+    const page = await open({ tasks: computerTasks() }, B.nodeId);
     await page.click(page.q("[data-routines-sidebar-new]"));
     const form = page.main().querySelector("form")!;
     expect(form.textContent).toContain("Computer B");

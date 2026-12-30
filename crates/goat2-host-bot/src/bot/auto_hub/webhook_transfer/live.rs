@@ -45,11 +45,7 @@ const MAX_STORING: usize = 16;
 /// Deliveries held in memory, with those being stored. The relay hears 503 for the ones past it.
 const MAX_QUEUED: usize = 64;
 
-pub(in crate::bot::auto_hub) fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |duration| duration.as_millis() as u64)
-}
+pub(in crate::bot::auto_hub) use goat2_host_kit::primitives::now_ms;
 
 /// How a relay took one change of a route.
 enum Told {

@@ -1,39 +1,28 @@
 package si.goat.mobile
 
+import si.goat.mobile.testsupport.EnabledControlScreen
+import si.goat.mobile.testsupport.InMemorySecretStore
+import si.goat.mobile.testsupport.foregroundApplication
 import androidx.compose.foundation.layout.Column
 import si.goat.mobile.features.bots.tab.BotsInlineSearchRow
 import si.goat.mobile.features.bots.tab.BotsTabHeaderTrailing
 import si.goat.mobile.features.bots.tab.botsSearchToggle
 import android.graphics.Bitmap
 import android.net.Uri
-import android.os.Handler
 import android.os.Looper
-import androidx.activity.ComponentActivity
 import androidx.compose.material3.Text
-import androidx.compose.runtime.BroadcastFrameClock
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.Recomposer
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.snapshots.Snapshot
-import androidx.compose.ui.ExperimentalComposeUiApi
-import androidx.compose.ui.platform.ComposeView
-import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.semantics.SemanticsActions
-import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.semantics.getAllSemanticsNodes
 import androidx.compose.ui.semantics.getOrNull
-import androidx.compose.ui.state.ToggleableState
-import androidx.compose.ui.text.AnnotatedString
 import java.io.File
 import java.time.Duration
 import java.util.Locale
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.android.asCoroutineDispatcher
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -48,7 +37,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
-import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
@@ -61,11 +49,8 @@ import si.goat.mobile.core.ffi.NativeClientChange
 import si.goat.mobile.core.ffi.RustThreadBaselineStore
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
-import si.goat.mobile.core.storage.SecureSecretStore
 import si.goat.mobile.core.transport.InMemoryFleetKeyValueStore
-import si.goat.mobile.core.transport.LiveGoatCoreClientPairing
 import si.goat.mobile.core.transport.PenChannel
-import si.goat.mobile.designsystem.theme.GoatNativeTheme
 import si.goat.mobile.features.bots.chat.GoatBotApprovalKind
 import si.goat.mobile.features.bots.chat.GoatBotApprovalOptions
 import si.goat.mobile.features.bots.chat.GoatBotApprovalRequest
@@ -98,7 +83,6 @@ import si.goat.mobile.features.inbox.InboxQueueItem
 import si.goat.mobile.features.inbox.InboxQueueKind
 import si.goat.mobile.features.inbox.InboxScreen
 import si.goat.mobile.features.inbox.inboxFocusApprovalOptions
-import si.goat.mobile.features.library.projects.ApprovalCodec
 import si.goat.mobile.features.richcontent.LocalRichContentScope
 import si.goat.mobile.features.richcontent.RichContentScope
 import si.goat.mobile.features.richcontent.markdown.ForgeLinks
@@ -108,18 +92,12 @@ import si.goat.mobile.features.settings.M4CResult
 import si.goat.mobile.features.settings.RustPreferencesStoreAdapter
 import si.goat.mobile.features.settings.RustWave2SettingsAdapter
 import si.goat.mobile.features.settings.SettingsActions
-import si.goat.mobile.features.settings.SettingsConnectorAccess
 import si.goat.mobile.features.settings.SettingsGoatBotPrefs
 import si.goat.mobile.features.settings.SettingsRoute
 import si.goat.mobile.features.settings.SettingsScope
-import si.goat.mobile.features.settings.SettingsSuiteSnapshot
 import si.goat.mobile.features.settings.SettingsSuiteViewModel
 import si.goat.mobile.features.settings.SettingsSuiteViewModelHolder
 import si.goat.mobile.features.settings.bot.BotProfileEditorSheet
-import si.goat.mobile.features.settings.bot.ConnectorOAuthOutcome
-import si.goat.mobile.features.settings.bot.ConnectorOAuthReturns
-import si.goat.mobile.features.settings.bot.parseConnectorOAuthReturn
-import si.goat.mobile.features.settings.machines.SettingsEnvironmentDetailScreen
 import si.goat.mobile.features.settings.mainBotDraftImpl
 import si.goat.mobile.features.settings.pages.SettingsControlIds
 import si.goat.mobile.features.settings.pages.SettingsMutation
@@ -127,7 +105,6 @@ import si.goat.mobile.features.settings.pages.SettingsSubScreen
 import si.goat.mobile.features.settings.saveMainBotImpl
 import si.goat.mobile.features.threads.ServerQueueAndHoldStore
 import si.goat.mobile.features.threads.attach.COMPOSER_MAX_IMAGE_BYTES
-import si.goat.mobile.features.threads.list.ThreadListSettingsStore
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatNavigator
@@ -139,7 +116,7 @@ import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.features.bots.chat.GoatBotOnScreenTracker
 
 /** Beta .25 lane A6: bots, connectors and Inbox, driven through the real services and pages against a fake computer. */
-@OptIn(ExperimentalCoroutinesApi::class, ExperimentalComposeUiApi::class)
+@OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w411dp-h5000dp")
 class Beta25BotsConnectorsInboxTest {
@@ -1463,17 +1440,6 @@ class Beta25BotsConnectorsInboxTest {
         .put("argumentsPreview", "{\"title\":\"Fix bug\"}").put("reason", "external_send").put("allowedScopes", JSONArray(scopes.toList()))
         .put("expiresAtMs", 4_000_000_000_000L)
 
-    private class InMemorySecretStore : SecureSecretStore {
-        private val data = LinkedHashMap<String, String>()
-        override fun contains(key: String) = key in data
-        override fun getString(key: String) = data[key]
-        override fun putString(key: String, value: String): Boolean {
-            data[key] = value
-            return true
-        }
-        override fun remove(key: String) = data.remove(key) != null
-    }
-
     /** The phone's client, its Settings view model and the computer it is paired with. */
     private class Live(val bridge: FakeNativeClientBridge) {
         lateinit var client: LiveGoatCoreClient
@@ -1591,16 +1557,9 @@ class Beta25BotsConnectorsInboxTest {
 
     private fun TestScope.attachLive(vararg scopes: String = arrayOf("orchestration:read", "orchestration:operate", "settings:write")): Live {
         val live = Live(FakeNativeClientBridge())
-        val context = RuntimeEnvironment.getApplication()
+        val context = foregroundApplication()
         val store = InMemorySecretStore()
-        store.putString(
-            LiveGoatCoreClientPairing.KEY_PAIRED_HOSTS,
-            JSONArray().put(
-                JSONObject().put("environmentId", ENV).put("label", "Mac Studio").put("nodeId", "node-$ENV")
-                    .put("remoteNoisePubB64", ApprovalCodec.encode(ByteArray(32) { 0x11 })).put("deviceId", "phone-dev-1")
-                    .put("relays", JSONArray().put("wss://relay.example")).put("direct", JSONArray()),
-            ).toString(),
-        )
+        store.seedSettingsHost(ENV, "phone-dev-1")
         live.bridge.rpcResponder = { rpc ->
             val answer = live.answers[rpc.method]
             val body = if (answer == null) "{}" else answer(JSONObject(rpc.paramsJson))
@@ -1641,74 +1600,7 @@ class Beta25BotsConnectorsInboxTest {
     private fun renderPage(live: Live, route: SettingsRoute): Ui =
         render { SettingsSubScreen(viewModel = live.viewModel, route = route, actions = SettingsActions({ true }, {}, {})) }
 
-    /** One page with its own recomposer: Compose's shared one stays bound to the first Robolectric test's looper. */
-    private class Ui(content: @Composable () -> Unit) {
-        private val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
-        private val frameClock = BroadcastFrameClock()
-        private val uiContext = Handler(Looper.getMainLooper()).asCoroutineDispatcher() + frameClock
-        private val recomposer = Recomposer(uiContext)
-        private val recomposeJob = CoroutineScope(uiContext).launch(start = CoroutineStart.UNDISPATCHED) { recomposer.runRecomposeAndApplyChanges() }
-        private var frameNanos = 0L
-        private val view = ComposeView(controller.get())
-
-        init {
-            view.setParentCompositionContext(recomposer)
-            view.setContent { GoatNativeTheme { content() } }
-            controller.get().setContentView(view)
-            settle()
-        }
-
-        fun pause() { controller.pause(); settle() }
-        fun resume() { controller.resume(); settle() }
-
-        fun settle() = repeat(8) {
-            Snapshot.sendApplyNotifications()
-            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(50))
-            frameNanos += 50_000_000L
-            frameClock.sendFrame(frameNanos)
-            roots().forEach { it.measureAndLayoutForTest() }
-            shadowOf(Looper.getMainLooper()).idle()
-        }
-
-        fun await(what: String, ready: () -> Boolean) {
-            val deadline = System.nanoTime() + 10_000_000_000L
-            while (!ready()) {
-                if (System.nanoTime() > deadline) throw AssertionError("Timed out waiting for $what in ${texts()}")
-                Thread.sleep(20) // discipline-allow: test-fixed-sleep one tick of a bounded 10 s poll
-                settle()
-            }
-        }
-
-        private fun roots(): List<ViewRootForTest> = buildList {
-            fun walk(v: android.view.View) {
-                if (v is ViewRootForTest) add(v)
-                if (v is android.view.ViewGroup) for (i in 0 until v.childCount) walk(v.getChildAt(i))
-            }
-            android.view.inspector.WindowInspector.getGlobalWindowViews().forEach(::walk)
-        }
-
-        private fun nodes(): List<SemanticsNode> = roots().flatMap { it.semanticsOwner.getAllSemanticsNodes(mergingEnabled = true) }
-
-        private fun textsOf(node: SemanticsNode): List<String> =
-            node.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text } +
-                node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty()
-
-        private fun clickable(label: String) =
-            nodes().filter { node -> textsOf(node).any { it == label } && node.config.getOrNull(SemanticsActions.OnClick) != null }
-
-        private fun SemanticsNode.enabled() = config.getOrNull(SemanticsProperties.Disabled) == null
-
-        fun texts(): List<String> = nodes().flatMap(::textsOf)
-        fun has(text: String): Boolean = texts().any { it.contains(text) }
-        fun isEnabled(label: String): Boolean = clickable(label).any { it.enabled() }
-        fun enabledCount(label: String): Int = clickable(label).count { it.enabled() }
-        fun isSelected(label: String): Boolean = nodes().any { node -> textsOf(node).any { it == label } && node.config.getOrNull(SemanticsProperties.Selected) == true }
-        fun switchState(label: String): Boolean? = nodes().lastOrNull { node ->
-            textsOf(node).any { it == label } && node.config.getOrNull(SemanticsProperties.ToggleableState) != null
-        }?.config?.getOrNull(SemanticsProperties.ToggleableState)?.let { it == ToggleableState.On }
-
-        fun click(label: String) = clickEnabled(label)
-
+    private class Ui(content: @Composable () -> Unit) : EnabledControlScreen(content) {
         private fun customActions() = nodes().flatMap { it.config.getOrNull(SemanticsActions.CustomActions).orEmpty() }
 
         fun actions(): List<String> = customActions().map { it.label }
@@ -1749,27 +1641,6 @@ class Beta25BotsConnectorsInboxTest {
 
         fun fieldExists(label: String): Boolean =
             nodes().any { node -> textsOf(node).any { it == label } && node.config.getOrNull(SemanticsActions.SetText) != null }
-
-        fun type(fieldLabel: String, text: String) {
-            val field = nodes().lastOrNull { node -> textsOf(node).any { it == fieldLabel } && node.config.getOrNull(SemanticsActions.SetText) != null }
-                ?: throw AssertionError("No '$fieldLabel' field in ${texts()}")
-            field.config[SemanticsActions.SetText].action?.invoke(AnnotatedString(text))
-            settle()
-        }
-
-        fun clickEnabled(label: String, index: Int = 0) {
-            val target = clickable(label).filter { it.enabled() }.getOrNull(index) ?: throw AssertionError("No enabled '$label' in ${texts()}")
-            target.config[SemanticsActions.OnClick].action?.invoke()
-            settle()
-        }
-
-        fun close() {
-            view.disposeComposition()
-            shadowOf(Looper.getMainLooper()).idle()
-            recomposer.cancel()
-            recomposeJob.cancel()
-            controller.pause().stop().destroy()
-        }
     }
 
     private companion object {

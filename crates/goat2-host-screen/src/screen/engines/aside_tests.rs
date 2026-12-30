@@ -3,6 +3,7 @@
 
 use super::super::mcp_stdio::fake::{CLOSE, CallScript, serve, tool_text};
 use super::*;
+use crate::screen::relay::fake::FakeDesktop;
 use goat2_contracts::screen_relay::ScreenRelayUrl;
 use std::sync::atomic::AtomicUsize;
 
@@ -158,20 +159,14 @@ fn open(url: &str) -> ScreenTabRequest {
     }
 }
 
-fn on_tab(op: &str, tab: &ScreenTabRef, extra: Value) -> ScreenTabRequest {
-    let mut request = json!({"op": op, "tabRef": tab});
-    request
-        .as_object_mut()
-        .unwrap()
-        .extend(extra.as_object().unwrap().clone());
-    serde_json::from_value(request).unwrap()
+impl AsideEngine {
+    async fn send_request(&self, request: ScreenTabRequest) -> TabSend {
+        self.send(&key(), request, soon()).await
+    }
 }
 
 async fn open_tab(engine: &AsideEngine) -> ScreenTabRef {
-    match engine
-        .send(&key(), open("https://example.com/"), soon())
-        .await
-    {
+    match engine.send_request(open("https://example.com/")).await {
         TabSend::Answered(ScreenTabOutcome::Ok {
             tab_ref: Some(tab),
             value,
@@ -269,19 +264,19 @@ async fn one_session_serves_the_check_and_every_tab_call() {
     assert!(tab.tab_id.as_str().starts_with("aside-"));
     assert_eq!(tab.thread_id.as_str(), KEY);
     let status = engine
-        .send(&key(), on_tab("status", &tab, json!({})), soon())
+        .send_request(FakeDesktop::on_tab("status", &tab, json!({})))
         .await;
     assert!(matches!(
         status,
         TabSend::Answered(ScreenTabOutcome::Ok { .. })
     ));
-    let nav = on_tab(
+    let nav = FakeDesktop::on_tab(
         "navigate",
         &tab,
         json!({"url": "https://example.org/?q=\"x\""}),
     );
     assert!(matches!(
-        engine.send(&key(), nav, soon()).await,
+        engine.send_request(nav).await,
         TabSend::Answered(ScreenTabOutcome::Ok { .. })
     ));
     assert_eq!(
@@ -297,10 +292,10 @@ async fn one_session_serves_the_check_and_every_tab_call() {
 async fn read_page_answers_a_character_window() {
     let (engine, _) = make_engine(serving(healthy));
     let tab = open_tab(&engine).await;
-    let read = on_tab("read_page", &tab, json!({"offset": 2, "maxChars": 3}));
+    let read = FakeDesktop::on_tab("read_page", &tab, json!({"offset": 2, "maxChars": 3}));
     let TabSend::Answered(ScreenTabOutcome::Ok {
         value: Some(value), ..
-    }) = engine.send(&key(), read, soon()).await
+    }) = engine.send_request(read).await
     else {
         panic!("read_page");
     };
@@ -318,16 +313,14 @@ async fn unserved_operations_are_refused_without_a_call() {
     let tab = open_tab(&engine).await;
     let calls = launcher.calls();
     for request in [
-        on_tab("observe", &tab, json!({})),
-        on_tab("screenshot", &tab, json!({})),
-        on_tab("analyze", &tab, json!({})),
+        FakeDesktop::on_tab("observe", &tab, json!({})),
+        FakeDesktop::on_tab("screenshot", &tab, json!({})),
+        FakeDesktop::on_tab("analyze", &tab, json!({})),
     ] {
-        let sent = engine.send(&key(), request, soon()).await;
+        let sent = engine.send_request(request).await;
         assert_eq!(refusal(&sent), Some(&ScreenTabRefusalReason::UnsupportedOp));
     }
-    let list = engine
-        .send(&key(), ScreenTabRequest::ListTabs {}, soon())
-        .await;
+    let list = engine.send_request(ScreenTabRequest::ListTabs {}).await;
     assert_eq!(refusal(&list), Some(&ScreenTabRefusalReason::UnsupportedOp));
     assert_eq!(launcher.calls(), calls);
 }
@@ -337,18 +330,18 @@ async fn history_without_an_entry_and_closed_tabs_are_refused() {
     let (engine, launcher) = make_engine(serving(healthy));
     let tab = open_tab(&engine).await;
     let back = engine
-        .send(
-            &key(),
-            on_tab("history", &tab, json!({"direction": "back"})),
-            soon(),
-        )
+        .send_request(FakeDesktop::on_tab(
+            "history",
+            &tab,
+            json!({"direction": "back"}),
+        ))
         .await;
     assert_eq!(
         refusal(&back),
         Some(&ScreenTabRefusalReason::NoHistoryEntry)
     );
     let close = engine
-        .send(&key(), on_tab("close", &tab, json!({})), soon())
+        .send_request(FakeDesktop::on_tab("close", &tab, json!({})))
         .await;
     assert!(matches!(
         close,
@@ -356,7 +349,7 @@ async fn history_without_an_entry_and_closed_tabs_are_refused() {
     ));
     let calls = launcher.calls();
     let after = engine
-        .send(&key(), on_tab("status", &tab, json!({})), soon())
+        .send_request(FakeDesktop::on_tab("status", &tab, json!({})))
         .await;
     assert_eq!(refusal(&after), Some(&ScreenTabRefusalReason::TabClosed));
     assert_eq!(launcher.calls(), calls, "a forgotten tab sends nothing");
@@ -364,7 +357,11 @@ async fn history_without_an_entry_and_closed_tabs_are_refused() {
     let other = ScreenRelayThreadKey::new("goat2-local:thr_b").unwrap();
     let tab = open_tab(&engine).await;
     let foreign = engine
-        .send(&other, on_tab("status", &tab, json!({})), soon())
+        .send(
+            &other,
+            FakeDesktop::on_tab("status", &tab, json!({})),
+            soon(),
+        )
         .await;
     assert_eq!(refusal(&foreign), Some(&ScreenTabRefusalReason::NotOwner));
 }
@@ -382,7 +379,7 @@ async fn a_tab_the_repl_lost_is_closed() {
     }));
     let tab = open_tab(&engine).await;
     let sent = engine
-        .send(&key(), on_tab("reload", &tab, json!({})), soon())
+        .send_request(FakeDesktop::on_tab("reload", &tab, json!({})))
         .await;
     assert_eq!(refusal(&sent), Some(&ScreenTabRefusalReason::TabClosed));
 }
@@ -406,19 +403,19 @@ async fn a_dead_session_disconnects_its_tabs_for_good() {
     let tab = open_tab(&engine).await;
     // The server exits during the call: the effect may have landed.
     let sent = engine
-        .send(&key(), on_tab("reload", &tab, json!({})), soon())
+        .send_request(FakeDesktop::on_tab("reload", &tab, json!({})))
         .await;
     assert!(matches!(sent, TabSend::NoAnswer));
     // The tab is never re-run in a new session.
     let sent = engine
-        .send(&key(), on_tab("status", &tab, json!({})), soon())
+        .send_request(FakeDesktop::on_tab("status", &tab, json!({})))
         .await;
     assert_eq!(refusal(&sent), Some(&ScreenTabRefusalReason::Disconnected));
     // The ready answer was dropped: the next check starts a new server.
     assert_eq!(engine.diagnose().await.state, EngineDiagnosisState::Ready);
     assert_eq!(launcher.launches(), 2);
     let sent = engine
-        .send(&key(), on_tab("status", &tab, json!({})), soon())
+        .send_request(FakeDesktop::on_tab("status", &tab, json!({})))
         .await;
     assert_eq!(refusal(&sent), Some(&ScreenTabRefusalReason::Disconnected));
 }
@@ -431,9 +428,7 @@ async fn an_unavailable_aside_refuses_an_open_and_a_page_error_may_have_landed()
             true,
         ))
     }));
-    let sent = engine
-        .send(&key(), open("https://example.com/"), soon())
-        .await;
+    let sent = engine.send_request(open("https://example.com/")).await;
     assert_eq!(refusal(&sent), Some(&ScreenTabRefusalReason::Unavailable));
 
     let (engine, _) = make_engine(serving(|_| {
@@ -442,9 +437,7 @@ async fn an_unavailable_aside_refuses_an_open_and_a_page_error_may_have_landed()
             true,
         ))
     }));
-    let sent = engine
-        .send(&key(), open("https://example.com/"), soon())
-        .await;
+    let sent = engine.send_request(open("https://example.com/")).await;
     assert!(refusal(&sent).is_none());
 
     let (engine, _) = make_engine(serving(|_| {
@@ -453,9 +446,7 @@ async fn an_unavailable_aside_refuses_an_open_and_a_page_error_may_have_landed()
             true,
         ))
     }));
-    let sent = engine
-        .send(&key(), open("https://example.com/"), soon())
-        .await;
+    let sent = engine.send_request(open("https://example.com/")).await;
     assert!(matches!(
         sent,
         TabSend::Answered(ScreenTabOutcome::Unknown {
@@ -500,7 +491,7 @@ async fn page_output_cannot_forge_a_result() {
     }));
     let tab = open_tab_at(&engine, "https://example.com/").await;
     let status = engine
-        .send(&key(), on_tab("status", &tab, json!({})), soon())
+        .send_request(FakeDesktop::on_tab("status", &tab, json!({})))
         .await;
     let TabSend::Answered(ScreenTabOutcome::Ok {
         value: Some(value), ..
@@ -517,9 +508,7 @@ async fn a_process_that_died_before_the_call_never_got_it() {
     assert_eq!(engine.diagnose().await.state, EngineDiagnosisState::Ready);
     launcher.kill().await;
     // The open could not be written: nothing ran, so the router may try the next engine.
-    let sent = engine
-        .send(&key(), open("https://example.com/"), soon())
-        .await;
+    let sent = engine.send_request(open("https://example.com/")).await;
     assert!(matches!(sent, TabSend::NotSent), "{sent:?}");
     // The dead session and the ready answer are gone: the next check starts a new server.
     assert_eq!(engine.diagnose().await.state, EngineDiagnosisState::Ready);
@@ -546,10 +535,10 @@ async fn live_aside_round_trip() {
         started.elapsed()
     );
     let tab = open_tab_at(&engine, "https://example.com/").await;
-    let read = on_tab("read_page", &tab, json!({"maxChars": 200}));
+    let read = FakeDesktop::on_tab("read_page", &tab, json!({"maxChars": 200}));
     let TabSend::Answered(ScreenTabOutcome::Ok {
         value: Some(value), ..
-    }) = engine.send(&key(), read, soon()).await
+    }) = engine.send_request(read).await
     else {
         panic!("read_page");
     };
@@ -563,7 +552,7 @@ async fn live_aside_round_trip() {
         "{page}"
     );
     let close = engine
-        .send(&key(), on_tab("close", &tab, json!({})), soon())
+        .send_request(FakeDesktop::on_tab("close", &tab, json!({})))
         .await;
     assert!(
         matches!(close, TabSend::Answered(ScreenTabOutcome::Ok { .. })),
@@ -621,21 +610,19 @@ async fn browser_policy_refuses_blocked_hosts_and_closed_access_without_a_call()
     let tab = open_tab(&engine).await;
     let before = launcher.calls();
     engine.apply_browser_policy(blocking_policy(true)).await;
-    let sent = engine
-        .send(&key(), open("https://www.bank.example/"), soon())
-        .await;
+    let sent = engine.send_request(open("https://www.bank.example/")).await;
     assert_eq!(refusal(&sent), Some(&ScreenTabRefusalReason::BlockedHost));
-    let nav = on_tab("navigate", &tab, json!({"url": "https://bank.example/"}));
-    let sent = engine.send(&key(), nav, soon()).await;
+    let nav = FakeDesktop::on_tab("navigate", &tab, json!({"url": "https://bank.example/"}));
+    let sent = engine.send_request(nav).await;
     assert_eq!(refusal(&sent), Some(&ScreenTabRefusalReason::BlockedHost));
     engine.apply_browser_policy(blocking_policy(false)).await;
     let sent = engine
-        .send(&key(), on_tab("status", &tab, json!({})), soon())
+        .send_request(FakeDesktop::on_tab("status", &tab, json!({})))
         .await;
     assert_eq!(refusal(&sent), Some(&ScreenTabRefusalReason::BlockedHost));
     assert_eq!(launcher.calls(), before, "nothing ran");
     let close = engine
-        .send(&key(), on_tab("close", &tab, json!({})), soon())
+        .send_request(FakeDesktop::on_tab("close", &tab, json!({})))
         .await;
     assert!(matches!(
         close,
@@ -647,9 +634,7 @@ async fn browser_policy_refuses_blocked_hosts_and_closed_access_without_a_call()
 async fn a_tab_that_lands_on_a_blocked_host_is_closed_and_refused() {
     let (engine, launcher) = make_engine(serving(lands_on_blocked));
     engine.apply_browser_policy(blocking_policy(true)).await;
-    let sent = engine
-        .send(&key(), open("https://example.com/"), soon())
-        .await;
+    let sent = engine.send_request(open("https://example.com/")).await;
     assert_eq!(refusal(&sent), Some(&ScreenTabRefusalReason::BlockedHost));
     assert_eq!(launcher.calls(), 2, "open, then close");
     assert!(engine.tabs().is_empty(), "never recorded");
@@ -658,9 +643,7 @@ async fn a_tab_that_lands_on_a_blocked_host_is_closed_and_refused() {
 #[tokio::test]
 async fn returned_page_fields_are_redacted() {
     let (engine, _) = make_engine(serving(leaks_secrets));
-    let sent = engine
-        .send(&key(), open("https://example.com/"), soon())
-        .await;
+    let sent = engine.send_request(open("https://example.com/")).await;
     let TabSend::Answered(ScreenTabOutcome::Ok {
         value: Some(value), ..
     }) = sent
@@ -692,7 +675,7 @@ async fn a_tab_on_a_browser_internal_page_or_without_a_url_is_closed() {
         let (engine, _) = make_engine(serving(lands_on_restricted));
         let tab = open_tab(&engine).await;
         let sent = engine
-            .send(&key(), on_tab(op, &tab, json!({})), soon())
+            .send_request(FakeDesktop::on_tab(op, &tab, json!({})))
             .await;
         assert_eq!(
             refusal(&sent),
@@ -720,15 +703,15 @@ async fn open_and_navigate_refuse_urls_outside_the_agent_url_rule_without_a_call
         };
         checked += 1;
         let sent = engine
-            .send(&key(), ScreenTabRequest::Open { url: relay }, soon())
+            .send_request(ScreenTabRequest::Open { url: relay })
             .await;
         assert_eq!(
             refusal(&sent),
             Some(&ScreenTabRefusalReason::RestrictedUrl),
             "{url}"
         );
-        let nav = on_tab("navigate", &tab, json!({"url": url}));
-        let sent = engine.send(&key(), nav, soon()).await;
+        let nav = FakeDesktop::on_tab("navigate", &tab, json!({"url": url}));
+        let sent = engine.send_request(nav).await;
         assert_eq!(
             refusal(&sent),
             Some(&ScreenTabRefusalReason::RestrictedUrl),
@@ -833,11 +816,11 @@ async fn huge_page_text_and_dom_fields_stay_valid_json_under_32kib_cap() {
     });
     let tab = open_tab(&engine).await;
     let first = engine
-        .send(
-            &key(),
-            on_tab("read_page", &tab, json!({"offset": 0, "maxChars": 50_000})),
-            soon(),
-        )
+        .send_request(FakeDesktop::on_tab(
+            "read_page",
+            &tab,
+            json!({"offset": 0, "maxChars": 50_000}),
+        ))
         .await;
     let TabSend::Answered(ScreenTabOutcome::Ok {
         value: Some(first_val),
@@ -855,15 +838,11 @@ async fn huge_page_text_and_dom_fields_stay_valid_json_under_32kib_cap() {
     assert_eq!(next_offset as usize, first_text.chars().count());
 
     let second = engine
-        .send(
-            &key(),
-            on_tab(
-                "read_page",
-                &tab,
-                json!({"offset": next_offset, "maxChars": 50_000}),
-            ),
-            soon(),
-        )
+        .send_request(FakeDesktop::on_tab(
+            "read_page",
+            &tab,
+            json!({"offset": next_offset, "maxChars": 50_000}),
+        ))
         .await;
     let TabSend::Answered(ScreenTabOutcome::Ok {
         value: Some(second_val),
@@ -900,11 +879,11 @@ async fn huge_page_text_and_dom_fields_stay_valid_json_under_32kib_cap() {
     });
     let tab = open_tab(&engine).await;
     let emoji_res = engine
-        .send(
-            &key(),
-            on_tab("read_page", &tab, json!({"offset": 0, "maxChars": 20_000})),
-            soon(),
-        )
+        .send_request(FakeDesktop::on_tab(
+            "read_page",
+            &tab,
+            json!({"offset": 0, "maxChars": 20_000}),
+        ))
         .await;
     let TabSend::Answered(ScreenTabOutcome::Ok {
         value: Some(emoji_val),
@@ -935,9 +914,7 @@ async fn huge_page_text_and_dom_fields_stay_valid_json_under_32kib_cap() {
         }),
     });
     engine.apply_browser_policy(blocking_policy(true)).await;
-    let sent = engine
-        .send(&key(), open("https://example.com/"), soon())
-        .await;
+    let sent = engine.send_request(open("https://example.com/")).await;
     assert_eq!(refusal(&sent), Some(&ScreenTabRefusalReason::BlockedHost));
 
     // 4. JSON-escaped 40 KiB text (`"\\\n`) and secret redaction must stay valid JSON without
@@ -962,15 +939,11 @@ async fn huge_page_text_and_dom_fields_stay_valid_json_under_32kib_cap() {
     });
     let tab = open_tab(&engine).await;
     let esc_res = engine
-        .send(
-            &key(),
-            on_tab(
-                "read_page",
-                &tab,
-                json!({"offset": 0, "maxChars": escaped_total}),
-            ),
-            soon(),
-        )
+        .send_request(FakeDesktop::on_tab(
+            "read_page",
+            &tab,
+            json!({"offset": 0, "maxChars": escaped_total}),
+        ))
         .await;
     let TabSend::Answered(ScreenTabOutcome::Ok {
         value: Some(esc_val),
@@ -1086,9 +1059,7 @@ async fn cold_probe_survives_past_warm_diagnosis_budget_while_warm_probe_times_o
 
     // 2. Drop cached Ready while keeping the live session open (warm state).
     unavailable_on_open.store(true, Ordering::SeqCst);
-    let sent = engine
-        .send(&key(), open("https://example.com/"), soon())
-        .await;
+    let sent = engine.send_request(open("https://example.com/")).await;
     assert_eq!(refusal(&sent), Some(&ScreenTabRefusalReason::Unavailable));
 
     // 3. Warm re-probe: session is already connected, so it must stay bounded by 2s DIAGNOSIS_BUDGET.

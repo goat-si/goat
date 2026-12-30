@@ -1,7 +1,4 @@
-//! Every machine's provider limits (lane goat2_p6_fleet_usage, docs/lanes/goat2_p6_fleet_usage.md):
-//! the per-machine projection `subscribe_fleet_usage` serves and the delta between two of them.
-//! Pure: the host feeds it the machines' last statuses; merging accounts is the UI's (by
-//! `ProviderWireUsage.accountKey` only).
+//! `subscribe_fleet_usage` reports limits per machine. Only the UI merges accounts by `accountKey`.
 
 use std::collections::BTreeMap;
 
@@ -9,9 +6,8 @@ use goat2_contracts::{
     FleetMachineUsage, FleetProviderUsage, MAX_FLEET_USAGE_PROVIDERS, MachineRef, MachineState,
 };
 
-/// One machine's entry: its providers that have a reading, sorted by instance id, one per instance
-/// (the first wins), at most [MAX_FLEET_USAGE_PROVIDERS]. None when no provider has a reading, so a
-/// machine without limits is not listed.
+/// Keep the first reading per instance, sorted by ID and capped at [MAX_FLEET_USAGE_PROVIDERS].
+/// Omit machines without readings.
 pub fn machine_usage(
     machine: MachineRef,
     state: MachineState,
@@ -46,10 +42,8 @@ pub fn by_node(machines: Vec<FleetMachineUsage>) -> BTreeMap<String, FleetMachin
         .collect()
 }
 
-/// What a `fleet_usage_delta` carries from `prev` to `next`: the machines that are new or whose
-/// readings, name or state differ (whole, with their latest `lastSeenAt`), and the node ids that
-/// left, both sorted by node id. None when nothing changed. `lastSeenAt` alone moves on every
-/// 15 s status read and is no change, so an idle fleet sends no frame however often it is read.
+/// Ignore `lastSeenAt` for equality so idle polls send no frame. Deltas still carry
+/// the latest timestamp for changed machines and list removed IDs in node order.
 fn same_readings(a: &FleetMachineUsage, b: &FleetMachineUsage) -> bool {
     a.machine == b.machine && a.state == b.state && a.providers == b.providers
 }

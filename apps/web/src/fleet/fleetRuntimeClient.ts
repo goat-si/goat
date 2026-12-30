@@ -1,8 +1,8 @@
-// Local-UI HTTP client & external store for Fleet Routing + Runtime Tiers (`/api/fleet/runtime-status` &
-// `/api/fleet/routing-settings`, frozen contract #264). Strictly enforces managed relay `allowProxy=false`,
-// Tailscale-only opt-in proxy routing, OpenCodex 1st-class env isolation, and fail-closed CLI Proxy validation.
+// The managed relay forbids proxying. Keep OpenCodex isolated and require explicit opt-in for Tailscale routing.
+import { authHeaders } from "../host/authHeaders.ts";
 import { useSyncExternalStore } from "react";
-import { resolveHostHttpConfig, type FleetHostHttpConfig } from "./fleetControlClient.ts";
+import type { FleetHostHttpConfig } from "./fleetControlClient.ts";
+import { createFleetStatusStore, type FleetStatusSnapshot } from "./fleetStatusStore.ts";
 import { asRecord, asNonEmptyString as asString } from "~/lib/records.ts";
 
 export type TailscaleProbeState = "running" | "stopped" | "missing";
@@ -50,13 +50,7 @@ export interface FleetRoutingSettingsUpdate {
   readonly cliProxyEndpoint?: string | null;
 }
 
-export interface FleetRuntimeStoreSnapshot {
-  readonly phase: "idle" | "loading" | "ready" | "error";
-  readonly data: FleetRuntimeStatusPayload | null;
-  readonly error: string | null;
-  readonly saving: boolean;
-  readonly fakeMode: boolean;
-}
+export type FleetRuntimeStoreSnapshot = FleetStatusSnapshot<FleetRuntimeStatusPayload>;
 
 export type CliProxyEndpointValidationError =
   | "invalid_url"
@@ -142,13 +136,6 @@ export function validateCliProxyEndpoint(
     return { ok: true, normalized: parsed.toString().replace(/\/+$/, ""), routeClass: "tailnet" };
   }
   return { ok: false, reason: "host_not_allowed" };
-}
-
-function authHeaders(token: string, jsonBody = false): Record<string, string> {
-  const headers: Record<string, string> = {};
-  if (token.length > 0) headers.Authorization = `Bearer ${token}`;
-  if (jsonBody) headers["Content-Type"] = "application/json";
-  return headers;
 }
 
 export function parseFleetRuntimeStatus(raw: unknown): FleetRuntimeStatusPayload | null {
@@ -258,8 +245,10 @@ export async function saveFleetRoutingSettings(
   return parsed;
 }
 
+type FleetRuntimeFakeVariant = "ready" | "unavailable" | "blocked";
+
 export function buildFakeFleetRuntimeStatus(
-  variant: "ready" | "unavailable" | "blocked" = "ready",
+  variant: FleetRuntimeFakeVariant = "ready",
 ): FleetRuntimeStatusPayload {
   if (variant === "unavailable") {
     return {
@@ -327,95 +316,26 @@ export function buildFakeFleetRuntimeStatus(
   };
 }
 
-// ---------- Shared Reactive External Store (zero component useEffects) ----------
+const store = createFleetStatusStore<FleetRuntimeStatusPayload, FleetRuntimeFakeVariant>(
+  fetchFleetRuntimeStatus,
+  "Could not read host runtime status",
+  buildFakeFleetRuntimeStatus,
+  "ready",
+);
 
-const INITIAL_STATE: FleetRuntimeStoreSnapshot = {
-  phase: "idle",
-  data: null,
-  error: null,
-  saving: false,
-  fakeMode: false,
-};
+export const setFleetRuntimeTarget = store.setTarget;
+export const configureFleetRuntimeFakeMode = store.configureFakeMode;
+export const refreshFleetRuntimeStatus = store.refresh;
+export const __resetFleetRuntimeStoreForTests = store.resetForTests;
 
-let storeState: FleetRuntimeStoreSnapshot = INITIAL_STATE;
-const storeListeners = new Set<() => void>();
-let hydratedBase: string | null = null;
-let testConfigOverride: FleetHostHttpConfig | null | undefined;
-let testFetchOverride: FetchLike | undefined;
-
-function emit(next: FleetRuntimeStoreSnapshot): void {
-  storeState = next;
-  for (const listener of storeListeners) listener();
-}
-
-/** Another machine whose routing this store reads and changes (Fleet > Routing scoped to it); null: this host. */
-let targetOverride: { readonly config: FleetHostHttpConfig; readonly fetchImpl: FetchLike } | null = null;
-/** Bumped on every target switch: an answer from an earlier target never lands in the current view. */
-let targetGeneration = 0;
-
-/** Point the store at another machine (or back at this host with null); the next read starts fresh. */
-export function setFleetRuntimeTarget(target: { readonly config: FleetHostHttpConfig; readonly fetchImpl: FetchLike } | null): void {
-  if ((target?.config.baseUrl ?? null) === (targetOverride?.config.baseUrl ?? null)) return;
-  targetOverride = target;
-  targetGeneration += 1;
-  hydratedBase = null;
-  emit(INITIAL_STATE);
-  if (storeListeners.size > 0) void refreshFleetRuntimeStatus();
-}
-
-function activeConfig(): FleetHostHttpConfig | null {
-  if (targetOverride) return targetOverride.config;
-  if (testConfigOverride !== undefined) return testConfigOverride;
-  return resolveHostHttpConfig();
-}
-
-function activeFetch(): FetchLike {
-  return targetOverride?.fetchImpl ?? testFetchOverride ?? globalThis.fetch;
-}
-
-export function configureFleetRuntimeFakeMode(enabled: boolean, variant: "ready" | "unavailable" | "blocked" = "ready"): void {
-  if (!enabled) {
-    if (storeState.fakeMode) {
-      hydratedBase = null;
-      emit(INITIAL_STATE);
-    }
-    return;
-  }
-  if (storeState.fakeMode && hydratedBase === `fake:${variant}`) return;
-  hydratedBase = `fake:${variant}`;
-  emit({
-    phase: "ready",
-    data: buildFakeFleetRuntimeStatus(variant),
-    error: null,
-    saving: false,
-    fakeMode: true,
-  });
-}
-
-export async function refreshFleetRuntimeStatus(): Promise<FleetRuntimeStatusPayload | null> {
-  if (storeState.fakeMode) return storeState.data;
-  const config = activeConfig();
-  if (!config) return null;
-  const gen = targetGeneration;
-  const fetchImpl = activeFetch();
-  hydratedBase = config.baseUrl;
-  emit({ ...storeState, phase: storeState.data ? storeState.phase : "loading", error: null });
-  try {
-    const data = await fetchFleetRuntimeStatus(config, fetchImpl);
-    if (gen !== targetGeneration) return null;
-    emit({ ...storeState, phase: "ready", data, error: null });
-    return data;
-  } catch (err) {
-    if (gen !== targetGeneration) return null;
-    const message = err instanceof Error ? err.message : "Could not read host runtime status";
-    emit({ ...storeState, phase: "error", error: message });
-    return null;
-  }
+export function useFleetRuntimeStatus(): FleetRuntimeStoreSnapshot {
+  return useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
 }
 
 export async function updateFleetRoutingSettings(
   update: FleetRoutingSettingsUpdate,
 ): Promise<FleetRuntimeStatusPayload | null> {
+  const storeState = store.getSnapshot();
   if (storeState.fakeMode && storeState.data) {
     const nextTsProxy = update.tailscaleProxyRouting ?? storeState.data.tailscale.proxyRoutingEnabled;
     const nextCliEnabled = update.cliProxyEnabled ?? storeState.data.cliProxy.enabled;
@@ -444,56 +364,13 @@ export async function updateFleetRoutingSettings(
         routeClass,
       },
     };
-    emit({ ...storeState, phase: "ready", data: nextData, error: null, saving: false });
+    store.emit({ ...storeState, phase: "ready", data: nextData, error: null, saving: false });
     return nextData;
   }
-  const config = activeConfig();
-  if (!config) throw new Error("Local host is not connected.");
-  const gen = targetGeneration;
-  const fetchImpl = activeFetch();
-  emit({ ...storeState, saving: true, error: null });
-  try {
-    const data = await saveFleetRoutingSettings(config, update, fetchImpl);
-    if (gen !== targetGeneration) return null;
-    emit({ ...storeState, phase: "ready", data, error: null, saving: false });
-    return data;
-  } catch (err) {
-    if (gen !== targetGeneration) return null;
-    const msg = err instanceof Error ? err.message : "Could not save routing settings";
-    emit({ ...storeState, saving: false, error: msg });
-    throw err;
-  }
-}
-
-function subscribe(listener: () => void): () => void {
-  storeListeners.add(listener);
-  if (!storeState.fakeMode) {
-    const config = activeConfig();
-    if (config && hydratedBase !== config.baseUrl) {
-      void refreshFleetRuntimeStatus();
-    }
-  }
-  return () => {
-    storeListeners.delete(listener);
-  };
-}
-
-function getSnapshot(): FleetRuntimeStoreSnapshot {
-  return storeState;
-}
-
-export function useFleetRuntimeStatus(): FleetRuntimeStoreSnapshot {
-  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
-}
-
-/** Test-only store reset & dependency injection hook. */
-export function __resetFleetRuntimeStoreForTests(opts?: {
-  readonly snapshot?: FleetRuntimeStoreSnapshot;
-  readonly config?: FleetHostHttpConfig | null;
-  readonly fetchImpl?: FetchLike;
-}): void {
-  hydratedBase = null;
-  testConfigOverride = opts?.config;
-  testFetchOverride = opts?.fetchImpl;
-  emit(opts?.snapshot ?? INITIAL_STATE);
+  return store.save(
+    (config, fetchImpl) => saveFleetRoutingSettings(config, update, fetchImpl),
+    (data) => ({ phase: "ready", data, error: null }),
+    "Could not save routing settings",
+    "Local host is not connected.",
+  );
 }

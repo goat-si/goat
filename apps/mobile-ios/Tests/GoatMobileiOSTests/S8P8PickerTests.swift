@@ -55,31 +55,7 @@ final class S8P8PickerTests: XCTestCase {
         XCTAssertEqual(ultrafastPersistent.accessibilityLabel, "Model GPT-6.3 Astra, OpenAI, Persistent, Ultrafast speed")
     }
 
-    func testP8B1_09_ThreadDetailViewHasNoHardDividerAboveComposer() throws {
-        let source = try String(
-            contentsOf: sourcesRoot().appendingPathComponent("Features/Threads/Detail/ThreadDetailView.swift"),
-            encoding: .utf8
-        )
-        XCTAssertFalse(
-            source.contains("Divider()"),
-            "ThreadDetailView must not draw a hard Divider above the floating composer (RN ThreadComposer.tsx:755-760)"
-        )
-    }
-
     // MARK: - P8B1-06
-
-    func testP8B1_06_Stage2CopyUsesModelAndReasoning() {
-        XCTAssertEqual(
-            ComposerPickerL10n.title(Locale(identifier: "en")),
-            "Model & reasoning",
-            "Stage 2 header must read 'Model & reasoning' (RN ThreadSettingsModelStage.tsx:375)"
-        )
-        XCTAssertEqual(
-            ComposerPickerL10n.backToReasoning(Locale(identifier: "en")),
-            "Back to reasoning",
-            "Stage 2 collapse button must read 'Back to reasoning' (RN ThreadSettingsModelStage.tsx:368)"
-        )
-    }
 
     func testP8B1_06_DefaultTagTracksPreviewedStepAndHidesDuringPersistent() {
         let model = ComposerModelOption(

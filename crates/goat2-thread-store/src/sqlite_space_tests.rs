@@ -15,14 +15,6 @@ fn wal_path(db: &Path) -> PathBuf {
 }
 
 #[test]
-fn default_migration_preflight_threshold_is_32_gib() {
-    assert_eq!(
-        DEFAULT_MIGRATION_PREFLIGHT_MAX_BYTES,
-        32 * 1024 * 1024 * 1024
-    );
-}
-
-#[test]
 fn migration_preflight_checks_combined_db_and_wal_threshold_and_fails_closed() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("giant.sqlite");

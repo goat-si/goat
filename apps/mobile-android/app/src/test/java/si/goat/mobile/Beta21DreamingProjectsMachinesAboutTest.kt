@@ -1,31 +1,17 @@
 package si.goat.mobile
 
-import android.os.Handler
+import si.goat.mobile.testsupport.ThemedScreen
+import si.goat.mobile.testsupport.InMemorySecretStore
+import si.goat.mobile.testsupport.foregroundApplication
 import android.os.Looper
-import androidx.activity.ComponentActivity
-import androidx.compose.runtime.BroadcastFrameClock
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.Recomposer
-import androidx.compose.runtime.snapshots.Snapshot
-import androidx.compose.ui.ExperimentalComposeUiApi
-import androidx.compose.ui.platform.ComposeView
-import androidx.compose.ui.platform.ViewRootForTest
-import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.semantics.getAllSemanticsNodes
 import androidx.compose.ui.semantics.getOrNull
-import androidx.compose.ui.state.ToggleableState
-import androidx.compose.ui.text.AnnotatedString
-import java.time.Duration
 import java.util.Locale
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.android.asCoroutineDispatcher
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -41,9 +27,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
-import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
-import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import si.goat.mobile.core.ffi.NativeChangeKind
@@ -51,12 +35,8 @@ import si.goat.mobile.core.ffi.NativeClientChange
 import si.goat.mobile.core.models.*
 import si.goat.mobile.core.rpc.HostLiveFeatureFrameBus
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
-import si.goat.mobile.core.storage.SecureSecretStore
-import si.goat.mobile.core.transport.LiveGoatCoreClientPairing
 import si.goat.mobile.core.transport.PenChannel
-import si.goat.mobile.designsystem.theme.GoatNativeTheme
 import si.goat.mobile.features.devtools.CoreValueResult
-import si.goat.mobile.features.library.projects.ApprovalCodec
 import si.goat.mobile.features.liveview.LiveViewHostRpc
 import si.goat.mobile.features.settings.*
 import si.goat.mobile.features.settings.machines.*
@@ -69,7 +49,7 @@ import si.goat.mobile.preview.PreviewGoatCoreClient
  * Beta .21 lane A4: Dreaming provider access (P1-68), project actions, folder, icon and members (P1-72, P2-47),
  * and computer use readiness on a machine (P2-80).
  */
-@OptIn(ExperimentalCoroutinesApi::class, ExperimentalComposeUiApi::class)
+@OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w411dp-h4000dp-mdpi")
 class Beta21DreamingProjectsMachinesAboutTest {
@@ -94,114 +74,14 @@ class Beta21DreamingProjectsMachinesAboutTest {
 
     // ---- Harness ----
 
-    private class InMemorySecretStore : SecureSecretStore {
-        private val data = LinkedHashMap<String, String>()
-        override fun contains(key: String) = key in data
-        override fun getString(key: String) = data[key]
-        override fun putString(key: String, value: String): Boolean {
-            data[key] = value
-            return true
-        }
-        override fun remove(key: String) = data.remove(key) != null
-    }
-
-    /**
-     * Renders with its own recomposer. Compose's default one is a process singleton bound to the first Robolectric
-     * test's looper, so a later test would draw one frame and then never recompose.
-     */
-    private class Ui(content: @Composable () -> Unit) {
-        private val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
-        private val frameClock = BroadcastFrameClock()
-        private val uiContext = Handler(Looper.getMainLooper()).asCoroutineDispatcher() + frameClock
-        private val recomposer = Recomposer(uiContext)
-        private val recomposeJob = CoroutineScope(uiContext).launch(start = CoroutineStart.UNDISPATCHED) {
-            recomposer.runRecomposeAndApplyChanges()
-        }
-        private var frameNanos = 0L
-        private val view = ComposeView(controller.get())
-
-        init {
-            view.setParentCompositionContext(recomposer)
-            view.setContent { GoatNativeTheme { content() } }
-            controller.get().setContentView(view)
-            settle()
-        }
-
-        fun settle() = repeat(8) {
-            Snapshot.sendApplyNotifications()
-            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(50))
-            frameNanos += 50_000_000L
-            frameClock.sendFrame(frameNanos)
-            composeRoots().forEach { it.measureAndLayoutForTest() }
-            shadowOf(Looper.getMainLooper()).idle()
-        }
-
-        /** Loads hop through real IO threads, so poll with a bound instead of assuming one idle pass is enough. */
-        fun await(what: String, ready: () -> Boolean) {
-            val deadline = System.nanoTime() + 10_000_000_000L
-            while (!ready()) {
-                if (System.nanoTime() > deadline) throw AssertionError("Timed out waiting for $what in ${texts()}")
-                Thread.sleep(20) // discipline-allow: test-fixed-sleep one tick of a bounded 10 s poll
-                settle()
-            }
-        }
-
-        private fun nodes(): List<SemanticsNode> =
-            composeRoots().flatMap { it.semanticsOwner.getAllSemanticsNodes(mergingEnabled = true) }
-
-        private fun composeRoots(): List<ViewRootForTest> = buildList {
-            fun walk(v: android.view.View) {
-                if (v is ViewRootForTest) add(v)
-                if (v is android.view.ViewGroup) for (i in 0 until v.childCount) walk(v.getChildAt(i))
-            }
-            // Dialogs live in their own windows, so walk every root.
-            android.view.inspector.WindowInspector.getGlobalWindowViews().forEach(::walk)
-        }
-
-        private fun textsOf(node: SemanticsNode): List<String> =
+    private class Ui(content: @Composable () -> Unit) : ThemedScreen(content) {
+        override fun textsOf(node: SemanticsNode): List<String> =
             node.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text } +
                 listOfNotNull(node.config.getOrNull(SemanticsProperties.EditableText)?.text) +
                 node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty()
 
-        fun texts(): List<String> = nodes().flatMap(::textsOf)
-
-        fun has(text: String): Boolean = texts().any { it.contains(text) }
-
-        private fun clickable(label: String) = nodes().filter { node ->
-            textsOf(node).any { it == label } && node.config.getOrNull(SemanticsActions.OnClick) != null
-        }
-
-        fun canClick(label: String): Boolean = clickable(label).isNotEmpty()
-
-        /** The state of the switch named [label], or null when it is missing or carries no toggle. */
-        fun switchState(label: String): Boolean? = nodes().lastOrNull { node ->
-            textsOf(node).any { it == label } && node.config.getOrNull(SemanticsProperties.ToggleableState) != null
-        }?.config?.getOrNull(SemanticsProperties.ToggleableState)?.let { it == ToggleableState.On }
-
         fun isEnabled(label: String): Boolean = clickable(label).lastOrNull()
             ?.config?.getOrNull(SemanticsProperties.Disabled) == null
-
-        fun type(fieldDescription: String, text: String) {
-            val field = nodes().lastOrNull { node ->
-                node.config.getOrNull(SemanticsActions.SetText) != null && textsOf(node).any { it == fieldDescription }
-            } ?: throw AssertionError("No field '$fieldDescription' in ${texts()}")
-            field.config[SemanticsActions.SetText].action?.invoke(AnnotatedString(text))
-            settle()
-        }
-
-        fun click(label: String) {
-            val target = clickable(label).lastOrNull() ?: throw AssertionError("No clickable '$label' in ${texts()}")
-            target.config[SemanticsActions.OnClick].action?.invoke()
-            settle()
-        }
-
-        fun close() {
-            view.disposeComposition()
-            shadowOf(Looper.getMainLooper()).idle()
-            recomposer.cancel()
-            recomposeJob.cancel()
-            controller.pause().stop().destroy()
-        }
     }
 
     private class FakeHostRpc(
@@ -232,16 +112,9 @@ class Beta21DreamingProjectsMachinesAboutTest {
 
     private fun TestScope.attachLive(): Live {
         val bridge = FakeNativeClientBridge()
-        val context = RuntimeEnvironment.getApplication()
+        val context = foregroundApplication()
         val store = InMemorySecretStore()
-        store.putString(
-            LiveGoatCoreClientPairing.KEY_PAIRED_HOSTS,
-            JSONArray().put(
-                JSONObject().put("environmentId", ENV).put("label", "Mac Studio").put("nodeId", "node-$ENV")
-                    .put("remoteNoisePubB64", ApprovalCodec.encode(ByteArray(32) { 0x11 })).put("deviceId", "phone-dev-1")
-                    .put("relays", JSONArray().put("wss://relay.example")).put("direct", JSONArray()),
-            ).toString(),
-        )
+        store.seedSettingsHost(ENV, "phone-dev-1")
         bridge.rpcResponder = { true to "{}" }
         val client = LiveGoatCoreClient(
             penChannel = PenChannel.DEV,

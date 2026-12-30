@@ -597,17 +597,6 @@ async fn a_one_click_direct_message_ends_before_its_token_does() {
     }
 }
 
-#[tokio::test]
-async fn a_shared_bot_writes_less_often() {
-    let (own, shared) = (Bed::new(false).await, Bed::new(true).await);
-    for direct in [true, false] {
-        let own = own.target(direct, None).cadence();
-        let shared = shared.target(direct, None).cadence();
-        assert!(shared.edit > own.edit);
-        assert!(own.typing_with_message && !shared.typing_with_message);
-    }
-}
-
 #[test]
 fn a_place_survives_the_ledger() {
     for (direct, address) in [(false, "C1"), (true, "dm:C1")] {

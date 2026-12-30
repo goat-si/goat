@@ -20,7 +20,6 @@ import type {
 import { isPendingApprovalRequest, isPendingUserInputRequest } from "@goat2/contracts";
 import * as DateTime from "effect/DateTime";
 
-import { projectDisplayTitle } from "@goat2/client/runtime/goat2/folderPlacement";
 import { formatSubagentDisplayTitle } from "./subagentDisplay.ts";
 
 export interface EnvironmentProject extends OrchestrationProjectShell {
@@ -28,15 +27,6 @@ export interface EnvironmentProject extends OrchestrationProjectShell {
   readonly isScratch?: true;
   /** Original shell title when presentation hides a worktree leaf. Use for destination matching. */
   readonly sourceTitle?: string;
-}
-
-/**
- * The projection stays nested so the server projection and all structurally
- * shared collections retain their identities.
- */
-export interface EnvironmentThread {
-  readonly environmentId: EnvironmentId;
-  readonly projection: OrchestrationV2ThreadProjection;
 }
 
 type ProjectionTurnItem = OrchestrationV2ThreadProjection["turnItems"][number];
@@ -276,16 +266,6 @@ function shellRuntime(thread: OrchestrationV2ThreadShell): ThreadRuntimeSummary 
     usageLimitResetAt: thread.usageLimitResetAt ?? null,
     updatedAt: iso(thread.updatedAt),
   };
-}
-
-export function scopeProject(
-  environmentId: EnvironmentId,
-  project: OrchestrationProjectShell,
-): EnvironmentProject {
-  const title = projectDisplayTitle(project);
-  return title === project.title
-    ? { ...project, environmentId }
-    : { ...project, environmentId, sourceTitle: project.title, title };
 }
 
 export type PendingSubagentRequest = "approval" | "user_input";

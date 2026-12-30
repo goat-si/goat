@@ -1,23 +1,15 @@
-//! Gitea / Forgejo login of the user: a host-bound environment token or tea's saved login.
+//! After stored credentials, [`GiteaCredentials::source_for`] rereads host-bound environment and
+//! tea logins per snapshot. Never send a token to a host selected solely by a repository remote.
 //!
-//! `resolve_credential_source_typed` (host.rs) consults [`GiteaCredentials::source_for`] after the
-//! stored credential (Settings token). It answers only for a host that the environment or tea's config
-//! names as a Gitea server, so a repository remote naming another host never receives a token.
+//! Bind GITEA_SERVER_TOKEN to GITEA_SERVER_URL. Bind GITEA_TOKEN to the first set of
+//! GITEA_CLI_HOST, GITEA_INSTANCE_URL and GITEA_SERVER_URL regardless of the requested host. See
+//! Orca `src/main/gitea/auth-config.ts:79-95` @ 1ff2ea4ccf4 (MIT, Copyright (c) 2026 Lovecast
+//! Inc.).
 //!
-//! Sources, freshly read for every snapshot (CredentialSource contract, credentials.rs):
-//! 1. Environment, each token bound to exactly one server URL: `GITEA_SERVER_TOKEN` to
-//!    `GITEA_SERVER_URL` (tea), `GITEA_TOKEN` to the first set of `GITEA_CLI_HOST`,
-//!    `GITEA_INSTANCE_URL`, `GITEA_SERVER_URL` (gt), whatever host is asked for, so a token never
-//!    reaches a second server named by another variable. Orca binds its token the same way (src/main/gitea/auth-config.ts:79-95
-//!    @ 1ff2ea4ccf4, MIT, Copyright (c) 2026 Lovecast Inc.). The environment wins over tea, as
-//!    GH_TOKEN wins over gh.
-//! 2. tea's `config.yml` `logins` whose `url` is this host. Several: the `default: true` one, else
-//!    none. A URL with a path (Gitea under a subpath) is skipped: a snapshot origin has no path.
-//!
-//! The token's account is read with that token through the native Forgejo viewer read before the
-//! snapshot is made, and cached by origin and token fingerprint. A tea login recording another user,
-//! an unreachable server or any doubt yields no snapshot. No token reaches an error, a log, a Debug
-//! string or a child process (none is started).
+//! Environment wins over tea's `config.yml`. Match tea URLs by host without subpaths and require
+//! a default for multiple matches. Verify the account via the native Forgejo viewer, caching by
+//! origin and token fingerprint. Refuse mismatches and unverifiable accounts. Never expose tokens
+//! through errors, logs, Debug or child processes.
 
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -50,8 +42,7 @@ pub trait GiteaAccountReader: Send + Sync {
     async fn account(&self, origin: &str, token: &SecretValue) -> Result<String, CredentialError>;
 }
 
-/// Where the login is read from. Production uses the defaults (process environment, tea's
-/// platform config path); tests inject both.
+/// Defaults to the process environment and tea's platform config path.
 #[derive(Clone, Default)]
 pub struct GiteaCredentialConfig {
     /// Environment read instead of the host process environment (tests).
@@ -110,8 +101,7 @@ impl GiteaCredentials {
         is_configured_host(&self.config, host).await
     }
 
-    /// A source for `host` that reads the login again on every snapshot, or None when nothing
-    /// configures `host` as a Gitea server.
+    /// Reread each snapshot. Return None for unconfigured hosts.
     pub async fn source_for(self: &Arc<Self>, host: &str) -> Option<Arc<dyn CredentialSource>> {
         let host = normalize_host(host)?;
         if !self.configures(&host).await {
@@ -361,9 +351,8 @@ async fn read_capped(path: &Path) -> Option<String> {
     (text.len() as u64 <= CONFIG_CAP).then_some(text)
 }
 
-/// Reads the `logins` list tea writes (gopkg.in/yaml.v3 block style, flat `key: value` scalars).
-/// Only `url`, `token`, `user` and `default` are kept. A login with anything this reader does not
-/// understand (nested values, block scalars, unknown escapes) is skipped, never guessed.
+/// Read tea's flat YAML login fields (`url`, `token`, `user`, `default`). Skip ambiguous entries
+/// including nested values, block scalars and unknown escapes.
 pub(crate) fn parse_tea_logins(text: &str) -> Vec<TeaLogin> {
     let mut logins = Vec::new();
     let mut in_logins = false;

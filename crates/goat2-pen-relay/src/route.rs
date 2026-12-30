@@ -1,14 +1,6 @@
-//! Which handler a request path reaches: the public listener (`Server.ServeHTTP`, `relayserver.go:488-557`) and
-//! the admin listener (`Server.AdminHandler`, `relayserver.go:420-445`). Shared so the core (P3-A), the tunnel
-//! (P3-B), the policy endpoints (P3-C) and serving and the extensions (P3-D) agree on one table.
-//!
-//! The input is the request's decoded path, Go's `URL.Path` (percent escapes decoded, nothing cleaned): the core
-//! decodes before it routes, so `/v1/node/a%2Fb` is a 404 as in Go and never a node id with an escape in it.
-//! What the route leaves to its handler: the Host check against the public origin (it runs first, 421), refusing
-//! the admin routes when `DisablePublicAdmin` is set and `/v2/tunnel/` when the tunnel is off (404), and the node
-//! id check (400 `bad node id`).
-//!
-//! Owner: P3-0, then the P3-A integrator.
+//! Route decoded, uncleaned paths (`relayserver.go:488-557`, `relayserver.go:420-445`). A decoded slash in a
+//! node ID yields 404. Handlers check Host first (421), hide disabled admin or tunnel routes (404) and
+//! validate node IDs (400).
 
 use crate::hooks::Role;
 
@@ -17,13 +9,13 @@ use crate::hooks::Role;
 pub enum Route<'a> {
     /// `/healthz`: [`crate::contract::HEALTHZ_BODY`].
     Healthz,
-    /// A revocation, owner-slot or entitlement-observe endpoint (P3-C).
+    /// A revocation, owner-slot or entitlement-observe endpoint.
     Admin(AdminRoute),
-    /// `POST /v2/ws-ticket`: a single-use browser tunnel ticket (P3-C, `ws_ticket.go`).
+    /// `POST /v2/ws-ticket`: a single-use browser tunnel ticket (`ws_ticket.go`).
     WsTicket,
-    /// `/v1/account-room/<room>` (P3-D, `accountroom.go`); the room id is checked by its handler.
+    /// `/v1/account-room/<room>` (`accountroom.go`). The handler checks the room ID.
     AccountRoom(&'a str),
-    /// Any path under `/v1/push/` (P3-D, `push_http.go`), whole.
+    /// The complete path under `/v1/push/` (`push_http.go`).
     Push(&'a str),
     /// `/v1/node/<id>`, `/v1/client/<id>` or `/v2/tunnel/<id>` (`parseRoute`); the id may be empty or invalid.
     Socket { role: Role, node_id: &'a str },

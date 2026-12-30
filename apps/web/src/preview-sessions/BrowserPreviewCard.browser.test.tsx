@@ -63,12 +63,20 @@ afterEach(async () => {
 /** A 1x1 PNG: the screenshot a goat_screen_run cell gave the model. */
 const SHOT_PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==";
 
+type MountOptions = {
+  height?: number;
+  detailsHeight?: number;
+  screenRunTab?: string;
+  second?: boolean;
+  agentActs?: boolean;
+};
+
 /**
  * One local thread with an active run, served by the demo host; with `screenRunTab`, a goat_screen_run call on a tab
  * labelled so, completed now with a screenshot (a browser card with an image and no tab id), and with `second`, a second
  * local thread with an active run.
  */
-function world(options: { readonly screenRunTab?: string; readonly second?: boolean } = {}) {
+function world(options: MountOptions) {
   const base = demoWorld();
   const local = Object.keys(base.threads).filter((key) => !base.threads[key]!.card.machine && !base.threads[key]!.card.archivedAt);
   const id = local[0]!;
@@ -92,8 +100,15 @@ function world(options: { readonly screenRunTab?: string; readonly second?: bool
   return { base, id, otherId };
 }
 
-async function mount(viewport: { width: number; height: number }, detailsHeight: number, options: { readonly screenRunTab?: string; readonly second?: boolean; readonly agentActs?: boolean } = {}) {
-  await page.viewport(viewport.width, viewport.height);
+function openAgentTab(threadKey: string) {
+  for (const listener of agentTabListeners) {
+    listener({ action: "open", threadKey, tabId: "agent-tab", url: "https://agent.test/" });
+  }
+}
+
+async function mount(options: MountOptions = {}) {
+  const { height = 900, detailsHeight = 120 } = options;
+  await page.viewport(1600, height);
   const { base, id, otherId } = world(options);
   const fake = new FakeHost(base, { runStepMs: 60_000 });
   const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "test" });
@@ -136,7 +151,7 @@ async function mount(viewport: { width: number; height: number }, detailsHeight:
   await expect.poll(() => client.getSnapshot().state.cards[id]?.activeRunId).toBe("run-browser");
   // The agent opens a browser tab for this thread; the desktop asks the app to host it.
   const threadKey = `${ref.environmentId}:${ref.threadId}`;
-  for (const listener of agentTabListeners) listener({ action: "open", threadKey, tabId: "agent-tab", url: "https://agent.test/" });
+  openAgentTab(threadKey);
   const runtimeTabId = goat2RuntimeTabId(ref, "agent-tab");
   const webview = () => document.querySelector<HTMLElement>(`webview[data-preview-tab="${CSS.escape(runtimeTabId)}"]`);
   await expect.poll(webview).not.toBeNull();
@@ -154,9 +169,12 @@ async function mount(viewport: { width: number; height: number }, detailsHeight:
   if (options.agentActs !== false) {
     fake.emitBrowserTabOwner(id, runtimeTabId, "agent");
   }
-  return { id, otherId, ref, paint, frame, webview, runtimeTabId, fake, client, threadKey };
+  const send = (value: unknown) => (fake as unknown as { emit: (value: unknown) => void }).emit(value);
+  return { id, otherId, ref, paint, frame, webview, runtimeTabId, fake, client, threadKey, send };
 }
 
+const overlayControl = (label: string) =>
+  document.querySelector<HTMLElement>(`[data-agent-card-overlay] [aria-label="${label}"]`);
 const article = () => document.querySelector<HTMLElement>('aside[aria-label] article[aria-label^="agent.test"]');
 const picture = () => [...(article()?.querySelectorAll<HTMLElement>("div") ?? [])].find((element) => element.className.includes("aspect-[16/10]")) ?? null;
 
@@ -174,13 +192,12 @@ async function pixelAtCenter(element: HTMLElement): Promise<[number, number, num
 const near = (actual: readonly number[], expected: readonly number[]) => actual.every((value, index) => Math.abs(value - expected[index]!) <= 12);
 
 it("shows the card after a host owner replay without a cursor action", async () => {
-  const { id, frame, runtimeTabId, fake, client } = await mount({ width: 1600, height: 900 }, 120, { agentActs: false });
+  const { id, frame, runtimeTabId, send, client } = await mount({ agentActs: false });
   await expect.poll(article).not.toBeNull();
   // BD-211-R1: no fail-closed ownership mask while the host's owners replay.
   expect(masked()).toBe(false);
   const subId = client.getSnapshot().state.threads[id]?.subId;
   expect(subId).toBeTruthy();
-  const send = (value: unknown) => (fake as unknown as { emit: (value: unknown) => void }).emit(value);
   send({ type: "browser_tab_owner", subId, threadId: id, tabId: runtimeTabId, generation: 1, owner: "agent", sequence: 1 });
   send({ type: "browser_tab_owners_caught_up", subId, threadId: id });
   await expect.poll(middleOfPicture).toBe(frame);
@@ -201,7 +218,7 @@ function onScreen(rect: DOMRect) {
 }
 
 it("shows the agent's live browser tab in the card beside Details, with the right panel closed", async () => {
-  const { paint, frame } = await mount({ width: 1600, height: 900 }, 120);
+  const { paint, frame } = await mount();
   await expect.poll(article).not.toBeNull();
   const well = picture()!;
   await expect.poll(() => well.getBoundingClientRect().height).toBeGreaterThan(100);
@@ -219,7 +236,7 @@ it("shows the agent's live browser tab in the card beside Details, with the righ
   await expect.poll(() => pixelAtCenter(well).then((rgb) => near(rgb, [30, 60, 220]))).toBe(true);
   // Stop and Expand stay on top of the live tab, where a person can press them.
   for (const label of ["Stop", "Expand"]) {
-    const control = document.querySelector<HTMLElement>(`[data-agent-card-overlay] [aria-label="${label}"]`);
+    const control = overlayControl(label);
     expect(control).not.toBeNull();
     const rect = control!.getBoundingClientRect();
     expect(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)?.closest("button")).toBe(control);
@@ -228,7 +245,7 @@ it("shows the agent's live browser tab in the card beside Details, with the righ
 });
 
 it("steps aside while the right panel is open and shows the live tab again when it closes", async () => {
-  const { id, paint, frame } = await mount({ width: 1600, height: 900 }, 120);
+  const { id, paint, frame } = await mount();
   await expect.poll(article).not.toBeNull();
   paint([40, 180, 60]);
   const stack = () => document.querySelector<HTMLElement>("[data-agent-screen-stack-position]");
@@ -242,7 +259,7 @@ it("steps aside while the right panel is open and shows the live tab again when 
 });
 
 it("keeps the card visible and bounded when a tall Details card leaves no room under it", async () => {
-  const { paint, frame } = await mount({ width: 1600, height: 640 }, 2000);
+  const { paint, frame } = await mount({ height: 640, detailsHeight: 2000 });
   await expect.poll(article).not.toBeNull();
   const details = () => document.querySelector<HTMLElement>("[data-thread-details-card]")!.getBoundingClientRect();
   // The Details card reaches the bottom of the window: less room under it than a card needs.
@@ -260,11 +277,13 @@ it("keeps the card visible and bounded when a tall Details card leaves no room u
 
 /** The mask a browser card shows, by its reason, or null. */
 const maskOf = (card: HTMLElement | null) => card?.querySelector<HTMLElement>("[data-browser-card-mask]")?.dataset.browserCardMask ?? null;
-const masked = () => maskOf(article()) !== null || article()?.textContent?.includes("A person is in control") === true;
 const shotCard = () => document.querySelector<HTMLElement>('aside[aria-label] article[aria-label^="shot.test"]');
+const articleMask = () => maskOf(article());
+const shotMask = () => maskOf(shotCard());
+const masked = () => articleMask() !== null || article()?.textContent?.includes("A person is in control") === true;
 
 it.each(["working", "stopped"] as const)("never shows a screen-run image in a %s hosted browser card", async (status) => {
-  const { id, fake, client, runtimeTabId } = await mount({ width: 1600, height: 900 }, 120);
+  const { id, fake, client, runtimeTabId } = await mount();
   // The right panel holds the webview through a non-passive surface lease.
   const panel = acquireBrowserSurface(runtimeTabId);
   panel.present({ x: 0, y: 0, width: 300, height: 200 }, true);
@@ -283,30 +302,43 @@ it.each(["working", "stopped"] as const)("never shows a screen-run image in a %s
   expect(box.querySelector("img")).toBeNull();
 });
 
+async function mountLive(options?: MountOptions) {
+  const mounted = await mount(options);
+  await expect.poll(middleOfPicture).toBe(mounted.frame);
+  return mounted;
+}
+
 it("shows an expanded hosted card for human input before a host takeover arrives", async () => {
-  const { frame, runtimeTabId } = await mount({ width: 1600, height: 900 }, 120);
-  await expect.poll(middleOfPicture).toBe(frame);
-  await userEvent.click(document.querySelector<HTMLElement>('[data-agent-card-overlay] [aria-label="Expand"]')!);
+  const { frame, runtimeTabId } = await mountLive();
+  await userEvent.click(overlayControl("Expand")!);
   reportController(runtimeTabId, "human");
-  await expect.poll(() => maskOf(article())).toBeNull();
+  await expect.poll(articleMask).toBeNull();
   expect(middleOfPicture()).toBe(frame);
   reportController(runtimeTabId, "none");
 });
 
-it("keeps the second window's expanded hosted tab visible during human input", async () => {
-  const { id, frame, runtimeTabId, fake, threadKey } = await mount({ width: 1600, height: 900 }, 120);
-  await expect.poll(middleOfPicture).toBe(frame);
+async function secondWindow(fake: InstanceType<typeof FakeHost>, kind: "hosted" | "screenshot") {
   const iframe = document.createElement("iframe");
   document.body.append(iframe);
   const child = iframe.contentWindow!;
-  (child as unknown as { goat2Desktop: unknown }).goat2Desktop = { platform: "darwin", preview: fakePreview };
-  const helper = await (child as Window & typeof globalThis).eval("import('/src/preview-sessions/BrowserPreviewSecondWindow.test-helper.tsx')") as typeof import("./BrowserPreviewSecondWindow.test-helper.tsx");
+  if (kind === "hosted") {
+    (child as unknown as { goat2Desktop: unknown }).goat2Desktop = { platform: "darwin", preview: fakePreview };
+  }
+  const helper = await (child as Window & typeof globalThis).eval(
+    "import('/src/preview-sessions/BrowserPreviewSecondWindow.test-helper.tsx')",
+  ) as typeof import("./BrowserPreviewSecondWindow.test-helper.tsx");
   const other = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "test" });
+  return { iframe, helper, other };
+}
+
+it("keeps the second window's expanded hosted tab visible during human input", async () => {
+  const { id, runtimeTabId, fake, threadKey } = await mountLive();
+  const { iframe, helper, other } = await secondWindow(fake, "hosted");
   const unwatch = other.watchThread(id);
   const second = helper.mountSecondHostedWindow(id, other);
   cleanups.push(() => { unwatch(); second.close(); other.close(); iframe.remove(); });
   await expect.poll(() => agentTabListeners.size).toBeGreaterThan(1);
-  for (const listener of agentTabListeners) listener({ action: "open", threadKey, tabId: "agent-tab", url: "https://agent.test/" });
+  openAgentTab(threadKey);
   const secondCard = () => iframe.contentDocument?.querySelector<HTMLElement>('article[aria-label^="second.test"]') ?? null;
   await expect.poll(() => iframe.contentDocument?.querySelector(`webview[data-preview-tab="${CSS.escape(runtimeTabId)}"]`) ?? null).not.toBeNull();
   await expect.poll(() => maskOf(secondCard())).toBeNull();
@@ -315,55 +347,52 @@ it("keeps the second window's expanded hosted tab visible during human input", a
   expand()!.click();
   await expect.poll(() => secondCard()?.getAttribute("data-expanded")).toBe("true");
   reportController(runtimeTabId, "human");
-  await expect.poll(() => maskOf(article())).toBeNull();
+  await expect.poll(articleMask).toBeNull();
   await expect.poll(() => maskOf(secondCard())).toBeNull();
   reportController(runtimeTabId, "none");
 });
 
 it("keeps an expanded card visible for another window's person hold and unknown ownership", async () => {
-  const { id, frame, runtimeTabId, fake } = await mount({ width: 1600, height: 900 }, 120);
-  await expect.poll(middleOfPicture).toBe(frame);
-  await userEvent.click(document.querySelector<HTMLElement>('[data-agent-card-overlay] [aria-label="Expand"]')!);
+  const { id, frame, runtimeTabId, fake } = await mountLive();
+  await userEvent.click(overlayControl("Expand")!);
   fake.emitBrowserTabOwner(id, runtimeTabId, "person");
-  await expect.poll(() => maskOf(article())).toBeNull();
+  await expect.poll(articleMask).toBeNull();
   expect(middleOfPicture()).toBe(frame);
   fake.emitBrowserTabOwner(id, runtimeTabId, "unknown");
-  await expect.poll(() => maskOf(article())).toBeNull();
+  await expect.poll(articleMask).toBeNull();
   expect(middleOfPicture()).toBe(frame);
   reportController(runtimeTabId, "human");
-  await expect.poll(() => maskOf(article())).toBeNull();
+  await expect.poll(articleMask).toBeNull();
   expect(middleOfPicture()).toBe(frame);
   reportController(runtimeTabId, "none");
 });
 
 it("shows a screenshot-only card from a partial owner inventory after restart", async () => {
-  const { frame } = await mount({ width: 1600, height: 1400 }, 40, { screenRunTab: "shot.test" });
-  await expect.poll(middleOfPicture).toBe(frame);
-  await expect.poll(() => maskOf(shotCard())).toBeNull();
+  await mountLive({ height: 1400, detailsHeight: 40, screenRunTab: "shot.test" });
+  await expect.poll(shotMask).toBeNull();
   expect(shotCard()?.querySelector("img")).not.toBeNull();
 });
 
 it("shows local human input while host claims change", async () => {
-  const { id, frame, runtimeTabId, fake } = await mount({ width: 1600, height: 900 }, 120);
-  await expect.poll(middleOfPicture).toBe(frame);
+  const { id, frame, runtimeTabId, fake } = await mountLive();
   reportController(runtimeTabId, "human");
   await expect.poll(masked).toBe(false);
   fake.emitBrowserTabOwner(id, runtimeTabId, "person");
-  await expect.poll(() => maskOf(article())).toBeNull();
+  await expect.poll(articleMask).toBeNull();
   // Unmasked, the hosted card's controls sit in its overlay above the webview (not inside the article).
-  await userEvent.click(document.querySelector<HTMLElement>('[data-agent-card-overlay] [aria-label="Expand"]')!);
-  await expect.poll(() => maskOf(article())).toBeNull();
+  await userEvent.click(overlayControl("Expand")!);
+  await expect.poll(articleMask).toBeNull();
   expect(middleOfPicture()).toBe(frame);
   reportController(runtimeTabId, "none");
-  await expect.poll(() => maskOf(article())).toBeNull();
-  await userEvent.click(document.querySelector<HTMLElement>('[data-agent-card-overlay] [aria-label="Collapse"]')!);
-  await expect.poll(() => maskOf(article())).toBeNull();
+  await expect.poll(articleMask).toBeNull();
+  await userEvent.click(overlayControl("Collapse")!);
+  await expect.poll(articleMask).toBeNull();
   fake.emitBrowserTabOwner(id, runtimeTabId, "agent");
   await expect.poll(middleOfPicture).toBe(frame);
 });
 
 it("keeps the second input episode visible when an earlier agent claim arrives late", async () => {
-  const { id, frame, runtimeTabId, fake } = await mount({ width: 1600, height: 900 }, 120);
+  const { id, frame, runtimeTabId, fake } = await mount();
   const { usePersonHeldBrowserTabs } = await import("../browser/personHold.ts");
   await expect.poll(middleOfPicture).toBe(frame);
   reportController(runtimeTabId, "human");
@@ -383,49 +412,41 @@ it("keeps the second input episode visible when an earlier agent claim arrives l
 });
 
 it("does not release one tab when a different tab receives an agent owner", async () => {
-  const { id, frame, runtimeTabId, fake } = await mount({ width: 1600, height: 900 }, 120);
-  await expect.poll(middleOfPicture).toBe(frame);
+  const { id, frame, runtimeTabId, fake } = await mountLive();
   fake.emitBrowserTabOwner(id, runtimeTabId, "person");
   await expect.poll(masked).toBe(false);
   fake.emitBrowserTabOwner(id, "other-tab", "agent");
-  await expect.poll(() => maskOf(article())).toBeNull();
+  await expect.poll(articleMask).toBeNull();
   fake.emitBrowserTabOwner(id, runtimeTabId, "agent");
   await expect.poll(middleOfPicture).toBe(frame);
 });
 
 it("keeps screenshot-only cards visible through person, unknown, and close", async () => {
-  const { id, frame, runtimeTabId, fake } = await mount({ width: 1600, height: 1400 }, 40, { screenRunTab: "shot.test" });
-  await expect.poll(middleOfPicture).toBe(frame);
-  await expect.poll(() => maskOf(shotCard())).toBeNull();
+  const { id, runtimeTabId, fake } = await mountLive({ height: 1400, detailsHeight: 40, screenRunTab: "shot.test" });
+  await expect.poll(shotMask).toBeNull();
   fake.emitBrowserTabOwner(id, "other-tab", "person");
-  await expect.poll(() => maskOf(shotCard())).toBeNull();
+  await expect.poll(shotMask).toBeNull();
   fake.emitBrowserTabOwner(id, "other-tab", "unknown");
-  await expect.poll(() => maskOf(shotCard())).toBeNull();
+  await expect.poll(shotMask).toBeNull();
   fake.emitBrowserTabOwner(id, "other-tab", "unknown", { closed: true });
-  await expect.poll(() => maskOf(shotCard())).toBeNull();
+  await expect.poll(shotMask).toBeNull();
   fake.emitBrowserTabOwner(id, runtimeTabId, "person");
-  await expect.poll(() => maskOf(shotCard())).toBeNull();
+  await expect.poll(shotMask).toBeNull();
 });
 
 it("removes ownership masking on disconnect and restores replay on reconnect", async () => {
-  const { frame, fake, client } = await mount({ width: 1600, height: 900 }, 120);
-  await expect.poll(middleOfPicture).toBe(frame);
+  const { frame, fake, client } = await mountLive();
   fake.drop();
   await expect.poll(() => client.getSnapshot().connection).not.toBe("open");
-  await expect.poll(() => maskOf(article())).toBeNull();
+  await expect.poll(articleMask).toBeNull();
   fake.reconnect();
   await expect.poll(() => client.getSnapshot().connection).toBe("open");
   await expect.poll(middleOfPicture).toBe(frame);
 });
 
 it("a second window's card follows the same host takeover and replay", async () => {
-  const { id, frame, runtimeTabId, fake } = await mount({ width: 1600, height: 900 }, 120);
-  await expect.poll(middleOfPicture).toBe(frame);
-  const iframe = document.createElement("iframe");
-  document.body.append(iframe);
-  const child = iframe.contentWindow!;
-  const helper = await (child as Window & typeof globalThis).eval("import('/src/preview-sessions/BrowserPreviewSecondWindow.test-helper.tsx')") as typeof import("./BrowserPreviewSecondWindow.test-helper.tsx");
-  const other = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "test" });
+  const { id, runtimeTabId, fake } = await mountLive();
+  const { iframe, helper, other } = await secondWindow(fake, "screenshot");
   const second = helper.mountSecondWindow(id, other);
   const off = other.subscribeBrowserOwners(second.noteBrowserOwner);
   const unwatch = other.watchThread(id);
@@ -434,20 +455,21 @@ it("a second window's card follows the same host takeover and replay", async () 
   await expect.poll(() => maskOf(secondCard())).toBeNull();
   fake.emitBrowserTabOwner(id, runtimeTabId, "person");
   await expect.poll(() => maskOf(secondCard())).toBeNull();
-  await expect.poll(() => maskOf(article())).toBeNull();
+  await expect.poll(articleMask).toBeNull();
   // BD-211-R1: the second window's screenshot card stays visible through the person takeover.
   await expect.poll(() => secondCard()?.querySelector("img") ?? null).not.toBeNull();
 });
 
 it("a replay remains visible while owners arrive", async () => {
-  const { id, frame, runtimeTabId, fake, client } = await mount({ width: 1600, height: 1400 }, 40, { agentActs: false, screenRunTab: "shot.test" });
+  const { id, frame, runtimeTabId, send, client } = await mount({
+    height: 1400, detailsHeight: 40, agentActs: false, screenRunTab: "shot.test",
+  });
   const subId = client.getSnapshot().state.threads[id]?.subId;
-  const send = (value: unknown) => (fake as unknown as { emit: (value: unknown) => void }).emit(value);
   send({ type: "thread_caught_up", subId, threadId: id, cursor: { epoch: "1", seq: 0 } });
   send({ type: "browser_tab_owner", subId, threadId: id, tabId: runtimeTabId, generation: 1, owner: "agent", sequence: 10 });
-  await expect.poll(() => maskOf(shotCard())).toBeNull();
+  await expect.poll(shotMask).toBeNull();
   await expect.poll(middleOfPicture).toBe(frame);
   send({ type: "browser_tab_owner", subId, threadId: id, tabId: "other", generation: 1, owner: "person", sequence: 11 });
   send({ type: "browser_tab_owners_caught_up", subId, threadId: id });
-  await expect.poll(() => maskOf(shotCard())).toBeNull();
+  await expect.poll(shotMask).toBeNull();
 });

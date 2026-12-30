@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
+import { createTestDom, installSettingsLayout } from "../test/virtualListLayout.ts";
 import { act } from "react";
-import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HostClient } from "../host/client.ts";
 import { demoWorld } from "../host/demoWorld.ts";
@@ -11,7 +11,7 @@ import { StorageSettingsMain } from "./StorageSettingsPage.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
-let cleanupRender: (() => void) | null = null;
+const dom = createTestDom();
 let activeClient: HostClient | null = null;
 
 async function flushUi(ticks = 8) {
@@ -32,37 +32,14 @@ function makeHostContext(client: HostClient): HostContextValue {
 }
 
 beforeEach(() => {
-  if (typeof globalThis.ResizeObserver === "undefined") {
-    globalThis.ResizeObserver = class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    };
-  }
+  installSettingsLayout();
   if (typeof Element !== "undefined" && typeof Element.prototype.getAnimations !== "function") {
     Element.prototype.getAnimations = () => [];
-  }
-  if (typeof window.matchMedia !== "function") {
-    Object.defineProperty(window, "matchMedia", {
-      configurable: true,
-      writable: true,
-      value: vi.fn(() => ({
-        matches: false,
-        media: "",
-        onchange: null,
-        addEventListener: () => {},
-        removeEventListener: () => {},
-        addListener: () => {},
-        removeListener: () => {},
-        dispatchEvent: () => true,
-      })),
-    });
   }
 });
 
 afterEach(() => {
-  cleanupRender?.();
-  cleanupRender = null;
+  dom.cleanup();
   activeClient?.close();
   activeClient = null;
   vi.restoreAllMocks();
@@ -70,9 +47,7 @@ afterEach(() => {
 });
 
 async function mountStorageSettingsMain(client: HostClient) {
-  const container = document.createElement("div");
-  document.body.appendChild(container);
-  const root = createRoot(container);
+  const { host: container, root } = dom.mount();
   act(() => {
     root.render(
       <HostProvider value={makeHostContext(client)}>
@@ -80,10 +55,6 @@ async function mountStorageSettingsMain(client: HostClient) {
       </HostProvider>,
     );
   });
-  cleanupRender = () => {
-    act(() => root.unmount());
-    container.remove();
-  };
   await flushUi();
   return container;
 }

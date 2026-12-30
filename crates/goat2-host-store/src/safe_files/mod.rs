@@ -8,10 +8,8 @@ mod lock;
 mod tests;
 
 use std::fs::{File, Metadata, OpenOptions};
-use std::io::{self, Read};
+use std::io;
 use std::path::Path;
-
-use sha2::{Digest, Sha256};
 
 pub use self::backup::{BackupRecord, create_backup, prune_backups};
 pub use self::edit::{EDIT_ATTEMPTS, Edit, EditError, Snapshot, edit_file};
@@ -76,16 +74,5 @@ pub fn create_private(path: &Path) -> io::Result<File> {
 /// Lowercase SHA-256 of a regular file.
 pub fn file_sha256(path: &Path) -> io::Result<String> {
     let mut file = open_regular(path)?;
-    let mut digest = Sha256::new();
-    let mut buffer = [0u8; 16 * 1024];
-    loop {
-        match file.read(&mut buffer)? {
-            0 => return Ok(hex(&digest.finalize())),
-            read => digest.update(&buffer[..read]),
-        }
-    }
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    goat2_host_kit::primitives::sha256_reader(&mut file).map(|(_, hex)| hex)
 }

@@ -1,8 +1,6 @@
-//! The Windows-only parts of the logon task's supervisor and of the detached start (pen/internal/cli/console_windows.go,
-//! proc_windows.go). These are the only FFI calls of the service code; every other OS gets the no-ops Go has.
+//! Windows console and job control for supervised and detached starts.
 
-/// `detachConsole`: closes the console window Windows opened for this process when nobody else shares it (Task Scheduler
-/// starting a console program). A console a person started pen from has its shell attached too and stays.
+/// Detach only from a private console. An interactive console still has the shell attached.
 #[cfg(windows)]
 pub(super) fn detach_console() {
     use windows_sys::Win32::System::Console::{FreeConsole, GetConsoleProcessList};
@@ -18,9 +16,7 @@ pub(super) fn detach_console() {
 #[cfg(not(windows))]
 pub(super) fn detach_console() {}
 
-/// `killChildrenWithMe`: puts this process in a job that kills every process in it when its last handle closes, which is
-/// when this process ends, so a daemon the supervisor started dies with it (schtasks /End) and goat2-pen down cannot
-/// leave one behind. The handle is not inherited and stays open for this process's lifetime.
+/// Keep the non-inherited job handle open until supervisor exit so /End also kills the daemon.
 #[cfg(windows)]
 pub(super) fn kill_children_with_me() -> Result<(), String> {
     use windows_sys::Win32::Foundation::CloseHandle;
@@ -66,8 +62,7 @@ pub(super) fn kill_children_with_me() -> Result<(), String> {
     Ok(())
 }
 
-/// The creation flags of a detached daemon on Windows (`startDetachedCmd`): no console, a process group of its own, and out
-/// of the caller's job when the job allows it (the retry without breakaway is the caller's, on ERROR_ACCESS_DENIED).
+/// Request a windowless process group. Retry without job breakaway on ERROR_ACCESS_DENIED.
 #[cfg(windows)]
 pub(super) const DETACHED: u32 = windows_sys::Win32::System::Threading::CREATE_NEW_PROCESS_GROUP;
 #[cfg(windows)]

@@ -1,7 +1,5 @@
-//! GitHub API origins, credential pinning and identity checks shared by every GitHub operation.
-//!
-//! Ports `bind`/`verifyUrl` (`apps/forge-helper/src/drivers/github.ts`) and `gitHubApiUrls`
-//! (`packages/v1/source-control-github/src/server/GitHubRequestPolicy.ts`).
+//! Credential pinning and URL verification from `apps/forge-helper/src/drivers/github.ts` with
+//! `gitHubApiUrls` from `packages/v1/source-control-github/src/server/GitHubRequestPolicy.ts`.
 
 use sha2::{Digest, Sha256};
 
@@ -9,7 +7,6 @@ use crate::forge::ForgeError;
 use crate::forge::credentials::CredentialIdentity;
 use crate::secrets::SecretValue;
 
-/// Where one GitHub host serves its REST and GraphQL APIs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ApiUrls {
     /// `scheme://authority` the HTTP client is bound to.
@@ -141,8 +138,8 @@ pub(crate) fn bind(
     })
 }
 
-/// `verifyUrl`: GitHub names a pull request by its canonical https URL. Refuse (Transport) an
-/// answer for any other host, repository or number.
+/// `verifyUrl` requires the canonical HTTPS PR URL for this host, repo and number or returns
+/// `Transport`.
 pub(crate) fn verify_pr_url(
     host: &str,
     repository: &str,
@@ -179,47 +176,9 @@ pub(crate) fn verify_pr_url(
     if ok { Ok(()) } else { Err(fail()) }
 }
 
-/// `decodeURIComponent` for one path segment; an invalid escape keeps the text unchanged.
-pub(crate) fn percent_decode(segment: &str) -> String {
-    let bytes = segment.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut index = 0;
-    while index < bytes.len() {
-        if bytes[index] == b'%'
-            && index + 2 < bytes.len()
-            && let (Some(high), Some(low)) = (hex(bytes[index + 1]), hex(bytes[index + 2]))
-        {
-            out.push(high * 16 + low);
-            index += 3;
-            continue;
-        }
-        out.push(bytes[index]);
-        index += 1;
-    }
-    String::from_utf8(out).unwrap_or_else(|_| segment.to_owned())
-}
-
-fn hex(byte: u8) -> Option<u8> {
-    match byte {
-        b'0'..=b'9' => Some(byte - b'0'),
-        b'a'..=b'f' => Some(byte - b'a' + 10),
-        b'A'..=b'F' => Some(byte - b'A' + 10),
-        _ => None,
-    }
-}
-
-/// `encodeURIComponent` (unreserved: A-Z a-z 0-9 - _ . ! ~ * ' ( )).
-pub(crate) fn encode_component(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
-    for byte in value.bytes() {
-        if byte.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&byte) {
-            out.push(byte as char);
-        } else {
-            out.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    out
-}
+pub(crate) use super::super::shared::uri::{
+    encode_component, percent_decode_lossy as percent_decode,
+};
 
 /// `owner/name` split into exactly two non-empty parts that are not `.` or `..`.
 pub(crate) fn split_repository(repository: &str) -> Option<(&str, &str)> {

@@ -5,7 +5,8 @@ use serde_json::Value;
 
 use super::{
     ALL_HOST_FRAME_ROUTE_KINDS, HostFrameDomain, HostFrameParseError, HostFrameRouteKind,
-    parse_and_route_host_frame,
+    infer_provider_driver_from_instance_id, infer_provider_driver_from_model,
+    parse_and_route_host_frame, parse_card_metadata_json, resolve_display_provider_driver,
 };
 
 fn workspace_root() -> PathBuf {
@@ -279,5 +280,120 @@ fn a_tab_list_marker_keeps_whether_the_list_is_complete() {
     assert_eq!(
         serde_json::to_value(&other).expect("serializes")["tabsComplete"],
         Value::Null
+    );
+}
+
+#[test]
+fn display_provider_driver_resolves_remote_numbered_accounts_and_models() {
+    for (instance, driver) in [
+        ("antigravity-3", "antigravity"),
+        ("antigravity_2", "antigravity"),
+        ("antigravity3", "antigravity"),
+        ("codex-2", "codex"),
+        ("claude-2", "claudeAgent"),
+        ("claudeAgent-2", "claudeAgent"),
+        ("grok-2", "grok"),
+        ("opencode-2", "opencode"),
+        ("aside-2", "aside"),
+    ] {
+        assert_eq!(
+            infer_provider_driver_from_instance_id(instance),
+            Some(driver),
+            "{instance}"
+        );
+    }
+    assert_eq!(infer_provider_driver_from_instance_id("codexx"), None);
+
+    assert_eq!(
+        infer_provider_driver_from_model("gemini-4-neon"),
+        Some("antigravity")
+    );
+    assert_eq!(
+        infer_provider_driver_from_model("ag/claude-opus-5-5"),
+        Some("antigravity")
+    );
+    assert_eq!(
+        infer_provider_driver_from_model("claude-opus-5-5"),
+        Some("claudeAgent")
+    );
+    assert_eq!(
+        infer_provider_driver_from_model("gpt-6.1-sol"),
+        Some("codex")
+    );
+    assert_eq!(infer_provider_driver_from_model("grok-4"), Some("grok"));
+    assert_eq!(infer_provider_driver_from_model("custom-model"), None);
+
+    let card = parse_card_metadata_json(
+        r#"{
+            "id": "thr_remote_ag3",
+            "machine": { "nodeId": "lidge", "name": "lidge" },
+            "engine": {
+                "providerInstanceId": "antigravity-3",
+                "modelSelection": { "instanceId": "antigravity-3", "model": "gemini-4-neon" },
+                "runtimeMode": "full-access",
+                "cwd": "/home/dev/goat2"
+            },
+            "engineRef": null
+        }"#,
+    )
+    .expect("parses remote card");
+    assert_eq!(card.engine_driver, None);
+    assert_eq!(
+        resolve_display_provider_driver(
+            card.engine_driver.as_deref(),
+            card.provider_instance_id.as_deref(),
+            card.model_id.as_deref(),
+        )
+        .as_deref(),
+        Some("antigravity")
+    );
+
+    // Explicit engineRef.driver wins over custom instanceId and model.
+    assert_eq!(
+        resolve_display_provider_driver(Some("antigravity"), Some("work"), Some("gpt-6.1-sol"))
+            .as_deref(),
+        Some("antigravity")
+    );
+    // Model fallback resolves custom instanceId when engineRef is absent.
+    assert_eq!(
+        resolve_display_provider_driver(None, Some("work-remote"), Some("gemini-4-neon"))
+            .as_deref(),
+        Some("antigravity")
+    );
+
+    // Retired providers must never rewrite to an active brand glyph or leak into model fallback.
+    for retired in [
+        "gemini-cli",
+        "gemini-cli-2",
+        "geminiCli",
+        "cursor",
+        "cursor-2",
+        "cursorCloud",
+        "acpRegistry_gemini",
+        "acpRegistry_gemini-2",
+    ] {
+        assert_eq!(
+            infer_provider_driver_from_instance_id(retired),
+            None,
+            "retired instance {retired}"
+        );
+        assert_eq!(
+            resolve_display_provider_driver(None, Some(retired), Some("claude-opus-5-5")),
+            None,
+            "retired instance {retired} must not fall back to model"
+        );
+        assert_eq!(
+            resolve_display_provider_driver(Some(retired), None, Some("gemini-4-neon")),
+            None,
+            "retired driver {retired} must not rewrite or fall back"
+        );
+    }
+    assert_eq!(
+        resolve_display_provider_driver(
+            Some("acpRegistry"),
+            Some("acpRegistry_gemini-2"),
+            Some("gemini-4-neon"),
+        ),
+        None
     );
 }

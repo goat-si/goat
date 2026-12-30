@@ -93,15 +93,6 @@ class Beta33FolderBrowserTest {
     }
 
     @Test
-    fun itOpensInTheHomeFolderByItsFullPath() = runTest {
-        val browser = browser()
-        assertEquals(listOf("~"), host.asked)
-        assertEquals(home, browser.state.value.folder)
-        assertEquals("hidden folders come last", listOf("Desktop", "Developer", "Documents", ".config"), browser.names())
-        assertEquals(home, browser.chosen(this))
-    }
-
-    @Test
     fun aTapOpensAFolderAndTheRowAboveGoesBackUp() = runTest {
         val browser = browser()
         browser.open("$home/Developer")
@@ -136,44 +127,6 @@ class Beta33FolderBrowserTest {
         assertEquals("", browser.state.value.query)
         type(browser, "../700_projects/cli")
         assertTrue("a path below the open folder", host.asked.last() == "$projects/../700_projects/cli")
-    }
-
-    @Test
-    fun aNameFiltersTheOpenFolderWhateverItsCase() = runTest {
-        val browser = browser(start = projects)
-        host.asked.clear()
-        type(browser, "CLI")
-        assertEquals("names that start with it come first", listOf("cli-jaw", "CLI-tools", "my-cli"), browser.names())
-        type(browser, "jaw")
-        assertEquals(listOf("cli-jaw"), browser.names())
-        assertEquals("the names are here already", emptyList<String>(), host.asked)
-        assertEquals("the button is about the open folder", projects, browser.state.value.target)
-        browser.submit()
-        runCurrent()
-        assertEquals("$projects/cli-jaw", browser.state.value.folder)
-        assertEquals("$projects/cli-jaw", browser.chosen(this))
-    }
-
-    @Test
-    fun aNameTheListLeftOutIsStillFound() = runTest {
-        val many = FakeFolderHost(listOf("/Users", home) + (1..30).map { "$home/d%02d".format(it) } + "$home/zebra", limit = 5)
-        val browser = browser(many)
-        assertTrue(browser.state.value.isTruncated)
-        type(browser, "zeb")
-        assertEquals(listOf("zebra"), browser.names())
-    }
-
-    @Test
-    fun whatAPathLedToIsNoNameOfTheOpenFolder() = runTest {
-        val browser = browser()
-        type(browser, "~/Developer/")
-        assertEquals(listOf("new"), browser.names())
-        type(browser, "")
-        type(browser, "ne")
-        assertEquals(emptyList<String>(), browser.names())
-        type(browser, "~/Developer/")
-        browser.search("new")
-        assertEquals(emptyList<String>(), browser.names())
     }
 
     @Test

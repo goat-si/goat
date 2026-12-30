@@ -1,5 +1,4 @@
-//! Driver command IR, host secret broker traits, device capability/descriptor types,
-//! and the unified [`PhoneError`] enum.
+//! Phone commands, driver and secret interfaces, device metadata and [`PhoneError`].
 
 use std::fmt;
 
@@ -116,8 +115,7 @@ pub struct CommandTarget {
     pub command_id: Option<String>,
     #[serde(default, alias = "device_pin", skip_serializing_if = "Option::is_none")]
     pub device_pin: Option<String>,
-    /// The pauses that had happened when the command was given. The adapter and the engine set it when the command comes in,
-    /// and refuse the command once there was another one. A batch keeps it for all of its steps.
+    /// A pause invalidates the command and remaining batch steps even after resume.
     #[serde(skip)]
     pub(crate) pause_fence: Option<crate::guards::PauseFence>,
 }
@@ -183,7 +181,6 @@ impl From<String> for CommandTarget {
     }
 }
 
-/// Evaluation input passed to a [`PolicyGuard`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PolicyContext {
@@ -196,7 +193,6 @@ pub struct PolicyContext {
     pub secret_handle: Option<SecretHandle>,
 }
 
-/// Outcome returned by a [`PolicyGuard`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "decision", rename_all = "snake_case")]
 pub enum PolicyDecision {
@@ -321,10 +317,8 @@ impl SecretAliasMeta {
 #[async_trait]
 pub trait SecretProvider: Send + Sync {
     fn provider_id(&self) -> &'static str;
-    /// A provider for host-held one-use refs: the engine then fills only an explicitly unlocked
-    /// device's secure field in a known, non-browser foreground app on a driver that advertises
-    /// zero-touch secrets, and re-checks its fences after resolving. Device-held aliases (the
-    /// lock-screen passcode) keep the default `false`.
+    /// Host one-use refs require explicit unlock, a secure field, a known non-browser app and
+    /// zero-touch support. Recheck guards after resolution. Device-held aliases default to `false`.
     fn requires_unlocked_device(&self) -> bool {
         false
     }
@@ -336,7 +330,7 @@ pub trait SecretProvider: Send + Sync {
     ) -> Result<SecretValue, PhoneError>;
 }
 
-/// Honest capability advertisement reported by a [`PhoneDriver`] or sidecar.
+/// Capabilities reported by a [`PhoneDriver`] or sidecar.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeviceCapabilities {
@@ -438,9 +432,8 @@ pub trait PhoneDriver: Send + Sync {
     async fn list_devices(&self) -> Result<Vec<DeviceDescriptor>, PhoneError>;
     async fn lock_state(&self, device_id: &str) -> Result<LockStateReport, PhoneError>;
     async fn observe(&self, device_id: &str) -> Result<Observation, PhoneError>;
-    /// Non-mutating live observation probe for pre-dispatch foreground and security checks.
-    /// Drivers whose [`Self::observe`] overwrites internal snapshot state (such as companion
-    /// bridges) override this to read live screen state without invalidating caller refs.
+    /// Probe live security and foreground without invalidating caller refs. Override if
+    /// [`Self::observe`] replaces snapshots.
     async fn peek_observation(&self, device_id: &str) -> Result<Observation, PhoneError> {
         self.observe(device_id).await
     }
@@ -470,10 +463,9 @@ pub trait PhoneDriver: Send + Sync {
         Ok(())
     }
 
-    /// Types `secret` into the focused secure field. Contract the host relies on to keep or spend
-    /// a one-use secret ref: `Err` (other than [PhoneError::Transport]) and
-    /// `Ok(ActionEffect::NotSent)` mean no character was committed to the device; a driver that may
-    /// have committed any input returns `Ok(ActionEffect::Unknown)` or a transport error instead.
+    /// Fill the focused secure field. For one-use refs, `NotSent` and non-transport errors
+    /// guarantee no characters committed. Report uncertain delivery as `Unknown` or
+    /// [PhoneError::Transport].
     async fn fill_secret(
         &self,
         _device_id: &str,
@@ -502,24 +494,20 @@ pub trait PhoneDriver: Send + Sync {
             .await
     }
 
-    /// The control epoch input may carry from now on (`None`: no input at all). The engine calls it
-    /// in the critical section that changes the epoch, so a driver that waits before it writes can
-    /// compare the epoch once more and drop input whose lease ended meanwhile. Must not block.
+    /// Publish the allowed epoch (`None` blocks input) without blocking under the engine lock.
+    /// Delayed writers must recheck before sending.
     fn fence_control(&self, _device_id: &str, _live_epoch: Option<u64>) {}
 
-    /// An emergency stop took this device, whoever asked for it. The engine calls it in the critical
-    /// section of the stop, after [Self::fence_control]. A driver with a pause of its own raises it
-    /// here, so a resume still under way comes to nothing. Must not block.
+    /// Called under the stop lock after [Self::fence_control]. Raise any driver pause without
+    /// blocking so concurrent resumes cannot undo the stop.
     fn emergency_stopped(&self, _device_id: &str) {}
 
-    /// Why this driver's phone is away. None while it is there. The engine asks before it admits a command, so the caller hears
-    /// the cause and not the lost control lease that follows from it. Must not block.
+    /// Nonblocking absence reason before admission, ahead of lease errors. `None` if present.
     fn disconnect_cause(&self) -> Option<crate::DisconnectCause> {
         None
     }
 
-    /// The current screen as an encoded PNG or JPEG, for an observation that asked for one.
-    /// `None`: this driver takes no pictures, or the screen must not be shown.
+    /// PNG or JPEG on request. Return `None` if unsupported or disclosure is forbidden.
     async fn capture_screen_image(&self, _device_id: &str) -> Result<Option<Vec<u8>>, PhoneError> {
         Ok(None)
     }
@@ -552,8 +540,7 @@ pub trait PhoneDriver: Send + Sync {
         hid_res.and(stream_res)
     }
 
-    /// Resolves the mobile app bundle/package identifier that would handle `url`, if known.
-    /// Returning `Err` fails closed so unverified handlers never bypass protected-app policy.
+    /// Resolve the URL handler. Errors block dispatch under protected-app policy.
     async fn resolve_url_handler(
         &self,
         _device_id: &str,
@@ -562,16 +549,14 @@ pub trait PhoneDriver: Send + Sync {
         Ok(None)
     }
 
-    /// Reads the device clipboard (invoked only after explicit capability scope, lock, curtain,
-    /// secure-screen, and protected-app checks pass).
+    /// Read only after scope, lock, curtain, secure-screen and protected-app checks.
     async fn read_clipboard(&self, _device_id: &str) -> Result<String, PhoneError> {
         Err(PhoneError::Unimplemented(
             "clipboard_unsupported".to_owned(),
         ))
     }
 
-    /// Writes `text` to the device clipboard (invoked only after explicit capability scope,
-    /// control-epoch, lock, curtain, secure-screen, and protected-app checks pass).
+    /// Write only after scope, epoch, lock, curtain, secure-screen and protected-app checks.
     async fn write_clipboard(
         &self,
         _device_id: &str,

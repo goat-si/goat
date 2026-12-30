@@ -38,7 +38,6 @@ export interface ArtifactFacetsRequest extends FilterFields {
   readonly machine?: MachineRef;
 }
 
-/** Artifacts one page of the library asks for. */
 export const ARTIFACT_LIBRARY_PAGE = 40;
 /** The longest search the host takes, in characters. */
 export const ARTIFACT_LIBRARY_MAX_QUERY = 200;

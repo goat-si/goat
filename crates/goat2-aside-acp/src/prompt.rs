@@ -6,8 +6,10 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
+use crate::config::AsideAcpConfig;
 use crate::errors::AsideError;
 use crate::media::{Image, ImageBudget};
+use crate::turn_id;
 
 const LOOK_AT_FILES: &str =
     "Open the attached files named above with your file reader, then answer.";
@@ -18,6 +20,8 @@ pub(crate) struct ExtractedPrompt {
     pub(crate) images: Vec<Image>,
     /// The person sent files and no words.
     only_attachments: bool,
+    /// The GOAT turn this message belongs to, when Aside is to name it in its GOAT tool calls.
+    goat_turn: Option<String>,
 }
 
 /// The prompt of one aside CLI run. The files lent to it are removed on drop.
@@ -27,9 +31,20 @@ pub(crate) struct CliPrompt {
 }
 
 impl ExtractedPrompt {
+    /// A `session/prompt` for Aside. The parsed `goatTurn` is kept here and gated at dispatch time:
+    /// Remote Control attaches it only when the resolved host is confirmed to be this machine, and
+    /// the CLI attaches it only when `on_this_machine` is true.
+    pub(crate) fn for_aside(params: &Value, _config: &AsideAcpConfig) -> Result<Self, AsideError> {
+        let goat_turn = turn_id::of_prompt(params);
+        Ok(Self {
+            goat_turn,
+            ..Self::from_params(params)?
+        })
+    }
+
     /// The text and images of a prompt. An image that cannot be passed on is named in the text, and an
     /// error when nothing else is left.
-    pub(crate) fn from_params(params: &Value) -> Result<Self, AsideError> {
+    fn from_params(params: &Value) -> Result<Self, AsideError> {
         let Some(blocks) = params.get("prompt").and_then(Value::as_array) else {
             let text = params.get("text").and_then(Value::as_str);
             return Self::new(text.into_iter().collect(), Vec::new(), Vec::new());
@@ -79,6 +94,7 @@ impl ExtractedPrompt {
             text,
             images,
             only_attachments,
+            goat_turn: None,
         })
     }
 
@@ -97,6 +113,25 @@ impl ExtractedPrompt {
             only_attachments: self.only_attachments || text.is_empty() || only_notes(&text),
             text,
             images: self.images,
+            goat_turn: self.goat_turn,
+        }
+    }
+
+    pub(crate) fn has_goat_turn(&self) -> bool {
+        self.goat_turn.is_some()
+    }
+
+    pub(crate) fn for_remote(&self, confirmed_local: bool) -> String {
+        let mut text = self.text.clone();
+        if confirmed_local {
+            self.name_turn(&mut text);
+        }
+        text
+    }
+
+    fn name_turn(&self, text: &mut String) {
+        if let Some(id) = &self.goat_turn {
+            turn_id::append_line(text, id);
         }
     }
 
@@ -131,6 +166,9 @@ impl ExtractedPrompt {
         }
         if lent.is_some() || self.only_attachments {
             append(&mut text, "\n\n", LOOK_AT_FILES);
+        }
+        if on_this_machine {
+            self.name_turn(&mut text);
         }
         Ok(CliPrompt { text, _lent: lent })
     }

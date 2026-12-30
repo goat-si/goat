@@ -4,7 +4,6 @@ import si.goat.mobile.testsupport.mainSource
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
@@ -24,12 +23,8 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import si.goat.mobile.app.GoatNativeApplication
 import si.goat.mobile.core.auth.ConnectionRouteKind
-import si.goat.mobile.core.auth.HostConnectionSummary
-import si.goat.mobile.core.models.CoreConnectionState
-import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.core.rpc.LiveGoatCoreClientCardMetadata
 import si.goat.mobile.core.rpc.LiveGoatCoreClientRuntime
-import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.core.transport.PersistedPairedHost
 import si.goat.mobile.crash.AtomicBoundedCrashStore
 import si.goat.mobile.crash.CrashCaptureManager
@@ -45,12 +40,10 @@ import si.goat.mobile.features.settings.diagnostics.SettingsDiagnosticsCrashStat
 import si.goat.mobile.features.settings.diagnostics.SettingsDiagnosticsViewModel
 import si.goat.mobile.features.settings.diagnostics.SettingsStartupCrashLogStatus
 import si.goat.mobile.features.threads.LiveThreadCardParser
-import si.goat.mobile.features.threads.list.ThreadsBotVisibility
-import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.features.threads.list.threadsHiddenUnderBots
 import java.io.File
 import java.nio.file.Files
 import java.util.Locale
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
@@ -334,11 +327,7 @@ class Beta17SilentWireCardsDiagTest {
         )
         assertTrue("Canonical kind == \"bot\" must set isBotSession = true", botMeta.isBotSession)
 
-        val hidden = ThreadsBotVisibility.computeHiddenBotThreadIds(
-            threads = listOf(botSummary),
-            metaMap = mapOf(botSummary.id to botMeta),
-            knownBotSessions = emptySet(),
-        )
+        val hidden = threadsHiddenUnderBots(listOf(botSummary), mapOf(botSummary.id to botMeta), bots = emptyList())
         assertTrue("Canonical kind == \"bot\" thread must be hidden from regular thread list", botSummary.id in hidden)
 
         // Canonical kind == "user" must NOT be treated as a bot session even if stray botSession=true appears.

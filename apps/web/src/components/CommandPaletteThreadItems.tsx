@@ -10,7 +10,9 @@ import {
 } from "~/threads/threadSearch.ts";
 import { foldSearchQuery } from "@goat2/client/runtime/shared/paletteSearch";
 import { PALETTE_MESSAGE_LIMIT, pickedQuery, rankMessageMatches } from "@goat2/client/runtime/shared/paletteRanking";
-import type { EnvironmentId, ThreadId } from "@goat2/contracts";
+import { ProviderDriverKind, ProviderInstanceId, type EnvironmentId, type ThreadId } from "@goat2/contracts";
+import { resolveProviderInstanceDisplayName } from "@goat2/client/runtime/state/providerInstanceDisplay";
+import { resolveFallbackProviderDriver } from "@goat2/client/subagents";
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigate } from "~/npm-shims/tanstack-react-router.tsx";
 import { MessageSquareIcon } from "~/components/solar";
@@ -67,10 +69,7 @@ function useProviderEntryByEnvironmentAndInstanceId() {
   );
 }
 
-/**
- * The query thread rows match a pull request number against. A context, so typing re-renders
- * only the number, not every thread row.
- */
+/** Only the pull request number needs to re-render as the query changes. */
 export const CommandPaletteThreadQueryContext = createContext("");
 
 function PaletteThreadPullRequestNumber({ thread }: { thread: SidebarThreadSummary }) {
@@ -108,10 +107,7 @@ function useConnectedThreadSearch(query: string) {
 
 type PaletteActiveThread = { readonly environmentId: EnvironmentId; readonly id: ThreadId };
 
-/**
- * Every visible thread as a palette item. Its own hook, so the rows are cached on the
- * threads alone and keep their identity while the query changes.
- */
+/** Caching rows by thread data alone keeps their identity stable across keystrokes. */
 function useThreadActionItems(input: {
   readonly activeThread: PaletteActiveThread | null;
   readonly nowIso: string;
@@ -150,6 +146,26 @@ function useThreadActionItems(input: {
       const providerEntry =
         providerEntryByEnvironmentAndInstanceId.get(`${thread.environmentId}:${modelInstanceId}`) ??
         null;
+      const fallbackDriver =
+        providerEntry === null
+          ? resolveFallbackProviderDriver({
+              providerInstanceId: modelInstanceId,
+              providerName: thread.runtime?.providerName,
+              model: thread.modelSelection.model,
+            })
+          : null;
+      const fallbackDriverKind =
+        fallbackDriver !== null ? ProviderDriverKind.make(fallbackDriver) : null;
+      const fallbackDisplayName =
+        fallbackDriverKind !== null
+          ? resolveProviderInstanceDisplayName({
+              instanceId: ProviderInstanceId.make(modelInstanceId.trim() || fallbackDriverKind),
+              driver: fallbackDriverKind,
+              ...(thread.runtime?.providerName?.trim()
+                ? { displayName: thread.runtime.providerName.trim() }
+                : {}),
+            })
+          : null;
       return (
         <ThreadCommandSubtitle
           project={projectByKey.get(`${thread.environmentId}:${thread.projectId}`) ?? null}
@@ -162,9 +178,12 @@ function useThreadActionItems(input: {
           isCurrent={
             thread.id === activeThread?.id && thread.environmentId === activeThread.environmentId
           }
-          driverKind={providerEntry?.driverKind ?? null}
+          driverKind={providerEntry?.driverKind ?? fallbackDriverKind}
           providerDisplayName={
-            thread.runtime?.providerName ?? providerEntry?.displayName ?? modelInstanceId
+            thread.runtime?.providerName ??
+            providerEntry?.displayName ??
+            fallbackDisplayName ??
+            modelInstanceId
           }
           acpRegistryAgentId={providerEntry?.acpRegistryAgentId}
           acpRegistryIconUrl={providerEntry?.acpRegistryIconUrl}
@@ -175,10 +194,6 @@ function useThreadActionItems(input: {
   });
 }
 
-/**
- * Every visible thread as a palette item, plus, for a non-empty
- * `threadSearchQuery`, the threads whose messages match, best first.
- */
 export function useCommandPaletteThreadItems(input: {
   readonly activeThread: PaletteActiveThread | null;
   readonly threadSearchQuery: string;

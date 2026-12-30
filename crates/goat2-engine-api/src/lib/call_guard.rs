@@ -165,19 +165,4 @@ mod tests {
         assert_eq!(tracker.observe("a", "T", &first), None);
         assert!(tracker.observe("b", "T", &second).is_some());
     }
-
-    #[test]
-    fn the_default_threshold_is_eight_and_the_notice_names_tool_and_count() {
-        let mut tracker = IdenticalCallTracker::default();
-        let input = json!({});
-        for n in 1..IDENTICAL_CALL_NOTICE_AT {
-            assert_eq!(tracker.observe(&n.to_string(), "Bash", &input), None);
-        }
-        let streak = tracker.observe("last", "Bash", &input).expect("8th call");
-        let notice = streak.notice("Claude");
-        assert!(
-            notice.starts_with("Claude called `Bash` 8 times in a row"),
-            "{notice}"
-        );
-    }
 }

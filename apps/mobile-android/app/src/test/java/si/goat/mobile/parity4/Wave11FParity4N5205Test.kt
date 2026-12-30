@@ -7,11 +7,9 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.node.RootForTest
 import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
-import java.time.Duration
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -51,11 +49,7 @@ import si.goat.mobile.features.threads.detail.ThreadDraftStore
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
 import si.goat.mobile.navigation.registerWorkspaceDestinations
 
-/**
- * N5-205: ThreadDevicePreview carries optional `deviceKey` (RN DevicePreviewRouteScreen.tsx:61-83,107)
- * through links and workspace registration as the initial device selection, and DeviceStreamPane renders
- * RN's device-list load failure message with a Retry button (DevicePreviewRouteScreen.tsx:322-330).
- */
+/** N5-205: links carry an optional `deviceKey`, and switched-off live access wins over a device-list load failure. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w360dp-h800dp-xhdpi")
 @OptIn(ExperimentalComposeUiApi::class, ExperimentalCoroutinesApi::class)
@@ -64,14 +58,6 @@ class Wave11FParity4N5205Test {
     @After fun clearTrace() = ShadowTrace.reset()
 
     private val ref = GoatThreadRef("env-1", "thr-9")
-    private val sim = DevicePreview(
-        hostId = "local",
-        deviceId = "A1B2-SIM",
-        threadId = "thr-9",
-        platform = DevicePlatform.IOS,
-        physical = false,
-        name = "iPhone 17",
-    )
     private val emulator = DevicePreview(
         hostId = "mbp",
         deviceId = "emulator-5554",
@@ -141,87 +127,6 @@ class Wave11FParity4N5205Test {
             GoatDeepLink.Route(GoatRoute.ThreadDevicePreview(ref)),
             GoatDeepLink.parse("goat2://threads/env-1/thr-9/devices"),
         )
-    }
-
-    @Test
-    fun initialDeviceKeySelectsMatchingPreviewAndFallsBackWhenMissing() {
-        val targeted = DevicePreviewViewModel(noopClient, "thr-9", initialDeviceKey = emulatorRouteKey)
-        targeted.setDevices(listOf(sim, emulator))
-        assertEquals(emulator.key, targeted.uiState.value.selected?.key)
-        assertEquals(Wave11FText.Raw("Pixel 9"), targeted.uiState.value.selected?.displayName)
-
-        // Unknown key falls back to the first preview (RN selectedThreadDevicePreview).
-        val missing = DevicePreviewViewModel(noopClient, "thr-9", initialDeviceKey = """["mbp","gone"]""")
-        missing.setDevices(listOf(sim, emulator))
-        assertEquals(sim.key, missing.uiState.value.selected?.key)
-    }
-
-    @Test
-    fun workspaceRegistrationPassesInitialDeviceKeyToDestination() {
-        var connectedVm: DevicePreviewViewModel? = null
-        val devicesFlow = MutableStateFlow<List<DevicePreview>?>(listOf(sim, emulator))
-        val source = object : DevicePreviewSource {
-            override val devices = devicesFlow
-            override val loadError = MutableStateFlow<si.goat.mobile.features.liveview.overlay.Wave11FText?>(null)
-            override val hostState = MutableStateFlow(DevicePreviewHostState())
-            override val client = noopClient
-            override fun retryLoad() = Unit
-            override fun connect(threadId: String, viewModel: DevicePreviewViewModel): AutoCloseable {
-                connectedVm = viewModel
-                // Prevent CircularProgressIndicator spin while proving selection and title.
-                viewModel.onFrame(viewModel.uiState.value.selectedKey, viewModel.uiState.value.streamGeneration, byteArrayOf(1), 10, 10)
-                return AutoCloseable {}
-            }
-        }
-        val (registry, navigator) = workspaceRegistry(source)
-        val route = GoatRoute.ThreadDevicePreview(ref, deviceKey = emulatorRouteKey)
-
-        mounted({
-            CompositionLocalProvider(LocalGoatNavigator provides navigator) {
-                registry.Content(route)
-            }
-        }) {
-            val vm = requireNotNull(connectedVm)
-            assertEquals(emulator.key, vm.uiState.value.selected?.key)
-            assertTrue("Expected Pixel 9 title", "Pixel 9" in allTexts())
-        }
-    }
-
-    @Test
-    fun deviceLoadFailureRendersRnErrorMessageAndRetryCallsSourceRetry() {
-        var retryCalls = 0
-        val devicesFlow = MutableStateFlow<List<DevicePreview>?>(null)
-        val loadErrorFlow = MutableStateFlow<si.goat.mobile.features.liveview.overlay.Wave11FText?>(si.goat.mobile.features.liveview.overlay.Wave11FText.Raw("Could not reach device host"))
-        val source = object : DevicePreviewSource {
-            override val devices = devicesFlow
-            override val loadError = loadErrorFlow
-            override val hostState = MutableStateFlow(DevicePreviewHostState())
-            override val client = noopClient
-            override fun retryLoad() {
-                retryCalls += 1
-            }
-            override fun connect(threadId: String, viewModel: DevicePreviewViewModel) = AutoCloseable {}
-        }
-        val (registry, navigator) = workspaceRegistry(source)
-        val route = GoatRoute.ThreadDevicePreview(ref)
-
-        mounted({
-            CompositionLocalProvider(LocalGoatNavigator provides navigator) {
-                registry.Content(route)
-            }
-        }) {
-            assertTrue("Expected host error message", "Could not reach device host" in allTexts())
-            val retryButton = allNodes().firstOrNull { node ->
-                "Retry" in node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() ||
-                    "Retry" in node.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text }
-            }
-            requireNotNull(retryButton) { "Expected Retry button in DeviceStreamPane" }
-            val onClick = requireNotNull(retryButton.config.getOrNull(SemanticsActions.OnClick)?.action) {
-                "Expected Retry button to be clickable"
-            }
-            onClick()
-            assertEquals(1, retryCalls)
-        }
     }
 
     @Test

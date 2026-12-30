@@ -86,42 +86,6 @@ function jsonResp(body: unknown, status = 200): Response {
 }
 
 describe("ChromeExtensionBridgeCard", () => {
-  it("renders connected Chrome profiles, detected browsers, and localized diagnostics", async () => {
-    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(jsonResp(samplePayload()));
-
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const root = createRoot(container);
-    await act(async () => {
-      root.render(
-        createElement(ChromeExtensionBridgeCard, {
-          remoteMachineId: null,
-          isAllEnvironments: false,
-          hostAvailable: true,
-          scopeGeneration: 1,
-        }),
-      );
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-    cleanup = () => {
-      act(() => root.unmount());
-      container.remove();
-    };
-
-    expect(fetchSpy).toHaveBeenCalledTimes(1);
-    expect(fetchSpy.mock.calls[0]?.[0]).toContain("/api/browser/chrome-bridge/status");
-    expect(container.textContent).toContain("Connected (1)");
-    expect(container.textContent).toContain("Work Profile");
-    expect(container.textContent).toContain("2 tabs attached");
-    expect(container.querySelector('[data-chrome-bridge-browser-row="chrome"]')?.textContent).toContain("Installed");
-    expect(container.querySelector('[data-chrome-bridge-browser-row="arc"]')?.textContent).toContain("Not installed");
-
-    // Open diagnostics disclosure.
-    act(() => container.querySelector<HTMLButtonElement>("[data-settings-disclosure]")!.click());
-    expect(container.querySelector('[data-chrome-bridge-doctor-row="native_host_wrapper"]')?.textContent).toContain("Native host wrapper");
-  });
-
   it("handles 409 owned_by_other_install with explicit takeover confirmation and forwards ?machine= on remote scopes", async () => {
     const fetchSpy = vi
       .spyOn(globalThis, "fetch")

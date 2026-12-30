@@ -7,8 +7,6 @@ it.each([
   "ssh://git@altssh.bitbucket.org:443/workspace/repo.git",
 ])("identifies Cloud SSH remote %s", (url) => {
   expect(recognizeRemoteWith(definition, url)).toEqual({
-    kind: "bitbucket",
-    name: "Bitbucket",
-    baseUrl: "https://bitbucket.org",
+    kind: "bitbucket", name: "Bitbucket", baseUrl: "https://bitbucket.org",
   });
 });

@@ -4,10 +4,9 @@ use super::*;
 use std::sync::PoisonError;
 
 impl CuaAppEngine {
-    /// Host shutdown, each step bounded: the live frames hub this engine built stops its capture
-    /// process, the active driver and human-input monitor stop as when Computer Use is disabled
-    /// (nothing is persisted), then every shared helper service of this process and the drivers
-    /// it started end (#4771: they outlived an app replacement before).
+    /// Bound each shutdown stage. Stop frame capture, driver and input monitor without
+    /// persisting changes, then stop shared helper services and their drivers so they cannot
+    /// outlive app replacement.
     pub async fn shutdown(&self) {
         let hub = self
             .live_frames_hub
@@ -37,8 +36,7 @@ impl CuaAppEngine {
 const ENGINE_SHUTDOWN_BUDGET: Duration = Duration::from_secs(8);
 
 impl CuaAppEngine {
-    /// Stops any active driver, leases, approvals, overlays, live targets, and helper services
-    /// immediately when Computer Use is disabled (`G2-DSK-5` 3a).
+    /// On disable, immediately stop the driver and helpers and clear all active state.
     pub(super) async fn stop_for_disabled(&self) {
         self.hard_stop_epoch
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -146,14 +144,9 @@ impl CuaAppEngine {
         Duration::from_secs(5)
     }
 
-    /// Cancel-safe driver shutdown: durably installs `unconfirmed_stop_fence` and records
-    /// `old.kill_handle()` in `inner.unconfirmed_stops` BEFORE awaiting `old.shutdown()`.
-    /// If the awaiting future is cancelled/dropped mid-shutdown, the fence and handle remain
-    /// durably armed so no subsequent call can clear `capture_cancel_dirty` or spawn a new
-    /// driver without positive termination proof.
-    ///
-    /// Returns `true` ONLY when `old.shutdown()` positively confirmed exit (`Ok(true)`), no
-    /// unconfirmed driver processes remain alive, and no earlier fence was already active.
+    /// Install the fence and save the kill handle before awaiting shutdown. Even cancellation
+    /// must block clearing `capture_cancel_dirty` or respawning until exit is proven. Return
+    /// true only for confirmed exit with no live unconfirmed stops and no prior fence.
     pub(super) async fn shutdown_driver_cancel_safe(
         active_kill: &std::sync::Mutex<Option<DriverKillHandle>>,
         unconfirmed_stop_fenced: &std::sync::atomic::AtomicBool,
@@ -181,9 +174,7 @@ impl CuaAppEngine {
         }
     }
 
-    /// Returns true if shutdown positively confirmed exit AND no prior unconfirmed stop remains
-    /// fenced or alive; returns false when shutdown timed out, cancellation failed, the child
-    /// remained alive, or an earlier unconfirmed stop is still fenced.
+    /// Require confirmed driver exit with no live or fenced prior stops.
     pub(super) async fn stop_driver_and_monitor(
         active_kill: &std::sync::Mutex<Option<DriverKillHandle>>,
         capture_cancel_dirty: &std::sync::atomic::AtomicBool,
@@ -218,10 +209,8 @@ impl CuaAppEngine {
         confirmed
     }
 
-    /// Immediately halts ALL active computer-use sessions and leases across every thread on this
-    /// host (triggered by physical Esc or Stop all), immediately kills/aborts any active driver
-    /// without waiting for `inner`, enters an explicit emergency-stopped state requiring human
-    /// resume (never auto-resuming), and notifies live control-state observers.
+    /// Stop all host sessions and leases without waiting for `inner` to kill the driver. Notify
+    /// control observers and require manual resume.
     pub async fn emergency_stop_all(&self, reason: &str) -> EmergencyStopReport {
         self.remote_proxy_guard.revoke_all();
         let handle = self.stop_handle();
@@ -277,9 +266,7 @@ impl CuaAppEngine {
         self.pause().emergency_stop_state().cloned()
     }
 
-    /// Records a driver readiness drop / unexpected transport loss: evicts the dead driver,
-    /// releases all active leases so nothing remains permanently stuck, retires driver reads,
-    /// and invalidates the readiness cache so the next call recovers cleanly.
+    /// Evict a lost driver and invalidate leases, reads and readiness for the next call.
     pub async fn record_driver_drop(&self) {
         let mut inner = self.inner.lock().await;
         self.handle_driver_drop_locked(&mut inner).await;
@@ -339,9 +326,8 @@ impl CuaAppEngine {
         );
     }
 
-    /// Marks an unconfirmed driver stop: releases active leases, retires driver reads, clears
-    /// the readiness cache, and fences follow-up mutating actions until recovery confirms a clean
-    /// driver state.
+    /// Release leases, retire reads and clear readiness. Fence mutations until recovery confirms
+    /// a clean driver.
     pub async fn record_unconfirmed_stop(&self) {
         let mut inner = self.inner.lock().await;
         self.mark_unconfirmed_stop_locked(&mut inner);
@@ -477,8 +463,7 @@ impl CuaAppEngine {
         )
     }
 
-    /// Whether computer use may capture screen pixels (`HostSettings.enable_computer_screen_capture`,
-    /// default true; Part 90 G-01). Read live, so a change applies to the next capture.
+    /// Read the live pixel capture setting on each capture. Defaults to enabled.
     pub fn screen_capture_enabled(&self) -> bool {
         self.settings
             .read()
@@ -500,9 +485,7 @@ impl CuaAppEngine {
         let _ = self.guide.set(guide);
     }
 
-    /// True when any thread other than `current_thread` (or any thread at all when
-    /// `current_thread` is `None`) currently has an in-flight computer-use call (`DF-704` Step 2
-    /// drain guard).
+    /// Exclude only `current_thread` from the drain check. None checks all calls.
     pub(super) fn has_other_thread_in_flight(&self, current_thread: Option<&ThreadId>) -> bool {
         let threads = self
             .in_flight_threads

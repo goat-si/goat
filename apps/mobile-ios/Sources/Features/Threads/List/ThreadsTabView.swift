@@ -229,7 +229,7 @@ public struct ThreadsTabView: View {
             onToggleTerminals: { viewModel.toggleTerminals() },
             onSelectProject: { viewModel.selectProject($0) },
             onReset: { viewModel.resetFilters() },
-            sort: viewModel.showsTerminalsRoster(terminalRouteAvailable: terminalRoute) ? nil : $viewModel.sort, byProject: Binding($viewModel.byProject)
+            sort: viewModel.showsTerminalsRoster(terminalRouteAvailable: terminalRoute) ? nil : $viewModel.sort, byProject: $viewModel.byProject
         )
     }
 
@@ -442,7 +442,7 @@ public struct ThreadsTabView: View {
                 onClearRead: {
                     Task { await viewModel.clearReadThreads(threads: resolvedThreads, client: workspace.client, refresh: refreshAll) }
                 },
-                sort: $viewModel.sort, byProject: Binding($viewModel.byProject)
+                sort: $viewModel.sort, byProject: $viewModel.byProject
             )
         case .threadsDivider:
             ThreadListSectionLabel(label: GoatL10n.string(.threadsTitle, locale: effectiveLocale))
@@ -486,7 +486,7 @@ public struct ThreadsTabView: View {
                                 onLess: { viewModel.showLess(of: more) })
         case .row(let row):
             rowView(row, showsMachineLabel: resolvedMachines.count > 1, divided: dividedRows.contains(row.id),
-                    isMachineOnline: ThreadRowView.isMachineOnline(row.thread.machineID, in: resolvedMachines))
+                    machineReachability: ThreadRowView.machineReachability(row.thread.machineID, in: resolvedMachines))
         case .launchGroup(let group):
             LaunchedGroupLine(counts: group.counts) {
                 viewModel.openGroupSheet(group.thread, counts: group.counts, client: workspace.client)
@@ -498,7 +498,7 @@ public struct ThreadsTabView: View {
         }
     }
 
-    private func rowView(_ row: ThreadListRowModel, showsMachineLabel: Bool, divided: Bool, isMachineOnline: Bool) -> some View {
+    private func rowView(_ row: ThreadListRowModel, showsMachineLabel: Bool, divided: Bool, machineReachability: ThreadRowMachineReachability) -> some View {
         let context = viewModel.rowActionContext(for: row, destinations: destinations, client: workspace.client)
         let wake = row.lifecycle.snoozedUntil.map { snoozeWakeLabel(until: $0, now: Date(), calendar: .current) }
         return ThreadRowView(
@@ -511,7 +511,8 @@ public struct ThreadsTabView: View {
                                                       canOpen: destinations.canOpenRoute),
             onOpenPullRequest: destinations.openRoute,
             showsMachineLabel: showsMachineLabel,
-            isMachineOnline: isMachineOnline,
+            isMachineOnline: machineReachability == .online,
+            machineReachability: machineReachability,
             canDismissWoke: context.canDismissWoke,
             isSelected: workspace.navigator.usesColumns && workspace.isOpenThread(row.thread),
             showsTrailingDivider: divided && !workspace.navigator.usesColumns,
@@ -648,7 +649,7 @@ private struct ThreadsLiveObservers: ViewModifier {
             }
             .onChange(of: layout.projects?.closedKeys) { _, keys in viewModel.noteClosedProjects(keys) }
             .onChange(of: viewModel.byProject) { _, _ in viewModel.syncMainListFill(client: workspace.client) }
-            .onChange(of: layout.priorityThreadIDs) { _, ids in viewModel.notePriorityRows(ids) }
+            .onChange(of: layout.settledByPriorityID) { _, settled in viewModel.notePriorityRows(settled) }
             .onChange(
                 of: isTabActive
                     ? viewModel.workspaceThreadsRevision(for: workspace.loadPhase == .loaded ? workspace.threads : nil)
@@ -664,7 +665,7 @@ private struct ThreadsLiveObservers: ViewModifier {
                 viewModel.noteWorkspaceThreads(nextPhase == .loaded ? workspace.threads : nil)
             }
             .onChange(of: viewModel.pager.isPending) { _, pending in
-                if !pending { viewModel.notePriorityRows(layout.priorityThreadIDs) }
+                if !pending { viewModel.notePriorityRows(layout.settledByPriorityID) }
             }
             .onReceive(
                 NotificationCenter.default.publisher(for: .goatLiveWorkspaceDidChange)

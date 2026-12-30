@@ -415,3 +415,80 @@ async fn question_tool_completion_does_not_break_session() {
     );
     session.shutdown().await;
 }
+
+#[tokio::test]
+async fn open_parallelizes_independent_resume_and_create_setup_calls() {
+    use crate::v2::timing::delay as session_timing;
+
+    // 1. Fresh session without explicit variant overlaps model.list + session.create.
+    let fake_create = Fake::new().await;
+    let gate_models = fake_create.hold("model_list");
+    let gate_create = fake_create.hold("session_create");
+    let opening = tokio::spawn({
+        let fake = fake_create.clone();
+        async move {
+            fake.start(params(), RecordingSink::new(), session_timing())
+                .await
+        }
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        gate_models.reached().await;
+        gate_create.reached().await;
+    })
+    .await
+    .expect(
+        "model.list and session.create must run concurrently when no explicit variant is selected",
+    );
+    gate_models.release();
+    gate_create.release();
+    let created = opening.await.unwrap().expect("create succeeds");
+    created.shutdown().await;
+
+    // 2. Resume overlaps the first batch (model.list, session.get, session.active) and the
+    //    second batch (permission.list, form.list, inbox.list).
+    let fake_resume = Fake::new().await;
+    let g_models = fake_resume.hold("model_list");
+    let g_get = fake_resume.hold("session_get");
+    let g_active = fake_resume.hold("active");
+    let g_perm = fake_resume.hold("permission_list");
+    let g_form = fake_resume.hold("form_list");
+    let g_inbox = fake_resume.hold("inbox_list");
+    let resuming = tokio::spawn({
+        let fake = fake_resume.clone();
+        async move {
+            fake.start(
+                crate::seam::StartParams {
+                    resume: Some("session-v2".into()),
+                    ..params()
+                },
+                RecordingSink::new(),
+                session_timing(),
+            )
+            .await
+        }
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        g_models.reached().await;
+        g_get.reached().await;
+        g_active.reached().await;
+    })
+    .await
+    .expect("resume first batch (model.list, session.get, session.active) must run concurrently");
+    g_models.release();
+    g_get.release();
+    g_active.release();
+
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        g_perm.reached().await;
+        g_form.reached().await;
+        g_inbox.reached().await;
+    })
+    .await
+    .expect("resume second batch (permission.list, form.list, inbox.list) must run concurrently");
+    g_perm.release();
+    g_form.release();
+    g_inbox.release();
+
+    let resumed = resuming.await.unwrap().expect("resume succeeds");
+    resumed.shutdown().await;
+}

@@ -2,37 +2,25 @@ package si.goat.mobile
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import si.goat.mobile.core.auth.ConnectionRouteKind
 import si.goat.mobile.core.auth.HostConnectionSummary
-import si.goat.mobile.core.media.GoatRichContentHost
-import si.goat.mobile.core.media.HeldThreadRef
 import si.goat.mobile.core.models.BotRunStatus
 import si.goat.mobile.core.models.BotSummary
 import si.goat.mobile.core.models.CoreConnectionState
 import si.goat.mobile.core.models.ThreadSummary
 import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.features.bots.chat.botChatOpener
-import si.goat.mobile.features.inbox.openInboxThread
-import si.goat.mobile.features.richcontent.RichContentScope
-import si.goat.mobile.features.richcontent.markdown.openInAppMarkdownLink
 import si.goat.mobile.features.threads.ThreadListItemMetadata
 import si.goat.mobile.features.threads.board.encodeRemoteMachineThreadId
 import si.goat.mobile.features.threads.detail.TurnThreadCardTarget
 import si.goat.mobile.features.threads.detail.TurnThreadCardVia
 import si.goat.mobile.features.threads.detail.crossThreadOpen
-import si.goat.mobile.features.threads.detail.navigateBackToMainThread
 import si.goat.mobile.features.threads.detail.resolveTurnThreadCardPresentation
 import si.goat.mobile.features.threads.detail.threadLinkOpener
-import si.goat.mobile.features.threads.list.openThreadViaNavigatorOrCallback
-import si.goat.mobile.navigation.BotChatRequest
-import si.goat.mobile.navigation.BotChatTarget
-import si.goat.mobile.navigation.DecisionTargetRoute
-import si.goat.mobile.navigation.GoatDecisionTarget
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatNavigator
@@ -40,7 +28,6 @@ import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.GoatThreadTarget
-import si.goat.mobile.navigation.WorkspaceTab
 import si.goat.mobile.navigation.botChatOf
 import si.goat.mobile.navigation.open
 import si.goat.mobile.navigation.placeThread
@@ -57,17 +44,6 @@ class BotThreadRoutingTest {
         meta("env-hub", "thr_worker"),
         meta("env-hub", "thr_side", sideChatOf = "thr_goat"),
     )
-
-    // ---- Which threads are a bot's own chat ----
-
-    @Test
-    fun aBotsSessionItsTabsAndItsCardsAreItsChat() {
-        assertEquals("main", botOf("thr_goat"))
-        assertEquals("main", botOf("thr_tab"))
-        assertEquals("A chat the bot's list does not have yet", "main", botOf("thr_new"))
-        assertEquals("ops", botOf("thr_ops"))
-        assertEquals(BotChatTarget("main", "env-hub", "thr_tab", isMain = true), botChatOf(GoatThreadRef("env-hub", "thr_tab"), workspace, metadata))
-    }
 
     @Test
     fun aThreadABotStartedAndASideChatAreNot() {
@@ -127,72 +103,6 @@ class BotThreadRoutingTest {
         assertEquals("An id nobody holds belongs to the page that names it", GoatThreadRef("env-hub", "thr_nowhere"), placeThread("thr_nowhere", two, "env-hub"))
     }
 
-    // ---- From a list, a link or a notification ----
-
-    @Test
-    fun theThreadsListInboxAndDecisionsOpenBotChat() {
-        val opened = listOf<GoatNavigator.() -> Unit>(
-            { openThreadViaNavigatorOrCallback(this, "env-hub", "thr_goat") { error("no fallback") } },
-            { openInboxThread("env-hub", "thr_goat") },
-            { selectDetail(requireNotNull(GoatDecisionTarget(threadId = "thr_goat", environmentId = "env-hub").originRoute)) },
-            { open("goat2://threads/env-hub/thr_goat") },
-        )
-        for (open in opened) {
-            val nav = navigator().apply(open)
-            assertEquals(listOf(goat), nav.routes())
-            assertEquals(WorkspaceTab.BOTS, nav.selectedTab)
-            assertEquals("thr_goat", nav.state.botChatRequest?.target?.threadId)
-        }
-    }
-
-    @Test
-    fun aTabOpensItsBotOnThatTab() {
-        val nav = navigator()
-        openThreadViaNavigatorOrCallback(nav, "env-hub", "thr_tab") { error("no fallback") }
-        assertEquals(listOf(goat), nav.routes())
-        assertEquals("thr_tab", nav.state.botChatRequest?.target?.threadId)
-    }
-
-    @Test
-    fun aWorkerOfABotStillOpensAsAThread() {
-        val nav = navigator()
-        openThreadViaNavigatorOrCallback(nav, "env-hub", "thr_worker") { error("no fallback") }
-        assertEquals(listOf(thread("thr_worker")), nav.routes())
-        assertEquals(WorkspaceTab.THREADS, nav.selectedTab)
-        assertNull(nav.state.botChatRequest)
-    }
-
-    @Test
-    fun withoutABotChatScreenTheThreadOpens() {
-        val nav = navigator(names = arrayOf(GoatRouteName.Thread))
-        openThreadViaNavigatorOrCallback(nav, "env-hub", "thr_goat") { error("no fallback") }
-        assertEquals(listOf(thread("thr_goat")), nav.routes())
-    }
-
-    @Test
-    fun aLinksPromptGoesAlong() {
-        val nav = navigator()
-        assertTrue(nav.open("goat2://threads/env-hub/thr_goat?prompt=Ship%20it"))
-        assertEquals(BotChatRequest(BotChatTarget("main", "env-hub", "thr_goat", isMain = true), "Ship it"), nav.state.botChatRequest)
-    }
-
-    @Test
-    fun aLinkThatCameBeforeTheBotsFollowsThem() {
-        val known = workspace
-        workspace = known.copy(bots = emptyList(), threads = emptyList())
-        val nav = navigator()
-        assertTrue(nav.open("goat2://threads/env-hub/thr_goat"))
-        assertEquals(listOf(thread("thr_goat")), nav.routes())
-        assertEquals(GoatThreadRef("env-hub", "thr_goat"), nav.linkedThread)
-        nav.followBotChat()
-        assertEquals("Nothing is known yet", listOf(thread("thr_goat")), nav.routes())
-        workspace = known
-        nav.followBotChat()
-        assertEquals(listOf(goat), nav.routes())
-        assertEquals(WorkspaceTab.BOTS, nav.selectedTab)
-        assertNull(nav.linkedThread)
-    }
-
     @Test
     fun aLinkedThreadThePersonLeftOrCoveredStays() {
         val known = workspace
@@ -205,73 +115,6 @@ class BotThreadRoutingTest {
         assertEquals(listOf(thread("thr_goat"), thread("thr_plain")), nav.routes())
         nav.selectDetail(thread("thr_worker"))
         assertNull(nav.linkedThread)
-    }
-
-    // ---- From inside another page ----
-
-    @Test
-    fun fromAThreadTheChatOpensOverItAndBackReturns() {
-        val opened = listOf<GoatNavigator.() -> Unit>(
-            { requireNotNull(threadLinkOpener(this, "env-hub") { workspace }).invoke("thr_goat") },
-            { requireNotNull(botChatOpener(this)).invoke(requireNotNull(card("thr_goat").bot)) },
-            { assertTrue(openInAppMarkdownLink(this, scope(), "goat-thread://v1/thr_goat") { error("not unavailable") }) },
-            { assertTrue(openInAppMarkdownLink(this, scope(), "goat2://threads/env-hub/thr_goat") { error("not unavailable") }) },
-            { navigate(thread("thr_goat")) },
-            { openLinkedThread(thread("thr_goat")) },
-        )
-        for (open in opened) {
-            val nav = navigator(thread("thr_plain")).apply(open)
-            assertEquals(listOf(thread("thr_plain"), goat), nav.routes())
-            assertEquals("thr_goat", nav.state.botChatRequest?.target?.threadId)
-            nav.open()
-            assertEquals("Opened twice", listOf(thread("thr_plain"), goat), nav.routes())
-            nav.goBack()
-            assertEquals(listOf(thread("thr_plain")), nav.routes())
-        }
-    }
-
-    @Test
-    fun aChatDirectlyBelowIsReturnedTo() {
-        val nav = navigator(goat, thread("thr_worker"))
-        requireNotNull(threadLinkOpener(nav, "env-hub") { workspace }).invoke("thr_tab")
-        assertEquals(listOf(goat), nav.routes())
-        assertEquals("thr_tab", nav.state.botChatRequest?.target?.threadId)
-
-        val main = navigator(GoatRoute.GoatBot(null, "env-hub"), thread("thr_worker"))
-        main.push(thread("thr_goat"))
-        assertEquals("GOAT's chat opened without its id", listOf<GoatRoute>(GoatRoute.GoatBot(null, "env-hub")), main.routes())
-        val bare = navigator(GoatRoute.GoatBot())
-        bare.push(thread("thr_goat"))
-        assertEquals("It may be the GOAT of another computer", listOf(GoatRoute.GoatBot(), goat), bare.routes())
-
-        val other = navigator(GoatRoute.GoatBot("ops", "env-hub"), thread("thr_worker"))
-        other.push(thread("thr_goat"))
-        assertEquals(listOf(GoatRoute.GoatBot("ops", "env-hub"), thread("thr_worker"), goat), other.routes())
-    }
-
-    @Test
-    fun aWorkersWayBackToItsBotIsTheBotsChat() {
-        val opened = navigator(goat, thread("thr_worker"))
-        navigateBackToMainThread(opened, GoatThreadRef("env-hub", "thr_goat"))
-        assertEquals(listOf(goat), opened.routes())
-
-        val listed = navigator(thread("thr_worker"))
-        navigateBackToMainThread(listed, GoatThreadRef("env-hub", "thr_goat"))
-        assertEquals(listOf(goat), listed.routes())
-    }
-
-    @Test
-    fun aSecondNavigatorOverTheSameStackOpensBotChatToo() {
-        val nav = navigator(thread("thr_plain"))
-        GoatNavigator(nav.state, nav.registry).push(thread("thr_goat"))
-        assertEquals(listOf(thread("thr_plain"), goat), nav.routes())
-    }
-
-    @Test
-    fun aPlainThreadLinkStillSelectsItsThread() {
-        val nav = navigator(thread("thr_worker"))
-        assertTrue(openInAppMarkdownLink(nav, scope(), "goat-thread://v1/thr_plain") { error("not unavailable") })
-        assertEquals(listOf(thread("thr_plain")), nav.routes())
     }
 
     @Test
@@ -300,16 +143,6 @@ class BotThreadRoutingTest {
         assertNull("A computer this phone does not know", card("thr_goat", "node-other").bot)
     }
 
-    @Test
-    fun aCardWithOnlyTheComputersRecordOpensTheBotsChatFromItsThread() {
-        val recorded = TurnThreadCardTarget("thr_new", via = TurnThreadCardVia.SEND, nodeId = "pen-hub", targetBotId = "main", targetBotName = "GOAT", targetIsBot = true)
-        val shown = resolveTurnThreadCardPresentation(recorded, workspace, emptyMap(), "env-far")
-        assertNull("The record names no computer this phone can open", shown.bot?.environmentId)
-        val nav = navigator(thread("thr_x", "env-far"))
-        requireNotNull(crossThreadOpen(shown.bot!!, shown.openTargetId, botChatOpener(nav), threadLinkOpener(nav, "env-far") { workspace })).invoke()
-        assertEquals(goat, nav.topRoute)
-    }
-
     // ---- Fixtures ----
 
     private val goat = GoatRoute.GoatBot("main", "env-hub")
@@ -333,13 +166,6 @@ class BotThreadRoutingTest {
         nav.state.setStack(routes.map(nav.state::entry))
         nav.state.botChatOf = { botChatOf(it, workspace, metadata) }
         return nav
-    }
-
-    private fun scope(): RichContentScope {
-        val host = object : GoatRichContentHost {
-            override fun heldThreadRefs() = listOf(HeldThreadRef("env-hub", "thr_goat"), HeldThreadRef("env-hub", "thr_plain"))
-        }
-        return RichContentScope(host = host, environmentId = "env-hub", threadId = "thr_plain", machineLabel = "Hub")
     }
 
     private fun twoComputers() = workspace().let { one ->

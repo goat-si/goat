@@ -1,3 +1,4 @@
+import { subscribeToSet } from "../lib/subscribeToSet.ts";
 import { useSyncExternalStore } from "react";
 import type { MediaCapabilitiesResponse } from "@goat2/contracts-rs";
 import { fetchMediaCapabilities, isMediaGenApiAvailable } from "./api.ts";
@@ -36,14 +37,7 @@ function commitErrorCapabilities(error: string): void {
 }
 
 /** Register a synchronous hook invoked right before an existing ready capabilities snapshot is replaced. */
-export function onBeforeMediaCapabilitiesUpdate(
-  listener: (prev: MediaCapabilitiesResponse) => void,
-): () => void {
-  beforeUpdateListeners.add(listener);
-  return () => {
-    beforeUpdateListeners.delete(listener);
-  };
-}
+export const onBeforeMediaCapabilitiesUpdate = subscribeToSet(beforeUpdateListeners);
 
 export function ensureMediaCapabilitiesLoaded(force = false): void {
   if (!force && (state.status === "ready" || inFlight)) return;
@@ -69,12 +63,7 @@ export function ensureMediaCapabilitiesLoaded(force = false): void {
     });
 }
 
-function subscribe(listener: () => void): () => void {
-  listeners.add(listener);
-  return () => {
-    listeners.delete(listener);
-  };
-}
+const subscribe = subscribeToSet(listeners);
 
 function getSnapshot(): MediaCapabilitiesState {
   return state;

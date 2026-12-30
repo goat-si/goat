@@ -780,7 +780,6 @@ export function TeamRoutinesPanel({
     });
   }
   const catalogState = useSyncExternalStore(bound.resource.subscribe, bound.resource.getSnapshot);
-  // A half-written team routine opens the builder on it again.
   const [builderOpen, setBuilderOpen] = useState(() => readKept(hostClient, TEAM_ROUTINE_PLACE) !== undefined);
 
   const displays: readonly TeamRoutineDisplay[] = (() => {

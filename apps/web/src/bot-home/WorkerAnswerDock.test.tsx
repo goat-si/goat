@@ -10,7 +10,7 @@ import { item as makeItem, line as makeLine } from "../host/fakeHost.ts";
 import type { HostClient } from "../host/client.ts";
 import { threadKey } from "../host/threadIdentity.ts";
 import { useThread } from "../host/HostProvider.tsx";
-import type { ClientFrame, ThreadCard } from "../host/wire.ts";
+import type { ClientFrame, RequestOpened, ThreadCard } from "../host/wire.ts";
 import { setWebLocaleForTest } from "../i18n/index.ts";
 import { useComposerDock } from "../requests/useDock.tsx";
 import { type BotChatTestTransport, connectedClient, installTimelineDomShims, makeBotCard, mountWithHost } from "./botChatTestHarness.tsx";
@@ -71,6 +71,14 @@ function feed(transport: BotChatTestTransport, threadId: string, machine?: Machi
   };
 }
 
+function showRequest(f: ReturnType<typeof feed>, request: Omit<RequestOpened, "runId" | "itemId">) {
+  act(() => {
+    f.event(1, { type: "request.opened", runId: null, itemId: null, ...request });
+    f.caughtUp(1);
+  });
+  return settle();
+}
+
 const QUESTION = [{ id: "env", header: "Environment", question: "Where should it go?", options: [{ label: "Staging", description: "Safe" }, { label: "Production", description: "Live" }] }];
 
 function askQuestion(f: ReturnType<typeof feed>, threadId: string, questions: unknown = QUESTION) {
@@ -97,18 +105,39 @@ async function typeAnswer(host: ParentNode, words: string) {
   await settle();
 }
 const accepted = { type: "command_result", reqId: "q", ok: true } as never;
+const acceptCommands = (client: HostClient) => vi.spyOn(client, "command").mockResolvedValue(accepted);
+
+function changeCard(transport: BotChatTestTransport, card: ThreadCard) {
+  const sub = transport.sent.find((frame) => frame.type === "subscribe_cards");
+  if (!sub) throw new Error("Missing card subscription");
+  transport.emit({ type: "card_changed", subId: sub.subId, card });
+}
+
+async function openPrompt(id: string, kind: "approval" | "question", patch: Partial<ThreadCard> = {}) {
+  const summary = kind === "approval" ? "Run the release script?" : "Where should it go?";
+  const card = asking(id, kind, summary, patch);
+  const { client, transport } = connectedClient(card);
+  const host = open(client, id);
+  const f = feed(transport, id);
+  act(() => kind === "approval" ? askApproval(f, id) : askQuestion(f, id));
+  await settle();
+  return { card, client, transport, host, f };
+}
+
+async function openRemoteTwin(kind: "approval" | "question", summary: string) {
+  const { client, transport } = connectedClient(asking("t-same", "approval", "Local ask"));
+  changeCard(transport, asking("t-same", kind, summary, { title: "Remote twin", machine: STUDIO }));
+  await settle();
+  const host = open(client, threadKey("t-same", STUDIO));
+  return { client, host, f: feed(transport, "t-same", STUDIO) };
+}
 
 describe("WorkerPanel answers a task that needs the person (#7221)", () => {
   it("answers a question in place and clears it when the host resolves it", async () => {
-    const card = asking("t-q", "question", "Where should it go?");
-    const { client, transport } = connectedClient(card);
-    const host = open(client, "t-q");
-    const f = feed(transport, "t-q");
-    act(() => askQuestion(f, "t-q"));
-    await settle();
+    const { card, client, transport, host, f } = await openPrompt("t-q", "question");
     expect(drawer(host)?.textContent).toContain("Where should it go?");
     expect(answerArea(host)?.querySelector("[data-worker-answer-open]")).toBeNull();
-    const command = vi.spyOn(client, "command").mockResolvedValue(accepted);
+    const command = acceptCommands(client);
     act(() => button(drawer(host)!, "Staging")!.click());
     await settle(1_000);
     expect(command, "a choice alone sends nothing").not.toHaveBeenCalled();
@@ -122,23 +151,19 @@ describe("WorkerPanel answers a task that needs the person (#7221)", () => {
     await settle();
     expect(answerArea(host)).toBeNull();
     expect(host.textContent).not.toContain("Where should it go?");
-    act(() => {
-      const cards = transport.sent.find((s) => s.type === "subscribe_cards")!;
-      transport.emit({ type: "card_changed", subId: (cards as { subId: string }).subId, card: { ...card, status: "running", needsYou: null, activeRunId: "r1", cardSeq: 2, appliedSeq: 4 } as ThreadCard });
-    });
+    act(() => changeCard(transport, {
+      ...card, status: "running", needsYou: null, activeRunId: "r1", cardSeq: 2, appliedSeq: 4,
+    }));
     await settle();
     expect(answerArea(host)).toBeNull();
     expect(host.querySelector("[data-worker-step]")).not.toBeNull();
   });
 
   it("allows an approval with its own buttons and offers no text box that would decline it", async () => {
-    const { client, transport } = connectedClient(asking("t-a", "approval", "Run the release script?"));
-    const host = open(client, "t-a");
-    act(() => askApproval(feed(transport, "t-a"), "t-a"));
-    await settle();
+    const { client, host } = await openPrompt("t-a", "approval");
     expect(drawer(host)?.textContent).toContain("pnpm release");
     expect(answerArea(host)!.querySelector('[data-testid="composer-editor"]')).toBeNull();
-    const command = vi.spyOn(client, "command").mockResolvedValue(accepted);
+    const command = acceptCommands(client);
     await act(async () => { button(drawer(host)!, "Approve")!.click(); });
     expect(command.mock.calls.map(([body]) => body)).toEqual([expect.objectContaining({ type: "resolve_request", threadId: "t-a", requestId: "req-1", outcome: "accept" })]);
   });
@@ -147,12 +172,11 @@ describe("WorkerPanel answers a task that needs the person (#7221)", () => {
     const { client, transport } = connectedClient(asking("t-d", "decision", "Which plan?"));
     const host = open(client, "t-d");
     const f = feed(transport, "t-d");
-    act(() => {
-      f.event(1, { type: "request.opened", requestId: "req-d", runId: null, itemId: null, kind: "decision", summary: "Which plan?", options: [{ id: "a", label: "Plan A", consequence: "Fast" }, { id: "b", label: "Plan B", consequence: "Safe" }] } as never);
-      f.caughtUp(1);
+    await showRequest(f, {
+      requestId: "req-d", kind: "decision", summary: "Which plan?",
+      options: [{ id: "a", label: "Plan A", consequence: "Fast" }, { id: "b", label: "Plan B", consequence: "Safe" }],
     });
-    await settle();
-    const command = vi.spyOn(client, "command").mockResolvedValue(accepted);
+    const command = acceptCommands(client);
     act(() => button(drawer(host)!, "Plan B")!.click());
     act(() => button(answerArea(host)!, "Submit answer")!.click());
     await settle();
@@ -160,34 +184,20 @@ describe("WorkerPanel answers a task that needs the person (#7221)", () => {
   });
 
   it("answers a worker on another machine there, never the local task with the same id", async () => {
-    const { client, transport } = connectedClient(asking("t-same", "approval", "Local ask"));
-    const cards = transport.sent.find((s) => s.type === "subscribe_cards") as { subId: string };
-    transport.emit({ type: "card_changed", subId: cards.subId, card: asking("t-same", "approval", "Remote ask", { title: "Remote twin", machine: STUDIO }) });
+    const { client, host, f } = await openRemoteTwin("approval", "Remote ask");
+    act(() => askApproval(f, "t-same"));
     await settle();
-    const host = open(client, threadKey("t-same", STUDIO));
-    act(() => askApproval(feed(transport, "t-same", STUDIO), "t-same"));
-    await settle();
-    const command = vi.spyOn(client, "command").mockResolvedValue(accepted);
+    const command = acceptCommands(client);
     await act(async () => { button(drawer(host)!, "Approve")!.click(); });
     expect(command.mock.calls.map(([body]) => body)).toEqual([expect.objectContaining({ type: "resolve_request", threadId: "t-same", machine: STUDIO, requestId: "req-1", outcome: "accept" })]);
   });
 
   it("answers a question that is only a summary in the person's words, also on another machine", async () => {
-    const { client, transport } = connectedClient(asking("t-same", "approval", "Local ask"));
-    const cards = transport.sent.find((s) => s.type === "subscribe_cards") as { subId: string };
-    transport.emit({ type: "card_changed", subId: cards.subId, card: asking("t-same", "question", "What should it be called?", { title: "Remote twin", machine: STUDIO }) });
-    await settle();
-    const key = threadKey("t-same", STUDIO);
-    const host = open(client, key);
-    const f = feed(transport, "t-same", STUDIO);
-    act(() => {
-      f.event(1, { type: "request.opened", requestId: "ask_1", runId: null, itemId: null, kind: "question", summary: "What should it be called?", origin: "agent" } as never);
-      f.caughtUp(1);
-    });
-    await settle();
+    const { client, host, f } = await openRemoteTwin("question", "What should it be called?");
+    await showRequest(f, { requestId: "ask_1", kind: "question", summary: "What should it be called?", origin: "agent" });
     expect(drawer(host)?.textContent).toContain("What should it be called?");
     expect(answerArea(host)?.querySelector("[data-worker-answer-open]")).toBeNull();
-    const command = vi.spyOn(client, "command").mockResolvedValue(accepted);
+    const command = acceptCommands(client);
     expect(button(answerArea(host)!, "Submit answer")!.disabled).toBe(true);
     await typeAnswer(host, "Canary");
     act(() => button(answerArea(host)!, "Submit answer")!.click());
@@ -196,10 +206,7 @@ describe("WorkerPanel answers a task that needs the person (#7221)", () => {
   });
 
   it("shows the host's refusal and keeps the controls", async () => {
-    const { client, transport } = connectedClient(asking("t-r", "approval", "Run the release script?"));
-    const host = open(client, "t-r");
-    act(() => askApproval(feed(transport, "t-r"), "t-r"));
-    await settle();
+    const { client, host } = await openPrompt("t-r", "approval");
     vi.spyOn(client, "command").mockResolvedValue({ type: "command_result", reqId: "q", ok: false, error: { code: "invalid_request", message: "That choice was not offered.", retryable: false } } as never);
     await act(async () => { button(drawer(host)!, "Approve")!.click(); });
     expect(answerArea(host)!.querySelector('[role="alert"]')?.textContent).toContain("That choice was not offered.");
@@ -207,22 +214,16 @@ describe("WorkerPanel answers a task that needs the person (#7221)", () => {
   });
 
   it("leaves the number keys to the chat in front", async () => {
-    const { client, transport } = connectedClient(asking("t-k", "question", "Where should it go?"));
-    const host = open(client, "t-k");
-    act(() => askQuestion(feed(transport, "t-k"), "t-k"));
-    await settle();
+    const { client, host } = await openPrompt("t-k", "question");
     expect(drawer(host)).not.toBeNull();
-    const command = vi.spyOn(client, "command").mockResolvedValue(accepted);
+    const command = acceptCommands(client);
     act(() => { document.dispatchEvent(new KeyboardEvent("keydown", { key: "1", bubbles: true, cancelable: true })); });
     await settle(280);
     expect(command).not.toHaveBeenCalled();
   });
 
   it("keeps its typed answer apart from the thread's own composer", async () => {
-    const { client, transport } = connectedClient(asking("t-s", "question", "Where should it go?"));
-    const host = open(client, "t-s");
-    act(() => askQuestion(feed(transport, "t-s"), "t-s"));
-    await settle();
+    const { client, host } = await openPrompt("t-s", "question");
     expect(drawer(host)).not.toBeNull();
     // ThreadColumn keeps its dock under [session, node, threadId]; the panel must never write there.
     expect(keptDocks.has(JSON.stringify([client.rendererSession, undefined, "t-s"]))).toBe(false);
@@ -231,8 +232,7 @@ describe("WorkerPanel answers a task that needs the person (#7221)", () => {
 
   it("never lets a number pressed in the panel answer the bot chat's question behind it", async () => {
     const { client, transport } = connectedClient(asking("t-k2", "question", "Where should it go?"));
-    const cards = transport.sent.find((s) => s.type === "subscribe_cards") as { subId: string };
-    transport.emit({ type: "card_changed", subId: cards.subId, card: makeBotCard("t-main", { status: "needs_you" }) });
+    changeCard(transport, makeBotCard("t-main", { status: "needs_you" }));
     await settle();
     function Chat() {
       const thread = useThread("t-main");
@@ -242,7 +242,7 @@ describe("WorkerPanel answers a task that needs the person (#7221)", () => {
     cleanup = () => { mounted.unmount(); client.close(); };
     act(() => { askQuestion(feed(transport, "t-main"), "t-main"); askQuestion(feed(transport, "t-k2"), "t-k2"); });
     await settle();
-    const command = vi.spyOn(client, "command").mockResolvedValue(accepted);
+    const command = acceptCommands(client);
     const press = (el: Element, key = "1") => act(() => { el.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })); });
     press(button(drawer(mounted.host)!, "Staging")!);
     await settle(280);
@@ -271,9 +271,8 @@ describe("WorkerPanel answers a task that needs the person (#7221)", () => {
     const { client, transport } = connectedClient(asking("t-f", "resend", "The engine could not start. Retry or drop?"));
     const host = open(client, "t-f");
     const f = feed(transport, "t-f");
-    act(() => { f.event(1, { type: "request.opened", requestId: "req-f", runId: null, itemId: null, kind: "resend", summary: "The engine could not start. Retry or drop?" } as never); f.caughtUp(1); });
-    await settle();
-    const command = vi.spyOn(client, "command").mockResolvedValue(accepted);
+    await showRequest(f, { requestId: "req-f", kind: "resend", summary: "The engine could not start. Retry or drop?" });
+    const command = acceptCommands(client);
     act(() => button(drawer(host)!, "Resend")!.click());
     act(() => button(answerArea(host)!, "Submit answer")!.click());
     await settle();
@@ -300,25 +299,21 @@ describe("WorkerPanel answers a task that needs the person (#7221)", () => {
   });
 
   it("shows the controls of an ask the card does not show yet", async () => {
-    const { client, transport } = connectedClient(asking("t-late", "question", "", { status: "running", needsYou: null, activeRunId: "r1" }));
-    const host = open(client, "t-late");
-    act(() => askQuestion(feed(transport, "t-late"), "t-late"));
-    await settle();
+    const { host } = await openPrompt("t-late", "question", { status: "running", needsYou: null, activeRunId: "r1" });
     expect(drawer(host)?.textContent).toContain("Where should it go?");
   });
 });
 
 describe("WorkerPanel answers a worker on another machine with the special cards (#7221)", () => {
+  // Keep sparse wire fixtures here, including the desktop handoff without a controlId.
   const openRemote = async (id: string, kind: string, summary: string, request: Record<string, unknown>) => {
     const { client, transport } = connectedClient(asking(id, kind, summary, { machine: STUDIO }));
     // The remote bot's own thread names the bot; this machine's roster must not.
-    const cards = transport.sent.find((s) => s.type === "subscribe_cards") as { subId: string };
-    transport.emit({ type: "card_changed", subId: cards.subId, card: makeBotCard("t-main", { title: "Studio Bot", machine: STUDIO }) });
+    changeCard(transport, makeBotCard("t-main", { title: "Studio Bot", machine: STUDIO }));
     await settle();
     const host = open(client, threadKey(id, STUDIO));
     const f = feed(transport, id, STUDIO);
-    act(() => { f.event(1, { type: "request.opened", requestId: "req-1", runId: null, itemId: null, kind, summary, ...request } as never); f.caughtUp(1); });
-    await settle();
+    await showRequest(f, { requestId: "req-1", kind, summary, ...request });
     return { client, host };
   };
 
@@ -326,7 +321,7 @@ describe("WorkerPanel answers a worker on another machine with the special cards
     const { client, host } = await openRemote("t-sec", "secret", "Deploy key", { secret: { kind: "api_key", label: "Deploy key", reason: "To release" } });
     expect(drawer(host)?.textContent).toContain("Deploy key");
     expect(answerArea(host)!.querySelector('[data-testid="composer-editor"]')).toBeNull();
-    const command = vi.spyOn(client, "command").mockResolvedValue(accepted);
+    const command = acceptCommands(client);
     const answerSecret = vi.spyOn(client, "answerSecretRequest").mockResolvedValue(accepted);
     await act(async () => { button(drawer(host)!, "Decline")!.click(); });
     const sent = [...answerSecret.mock.calls, ...command.mock.calls].map(([body]) => body);
@@ -336,7 +331,7 @@ describe("WorkerPanel answers a worker on another machine with the special cards
   it("finishes a handoff there", async () => {
     const { client, host } = await openRemote("t-hand", "handoff", "Sign in to the store", { handoff: { target: { kind: "desktop" }, title: "Sign in to the store", location: "Desktop" } });
     expect(drawer(host)?.textContent).toContain("Sign in to the store");
-    const command = vi.spyOn(client, "command").mockResolvedValue(accepted);
+    const command = acceptCommands(client);
     await act(async () => { button(drawer(host)!, "Dismiss")!.click(); });
     expect(command.mock.calls.map(([body]) => body)).toEqual([expect.objectContaining({ type: "resolve_request", threadId: "t-hand", machine: STUDIO, requestId: "req-1", outcome: "cancel" })]);
   });
@@ -405,17 +400,13 @@ describe("WorkerPanel without a loaded request (#7221)", () => {
     const { client, transport } = connectedClient(asking("t-u", "usage_limit", "Usage limit reached"));
     const host = open(client, "t-u");
     const f = feed(transport, "t-u");
-    act(() => { f.event(1, { type: "request.opened", requestId: "usage_limit:1:r1", runId: null, itemId: null, kind: "usage_limit", summary: "Usage limit reached" } as never); f.caughtUp(1); });
-    await settle();
+    await showRequest(f, { requestId: "usage_limit:1:r1", kind: "usage_limit", summary: "Usage limit reached" });
     expect(drawer(host)).toBeNull();
     expect(answerArea(host)!.querySelector("[data-worker-answer-open]")?.textContent).toBe("Open in Threads");
   });
 
   it("answers general bot work in its timeline too", async () => {
-    const { client, transport } = connectedClient(asking("t-g", "approval", "Run the release script?", { botWorkKind: "general" } as Partial<ThreadCard>));
-    const host = open(client, "t-g");
-    act(() => askApproval(feed(transport, "t-g"), "t-g"));
-    await settle();
+    const { host } = await openPrompt("t-g", "approval", { botWorkKind: "general" });
     expect(host.querySelector(".gw-track [data-worker-answer]")).not.toBeNull();
     expect(button(drawer(host)!, "Approve")).not.toBeNull();
   });

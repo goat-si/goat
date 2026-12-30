@@ -4,12 +4,10 @@
 export const SAFE_MODE_FLAG = "--safe-mode";
 export const SAFE_APPEARANCE_PARAM = "safeAppearance";
 
-/** True when the app was launched with `--safe-mode`. */
 export function isSafeModeLaunch(argv: ReadonlyArray<string>): boolean {
   return argv.includes(SAFE_MODE_FLAG);
 }
 
-/** `url` with `safeAppearance=1`; an unparseable url is returned unchanged. */
 export function withSafeAppearance(url: string): string {
   try {
     const parsed = new URL(url);
@@ -28,10 +26,7 @@ export interface ResetAppearanceContents {
   loadURL(url: string): Promise<unknown>;
 }
 
-/**
- * View > Reset Appearance to Default. A live page runs the reset itself (menu action `reset-appearance`); a crashed
- * one is reloaded in safe mode, where it starts with the default look and offers the reset.
- */
+// A crashed renderer cannot handle the reset action. Safe mode offers it again after reload.
 export function resetAppearanceFromMenu(
   contents: ResetAppearanceContents | undefined,
   menuActionChannel: string,

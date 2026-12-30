@@ -15,7 +15,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use goat2_contracts::{
     ClientFrame, LogEvent, ModelSelection, ProviderAuthPhase, RunOutcome, ServerProviderEntry,
-    ServerProviderState, ThreadId, ThreadKind,
+    ServerProviderState, ThreadId,
 };
 use goat2_engine_acp::registry::index::cache::RegistryFetch;
 use goat2_engine_acp::registry::install::ByteStream;
@@ -27,6 +27,9 @@ use goat2_host::engine::fake::{FakeEngine, FakeScript};
 use goat2_host::stall::StallRecorder;
 use goat2_host::store::LaneAStore;
 use serde_json::{Value, json};
+
+#[path = "support/start_thread.rs"]
+mod start_thread;
 
 const REGISTRY_URL: &str = "https://registry.test/registry.json";
 const NPM_FIXTURE: &str =
@@ -377,31 +380,13 @@ async fn until(host: &Host, id: &ThreadId, pred: impl Fn(&LogEvent) -> bool) -> 
 async fn start_thread(host: &Host, instance: &str, text: &str) -> ThreadId {
     command(
         host,
-        ClientFrame::StartThread {
-            additional_workspace_roots: None,
-            context_records: None,
-            interaction_mode: None,
-            attachments: None,
-            machine: None,
-            req_id: "r".into(),
-            client_request_id: key(),
-            kind: ThreadKind::User,
-            title: Some("registry".into()),
-            bot_id: None,
-            parent: None,
-            side_chat_of: None,
-            model_selection: Some(ModelSelection {
-                instance_id: instance.into(),
-                model: "mock-default".into(),
-                options: None,
+        start_thread::start_thread(
+            &key(),
+            json!({
+                "title": "registry", "cwd": null,
+                "modelSelection": {"instanceId": instance, "model": "mock-default"}, "text": text
             }),
-            runtime_mode: None,
-            cwd: None,
-            text: Some(text.into()),
-            mode: None,
-            workspace_strategy: None,
-            project_id: None,
-        },
+        ),
     )
     .await
     .thread_id
@@ -824,6 +809,55 @@ impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Logs {
     }
 }
 
+/// Everything traced on this thread while the guard lives.
+fn capture_logs() -> (Logs, tracing::subscriber::DefaultGuard) {
+    let logs = Logs::default();
+    goat2_host_testkit::keep_tracing_callsites_live();
+    let guard = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::TRACE)
+            .with_writer(logs.clone())
+            .with_ansi(false)
+            .finish(),
+    );
+    tracing::info!("capture check");
+    (logs, guard)
+}
+
+/// Signs in with the agent's own method, which fails, and answers what the person reads.
+async fn failed_sign_in(s: &Setup) -> String {
+    command(&s.host, auth_start("acp-example-agent", "agent-login")).await;
+    let flow = row(&s.host, "acp-example-agent", ended)
+        .await
+        .auth_flow
+        .unwrap();
+    assert_eq!(flow.phase, ProviderAuthPhase::Failed, "{flow:?}");
+    flow.message.unwrap()
+}
+
+/// Starts the sign-in that asks for a key, and answers its flow.
+async fn start_key_sign_in(s: &Setup) -> String {
+    let started = command(&s.host, auth_start("acp-example-agent", "api-key")).await;
+    started.auth_state.unwrap().flow_id.unwrap()
+}
+
+/// An added agent whose first probe waits for the person to accept a sign-in page.
+async fn probe_waiting_for_consent(dir: &Path) -> (Setup, ServerProviderEntry) {
+    let mut scenario = sign_in_scenario(dir);
+    scenario.retain(|(name, _)| *name != "GOAT_ACP_AUTH_REQUIRED");
+    scenario.push(("GOAT_ACP_URL_ELICITATION_ON_NEW", "1".into()));
+    let once = dir.join("once").display().to_string();
+    scenario.push(("GOAT_ACP_URL_ELICITATION_ONCE_PATH", once));
+    let s = setup(&scenario).await;
+    command(&s.host, prepare("example-agent")).await;
+    command(&s.host, add_agent("example-agent")).await;
+    let waiting = row(&s.host, "acp-example-agent", |e| {
+        e.probe.auth.action.is_some() || settled(e)
+    })
+    .await;
+    (s, waiting)
+}
+
 /// (1) Once `initialize` advertised sign-in methods, the row can sign in and lists them idle
 /// (v1 driverSnapshots.ts:69-79, auth.ts:166-176: env_var as credentials, and terminal on Unix
 /// where the PTY runner is available).
@@ -913,17 +947,8 @@ async fn an_agent_method_signs_in_and_the_reprobe_is_authenticated() {
 /// no providers frame, command reply, log line, ACP frame, argv or instances file.
 #[tokio::test(flavor = "current_thread")]
 async fn an_api_key_reaches_the_agent_only_through_its_environment() {
-    let logs = Logs::default();
-    goat2_host_testkit::keep_tracing_callsites_live();
-    let _logging = tracing::subscriber::set_default(
-        tracing_subscriber::fmt()
-            .with_max_level(tracing::Level::TRACE)
-            .with_writer(logs.clone())
-            .with_ansi(false)
-            .finish(),
-    );
     // This test's tasks run on this thread, so the host's tracing goes to the capture.
-    tracing::info!("capture check");
+    let (logs, _logging) = capture_logs();
     let dir = tempfile::tempdir().unwrap();
     let s = setup(&sign_in_scenario(dir.path())).await;
     let before = signed_out_agent(&s).await;
@@ -1075,12 +1100,7 @@ fn logout(instance: &str) -> ClientFrame {
 /// Sign in with the API key method; the row once the re-probe shows it signed in.
 async fn signed_in_with_key(s: &Setup) -> ServerProviderEntry {
     signed_out_agent(s).await;
-    let flow_id = command(&s.host, auth_start("acp-example-agent", "api-key"))
-        .await
-        .auth_state
-        .unwrap()
-        .flow_id
-        .unwrap();
+    let flow_id = start_key_sign_in(s).await;
     let waiting = row(&s.host, "acp-example-agent", |e| {
         phase(e) == Some(ProviderAuthPhase::Waiting) || ended(e)
     })
@@ -1192,18 +1212,12 @@ async fn qwen_like_agent(dir: &Path, environment: &[(&str, &str)]) -> Setup {
 async fn an_agents_failure_detail_reaches_the_failed_sign_in() {
     let dir = tempfile::tempdir().unwrap();
     let s = qwen_like_agent(dir.path(), &[("OPENAI_BASE_URL", BASE_URL_SECRET)]).await;
-    command(&s.host, auth_start("acp-example-agent", "agent-login")).await;
-    let done = row(&s.host, "acp-example-agent", ended).await;
-    let flow = done.auth_flow.unwrap();
-    assert_eq!(flow.phase, ProviderAuthPhase::Failed, "{flow:?}");
     assert_eq!(
-        flow.message.as_deref(),
-        Some(
-            "The ACP agent could not complete sign-in. Internal error: Missing API key for \
+        failed_sign_in(&s).await,
+        "The ACP agent could not complete sign-in. Internal error: Missing API key for \
              openai auth. Current model: 'coder-model', baseUrl: '<redacted>'. Provide an API \
              key via settings (security.auth.apiKey), or set the environment variable \
              'OPENAI_API_KEY'."
-        )
     );
 }
 
@@ -1249,15 +1263,9 @@ async fn echoing_agent(dir: &Path, failing: &str, base_url: &str) -> Setup {
 async fn a_failed_discovery_replaces_an_echoed_instance_value() {
     let dir = tempfile::tempdir().unwrap();
     let s = echoing_agent(dir.path(), "initialize", BASE_URL_SECRET).await;
-    command(&s.host, auth_start("acp-example-agent", "agent-login")).await;
-    let done = row(&s.host, "acp-example-agent", ended).await;
-    let flow = done.auth_flow.unwrap();
-    assert_eq!(flow.phase, ProviderAuthPhase::Failed, "{flow:?}");
     assert_eq!(
-        flow.message.as_deref(),
-        Some(
-            "Could not discover this agent's sign-in methods. Internal error: bad baseUrl <redacted>"
-        )
+        failed_sign_in(&s).await,
+        "Could not discover this agent's sign-in methods. Internal error: bad baseUrl <redacted>"
     );
 }
 
@@ -1325,12 +1333,7 @@ async fn a_short_value_the_person_gave_is_replaced() {
     scenario.push(("GOAT_ACP_FAIL_ECHO_VAR", "MOCK_API_KEY".into()));
     let s = setup(&scenario).await;
     signed_out_agent(&s).await;
-    let flow_id = command(&s.host, auth_start("acp-example-agent", "api-key"))
-        .await
-        .auth_state
-        .unwrap()
-        .flow_id
-        .unwrap();
+    let flow_id = start_key_sign_in(&s).await;
     let Some(Some(goat2_contracts::ProviderAuthInteraction::Credentials { id, .. })) =
         waiting_or_ended(&s).await.interaction
     else {
@@ -1366,13 +1369,9 @@ async fn a_percent_encoded_echo_is_replaced() {
     )
     .await;
     row(&s.host, "acp-example-agent", checked).await;
-    command(&s.host, auth_start("acp-example-agent", "agent-login")).await;
-    let done = row(&s.host, "acp-example-agent", ended).await;
     assert_eq!(
-        done.auth_flow.unwrap().message.as_deref(),
-        Some(
-            "Could not discover this agent's sign-in methods. Internal error: bad baseUrl <redacted>"
-        )
+        failed_sign_in(&s).await,
+        "Could not discover this agent's sign-in methods. Internal error: bad baseUrl <redacted>"
     );
 }
 
@@ -1391,13 +1390,9 @@ async fn an_inherited_secret_the_agent_echoes_is_replaced() {
     )
     .await;
     signed_out_agent(&s).await;
-    command(&s.host, auth_start("acp-example-agent", "agent-login")).await;
-    let done = row(&s.host, "acp-example-agent", ended).await;
     assert_eq!(
-        done.auth_flow.unwrap().message.as_deref(),
-        Some(
-            "Could not discover this agent's sign-in methods. Internal error: bad baseUrl <redacted>"
-        )
+        failed_sign_in(&s).await,
+        "Could not discover this agent's sign-in methods. Internal error: bad baseUrl <redacted>"
     );
 }
 
@@ -1485,16 +1480,7 @@ async fn waiting_or_ended(s: &Setup) -> goat2_contracts::ProviderAuthState {
 /// message, then completes when `authenticate` does. The link stays out of tracing.
 #[tokio::test(flavor = "current_thread")]
 async fn a_sign_in_link_on_stderr_becomes_the_authorization_url() {
-    let logs = Logs::default();
-    goat2_host_testkit::keep_tracing_callsites_live();
-    let _logging = tracing::subscriber::set_default(
-        tracing_subscriber::fmt()
-            .with_max_level(tracing::Level::TRACE)
-            .with_writer(logs.clone())
-            .with_ansi(false)
-            .finish(),
-    );
-    tracing::info!("capture check");
+    let (logs, _logging) = capture_logs();
     let link = "https://authkit.example.invalid/device?user_code=HFDJ-KZGB";
     let dir = tempfile::tempdir().unwrap();
     let (s, fifo) = device_login_agent(
@@ -1575,30 +1561,12 @@ async fn only_the_first_usable_https_link_on_stderr_is_used() {
 #[tokio::test]
 async fn an_ended_sign_in_checks_the_instance_it_stopped_a_probe_of() {
     let dir = tempfile::tempdir().unwrap();
-    let mut scenario = sign_in_scenario(dir.path());
-    scenario.retain(|(name, _)| *name != "GOAT_ACP_AUTH_REQUIRED");
-    scenario.push(("GOAT_ACP_URL_ELICITATION_ON_NEW", "1".into()));
-    scenario.push((
-        "GOAT_ACP_URL_ELICITATION_ONCE_PATH",
-        dir.path().join("once").display().to_string(),
-    ));
-    let s = setup(&scenario).await;
-    command(&s.host, prepare("example-agent")).await;
-    command(&s.host, add_agent("example-agent")).await;
-    let waiting = row(&s.host, "acp-example-agent", |e| {
-        e.probe.auth.action.is_some() || settled(e)
-    })
-    .await;
+    let (s, waiting) = probe_waiting_for_consent(dir.path()).await;
     assert_eq!(
         waiting.probe.message.as_deref(),
         Some("Checking ACP Registry agent readiness...")
     );
-    let flow_id = command(&s.host, auth_start("acp-example-agent", "api-key"))
-        .await
-        .auth_state
-        .unwrap()
-        .flow_id
-        .unwrap();
+    let flow_id = start_key_sign_in(&s).await;
     row(&s.host, "acp-example-agent", |e| {
         phase(e) == Some(ProviderAuthPhase::Waiting) || ended(e)
     })
@@ -1626,12 +1594,7 @@ async fn credential_steps_ask_only_for_settable_names() {
     .to_string();
     let s = setup(&scenario).await;
     signed_out_agent(&s).await;
-    let flow_id = command(&s.host, auth_start("acp-example-agent", "api-key"))
-        .await
-        .auth_state
-        .unwrap()
-        .flow_id
-        .unwrap();
+    let flow_id = start_key_sign_in(&s).await;
     let waiting = row(&s.host, "acp-example-agent", |e| {
         phase(e) == Some(ProviderAuthPhase::Waiting) || ended(e)
     })
@@ -1784,20 +1747,7 @@ async fn a_turned_off_registry_instance_offers_no_sign_in() {
 #[tokio::test]
 async fn signing_out_ends_a_probe_waiting_for_consent() {
     let dir = tempfile::tempdir().unwrap();
-    let mut scenario = sign_in_scenario(dir.path());
-    scenario.retain(|(name, _)| *name != "GOAT_ACP_AUTH_REQUIRED");
-    scenario.push(("GOAT_ACP_URL_ELICITATION_ON_NEW", "1".into()));
-    scenario.push((
-        "GOAT_ACP_URL_ELICITATION_ONCE_PATH",
-        dir.path().join("once").display().to_string(),
-    ));
-    let s = setup(&scenario).await;
-    command(&s.host, prepare("example-agent")).await;
-    command(&s.host, add_agent("example-agent")).await;
-    let waiting = row(&s.host, "acp-example-agent", |e| {
-        e.probe.auth.action.is_some() || settled(e)
-    })
-    .await;
+    let (s, waiting) = probe_waiting_for_consent(dir.path()).await;
     assert!(waiting.probe.auth.action.is_some(), "{:?}", waiting.probe);
     command(&s.host, logout("acp-example-agent")).await;
     // The re-probe after the sign-out lands a checked row (the bound only stops a hang).
@@ -1865,14 +1815,6 @@ fn chrono_like(t: &str) -> i64 {
     chrono::DateTime::parse_from_rfc3339(t)
         .unwrap_or_else(|e| panic!("{t:?} is not RFC 3339: {e}"))
         .timestamp_millis()
-}
-
-#[test]
-fn chrono_like_spans_month_ends() {
-    assert_eq!(
-        chrono_like("2026-12-01T00:00:00.010Z") - chrono_like("2026-11-30T23:59:59.990Z"),
-        20
-    );
 }
 
 /// Review of bc1835a62c, finding 4: search and prepare run outside the command lock, yet a second

@@ -53,7 +53,7 @@ internal fun RemoteBrowserOpenPageForm(state: RemoteBrowserUiState, viewModel: R
         if (state.addressOpening) {
             CircularProgressIndicator(color = colors.foregroundMuted, strokeWidth = 2.dp, modifier = Modifier.size(24.dp))
         } else {
-            DockSecondaryCapsuleButton(stringResource(R.string.b25_a4_open), enabled = state.canSubmitPage, onClick = viewModel::openPage)
+            DockControlButton(stringResource(R.string.b25_a4_open), enabled = state.canSubmitPage, onClick = viewModel::openPage)
         }
     }
 }

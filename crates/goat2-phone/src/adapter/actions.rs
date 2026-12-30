@@ -114,8 +114,7 @@ impl Goat2PhoneAdapter {
         if let PhoneCommand::WaitFor { text, timeout_ms }
         | PhoneCommand::WaitGone { text, timeout_ms } = &command
         {
-            // Waits only observe; they run here for sidecar and in-process devices alike so both get
-            // the same polling, curtain and completeness rules (crate::wait).
+            // Both transports share polling, curtain and completeness checks in crate::wait.
             let mode = if matches!(command, PhoneCommand::WaitFor { .. }) {
                 crate::wait::WaitMode::Appear
             } else {
@@ -153,11 +152,8 @@ impl Goat2PhoneAdapter {
                 };
             }
             let receipt = if self.use_sidecar_for(&device_id).await {
-                // Sampled here from background observations: every frame must carry explicit clear
-                // flags. The daemon's own waitStable reply carries none (the pinned agent-iphone
-                // answers {method, stableMs, timeoutMs}), so it cannot prove the screen it waited on
-                // was unlocked and uncurtained. Background frames never replace the caller's
-                // snapshot, and the reply names none of them: waitStable shows no elements.
+                // The pinned daemon's waitStable receipt lacks security flags. Require explicitly
+                // clear background frames without replacing or exposing snapshots.
                 let curtain = Arc::clone(&self.privacy_curtain);
                 let mut settled = crate::wait::wait_until_stable(
                     method,
@@ -204,9 +200,7 @@ impl Goat2PhoneAdapter {
             0
         };
         let is_mutating = command.is_mutating();
-        // Releasing the HID session is not an input (it stays allowed on a tainted session), but
-        // once it is dispatched its outcome is as uncertain as any input: classify transport
-        // failures and unknown effects honestly and taint, instead of reporting nothing sent.
+        // Taint permits HID release, but an uncertain dispatch still taints the session.
         let releases_hid = matches!(command, PhoneCommand::ReleaseHid);
         let effect_bearing = is_mutating || releases_hid;
         let method = command.method_name();
@@ -268,9 +262,7 @@ impl Goat2PhoneAdapter {
                     .execute_sidecar_secret_fill(&target, command, provider, cached_snapshot)
                     .await;
             }
-            // Validate ref targets and snapshot binding BEFORE probing live foreground so an
-            // unobserved Tap/Fill fails closed with `no_active_snapshot` and never fabricates a
-            // cached snapshot from the foreground guard probe.
+            // Bind refs first so a guard probe cannot supply a missing caller snapshot.
             match &mut command {
                 PhoneCommand::Tap {
                     ref_id,
@@ -314,9 +306,8 @@ impl Goat2PhoneAdapter {
                 }
                 _ => {}
             }
-            // Tier-A fresh foreground verification on mutating sidecar calls (`P1-3`):
-            // probes live foreground (or validates OpenApp target bundle) before dispatching,
-            // failing closed on denied apps, unknown foreground, or foreground switch.
+            // Check foreground and policy before mutations (P1-3). OpenApp validates the target
+            // instead. Home may leave a different app after screening it.
             let verified_fg = if is_mutating {
                 let open_bundle = match &command {
                     PhoneCommand::OpenApp { bundle_id } => Some(bundle_id.as_str()),
@@ -349,9 +340,7 @@ impl Goat2PhoneAdapter {
             } else {
                 None
             };
-            // If the cached snapshot was dropped (an observation without a snapshot ID landed)
-            // after we bound an implicit/cached ref snapshot above, fail closed instead of sending
-            // a snapshot ID the host no longer holds.
+            // Reject implicit refs if a concurrent observation evicted their snapshot.
             if let PhoneCommand::Tap {
                 snapshot_id: Some(bound),
                 ..
@@ -375,7 +364,6 @@ impl Goat2PhoneAdapter {
                     }),
                 };
             }
-            // Re-screen swipe / pinch / rotate coordinates against freshly probed security state.
             match &command {
                 PhoneCommand::Swipe {
                     start_x,
@@ -483,8 +471,7 @@ impl Goat2PhoneAdapter {
             } else {
                 verified_fg.as_ref().and_then(|v| v.bundle.as_deref())
             };
-            // The daemon instance an `openApp` goes to: its dispatch is bound to it, so a settling
-            // readback from the same instance speaks for the launch (#6349).
+            // Only the launch daemon can confirm activation on readback (#6349).
             let dispatch_peer = match command {
                 PhoneCommand::OpenApp { .. } => self.sidecar_capabilities_with_peer().await.1,
                 _ => None,
@@ -505,8 +492,7 @@ impl Goat2PhoneAdapter {
                     .sidecar
                     .act_with_foreground_bound(&target, &command, act_fg, expected_peer)
                     .await;
-                // The app in front changed between the check and the press, and nothing was sent.
-                // Home leaves the new one just as well once it is screened.
+                // After a confirmed non-dispatch, Home can retry on a newly screened app.
                 let result = if is_home(&command)
                     && refused_as_foreground_changed(&result)
                     && crate::input_budget::has_input_budget()
@@ -638,10 +624,8 @@ fn refused_as_foreground_changed(result: &Result<CommandReceipt, PhoneError>) ->
     }
 }
 
-/// Returns `true` when `key` is a modifier chord (e.g. `cmd+v`, `ctrl+c`, `cmd+shift+z`) that
-/// legacy `agent-iphone` (<= v0.1.0-alpha.18) on iOS Simulator does not map to a HID keystroke and
-/// would otherwise paste as literal text (#6589). `cmd+a` is excluded because legacy Simulator
-/// already handles it natively.
+/// Legacy sidecars through v0.1.0-alpha.18 paste modifier chords as text on iOS Simulator (#6589).
+/// They handle `cmd+a` natively.
 pub(super) fn is_unsupported_legacy_sim_key_chord(key: &str) -> bool {
     let lower = key.trim().to_ascii_lowercase();
     if lower == "cmd+a" || !lower.contains('+') {

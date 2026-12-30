@@ -18,6 +18,7 @@ struct ThreadsBackgroundProjectionKey: Equatable, Sendable {
     let shelves: ThreadListShelfPreferences
     let priorityHolds: [String: Bool]
     let hidesGoatBotThreads: Bool
+    let heldBotThreadIDs: Set<String>
     let pageLimit: Int
     let launchPages: [String: ThreadLaunchPageTarget]
     let jobRows: JobThreadRows
@@ -55,7 +56,6 @@ final class ThreadsListBackgroundProjector: @unchecked Sendable {
         let launchPages: [String: ThreadLaunchPageTarget]
         let explicitLauncherRollups: [String: ThreadLauncherCountRollup]
         let projectRepositoryCatalog: ThreadProjectRepositoryCatalog
-        let projectSectionsRule: ProjectSectionsRule?
         let now: Date
     }
 
@@ -69,6 +69,9 @@ final class ThreadsListBackgroundProjector: @unchecked Sendable {
     private let queue = DispatchQueue(label: "si.goat.native.threads-list.projector", qos: .userInitiated)
     private let cacheLock = NSLock()
     private var cachedIndex: ThreadsViewModel.LiveThreadsLookupIndex?
+    private let layoutBuilder: ThreadListLayoutBuilder
+
+    init(layoutBuilder: ThreadListLayoutBuilder = ThreadListLayoutBuilder()) { self.layoutBuilder = layoutBuilder }
 
     func trimCache() {
         cacheLock.withLock { cachedIndex = nil }
@@ -76,7 +79,7 @@ final class ThreadsListBackgroundProjector: @unchecked Sendable {
 
     func projectAsync(_ request: Request) async -> Output {
         await withCheckedContinuation { continuation in
-            queue.async { [weak self] in
+            queue.async { [weak self, layoutBuilder] in
                 let output: Output = autoreleasepool {
                     let ranOffMain = !Thread.isMainThread
                     let liveIndex: ThreadsViewModel.LiveThreadsLookupIndex? = {
@@ -113,6 +116,7 @@ final class ThreadsListBackgroundProjector: @unchecked Sendable {
                         lifecycle: request.lifecycle,
                         hidesGoatBotThreads: request.hidesGoatBotThreads,
                         knownBotSessionThreadIDs: botSessionIDs,
+                        now: request.now
                     )
                     let listed = projectedListed.threads
                     let mergedRollups = ThreadsViewModel.mergeLauncherRollups(
@@ -140,14 +144,15 @@ final class ThreadsListBackgroundProjector: @unchecked Sendable {
                     input.priorityHolds = request.priorityHolds
                     input.hidesGoatBotThreads = request.hidesGoatBotThreads
                     input.knownBotSessionThreadIDs = botSessionIDs
+                    input.heldBotThreadIDs = request.key.heldBotThreadIDs
                     input.pageLimit = request.pageLimit
                     input.launchPages = request.launchPages
                     input.jobRows = request.key.jobRows
                     input.launcherRollups = mergedRollups
                     input.projectRepositoryCatalog = request.projectRepositoryCatalog
-                    (input.projectView, input.projectSectionsRule) = (request.key.projectView, request.projectSectionsRule)
+                    input.projectView = request.key.projectView
                     input.now = request.now
-                    let layout = ThreadListPartition.build(input)
+                    let layout = layoutBuilder.build(input)
 
                     let snapshot = ThreadsViewModel.ActiveRenderSnapshot(
                         threads: listed,
@@ -424,7 +429,8 @@ extension ThreadsViewModel {
             selectedThreadID: selectedThreadID,
             shelves: shelves,
             priorityHolds: priorityHolds,
-            hidesGoatBotThreads: !appPreferences.document.resolvedShowGoatBotThreads,
+            hidesGoatBotThreads: hidesGoatBotThreads,
+            heldBotThreadIDs: Set(botsFoldHold.ids),
             pageLimit: pageLimit,
             launchPages: launchPages,
             jobRows: jobRows(selectedThreadID: selectedThreadID),
@@ -464,12 +470,11 @@ extension ThreadsViewModel {
             selectedThreadID: selectedThreadID,
             shelves: shelves,
             priorityHolds: priorityHolds,
-            hidesGoatBotThreads: !appPreferences.document.resolvedShowGoatBotThreads,
+            hidesGoatBotThreads: hidesGoatBotThreads,
             pageLimit: pageLimit,
             launchPages: launchPages,
             explicitLauncherRollups: explicitLauncherRollups,
             projectRepositoryCatalog: projectRepositoryCatalog,
-            projectSectionsRule: projectSectionsRule,
             now: now()
         )
     }

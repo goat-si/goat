@@ -1,17 +1,8 @@
-//! Paces the dials to peers that do not answer, for [`super::StreamTransport::gated`].
-//!
-//! openraft sends a heartbeat and a replication attempt to every member for as long as this node
-//! leads, and gives each a deadline shorter than a slow dial. Without a memory every one of them
-//! dials a machine that is off, for days, and a dial slower than one deadline never completes.
-//! Here a dial runs on its own task, shared by the calls that need it, and after failures the next
-//! append or snapshot call is refused as `Unreachable` until a wait ends.
-//!
-//! Safety. Votes, leadership transfers, proposals and watches never wait and never join a dial an
-//! append started. Silence counts from the first failure of a streak, and only an answered request
-//! ends a streak. A voter (or a peer whose role is unknown) is not paced before the streak is
-//! longer than [`ControlTimings::leaderless_ms`]: the election its silence can cause is due by
-//! then. Learners never campaign. A refused call reports no progress to openraft, so it cannot
-//! extend the leader's lease.
+//! Share slow dials across replication calls so heartbeat deadlines cannot starve
+//! a connection. Only an answer ends a failure streak. Delay appends and snapshots
+//! to voters or unknown peers only after [`ControlTimings::leaderless_ms`].
+//! Refusals report no progress and cannot extend the leader lease. Votes, transfers,
+//! proposals and watches bypass both pacing and replication dials.
 
 use std::collections::HashMap;
 use std::io;
@@ -398,14 +389,9 @@ impl PeerState {
         self.wait_until = wait.map(|wait| now + shortened(wait));
     }
 
-    /// The dial a call relies on.
-    ///
-    /// While a voter's silence is shorter than any failover, or a learner may be joining, an append
-    /// does not rely on a dial older than an append's deadline: after a relay restart that one can
-    /// hang to its limit while the relay is back, and the voter would campaign or the admission run
-    /// out. It starts a second one and leaves the first to its end, for a path that is only slow.
-    /// With two running (direct timings, where a dial's limit is longer than three heartbeats) it
-    /// replaces a voter's newer one, so that the older one still gets its whole time.
+    /// While a voter may still avoid election or a learner may join, retry a dial
+    /// older than an append deadline in case a relay restart stranded it. Keep the
+    /// oldest dial alive for slow paths. With two voter dials, replace the newer one.
     fn slot(&self, paced: bool, timings: ControlTimings) -> Slot {
         let running = |slot: &usize| {
             let dial = self.dials[*slot].as_ref();

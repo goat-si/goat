@@ -77,7 +77,6 @@ export function activeTab(state: TerminalsWorkspaceState): TerminalsTab | null {
   return state.tabs.find((tab) => tab.id === state.activeTabId) ?? null;
 }
 
-/** Every terminal a pane shows, with where it is. */
 export function shownTerminals(state: TerminalsWorkspaceState): Array<{ readonly tabId: string; readonly paneId: string; readonly ref: TerminalRef }> {
   return state.tabs.flatMap((tab) => panesOf(tab.layout.root).flatMap((pane) => {
     const ref = refOfContent(pane.content);
@@ -157,7 +156,6 @@ export function splitWith(state: TerminalsWorkspaceState, tabId: string, paneId:
   return { state: updateTab({ ...state, owners: withOwner(state.owners, ref.threadKey) }, tabId, (t) => ({ ...t, layout: result.state })), ok: true };
 }
 
-/** The tab has room for another pane. */
 export function canSplit(tab: TerminalsTab): boolean {
   return panesOf(tab.layout.root).length < TERMINALS_MAX_PANES;
 }
@@ -213,7 +211,6 @@ export function resizeSplit(state: TerminalsWorkspaceState, tabId: string, split
   });
 }
 
-/** Cmd+Shift+=: every pane of the tab gets an equal share. */
 export function equalizeTab(state: TerminalsWorkspaceState, tabId: string): TerminalsWorkspaceState {
   return updateTab(state, tabId, (t) => {
     const layout = equalizeSplitPanes(t.layout);
@@ -231,17 +228,13 @@ export function movePaneFocusIn(state: TerminalsWorkspaceState, tabId: string, p
   });
 }
 
-/** A restart's new PTY takes the old one's pane. */
 export function replaceTerminal(state: TerminalsWorkspaceState, from: TerminalRef, to: TerminalRef): TerminalsWorkspaceState {
   const at = locateTerminal(state, from);
   if (!at) return state;
   return updateTab({ ...state, owners: withOwner(state.owners, to.threadKey) }, at.tabId, (t) => ({ ...t, layout: setPaneContent(t.layout, at.paneId, terminalContent(to)).state }));
 }
 
-/**
- * Drops panes of terminals the host no longer lists (exists false; null means not known yet, so the pane stays) and
- * owner threads that list no terminal and show none. A tab left with only a launcher closes unless it is the last one.
- */
+/** Keep panes while host data is unknown. Preserve the last tab even when only its launcher remains. */
 export function pruneWorkspace(
   state: TerminalsWorkspaceState,
   exists: (ref: TerminalRef) => boolean | null,

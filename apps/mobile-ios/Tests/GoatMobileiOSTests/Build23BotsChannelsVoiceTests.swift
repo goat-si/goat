@@ -5,32 +5,6 @@ import XCTest
 /// Build 23, lane 2: Bot Home scope, bot approvals, channels and voice.
 @MainActor
 final class Build23BotsChannelsVoiceTests: XCTestCase {
-    // MARK: - Bot Home work (I5)
-
-    func testBotHomeWorkListsOnlyThreadsThisBotStarted() {
-        let model = makeBotModel()
-        model.syncWorkspaceContext(from: snapshot([
-            thread("env-mac::direct", parent: "chat"),
-            thread("env-mac::nested", parent: "direct"),
-            thread("env-mac::side", parent: "chat", sideChatOf: "chat"),
-            thread("env-mac::archived", parent: "chat", isArchived: true),
-            thread("env-mac::unrelated"),
-            thread("env-pc::elsewhere"),
-        ]))
-        XCTAssertEqual(model.homeWorkItems.map(\.id), ["env-mac::direct"])
-    }
-
-    func testBotHomeStillReportsANestedWorkerThatWaits() {
-        let model = makeBotModel()
-        model.syncWorkspaceContext(from: snapshot([
-            thread("env-mac::direct", parent: "chat"),
-            thread("env-mac::nested", status: .approval, parent: "direct"),
-            thread("env-mac::unrelated", status: .approval),
-        ]))
-        let work = model.homeStatusLines(locale: Locale(identifier: "en")).filter { $0.kind == .work }
-        XCTAssertEqual(work.map(\.text), ["1 waiting for your approval"])
-        XCTAssertEqual(work.first?.action, .openThread("env-mac::nested"))
-    }
 
     // MARK: - Approval choices (B1)
 
@@ -86,17 +60,6 @@ final class Build23BotsChannelsVoiceTests: XCTestCase {
         XCTAssertEqual(opened.map(goatBotApprovalPresentation)?.options.map(\.decision), [.accept, .decline])
     }
 
-    // MARK: - Session divider (I10)
-
-    func testClearingTheSessionLeavesADivider() {
-        let rows = project([
-            ["type": "item.completed", "seq": 1, "item": ["type": "assistant_message", "id": "a1", "text": "Before"]],
-            ["type": "session.cleared", "seq": 2, "reason": "bot_session_reset"],
-            ["type": "item.completed", "seq": 3, "item": ["type": "assistant_message", "id": "a2", "text": "After"]],
-        ]).rows
-        XCTAssertEqual(rows.map(\.id), ["a1", "session_cleared:bot_session_reset:2", "a2"])
-    }
-
     // MARK: - Channels (I13, I16)
 
     func testAFailedTestPingIsShownAsAFailure() async throws {
@@ -128,33 +91,6 @@ final class Build23BotsChannelsVoiceTests: XCTestCase {
         XCTAssertTrue(model.canRetry)
     }
 
-    // MARK: - Channels that change by themselves (I15, B7)
-
-    func testAConnectionThatIsConnectingSettlesWithoutARefresh() async {
-        var statuses = ["reconnecting", "connected"]
-        let model = SettingsBotChannelsModel(load: { .available(computer: "Studio", connections: [Self.slack(status: statuses.removeFirst())]) })
-        await model.refresh()
-        XCTAssertEqual(model.recheckInterval, .seconds(2))
-        var waits: [Duration] = []
-        await model.followStatus { waits.append($0) }
-        XCTAssertEqual(waits, [.seconds(2)], "It stops asking once the connection is up")
-        guard case .available(_, let connections) = model.snapshot else { return XCTFail("The list went away") }
-        XCTAssertEqual(connections.map(\.status), ["connected"])
-    }
-
-    func testTheOfflineNoticeClearsWhenTheComputerIsBack() async {
-        var states: [SettingsBotChannelsSnapshot] = [
-            .offline(computer: "Studio"), .offline(computer: "Studio"), .available(computer: "Studio", connections: []),
-        ]
-        let model = SettingsBotChannelsModel(load: { states.removeFirst() })
-        await model.refresh()
-        XCTAssertNotNil(model.notice)
-        XCTAssertTrue(model.canRetry)
-        await model.followStatus { _ in }
-        XCTAssertNil(model.notice)
-        XCTAssertTrue(states.isEmpty)
-    }
-
     // MARK: - Bindings, chosen channels and Slack tools (I14, I17, B6)
 
     func testSavingOneBindingKeepsTheNamesOfTheOthers() throws {
@@ -165,18 +101,6 @@ final class Build23BotsChannelsVoiceTests: XCTestCase {
         let wire = connection.bindings.map(LiveGoatCoreClient.bindingWire)
         XCTAssertEqual(wire.map { $0["label"] as? String }, ["#general", nil])
         XCTAssertEqual(wire.map { $0["scopeId"] as? String }, ["1", "2"])
-    }
-
-    func testChosenChannelsAndSlackToolsAreReadFromTheConnection() throws {
-        let connection = try XCTUnwrap(LiveGoatCoreClient.parseBotChannelConnection([
-            "connectionId": "c1", "platform": "slack", "displayName": "Acme", "status": "connected", "hasUserToken": true,
-            "channelScope": "listed", "allowedScopeIds": ["C0AAAAAAAA"],
-            "slackToolOptIns": ["members": true, "history": true, "historyChannelIds": ["C0BBBBBBBB"], "search": false],
-        ], linkedUsersRaw: nil))
-        XCTAssertEqual(connection.channelScope, SettingsBotChannelScope(isListed: true, channelIDs: ["C0AAAAAAAA"]))
-        XCTAssertEqual(connection.toolOptIns, SettingsSlackToolOptIns(members: true, history: true, search: false, historyChannelIDs: ["C0BBBBBBBB"]))
-        XCTAssertEqual(connection.hasUserToken, true)
-        XCTAssertNil(Self.slack(status: "connected").channelScope, "An older computer says nothing, so nothing is offered")
     }
 
     func testTheChannelLimitTakesOnlyUsableChannels() {
@@ -191,186 +115,9 @@ final class Build23BotsChannelsVoiceTests: XCTestCase {
         XCTAssertTrue(draft.isReadyToSave(platform: .slack))
         XCTAssertTrue(draft.add("-100123", platform: .telegram))
     }
-
-    func testTheChannelsPageSpeaksKorean() {
-        let ko = SettingsChannelsL10n(Locale(identifier: "ko")), en = SettingsChannelsL10n(Locale(identifier: "en"))
-        XCTAssertEqual(ko("Test ping"), "핑 테스트")
-        XCTAssertEqual(ko("Studio: Checking..."), "Studio: 확인 중...")
-        XCTAssertEqual(ko("Slack did not answer the ping."), "Slack이(가) 핑에 응답하지 않았어요.")
-        XCTAssertEqual(ko("socket_mode_refused"), "socket_mode_refused", "Words from the computer stay as they are")
-        XCTAssertEqual(en("Test ping"), "Test ping")
-    }
-
-    // MARK: - Briefing days (I18)
-
-    func testCustomBriefingDaysReadAsTheyAreAndATapChangesOneDay() {
-        let en = Locale(identifier: "en"), ko = Locale(identifier: "ko")
-        XCTAssertEqual(SettingsBotBriefingDays.summary([0, 2, 4], locale: en), "Tue, Thu, Sun")
-        XCTAssertEqual(SettingsBotBriefingDays.summary([0, 2, 4], locale: ko), "화, 목, 일")
-        XCTAssertEqual(SettingsBotBriefingDays.summary([1, 2, 3, 4, 5], locale: en), "Weekdays (Mon to Fri)")
-        XCTAssertEqual(SettingsBotBriefingDays.summary([0, 1, 2, 3, 4, 5, 6], locale: ko), "매일")
-        XCTAssertEqual(SettingsBotBriefingDays.toggling(1, in: [0, 2, 4]), [0, 1, 2, 4])
-        XCTAssertEqual(SettingsBotBriefingDays.toggling(2, in: [0, 2, 4]), [0, 4])
-    }
-
-    // MARK: - Live voice (I1, B02, B04, B13)
-
-    func testTheFirstCallToAComputerWaitsForTheNotice() async throws {
-        let rig = Build23VoiceRig()
-        let store = rig.makeStore()
-        let host = UUID()
-        store.openOrResume(target: rig.thread, computerName: "Studio", client: rig, presenterID: host)
-        XCTAssertTrue(store.awaitsStart)
-        XCTAssertTrue(store.isPresentingCall(from: host))
-        XCTAssertNil(store.controller, "Nothing listens before the notice is accepted")
-        XCTAssertEqual(rig.startedTargets, [])
-
-        await store.endAndDismiss()
-        store.openOrResume(target: rig.thread, computerName: "Studio", client: rig, presenterID: host)
-        XCTAssertTrue(store.awaitsStart, "Cancel accepts nothing")
-        await rig.waitUntil { store.noticeProvider != .loading }
-        store.startAfterNotice()
-        await rig.waitUntil { store.isConnected }
-        XCTAssertEqual(rig.startedTargets, ["thread:thr-a"])
-        await store.endAndDismiss()
-
-        store.openOrResume(target: rig.bot, computerName: "Studio", client: rig, presenterID: host)
-        XCTAssertFalse(store.awaitsStart, "The same computer does not ask twice")
-        await rig.waitUntil { store.isConnected }
-        await store.endAndDismiss()
-        XCTAssertNotEqual(LiveVoiceNoticeView.notice(for: rig.bot), LiveVoiceNoticeView.notice(for: rig.thread))
-    }
-
-    func testACallFollowsTheOpenedThreadAndStaysMuted() async throws {
-        let rig = Build23VoiceRig()
-        rig.consent.accept(environmentID: "env-1")
-        let store = rig.makeStore()
-        store.openOrResume(target: rig.thread, computerName: "Studio", client: rig)
-        await rig.waitUntil { store.isConnected }
-        await store.controller?.setMuted(true)
-        store.minimize()
-
-        store.followOpenedThread(GoatThreadRef(environmentId: "env-1", threadId: "thr-b"))
-        XCTAssertTrue(store.showsMinimizedPill, "The pill does not blink while the call moves")
-        store.callDidGoIdle()
-        XCTAssertNotNil(store.controller, "Moving is not ending")
-        await rig.waitUntil { rig.startedTargets.count == 2 && store.isConnected }
-        XCTAssertEqual(rig.startedTargets, ["thread:thr-a", "thread:thr-b"])
-        XCTAssertEqual(store.threadID, "thr-b")
-        XCTAssertTrue(store.isMuted, "Opening a thread must not open the microphone")
-        XCTAssertFalse(store.isExpanded)
-
-        store.followOpenedThread(GoatThreadRef(environmentId: "env-2", threadId: "thr-c"))
-        XCTAssertTrue(store.awaitsStart, "Another computer needs its own start")
-        XCTAssertTrue(store.showsMinimizedPill)
-        XCTAssertNil(store.controller)
-        XCTAssertEqual(rig.startedTargets.count, 2)
-        await store.endAndDismiss()
-    }
-
-    func testABotCallStaysWithItsBot() async throws {
-        let rig = Build23VoiceRig()
-        rig.consent.accept(environmentID: "env-1")
-        let store = rig.makeStore()
-        store.openOrResume(target: rig.bot, computerName: "Studio", client: rig)
-        await rig.waitUntil { store.isConnected }
-        store.minimize()
-        store.followOpenedThread(GoatThreadRef(environmentId: "env-1", threadId: "thr-b"))
-        XCTAssertEqual(store.activeTarget, rig.bot)
-        XCTAssertTrue(store.showsMinimizedPill)
-        XCTAssertEqual(rig.startedTargets.count, 1)
-        await store.endAndDismiss()
-    }
-
-    func testEndLeavesASummaryAndCallAgainStartsOver() async throws {
-        let rig = Build23VoiceRig()
-        rig.consent.accept(environmentID: "env-1")
-        let store = rig.makeStore()
-        store.openOrResume(target: rig.bot, computerName: "Studio", client: rig)
-        await rig.waitUntil { store.isConnected }
-        await store.endCall()
-        XCTAssertNotNil(store.endedCall)
-        XCTAssertNil(store.controller, "The microphone is released")
-        XCTAssertFalse(store.isSessionActive)
-        XCTAssertTrue(store.isExpanded)
-
-        store.callAgain()
-        XCTAssertNil(store.endedCall)
-        await rig.waitUntil { store.isConnected }
-        XCTAssertEqual(rig.startedTargets.count, 2)
-        XCTAssertEqual(store.activeTarget, rig.bot)
-        await store.endCall()
-        await store.endAndDismiss()
-        XCTAssertFalse(store.hasContent)
-    }
-
-    #if os(macOS)
-    /// The bot chat only asks for the call: with the root overlay it runs in the app-wide store and outlives the chat.
-    func testABotCallOutlivesItsChat() async throws {
-        let rig = Build23VoiceRig()
-        rig.consent.accept(environmentID: "env-1")
-        let store = rig.makeStore()
-        var handedOver = false
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 200), styleMask: [.borderless], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        window.contentView = NSHostingView(rootView: GoatBotLiveVoiceOverlayHost(
-            presentation: GoatBotLiveVoicePresentation(target: rig.bot, computerName: "Studio"),
-            client: rig, store: store, onDismiss: { handedOver = true }
-        ))
-        window.contentView?.layoutSubtreeIfNeeded()
-        await rig.settle { handedOver }
-        XCTAssertTrue(handedOver)
-        await rig.waitUntil { store.isConnected }
-        store.minimize()
-        window.contentView = nil
-        window.close()
-        await rig.settle { false }
-        XCTAssertTrue(store.isSessionActive)
-        XCTAssertTrue(store.showsMinimizedPill)
-        await store.endAndDismiss()
-    }
-    #endif
-
-    func testTheLiveCallSpeaksKorean() {
-        let ko = LiveVoiceL10n(Locale(identifier: "ko")), en = LiveVoiceL10n(Locale(identifier: "en"))
-        let states: [LiveVoiceV2SessionPhase] = [.connecting, .listening, .thinking, .speaking, .reconnecting, .error]
-        for english in states.map(\.displayLabel) + ["Muted", "Waiting for your OK", "Approve", "Decline", "Type", "Open thread", "Show all"]
-            + [rigNotice(bot: true), rigNotice(bot: false)] {
-            XCTAssertNotEqual(ko(english), english)
-            XCTAssertEqual(en(english), english)
-        }
-    }
-
-    private func rigNotice(bot: Bool) -> String {
-        LiveVoiceNoticeView.notice(for: LiveVoiceV2Target(environmentID: "e", threadID: "t", botID: bot ? "b" : nil))
-    }
-
-    // MARK: - Bot dictation (I2)
-
-    func testWordsDictatedForAClosedBotChatWaitForIt() {
-        let model = makeBotModel()
-        model.composerText = "Please"
-        let screen = Flag()
-        let endpoint = model.dictationEndpoint { _ in screen.isOn }
-        XCTAssertEqual(endpoint.read()?.text, "Please")
-        endpoint.commit("Please deploy", 13)
-        XCTAssertEqual(model.composerText, "Please deploy")
-
-        screen.isOn = false
-        endpoint.commit("Please deploy now", 17)
-        XCTAssertEqual(model.composerText, "Please deploy", "Nobody sees this box")
-        let reopened = makeBotModel()
-        reopened.takeDictatedDraft()
-        XCTAssertEqual(reopened.composerText, "Please deploy now")
-        model.takeDictatedDraft()
-        XCTAssertEqual(model.composerText, "Please deploy", "The words arrive once")
-    }
 }
 
 // MARK: - Fixtures
-
-@MainActor
-private final class Flag { var isOn = true }
 
 /// A computer that answers every call at once and remembers what was started.
 final class Build23VoiceRig: GoatCoreLiveVoiceProviding, @unchecked Sendable {

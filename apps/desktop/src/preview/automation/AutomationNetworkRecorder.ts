@@ -1,8 +1,4 @@
-// An agent tab's HTTP and WebSocket record for tab.network / tab.wsFrames / tab.analyze (2026-12-09), fed by the log
-// collector's debugger events (AutomationPorts.ts startLogs). Bounded and redacted when recorded: URLs keep no
-// credentials, query values or fragment (scrubLogUrl, as logs); only safe header values are kept, other headers by
-// name; no request or response body is ever read (Network.enable keeps zero body buffers); WebSocket text previews are
-// cut and scrubbed. Readers still pass every reply through the thread's masking session (page secret values).
+// Scrub at collection time and never read HTTP bodies. Readers still mask replies for page secrets.
 import { redactDiagnosticText } from "@goat2/secret-redaction";
 import { scrubCdpPayload } from "./cdpPayloadScrub.ts";
 import { HTTP_METHODS, scrubLogUrl } from "./Observation.ts";
@@ -103,7 +99,6 @@ export interface NetworkRecorder {
 
 const cut = (text: string, max: number) => (text.length > max ? text.slice(0, max) : text);
 
-/** The Network events feed() records; every other event is ignored before any scrub work. */
 const RECORDED_EVENTS: ReadonlySet<string> = new Set([
   "Network.requestWillBeSent",
   "Network.responseReceived",
@@ -128,7 +123,6 @@ export function recordableUrl(raw: unknown): string {
 
 const HEADER_NAME = /^[a-z0-9!#$%&'*+.^_\x60|~-]{1,64}$/;
 
-/** Allowlisted header values (cut), every other header by name only (sorted, capped). */
 export function safeHeaders(raw: unknown): SafeHeaders {
   const values: Record<string, string> = {};
   const names = new Set<string>();
@@ -147,14 +141,12 @@ const SENSITIVE_KEY = "(?:[a-z0-9_.-]*(?:token|secret|passw(?:or)?d|passwd|auth|
 const SENSITIVE_KEY_NAME = new RegExp("^" + SENSITIVE_KEY + "$", "i");
 /** A sensitive key in text that is not JSON: everything after its first one is dropped. */
 const SENSITIVE_MARKER = new RegExp("[\"']?\\b" + SENSITIVE_KEY + "[\"']?\\s*[:=]", "i");
-/** JSON payloads up to this size are parsed and redacted by key at any depth. */
 const MAX_PREVIEW_PARSE_CHARS = 65_536;
 const MAX_REDACT_DEPTH = 32;
 const PAIR_SENSITIVE = new RegExp("(\\b" + SENSITIVE_KEY + "=)[^&\\s\"']+", "gi");
 const BEARER = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/-]+=*/gi;
 const JWT = /\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]*/g;
 
-/** Every value under a sensitive key, at any depth (objects and arrays alike), replaced. */
 function redactJsonKeys(value: unknown, depth: number): unknown {
   if (depth > MAX_REDACT_DEPTH) return "[redacted]";
   if (Array.isArray(value)) return value.map((item) => redactJsonKeys(item, depth + 1));
@@ -166,11 +158,7 @@ function redactJsonKeys(value: unknown, depth: number): unknown {
   return out;
 }
 
-/**
- * A WebSocket text preview, fail closed: a JSON payload is parsed and every value under a sensitive key (any depth)
- * replaced; other text is cut right after its first sensitive key. Then key=value pairs, bearer/basic credentials, JWTs
- * and the secret-redaction ruleset are scrubbed, and the result is cut.
- */
+// Redact values under sensitive JSON keys before truncating the preview.
 export function redactPreview(text: string): string {
   let out: string | null = null;
   const start = text.trimStart()[0];

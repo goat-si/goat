@@ -79,7 +79,6 @@ export function createPictureLedger<Placement>(release: (key: string) => void) {
     },
     skip: (key: string) => void skipped.add(key),
     finish,
-    /** True once any picture was left out. */
     limited: () => skipped.size > 0,
     pixelsInUse,
   };

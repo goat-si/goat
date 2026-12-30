@@ -36,10 +36,7 @@ function observerFor(root: Element | null): RootObserver | null {
   return created;
 }
 
-/**
- * Calls `listener(true)` when the element comes within the margin of its scroll root and `listener(false)` when it
- * leaves. Without IntersectionObserver (old engines) it reports near at once. Returns the unobserve function.
- */
+/** Treat elements as nearby when IntersectionObserver is unavailable so older browsers still load them. */
 export function observeNearViewport(element: Element, listener: NearListener): () => void {
   const entry = observerFor(rootFor(element));
   if (!entry) {

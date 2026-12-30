@@ -618,10 +618,7 @@ export function terminalOutputTail(
   return { text: style.prefix + text.slice(start), truncated: true };
 }
 
-/**
- * terminalOutputTail of the parts' concatenation, kept as parts. V8 copies a concatenated string
- * the first time it is searched or sliced, so a newline cut slices only the part it lands in.
- */
+/** V8 copies a concatenation on first search or slice. For newline cuts, slice only the affected part. */
 function terminalOutputTailParts(
   parts: readonly [string, ...Array<string>],
   maxChars: number,

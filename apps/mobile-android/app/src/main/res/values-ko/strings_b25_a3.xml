@@ -119,11 +119,11 @@
         <item>설명 접기</item>
         <item>접힘</item>
         <item>커밋을 하나로 합쳐요.</item>
-        <item>코멘트 남김</item>
+        <item>댓글 남김</item>
         <item>댓글</item>
         <item>커밋</item>
         <item>{0}과(와) 충돌해요</item>
-        <item>컨텍스트</item>
+        <item>맥락</item>
         <item>스레드 계속하기</item>
         <item>초안으로 전환</item>
         <item>베이스 브랜치 {0} 복사</item>
@@ -264,14 +264,14 @@
         <item>이 머지 리퀘스트를 다시 열까요?</item>
         <item>병합하기 전에 이 풀 리퀘스트를 다시 여세요.</item>
         <item>이 풀 리퀘스트를 다시 열까요?</item>
-        <item>답장</item>
+        <item>답글</item>
         <item>답글을 남겼어요.</item>
         <item>답글 작성…</item>
         <item>저장소 루트</item>
         <item>리뷰 요청</item>
         <item>리뷰 요청</item>
         <item>해결</item>
-        <item>충돌 해결하기</item>
+        <item>충돌 해결</item>
         <item>병합하려면 충돌 해결</item>
         <item>병합하기 전에 브랜치 충돌을 해결하세요.</item>
         <item>해결됨</item>

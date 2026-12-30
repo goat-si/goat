@@ -312,4 +312,101 @@
     <string name="rich_thread_link_unavailable_title">Hilo no disponible</string>
     <string name="rich_thread_link_ambiguous">Más de una máquina tiene un hilo con este ID.</string>
     <string name="rich_thread_link_unplaced">Esta app no puede saber en qué máquina se ejecuta este hilo.</string>
+
+    <string name="b21_a14_close_tab">Cerrar pestaña</string>
+    <string name="b21_a14_close_tab_failed">No se pudo cerrar la pestaña del navegador</string>
+    <string name="b21_a14_external_content">Contenido externo</string>
+
+    <!-- Terminal menu, shares that wait behind an open draft, links with no computer to ask -->
+    <string name="b23_terminal_line_wrap">Ajuste de línea</string>
+    <string name="b23_share_waiting_title">Hay contenido compartido en espera</string>
+    <string name="b23_share_waiting_detail">Se abrirá en una tarea nueva cuando salgas de esta.</string>
+    <string name="b23_share_add_here">Añadir aquí</string>
+    <string name="b23_share_discard">Descartar</string>
+    <string name="b23_share_files_lost">No se pudieron guardar algunos archivos compartidos.</string>
+    <string name="b23_share_no_room">Esta tarea no admite más archivos adjuntos.</string>
+    <string name="b23_link_no_machine_title">No hay ningún ordenador conectado</string>
+    <string name="b23_link_no_machine_detail">Este enlace se abrirá en cuanto se conecte uno de tus ordenadores.</string>
+
+    <string name="b24_voice_needs_webrtc">La voz en directo de este ordenador usa el inicio de sesión de ChatGPT o una clave de OpenAI. Esas llamadas necesitan WebRTC, que esta aplicación todavía no admite. Para llamar desde este teléfono, configura Gemini, Grok o la voz local en el ordenador.</string>
+    <string name="b24_notes_unavailable_title">Las notas no están disponibles</string>
+    <string name="b24_notes_unavailable_message">Ninguno de tus ordenadores ofrece notas. Las notas guardadas en este teléfono se conservan.</string>
+
+    <string name="b26_terminal_close_row_a11y">Cerrar el terminal %1$s</string>
+    <string name="b26_terminal_close_title">¿Cerrar el terminal «%1$s»?</string>
+    <string name="b26_terminal_close_body">El proceso en ejecución se detiene y se borra su historial.</string>
+    <string name="b26_terminal_close_exited">Cerrar todos los terminales finalizados (%1$d)</string>
+    <string name="b26_terminal_close_exited_title">¿Cerrar todos los terminales finalizados (%1$d)?</string>
+    <string name="b26_terminal_close_exited_body">Se borra su historial.</string>
+    <string name="b26_terminal_close_exited_body_machines">Se borra su historial en %1$s.</string>
+    <string name="b26_terminal_close_not_allowed">Este teléfono solo puede ver los terminales de %1$s. Permite allí el control de terminales para cerrarlos.</string>
+    <string name="b26_terminal_close_not_allowed_here">Este teléfono solo puede ver los terminales de este ordenador. Permite allí el control de terminales para cerrarlos.</string>
+    <string name="b26_terminal_close_failed">No se pudo cerrar %1$s. %2$s</string>
+    <string name="b26_terminal_close_some_failed">Terminales que no se pudieron cerrar: %1$d</string>
+    <string name="b26_terminal_link_refused">GOAT no abre enlaces de vinculación ni de aprobación desde un terminal.</string>
+    <string name="b26_that_computer">su ordenador</string>
+    <string name="b26_live_no_tabs">No hay pestañas abiertas</string>
+    <string name="b26_live_no_window">No hay ninguna ventana abierta</string>
+    <string name="b26_live_no_window_detail">Cuando el agente abra una, aparecerá aquí.</string>
+    <string name="b26_live_finished">El agente ha terminado.</string>
+    <string name="b26_live_controls_browser">Controlando el navegador</string>
+    <string name="b26_live_controls_desktop">Controlando la pantalla</string>
+    <string name="b26_live_controls_phone">Controlando un dispositivo</string>
+    <string name="b26_live_unreachable">Ahora no se puede conectar con el ordenador.</string>
+    <string name="b26_device_remove_from_thread">Quitar del hilo</string>
+    <string name="b26_device_remove_unsupported">El GOAT de este ordenador aún no puede quitar un dispositivo de un hilo. Actualízalo o quítalo allí.</string>
+    <string name="b26_device_remove_failed">No se pudo quitar el dispositivo de este hilo.</string>
+    <string name="b26_task_app_event">Evento de una app</string>
+    <string name="b26_task_unknown_trigger">Un activador que esta app no conoce</string>
+    <string name="b26_task_read_only">Se configura en el ordenador. Aquí solo puedes pausarla y reanudarla.</string>
+    <string name="b26_task_bot">Bot</string>
+    <string name="b26_task_no_bot">Ningún bot</string>
+    <string name="b26_task_bot_footer">Asigna la tarea a un bot y responderá en su propio chat.</string>
+    <string name="b26_live_no_history">Aún no se ha usado el ordenador en este hilo.</string>
+    <string name="b26_device_input_needs_stream">Ahora los toques y botones no llegan a este dispositivo.</string>
+    <string name="b26_device_no_picture">Aún no hay imagen del dispositivo.</string>
+    <string name="b26_device_unsupported">El GOAT de este ordenador aún no puede hacer eso desde un teléfono. Actualízalo o usa el dispositivo allí.</string>
+    <string name="b26_device_list_failed">No se pudieron cargar los dispositivos.</string>
+
+    <string name="b34_file_loading">Descargando…</string>
+    <string name="b34_file_failed">No se pudo descargar. Inténtalo de nuevo.</string>
+    <string name="b34_file_gone">Este archivo ya no está en el ordenador.</string>
+    <string name="b34_file_save">Guardar en el teléfono</string>
+    <string name="b34_file_save_named">Guardar o compartir %1$s</string>
+    <string name="b34_file_retry_named">Reintentar %1$s</string>
+
+    <string name="b33_l6_discard_title">¿Descartar los cambios?</string>
+    <string name="b33_l6_discard_message">Lo que escribiste aquí no se ha guardado y se perderá.</string>
+    <string name="b33_l6_discard_keep">Seguir editando</string>
+    <string name="b33_l6_discard">Descartar</string>
+
+    <string name="b33_l7_folder_title">Carpetas en %1$s</string>
+    <string name="b33_l7_folder_search">Nombre o ruta de la carpeta</string>
+    <string name="b33_l7_folder_path">Ruta completa de la carpeta</string>
+    <string name="b33_l7_folder_start">Empezar aquí · %1$s</string>
+    <string name="b33_l7_folder_home">Carpeta de inicio</string>
+    <string name="b33_l7_folder_parent">Carpeta superior</string>
+    <string name="b33_l7_folder_new">Nueva carpeta</string>
+    <string name="b33_l7_folder_new_message">La nueva carpeta se crea en %1$s.</string>
+    <string name="b33_l7_folder_name">Nombre de la carpeta</string>
+    <string name="b33_l7_folder_empty">No hay carpetas que mostrar en %1$s</string>
+    <string name="b33_l7_folder_no_match">Ninguna carpeta coincide con «%1$s»</string>
+    <string name="b33_l7_folder_truncated">No se muestran todas las carpetas. Escribe un nombre para encontrar las demás.</string>
+    <string name="b33_l7_folder_not_listed">Este teléfono no puede mostrar ni comprobar las carpetas de %1$s. Escribe la ruta completa de una carpeta que exista allí.</string>
+    <string name="b33_l7_folder_retry">Reintentar</string>
+    <string name="b33_l7_folder_missing">«%1$s» no existe en %2$s.</string>
+    <string name="b33_l7_folder_unreadable">No se pudo abrir «%1$s» en %2$s.</string>
+    <string name="b33_l7_folder_no_answer">%1$s no respondió. Comprueba la conexión e inténtalo de nuevo.</string>
+    <string name="b33_l7_folder_full_path">Escribe la ruta completa, que empieza por / o por una letra de unidad como C:\\.</string>
+    <string name="b33_l7_folder_bad_name">Este nombre no se puede usar para una carpeta.</string>
+    <string name="b33_l7_folder_name_taken">«%1$s» ya existe aquí.</string>
+    <string name="b33_l7_folder_not_created">No se pudo crear «%1$s».</string>
+    <string-array name="b33_l7_start_text">
+        <item>La carpeta {0} no existe en este ordenador. Elige otra carpeta.</item>
+        <item>No se pudo abrir la carpeta {0} en este ordenador. Elige otra carpeta.</item>
+        <item>GOAT no puede buscar {0} en un ordenador al que se llega a través de otro. Elige la carpeta por su ruta completa.</item>
+    </string-array>
+
+    <string name="w11f_mount_in_goat_browser">en el navegador de GOAT</string>
+    <string name="w11f_mount_open_live_view">Abrir vista en vivo</string>
 </resources>

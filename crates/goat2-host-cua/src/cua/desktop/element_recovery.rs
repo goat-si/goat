@@ -1,20 +1,9 @@
-//! Deterministic stale-element recovery for pre-dispatch `NotSent` element-token refusals.
-//!
-//! Safety invariants (fail-closed):
-//! - Runs ONLY on pre-dispatch `Effect::NotSent` (`!effect_started && !possible_commit`) stale
-//!   element refusals (`stale_element_token`, `stale_snapshot`, `stale_observation`, `stale_token`,
-//!   `element_not_found`, `stale_reference`), capped at 1 recovery attempt per input call.
-//! - Requires the exact same `(pid, window_id)` across re-observation.
-//! - Never recovers secure fields (`AXSecureTextField` role or subrole).
-//! - Tiered matching requires `matches.len() == 1` at each tier:
-//!   1. Exact `id` + normalized `role` — skipped when the target's own read held that id twice
-//!   2. Exact normalized `role` + non-empty `name` + exact `ancestor_roles`
-//!   3. Exact normalized `role` + non-empty `name` + frame proximity (<= 24pt) — FORBIDDEN whenever
-//!      `(role, name)` occurs more than once in the window (prevents mis-clicking shifted list/table
-//!      "Delete" buttons).
-//! - A target the caller tied to a label (`rowAnchor` / `nearLabel`) keeps that tie: whatever a tier
-//!   finds must also be what the anchor picks in the fresh read. A repeated (role, name) is told apart
-//!   by the anchor alone, and an anchor that does not prove one control is [Relocation::Ambiguous].
+//! Retry stale input once, only for a pre-dispatch `NotSent` refusal with no effect or possible
+//! commit. Require the same PID and window and exclude secure roles and subroles. Each tier
+//! needs a unique match on normalized role plus ID, then nonempty name and ancestry, then name
+//! and frame within 24 pt. Skip IDs repeated in the original read. Never use proximity for
+//! repeated controls. A `rowAnchor` or `nearLabel` must independently select the same control
+//! and alone can distinguish repeats. Otherwise report [Relocation::Ambiguous].
 
 use std::collections::HashMap;
 
@@ -61,11 +50,9 @@ pub struct ElementFingerprint {
     pub anchor: Option<SpatialAnchor>,
     /// Where the control sat from its `nearLabel`, center to center, in the read it was named in.
     pub label_offset: Option<(f64, f64)>,
-    /// Whether another element of that read had the same role and name. The one that is left later
-    /// may be the other one.
+    /// A surviving role/name match may be a different original control.
     pub repeated: bool,
-    /// Whether another element of that read had the same role and id, as the rows of a list built from
-    /// one template do. Such an id names no element.
+    /// Repeated role/ID pairs in the original read cannot identify a control.
     pub id_repeated: bool,
 }
 
@@ -189,8 +176,7 @@ fn encloses(outer: Rect, inner: Rect) -> bool {
         && inner.y + inner.h <= outer.y + outer.h + SLACK
 }
 
-/// Whether a label of this role may hold the control it names. A window, a group or a table with the
-/// wanted title holds many rows and says nothing about any of them.
+/// A titled window, group or table can span many rows and cannot anchor one.
 fn is_row_like(role: &str) -> bool {
     let role: String = norm_role(role)
         .chars()
@@ -268,8 +254,7 @@ fn label_frame(wanted: &str, rows: &[AnchorRow<'_>], candidates: &[&str]) -> Opt
     found
 }
 
-/// The one candidate `anchor` proves, or `None` when it does not single one out. Every candidate needs
-/// a frame: one that cannot be placed could be the right one.
+/// Require one anchored match and frames for all candidates. An unplaced one could be right.
 pub fn pick_by_anchor<'a>(
     candidates: &[&'a str],
     rows: &[AnchorRow<'_>],
@@ -339,7 +324,7 @@ pub fn fingerprint_from_row(
     ElementFingerprint {
         role: row.role.clone(),
         subrole,
-        id: row.id.clone().filter(|s| !s.trim().is_empty()),
+        id: row.lasting_id().map(str::to_owned),
         name: row.name.clone(),
         pairing_title: row.pairing_title.clone(),
         ancestor_roles: ancestors,
@@ -351,8 +336,7 @@ pub fn fingerprint_from_row(
     }
 }
 
-/// Completes a target's fingerprint with what only its own read can say: whether its role and name
-/// repeated there, and how it sat from the label the caller tied it to.
+/// Record duplicates and the target's label offset while the original read is available.
 pub fn fingerprint_target(
     mut target: ElementFingerprint,
     token: &str,
@@ -401,9 +385,7 @@ fn label_offset(
     Some((fx - lx, fy - ly))
 }
 
-/// [recover_element] for a target the caller may have tied to a label. Without an anchor this is
-/// [recover_element]. With one, only the control the anchor picks among the elements that share the
-/// target's role and name (or its id) is an answer.
+/// Like [recover_element], but any supplied anchor must also identify the control.
 pub fn relocate_element(
     target: &ElementFingerprint,
     candidates: &[RecoveryCandidate],
@@ -569,9 +551,7 @@ pub fn recover_element(
         }
     }
 
-    // Tier 3: Frame proximity fallback is FORBIDDEN whenever `(role, name)` repeats > 1 in the
-    // window (e.g., repeated "Delete" buttons in a list/table where deleting row 1 shifts row 2
-    // into row 1's exact frame).
+    // Deleting a row can shift another Delete button into the exact same frame.
     if same_role_and_name.len() == 1
         && let Some(target_frame) = target.frame
         && let Some(cand_frame) = same_role_and_name[0].fingerprint.frame
@@ -586,10 +566,8 @@ pub fn recover_element(
     None
 }
 
-/// Where each token of an earlier whole read of a window went in a later one. A driver retires every
-/// token when it reads the window again. A row pairs only when it is the one match in both reads.
-/// Rows that look alike, such as the Delete buttons of a list, are left out: their place proves
-/// nothing, because the list can move without another row, name or number changing.
+/// Each reread retires all tokens. Pair only rows unique in both reads, since identical list
+/// controls can trade places without visible changes.
 pub fn carried_tokens(before: &[DesktopRow], after: &[DesktopRow]) -> HashMap<String, String> {
     let candidates = |rows: &[DesktopRow]| -> Vec<RecoveryCandidate> {
         rows.iter()
@@ -609,6 +587,3 @@ pub fn carried_tokens(before: &[DesktopRow], after: &[DesktopRow]) -> HashMap<St
         })
         .collect()
 }
-
-#[cfg(test)]
-mod tests;

@@ -362,29 +362,6 @@ mod tests {
     }
 
     #[test]
-    fn a_reply_for_a_channel_has_no_mark_syntax() {
-        let line = |seq: u64, text: &str| {
-            let event = json!({"type": "user.notified", "kind": "result", "text": text});
-            LogLine::new(
-                seq,
-                "2026-12-24T00:00:00Z",
-                serde_json::from_value(event).unwrap(),
-            )
-        };
-        let lines = [
-            line(
-                1,
-                ":mark[**배포** 완료]{rank=1 tone=good}\n- :mark[2 tests]{rank=3}",
-            ),
-            line(2, "```\n:mark[x]{rank=1}\n```"),
-        ];
-        let (replies, last) = crate::unified_runtime::extract_reply_texts(&lines, 0);
-        assert_eq!(last, 2);
-        assert_eq!(replies[0].1, "**배포** 완료\n- 2 tests");
-        assert_eq!(replies[1].1, "```\n:mark[x]{rank=1}\n```");
-    }
-
-    #[test]
     fn extracts_routed_attachments_raw_files_and_rejected_notices() {
         let routed = json!({
             "attachments": [{

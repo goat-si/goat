@@ -1,11 +1,6 @@
-// SB-01: startup work the first frame does not need (the CLI shim sync, OS protocol-client registration) waits until
-// the first app window painted (ready-to-show, or its page finished loading), so it never competes with the renderer's
-// boot: the preload reads the host endpoint with a synchronous IPC, which waits whenever the main process is busy.
-// A window that never paints (a failed load) must not hold that work back forever: the cap, counted from the first
-// window's creation, opens the gate too. Each task then runs in its own macrotask, so the work never piles up inside
-// the paint handler or one long main-process turn.
+// Busy main-process work stalls the preload's synchronous host lookup. Defer each task to its own
+// turn after paint, with a deadline from window creation in case the page never loads.
 
-/** How long after the first window was created the held work runs even without a paint. */
 export const FIRST_PAINT_CAP_MS = 10_000;
 
 export interface AfterFirstPaintOptions {
@@ -21,12 +16,8 @@ export interface AfterFirstPaintOptions {
 export interface AfterFirstPaint {
   /** The first app window exists: start the cap. Later calls do nothing. */
   arm(): void;
-  /** An app window painted for the first time (signal: ready-to-show or did-finish-load): run the held work. Later
-   * calls do nothing. */
   painted(signal: string): void;
-  /** Runs task once the first window painted (or the cap passed); on the next macrotask when that already happened. */
   run(name: string, task: () => void): void;
-  /** The app is quitting: drop held and scheduled work and the cap timer; later run() calls do nothing. */
   cancel(): void;
   readonly isPainted: boolean;
 }

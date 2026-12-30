@@ -1,40 +1,19 @@
 package si.goat.mobile.features.mediaviewer
 
-import si.goat.mobile.testsupport.findComposeRoots
 import android.graphics.Bitmap
-import android.os.Looper
-import android.view.View
-import android.view.ViewGroup
-import androidx.activity.ComponentActivity
-import androidx.compose.runtime.BroadcastFrameClock
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.Recomposer
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshots.Snapshot
-import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.platform.ComposeView
-import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.semantics.SemanticsActions
-import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.semantics.getAllSemanticsNodes
 import androidx.compose.ui.semantics.getOrNull
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.launch
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
-import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
-import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
 import si.goat.mobile.features.media.viewer.ImageLightboxState
@@ -42,6 +21,7 @@ import si.goat.mobile.features.media.viewer.ImageLightboxView
 import si.goat.mobile.features.media.viewer.LightboxImageItem
 import si.goat.mobile.features.media.viewer.LightboxImageSource
 import si.goat.mobile.features.media.viewer.LightboxMath
+import si.goat.mobile.testsupport.withIsolatedComposeHost
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -210,67 +190,6 @@ class ImageLightboxStabilityTest {
                         .contains("Image viewer")
                 },
             )
-        }
-    }
-
-    private class IsolatedComposeHost(private val activity: ComponentActivity) {
-        private val frameClock = BroadcastFrameClock()
-        private val parentJob = Job()
-        private val scope = CoroutineScope(parentJob + Dispatchers.Unconfined + frameClock)
-        private val recomposer = Recomposer(scope.coroutineContext)
-        private var frameTimeNanos = 0L
-
-        init {
-            scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                recomposer.runRecomposeAndApplyChanges()
-            }
-        }
-
-        fun setContent(content: @Composable () -> Unit) {
-            val view = ComposeView(activity).apply {
-                setParentCompositionContext(recomposer)
-                setContent(content)
-            }
-            activity.setContentView(view)
-            pumpFrames()
-        }
-
-        fun pumpFrames(count: Int = 6) {
-            val looper = shadowOf(Looper.getMainLooper())
-            repeat(count) {
-                Snapshot.sendApplyNotifications()
-                frameTimeNanos += 16_000_000L
-                frameClock.sendFrame(frameTimeNanos)
-                looper.idle()
-            }
-        }
-
-        @OptIn(ExperimentalComposeUiApi::class)
-        fun nodes(): List<SemanticsNode> {
-            pumpFrames()
-            return findComposeRoots(activity.window.decorView).flatMap { owner ->
-                owner.measureAndLayoutForTest()
-                owner.semanticsOwner.getAllSemanticsNodes(mergingEnabled = true)
-            }
-        }
-
-        fun close() {
-            recomposer.cancel()
-            parentJob.cancel()
-        }
-
-    }
-
-    private fun withIsolatedComposeHost(block: (IsolatedComposeHost) -> Unit) {
-        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
-        val host = IsolatedComposeHost(controller.get())
-        try {
-            block(host)
-        } finally {
-            host.close()
-            controller.pause().stop().destroy()
-            // Run frames the teardown posted so none is left scheduled for the next Compose class in this sandbox.
-            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(16))
         }
     }
 }

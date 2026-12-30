@@ -1,16 +1,7 @@
-//! Codex hooks waiting for the person's trust review, shown as a session-scoped notice.
-//!
-//! Codex 0.178 refuses a hook whose declaration or plugin contents changed since the person
-//! trusted it (`hook/completed` failed with "plugin contents changed; hook approval required").
-//! The session then lists its own hooks and, when enabled unmanaged hooks are untrusted or
-//! modified, opens one runless [EngineEvent::SessionRequestOpened] (kind `approval`, item kind
-//! `codex-hooks`), so the thread's dock, the Decision Inbox and other machines see it.
-//!
-//! The notice never grants trust: its only option is "Not now" (`decline`, which closes it and
-//! leaves that set alone for the session), and an accept is refused. Trust is written by the
-//! person through `codex_hooks` `update` (local UI, or a full peer for a remote thread), whose
-//! write bumps the config home's generation ([crate::hooks::HooksGenerations::subscribe]); the
-//! session then lists again and closes the notice once nothing waits.
+//! Show one session approval notice for enabled unmanaged hooks whose trust is missing or stale.
+//! Declining suppresses that set for the session. The notice cannot grant trust. Only a user update
+//! through `codex_hooks` changes it. On a config generation change, relist hooks and close the
+//! notice once none need review.
 
 use super::*;
 

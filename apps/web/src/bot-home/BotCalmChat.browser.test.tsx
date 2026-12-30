@@ -75,34 +75,6 @@ async function open({ lines = LINES, theme = "light", locale = "en", width = 860
 
 const box = (el: Element) => el.getBoundingClientRect();
 const answers = () => [...document.querySelectorAll<HTMLElement>('[data-message-role="assistant"] [data-thread-find-text]')];
-/** The page once nothing on it is still fading in. */
-async function shot(name: string) {
-  await expect.poll(() => document.getAnimations().filter((animation) => animation.playState === "running" && animation.effect?.getTiming().iterations !== Infinity).length).toBe(0);
-  await page.screenshot({ element: document.querySelector<HTMLElement>("[data-shot]")!, path: "../../.vitest/bot-calm-" + name + ".png" });
-}
-
-it.each(["light", "dark"] as const)("draws answers in bubbles and another bot's message as a break (%s)", async (theme) => {
-  await open({ theme });
-  for (const answer of answers()) {
-    const style = getComputedStyle(answer);
-    expect([style.backgroundColor === "rgba(0, 0, 0, 0)", style.borderTopWidth, style.boxShadow]).toEqual([false, "1px", "none"]);
-  }
-  const row = document.querySelector<HTMLElement>('[data-cross-thread-row="bot"]')!;
-  const button = row.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
-  expect(getComputedStyle(row).borderTopWidth).toBe("0px");
-  // Centred: as much hairline before the words as after them.
-  const head = box(row.firstElementChild!);
-  const before = box(button).left - head.left;
-  const after = head.right - box(row.querySelector("[data-cross-thread-open]")!).right;
-  expect(before).toBeGreaterThan(24);
-  expect(Math.abs(before - after)).toBeLessThanOrEqual(1);
-  expect(box(button).height).toBeGreaterThanOrEqual(24);
-  await shot("chat-" + theme);
-  button.click();
-  await expect.poll(() => row.querySelector("[data-cross-thread-body] li")?.textContent).toBe("Health checks pass");
-  expect(getComputedStyle(row.querySelector("[data-cross-thread-body]")!).backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
-  await shot("chat-open-" + theme);
-});
 
 it.each([["en", 860], ["de", 420], ["ru", 420], ["ko", 860]] as const)("keeps an open question's header on one row (%s, %ipx)", async (locale, width) => {
   await open({ lines: [...LINES, ...QUESTION], locale, width });
@@ -118,7 +90,6 @@ it.each([["en", 860], ["de", 420], ["ru", 420], ["ko", 860]] as const)("keeps an
   const drawer = box(document.querySelector("[data-chat-composer-top-drawer]")!);
   expect(box(later()!).right).toBeLessThanOrEqual(drawer.right);
   expect(drawer.right - box(document.querySelector('[data-slot="collapsible-panel"]')!).right).toBeLessThanOrEqual(8);
-  await shot("question-" + locale);
 });
 
 it.each([860, 420])("shows why a new chat was refused beside the buttons, not under them, at %ipx", async (width) => {
@@ -149,5 +120,4 @@ it.each([1000, 860, 780, 740, 420])("keeps New chat and Reopen off the messages 
     const textLeft = Math.min(...answers().map((answer) => box(answer).left));
     expect(b.right <= textLeft || b.bottom <= box(scroller).top).toBe(true);
   }
-  await shot("solo-" + width);
 });

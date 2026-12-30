@@ -57,7 +57,6 @@ const GLOBAL_UNSCOPED_BARRIER_METHODS = new Set([
   "Storage.getCookies",
   "Storage.clearCookies",
   "Network.clearBrowserCookies",
-  "Page.navigateToHistoryEntry",
   "Target.attachToTarget",
   "Target.attachToBrowserTarget",
   "Target.getTargets",
@@ -79,6 +78,13 @@ const ORIGIN_LIKE_PARAM_KEYS = new Set([
   "topLevelSite",
   "domain",
 ]);
+
+/** The URL a Page.navigateToHistoryEntry would show, null unless the tab's own history holds the entry and it is a web page. */
+export function historyEntryUrl(history: Record<string, unknown> | undefined, entryId: unknown): string | null {
+  const entries = Array.isArray(history?.["entries"]) ? history["entries"].filter(isRecord) : [];
+  const url = entries.find((entry) => typeof entryId === "number" && entry["id"] === entryId)?.["url"];
+  return typeof url === "string" && !isRestrictedExtensionOrInternalOrigin(url) ? url : null;
+}
 
 const FOREIGN_IFRAME_ATTR_SAVED = "data-goat2-orig-srcdoc";
 const FOREIGN_IFRAME_ATTR_HAD = "data-goat2-had-srcdoc";

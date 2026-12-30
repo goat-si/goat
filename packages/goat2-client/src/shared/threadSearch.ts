@@ -33,8 +33,11 @@ function scanThreadSearchOccurrences(text: string, query: string, offsets?: numb
   return count;
 }
 
+// Normalizes to NFC before counting so in-thread Cmd+F counts match host FTS5/find.rs on macOS APFS NFD text
+// without shifting raw UTF-16 source offsets returned by findThreadSearchOccurrences.
 export function countThreadSearchOccurrences(text: string, query: string): number {
-  return scanThreadSearchOccurrences(text, query);
+  if (text.length === 0 || query.length === 0) return 0;
+  return scanThreadSearchOccurrences(text.normalize("NFC"), query.normalize("NFC"));
 }
 
 export function findThreadSearchOccurrences(text: string, query: string): number[] {

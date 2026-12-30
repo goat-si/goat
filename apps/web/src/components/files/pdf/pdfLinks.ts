@@ -27,14 +27,12 @@ SOFTWARE.
 import type { PDFDocumentProxy, PDFPageProxy, PageViewport } from "./pdfEngine";
 
 export interface PdfLink {
-  /** Stable key for React lists. */
   id: string;
   /** [left, top, width, height] in CSS px at the viewport's scale. */
   left: number;
   top: number;
   width: number;
   height: number;
-  /** External URL to open in the browser, when present. */
   url?: string;
   /** 1-based page to scroll to for internal links, when resolvable. */
   targetPageNumber?: number;
@@ -47,12 +45,8 @@ interface RawLinkAnnotation {
   dest?: unknown;
 }
 
-// Named destinations (string dests) repeat across pages — e.g. every "back to
-// contents" link resolves to the same target. Memoize per document so a
-// link-dense table of contents resolves each unique name once instead of once
-// per occurrence. We cache the in-flight promise (not just the result) so
-// concurrent lookups of the same name within one page share a single round-trip.
-// `resolveDestinationToPage` never rejects, so caching unresolved names is safe.
+// Cache in-flight promises per document so repeated named destinations share one worker round trip.
+// resolveDestinationToPage never rejects, so unresolved names can safely stay cached.
 const namedDestPageCache = new WeakMap<
   PDFDocumentProxy,
   Map<string, Promise<number | undefined>>
@@ -126,15 +120,7 @@ function sanitizeAnnotationUrl(url: string | undefined): string | undefined {
   }
 }
 
-/**
- * Returns the link annotations for `page`, with rectangles already converted to
- * the supplied viewport so the link layer can place absolutely-positioned anchors
- * over the canvas without re-deriving the transform.
- *
- * Internal destinations are resolved in parallel (and memoized per document):
- * a single page-load round-trip to the worker rather than one serialized hop per
- * link, which keeps link-dense pages (tables of contents) from blocking.
- */
+/** Convert rectangles to viewport coordinates and resolve links in parallel to avoid serial worker calls. */
 export async function extractPageLinks(options: {
   doc: PDFDocumentProxy;
   page: PDFPageProxy;
@@ -144,7 +130,6 @@ export async function extractPageLinks(options: {
     intent: "display",
   })) as RawLinkAnnotation[];
 
-  // First pass (sync): collect link candidates in annotation order.
   const candidates: LinkCandidate[] = [];
   for (const annotation of annotations) {
     if (annotation.subtype !== "Link") {
@@ -163,7 +148,6 @@ export async function extractPageLinks(options: {
     });
   }
 
-  // Second pass: resolve all internal destinations concurrently.
   const targetPageNumbers = await Promise.all(
     candidates.map((candidate) =>
       !candidate.url && candidate.dest != null
@@ -172,8 +156,7 @@ export async function extractPageLinks(options: {
     ),
   );
 
-  // Assemble in original order, dropping inert links (no URL, no resolvable
-  // page). `index` numbers only the kept links, matching the prior id scheme.
+  // Preserve annotation order and number only usable links to keep IDs stable.
   const links: PdfLink[] = [];
   let index = 0;
   for (const [position, candidate] of candidates.entries()) {

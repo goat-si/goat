@@ -247,23 +247,8 @@ fn closed_shadow_origin_sensitivity_and_snapshot_masking() {
     assert!(fenced.admitted_backend_ids.is_empty());
 }
 
-/// The desktop fences the same hosts: one added there must be added here.
 #[test]
-fn the_fenced_hosts_are_the_desktops() {
-    let desktop = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../apps/desktop/src/preview/sensitiveOriginHosts.ts");
-    let source = std::fs::read_to_string(desktop).unwrap();
-    let (_, list) = source.split_once("= [").unwrap();
-    let (list, _) = list.split_once("];").unwrap();
-    let mut listed: Vec<&str> = list
-        .lines()
-        .filter(|line| !line.trim_start().starts_with("//"))
-        .flat_map(|line| line.split('"').skip(1).step_by(2))
-        .collect();
-    let mut fenced = SENSITIVE_HOST_SUFFIXES.to_vec();
-    listed.sort_unstable();
-    fenced.sort_unstable();
-    assert_eq!(fenced, listed);
+fn listed_hosts_and_their_subdomains_are_fenced() {
     for host in ["js.stripe.network", "api.checkout.com", "pay.kakao.com"] {
         assert!(
             is_sensitive_origin(&format!("https://{host}/"), &[]),

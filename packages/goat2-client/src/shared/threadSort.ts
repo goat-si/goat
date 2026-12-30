@@ -1,8 +1,6 @@
 // Parity-Pair: crates/goat2-client-core/src/workspace/filters.rs
-// Moved from packages/v1 (Cut 2B): thread ordering for the sidebar and the phone's thread list, over the few
-// timestamp and order-key fields it reads, so the web seam and v1 callers share one copy.
 
-/** A thread list order other than the hand-arranged one (v1 settings' sidebar thread and project sort orders). */
+/** A thread list order other than the hand-arranged one. */
 type ThreadSortOrder = "updated_at" | "created_at";
 
 export interface ThreadSortInput {

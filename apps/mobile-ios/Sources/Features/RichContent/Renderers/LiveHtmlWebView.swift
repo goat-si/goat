@@ -214,7 +214,6 @@ public struct LiveHtmlWebView: View {
     public let byteLimit: Int
     public let fullscreen: Bool
     public let allowedFrameDomains: [String]
-    public let mcpChannel: LiveHtmlMcpChannel?
     public let onOpenExternalURL: ((URL) -> Void)?
     public let onExpand: ((LiveHtmlExpandPayload) -> Void)?
     public let onMcpAppMessage: ((McpAppBridgeMessage) -> Void)?
@@ -256,7 +255,6 @@ public struct LiveHtmlWebView: View {
         fullscreen: Bool = false,
         allowedFrameDomains: [String] = [],
         pool: LiveHtmlWebViewPoolCoordinator = .shared,
-        mcpChannel: LiveHtmlMcpChannel? = nil,
         onOpenExternalURL: ((URL) -> Void)? = nil,
         onExpand: ((LiveHtmlExpandPayload) -> Void)? = nil,
         onMcpAppMessage: ((McpAppBridgeMessage) -> Void)? = nil,
@@ -279,7 +277,6 @@ public struct LiveHtmlWebView: View {
         self.fullscreen = fullscreen || chromeStyle == .document
         self.allowedFrameDomains = allowedFrameDomains
         self._pool = ObservedObject(wrappedValue: pool)
-        self.mcpChannel = mcpChannel
         let cached = slotID.flatMap { pool.cachedHeight(for: $0) }
         let initial = cached ?? LiveHtmlSecurityPolicy.defaultInitialHeight
         let clampedInitial = LiveHtmlSecurityPolicy.clampContentHeight(initial, minHeight: minHeight, maxHeight: maxHeight)
@@ -371,8 +368,8 @@ public struct LiveHtmlWebView: View {
                     bridgeSecret: bridgeSecret,
                     reloadGeneration: reloadGeneration,
                     isDocument: chromeStyle == .document,
+                    allowsArtifactSize: byteLimit > LiveHtmlSecurityPolicy.maxFragmentBytes,
                     allowedFrameDomains: allowedFrameDomains,
-                    mcpChannel: mcpChannel,
                     onHeightChange: { rawHeight in
                         guard chromeStyle != .document else { return }
                         let clamped = LiveHtmlSecurityPolicy.clampContentHeight(
@@ -438,7 +435,7 @@ public struct LiveHtmlWebView: View {
                 .background(LiveHtmlTouchObserver(gate: touchGate))
                 #endif
 
-                if !isReady {
+                if !isReady, runtimeError == nil {
                     ProgressView()
                         .tint(palette.primary.color)
                 }
@@ -582,7 +579,7 @@ public struct LiveHtmlWebView: View {
     }
 
     /// Builds the fullscreen expanded `LiveHtmlWebView`, preserving interactive callbacks (`onSendPrompt`,
-    /// `onMcpAppMessage`, `mcpChannel`, `onOpenExternalURL`, `onRequestFix`) (`S2-P1-4`).
+    /// `onMcpAppMessage`, `onOpenExternalURL`, `onRequestFix`) (`S2-P1-4`).
     func makeExpandedWebView() -> LiveHtmlWebView {
         LiveHtmlWebView(
             fragment: fragment,
@@ -594,7 +591,6 @@ public struct LiveHtmlWebView: View {
             byteLimit: byteLimit,
             fullscreen: true,
             allowedFrameDomains: allowedFrameDomains,
-            mcpChannel: mcpChannel,
             onOpenExternalURL: onOpenExternalURL,
             onMcpAppMessage: onMcpAppMessage,
             onSendPrompt: onSendPrompt,

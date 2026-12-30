@@ -2,16 +2,19 @@ use super::*;
 use crate::forge::credentials::{
     CredentialError, CredentialIdentity, CredentialMetadata, CredentialSnapshot, CredentialSource,
 };
+use crate::forge::tests::{empty_detail, empty_summary};
 use crate::forge::{
     DispatchFence, ExecutionContext, ForgeBackendError, ForgeError, ForgeService, PullRequestRef,
     ScopedForgeBackend,
 };
 use crate::secrets::SecretValue;
+use futures_util::future::{BoxFuture, FutureExt};
+use serde_json::json;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[path = "pr_writes_action_regressions.rs"]
 mod action_regressions;
-#[path = "pr_writes_read_invalidation_tests.rs"]
-mod read_invalidation;
 #[path = "pr_writes_review_regressions.rs"]
 mod review_regressions;
 
@@ -33,10 +36,47 @@ fn scratch() -> tempfile::TempDir {
         .tempdir_in(path)
         .unwrap()
 }
-use futures_util::future::{BoxFuture, FutureExt};
-use serde_json::json;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+
+fn fixture_snapshot() -> CredentialSnapshot {
+    CredentialSnapshot::external(
+        CredentialMetadata {
+            provider: "github".into(),
+            origin: "https://example.test".into(),
+            account: Some("fixture".into()),
+            secret_kind: None,
+        },
+        SecretValue::new("fixture-secret"),
+    )
+    .unwrap()
+}
+
+fn fixture_pr() -> goat2_contracts::PullRequestRef {
+    goat2_contracts::PullRequestRef {
+        host: "example.test".into(),
+        repository: "org/repo".into(),
+        number: 1.try_into().unwrap(),
+    }
+}
+
+fn write_host(dir: &tempfile::TempDir, backend: Arc<dyn ScopedForgeBackend>) -> Arc<ForgeHost> {
+    write_host_with_source(dir, backend, Arc::new(Source(fixture_snapshot())))
+}
+
+fn write_host_with_source(
+    dir: &tempfile::TempDir,
+    backend: Arc<dyn ScopedForgeBackend>,
+    source: Arc<dyn CredentialSource>,
+) -> Arc<ForgeHost> {
+    ForgeHost::open(
+        dir.path().into(),
+        Some(super::super::ForgeHostConfig {
+            service: Some(ForgeService::with_credentials(backend)),
+            credential_source: Some(source),
+            ..Default::default()
+        }),
+        None,
+    )
+}
 
 #[test]
 fn milestone_candidate_search_validates_query() {
@@ -330,30 +370,8 @@ async fn issue_write_handler_refreshes_capabilities_and_confines_repository() {
             allowed,
             writes: AtomicUsize::new(0),
         });
-        let snapshot = CredentialSnapshot::external(
-            CredentialMetadata {
-                provider: "github".into(),
-                origin: "https://example.test".into(),
-                account: Some("fixture".into()),
-                secret_kind: None,
-            },
-            SecretValue::new("fixture-secret"),
-        )
-        .unwrap();
-        let host = super::super::ForgeHost::open(
-            dir.path().into(),
-            Some(super::super::ForgeHostConfig {
-                service: Some(ForgeService::with_credentials(backend.clone())),
-                credential_source: Some(Arc::new(Source(snapshot))),
-                ..Default::default()
-            }),
-            None,
-        );
-        let issue = goat2_contracts::PullRequestRef {
-            host: "example.test".into(),
-            repository: "org/repo".into(),
-            number: 1.try_into().unwrap(),
-        };
+        let host = write_host(&dir, backend.clone());
+        let issue = fixture_pr();
         let mut wrong = issue.clone();
         wrong.repository = "org/other".into();
         assert!(
@@ -519,30 +537,8 @@ async fn cancel_run_handler_refreshes_permissions_and_checks_head() {
             fail: false,
             writes: AtomicUsize::new(0),
         });
-        let snapshot = CredentialSnapshot::external(
-            CredentialMetadata {
-                provider: "github".into(),
-                origin: "https://example.test".into(),
-                account: Some("fixture".into()),
-                secret_kind: None,
-            },
-            SecretValue::new("fixture-secret"),
-        )
-        .unwrap();
-        let host = super::super::ForgeHost::open(
-            dir.path().into(),
-            Some(super::super::ForgeHostConfig {
-                service: Some(ForgeService::with_credentials(backend.clone())),
-                credential_source: Some(Arc::new(Source(snapshot))),
-                ..Default::default()
-            }),
-            None,
-        );
-        let pr = goat2_contracts::PullRequestRef {
-            host: "example.test".into(),
-            repository: "org/repo".into(),
-            number: 1.try_into().unwrap(),
-        };
+        let host = write_host(&dir, backend.clone());
+        let pr = fixture_pr();
         assert!(
             host.pull_request_run_action(
                 abs("repo"),
@@ -575,30 +571,8 @@ async fn dispatch_workflow_handler_refreshes_permissions_and_checks_head() {
             fail: false,
             writes: AtomicUsize::new(0),
         });
-        let snapshot = CredentialSnapshot::external(
-            CredentialMetadata {
-                provider: "github".into(),
-                origin: "https://example.test".into(),
-                account: Some("fixture".into()),
-                secret_kind: None,
-            },
-            SecretValue::new("fixture-secret"),
-        )
-        .unwrap();
-        let host = super::super::ForgeHost::open(
-            dir.path().into(),
-            Some(super::super::ForgeHostConfig {
-                service: Some(ForgeService::with_credentials(backend.clone())),
-                credential_source: Some(Arc::new(Source(snapshot))),
-                ..Default::default()
-            }),
-            None,
-        );
-        let pr = goat2_contracts::PullRequestRef {
-            host: "example.test".into(),
-            repository: "org/repo".into(),
-            number: 1.try_into().unwrap(),
-        };
+        let host = write_host(&dir, backend.clone());
+        let pr = fixture_pr();
         assert!(
             host.pull_request_run_action(
                 abs("repo"),
@@ -636,30 +610,8 @@ async fn deployment_review_handler_refreshes_permissions_and_checks_head() {
             fail: false,
             writes: AtomicUsize::new(0),
         });
-        let snapshot = CredentialSnapshot::external(
-            CredentialMetadata {
-                provider: "github".into(),
-                origin: "https://example.test".into(),
-                account: Some("fixture".into()),
-                secret_kind: None,
-            },
-            SecretValue::new("fixture-secret"),
-        )
-        .unwrap();
-        let host = super::super::ForgeHost::open(
-            dir.path().into(),
-            Some(super::super::ForgeHostConfig {
-                service: Some(ForgeService::with_credentials(backend.clone())),
-                credential_source: Some(Arc::new(Source(snapshot))),
-                ..Default::default()
-            }),
-            None,
-        );
-        let pr = goat2_contracts::PullRequestRef {
-            host: "example.test".into(),
-            repository: "org/repo".into(),
-            number: 1.try_into().unwrap(),
-        };
+        let host = write_host(&dir, backend.clone());
+        let pr = fixture_pr();
         assert!(
             host.pull_request_run_action(
                 abs("repo"),
@@ -691,30 +643,8 @@ async fn deployment_review_transport_failure_has_unknown_outcome() {
         fail: true,
         writes: AtomicUsize::new(0),
     });
-    let snapshot = CredentialSnapshot::external(
-        CredentialMetadata {
-            provider: "github".into(),
-            origin: "https://example.test".into(),
-            account: Some("fixture".into()),
-            secret_kind: None,
-        },
-        SecretValue::new("fixture-secret"),
-    )
-    .unwrap();
-    let host = super::super::ForgeHost::open(
-        dir.path().into(),
-        Some(super::super::ForgeHostConfig {
-            service: Some(ForgeService::with_credentials(backend.clone())),
-            credential_source: Some(Arc::new(Source(snapshot))),
-            ..Default::default()
-        }),
-        None,
-    );
-    let pr = goat2_contracts::PullRequestRef {
-        host: "example.test".into(),
-        repository: "org/repo".into(),
-        number: 1.try_into().unwrap(),
-    };
+    let host = write_host(&dir, backend.clone());
+    let pr = fixture_pr();
     let error = host.pull_request_run_action(abs("repo"), pr, json!({"action":"approve-deployment","headSha":"abcdef123","runId":7,"environmentIds":[4]})).await.unwrap_err();
     assert!(super::super::ForgeHost::is_pull_request_write_outcome_unknown(&error));
     assert_eq!(backend.writes.load(Ordering::SeqCst), 1);
@@ -964,16 +894,7 @@ impl ScopedForgeBackend for FakeWrites {
 async fn timed_out_write_is_dispatched_once_with_admitted_credential() {
     let backend = Arc::new(FakeWrites(AtomicUsize::new(0)));
     let service = ForgeService::with_credentials(backend.clone());
-    let snapshot = CredentialSnapshot::external(
-        CredentialMetadata {
-            provider: "github".into(),
-            origin: "https://example.test".into(),
-            account: Some("fixture".into()),
-            secret_kind: None,
-        },
-        SecretValue::new("fixture-secret"),
-    )
-    .unwrap();
+    let snapshot = fixture_snapshot();
     let request = PullRequestRef {
         cwd: abs("repo"),
         host: "example.test".into(),
@@ -1095,30 +1016,10 @@ impl ScopedForgeBackend for AllowedWrites {
         let count = self.reads.fetch_add(1, Ordering::SeqCst) + 1;
         Ok(async move {
             Ok(goat2_contracts::PullRequestSummary {
-                host: request.host,
-                repository: request.repository,
-                number: request.number,
                 url: "https://example.test/pr/1".into(),
-                state: goat2_contracts::PullRequestState::Open,
-                title: format!("read-{count}"),
                 head_branch: "head".into(),
-                base_branch: "main".into(),
-                is_draft: false,
-                updated_at: None,
                 synced_at: "now".into(),
-                author: None,
-                additions: None,
-                deletions: None,
-                changed_files: None,
-                review_decision: None,
-                checks_state: None,
-                mergeability: None,
-                rebase_required: None,
-                labels: None,
-                viewer_review_requested: None,
-                merged_at: None,
-                closed_at: None,
-                watching: None,
+                ..empty_summary(&request, format!("read-{count}"))
             })
         }
         .boxed())
@@ -1159,30 +1060,8 @@ async fn concurrent_identical_writes_are_independent_and_publish_invalidations()
         fail: false,
         barrier: Some(Arc::new(tokio::sync::Barrier::new(2))),
     });
-    let snapshot = CredentialSnapshot::external(
-        CredentialMetadata {
-            provider: "github".into(),
-            origin: "https://example.test".into(),
-            account: Some("fixture".into()),
-            secret_kind: None,
-        },
-        SecretValue::new("fixture-secret"),
-    )
-    .unwrap();
-    let host = super::super::ForgeHost::open(
-        dir.path().into(),
-        Some(super::super::ForgeHostConfig {
-            service: Some(ForgeService::with_credentials(backend.clone())),
-            credential_source: Some(Arc::new(Source(snapshot))),
-            ..Default::default()
-        }),
-        None,
-    );
-    let pr = goat2_contracts::PullRequestRef {
-        host: "example.test".into(),
-        repository: "org/repo".into(),
-        number: 1.try_into().unwrap(),
-    };
+    let host = write_host(&dir, backend.clone());
+    let pr = fixture_pr();
     let mut changes = host.subscribe_invalidations();
     let (a, b) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
         tokio::join!(
@@ -1207,26 +1086,8 @@ async fn successful_write_invalidates_cached_read() {
         fail: false,
         barrier: None,
     });
-    let snapshot = CredentialSnapshot::external(
-        CredentialMetadata {
-            provider: "github".into(),
-            origin: "https://example.test".into(),
-            account: Some("fixture".into()),
-            secret_kind: None,
-        },
-        SecretValue::new("fixture-secret"),
-    )
-    .unwrap();
-    let source = Arc::new(Source(snapshot));
-    let host = super::super::ForgeHost::open(
-        dir.path().into(),
-        Some(super::super::ForgeHostConfig {
-            service: Some(ForgeService::with_credentials(backend.clone())),
-            credential_source: Some(source.clone()),
-            ..Default::default()
-        }),
-        None,
-    );
+    let source = Arc::new(Source(fixture_snapshot()));
+    let host = write_host_with_source(&dir, backend.clone(), source.clone());
     let request = PullRequestRef {
         cwd: abs("repo"),
         host: "example.test".into(),
@@ -1290,30 +1151,8 @@ async fn unknown_write_invalidates_and_is_never_retried() {
         fail: true,
         barrier: None,
     });
-    let snapshot = CredentialSnapshot::external(
-        CredentialMetadata {
-            provider: "github".into(),
-            origin: "https://example.test".into(),
-            account: Some("fixture".into()),
-            secret_kind: None,
-        },
-        SecretValue::new("fixture-secret"),
-    )
-    .unwrap();
-    let host = super::super::ForgeHost::open(
-        dir.path().into(),
-        Some(super::super::ForgeHostConfig {
-            service: Some(ForgeService::with_credentials(backend.clone())),
-            credential_source: Some(Arc::new(Source(snapshot))),
-            ..Default::default()
-        }),
-        None,
-    );
-    let pr = goat2_contracts::PullRequestRef {
-        host: "example.test".into(),
-        repository: "org/repo".into(),
-        number: 1.try_into().unwrap(),
-    };
+    let host = write_host(&dir, backend.clone());
+    let pr = fixture_pr();
     let mut changes = host.subscribe_invalidations();
     let error = host
         .pull_request_comment(abs("repo"), pr, json!({"body":"hello"}))
@@ -1370,30 +1209,8 @@ async fn cancelling_a_dispatched_write_invalidates_its_pr() {
     let dir = scratch();
     let started = Arc::new(tokio::sync::Notify::new());
     let backend = Arc::new(HeldWrite(started.clone()));
-    let snapshot = CredentialSnapshot::external(
-        CredentialMetadata {
-            provider: "github".into(),
-            origin: "https://example.test".into(),
-            account: Some("fixture".into()),
-            secret_kind: None,
-        },
-        SecretValue::new("fixture-secret"),
-    )
-    .unwrap();
-    let host = super::super::ForgeHost::open(
-        dir.path().into(),
-        Some(super::super::ForgeHostConfig {
-            service: Some(ForgeService::with_credentials(backend)),
-            credential_source: Some(Arc::new(Source(snapshot))),
-            ..Default::default()
-        }),
-        None,
-    );
-    let pr = goat2_contracts::PullRequestRef {
-        host: "example.test".into(),
-        repository: "org/repo".into(),
-        number: 1.try_into().unwrap(),
-    };
+    let host = write_host(&dir, backend);
+    let pr = fixture_pr();
     let mut changes = host.subscribe_invalidations();
     let owner = host.clone();
     let task = tokio::spawn(async move {
@@ -1447,24 +1264,15 @@ impl ScopedForgeBackend for HeldMerge {
         Ok(async move {
             Ok(crate::forge::ForgeRead::Detail(
                 crate::forge::protocol::PullRequestDetail {
-                    merge_queue: None,
-                    merge_queue_removal: None,
-                    closing_issues: None,
-                    maintainer_can_modify: None,
-                    can_edit_maintainer_edits: None,
-                    summary: future.await?,
                     body: Some("HOLD: wait".into()),
                     head_sha: Some("abcdef123".into()),
-                    reviewers: None,
-                    checks: None,
-                    merge_state_status: None,
-                    behind_by: None,
                     merge_capabilities: Some(crate::forge::protocol::MergeCapabilities {
                         merge: false,
                         squash: true,
                         rebase: false,
                         fast_forward: None,
                     }),
+                    ..empty_detail(future.await?)
                 },
             ))
         }
@@ -1494,30 +1302,8 @@ async fn merge_on_hold_is_refused_before_mutation() {
         writes: AtomicUsize::new(0),
         reason: Some("description"),
     });
-    let snapshot = CredentialSnapshot::external(
-        CredentialMetadata {
-            provider: "github".into(),
-            origin: "https://example.test".into(),
-            account: Some("fixture".into()),
-            secret_kind: None,
-        },
-        SecretValue::new("fixture-secret"),
-    )
-    .unwrap();
-    let host = super::super::ForgeHost::open(
-        dir.path().into(),
-        Some(super::super::ForgeHostConfig {
-            service: Some(ForgeService::with_credentials(backend.clone())),
-            credential_source: Some(Arc::new(Source(snapshot))),
-            ..Default::default()
-        }),
-        None,
-    );
-    let pr = goat2_contracts::PullRequestRef {
-        host: "example.test".into(),
-        repository: "org/repo".into(),
-        number: 1.try_into().unwrap(),
-    };
+    let host = write_host(&dir, backend.clone());
+    let pr = fixture_pr();
     assert!(matches!(
         host.pull_request_run_action(
             abs("repo"),
@@ -1538,30 +1324,8 @@ async fn enqueue_respects_fresh_merge_hold() {
             writes: AtomicUsize::new(0),
             reason,
         });
-        let snapshot = CredentialSnapshot::external(
-            CredentialMetadata {
-                provider: "github".into(),
-                origin: "https://example.test".into(),
-                account: Some("fixture".into()),
-                secret_kind: None,
-            },
-            SecretValue::new("fixture-secret"),
-        )
-        .unwrap();
-        let host = super::super::ForgeHost::open(
-            dir.path().into(),
-            Some(super::super::ForgeHostConfig {
-                service: Some(ForgeService::with_credentials(backend.clone())),
-                credential_source: Some(Arc::new(Source(snapshot))),
-                ..Default::default()
-            }),
-            None,
-        );
-        let pr = goat2_contracts::PullRequestRef {
-            host: "example.test".into(),
-            repository: "org/repo".into(),
-            number: 1.try_into().unwrap(),
-        };
+        let host = write_host(&dir, backend.clone());
+        let pr = fixture_pr();
         let result = host
             .pull_request_run_action(
                 abs("repo"),
@@ -1620,24 +1384,15 @@ impl ScopedForgeBackend for AllWrites {
         Ok(async move {
             Ok(crate::forge::ForgeRead::Detail(
                 crate::forge::protocol::PullRequestDetail {
-                    merge_queue: None,
-                    merge_queue_removal: None,
-                    closing_issues: None,
-                    maintainer_can_modify: None,
-                    can_edit_maintainer_edits: None,
-                    summary: future.await?,
                     body: Some("ready".into()),
                     head_sha: Some("abcdef123".into()),
-                    reviewers: None,
-                    checks: None,
-                    merge_state_status: None,
-                    behind_by: None,
                     merge_capabilities: Some(crate::forge::protocol::MergeCapabilities {
                         merge: true,
                         squash: true,
                         rebase: true,
                         fast_forward: None,
                     }),
+                    ..empty_detail(future.await?)
                 },
             ))
         }
@@ -1694,30 +1449,8 @@ impl ScopedForgeBackend for AllWrites {
 async fn each_host_write_method_dispatches_the_matching_operation() {
     let dir = scratch();
     let backend = Arc::new(AllWrites(std::sync::Mutex::new(Vec::new())));
-    let snapshot = CredentialSnapshot::external(
-        CredentialMetadata {
-            provider: "github".into(),
-            origin: "https://example.test".into(),
-            account: Some("fixture".into()),
-            secret_kind: None,
-        },
-        SecretValue::new("fixture-secret"),
-    )
-    .unwrap();
-    let host = super::super::ForgeHost::open(
-        dir.path().into(),
-        Some(super::super::ForgeHostConfig {
-            service: Some(ForgeService::with_credentials(backend.clone())),
-            credential_source: Some(Arc::new(Source(snapshot))),
-            ..Default::default()
-        }),
-        None,
-    );
-    let pr = goat2_contracts::PullRequestRef {
-        host: "example.test".into(),
-        repository: "org/repo".into(),
-        number: 1.try_into().unwrap(),
-    };
+    let host = write_host(&dir, backend.clone());
+    let pr = fixture_pr();
     let cwd = abs("repo");
     let capabilities = host
         .pull_request_capabilities(cwd.clone(), pr.clone())
@@ -1885,30 +1618,8 @@ async fn each_host_write_method_dispatches_the_matching_operation() {
 async fn host_refusal_never_dispatches_a_mutation() {
     let dir = scratch();
     let backend = Arc::new(FakeWrites(AtomicUsize::new(0)));
-    let snapshot = CredentialSnapshot::external(
-        CredentialMetadata {
-            provider: "github".into(),
-            origin: "https://example.test".into(),
-            account: Some("fixture".into()),
-            secret_kind: None,
-        },
-        SecretValue::new("fixture-secret"),
-    )
-    .unwrap();
-    let host = super::super::ForgeHost::open(
-        dir.path().into(),
-        Some(super::super::ForgeHostConfig {
-            service: Some(ForgeService::with_credentials(backend.clone())),
-            credential_source: Some(Arc::new(Source(snapshot))),
-            ..Default::default()
-        }),
-        None,
-    );
-    let pr = goat2_contracts::PullRequestRef {
-        host: "example.test".into(),
-        repository: "org/repo".into(),
-        number: 1.try_into().unwrap(),
-    };
+    let host = write_host(&dir, backend.clone());
+    let pr = fixture_pr();
     assert!(matches!(
         host.pull_request_comment(abs("repo"), pr, json!({"body":"hello"}))
             .await,
@@ -1921,30 +1632,8 @@ async fn host_refusal_never_dispatches_a_mutation() {
 async fn expected_account_mismatch_is_refused_before_write() {
     let dir = scratch();
     let backend = Arc::new(AllWrites(std::sync::Mutex::new(Vec::new())));
-    let snapshot = CredentialSnapshot::external(
-        CredentialMetadata {
-            provider: "github".into(),
-            origin: "https://example.test".into(),
-            account: Some("fixture".into()),
-            secret_kind: None,
-        },
-        SecretValue::new("fixture-secret"),
-    )
-    .unwrap();
-    let host = super::super::ForgeHost::open(
-        dir.path().into(),
-        Some(super::super::ForgeHostConfig {
-            service: Some(ForgeService::with_credentials(backend.clone())),
-            credential_source: Some(Arc::new(Source(snapshot))),
-            ..Default::default()
-        }),
-        None,
-    );
-    let pr = goat2_contracts::PullRequestRef {
-        host: "example.test".into(),
-        repository: "org/repo".into(),
-        number: 1.try_into().unwrap(),
-    };
+    let host = write_host(&dir, backend.clone());
+    let pr = fixture_pr();
     assert!(matches!(
         host.pull_request_capabilities_for_account(abs("repo"), pr.clone(), Some("other"))
             .await,
@@ -2018,30 +1707,8 @@ async fn check_log_travels_through_scoped_service() {
         fail: false,
         barrier: None,
     });
-    let snapshot = CredentialSnapshot::external(
-        CredentialMetadata {
-            provider: "github".into(),
-            origin: "https://example.test".into(),
-            account: Some("fixture".into()),
-            secret_kind: None,
-        },
-        SecretValue::new("fixture-secret"),
-    )
-    .unwrap();
-    let host = super::super::ForgeHost::open(
-        dir.path().into(),
-        Some(super::super::ForgeHostConfig {
-            service: Some(ForgeService::with_credentials(backend.clone())),
-            credential_source: Some(Arc::new(Source(snapshot))),
-            ..Default::default()
-        }),
-        None,
-    );
-    let pr = goat2_contracts::PullRequestRef {
-        host: "example.test".into(),
-        repository: "org/repo".into(),
-        number: 1.try_into().unwrap(),
-    };
+    let host = write_host(&dir, backend.clone());
+    let pr = fixture_pr();
     let url = "https://example.test/org/repo/actions/runs/1/job/2";
     let result = host
         .pull_request_check_log(abs("repo"), pr, url.into())
@@ -2060,30 +1727,8 @@ async fn workflow_runs_travel_through_scoped_service() {
         fail: false,
         barrier: None,
     });
-    let snapshot = CredentialSnapshot::external(
-        CredentialMetadata {
-            provider: "github".into(),
-            origin: "https://example.test".into(),
-            account: Some("fixture".into()),
-            secret_kind: None,
-        },
-        SecretValue::new("fixture-secret"),
-    )
-    .unwrap();
-    let host = super::super::ForgeHost::open(
-        dir.path().into(),
-        Some(super::super::ForgeHostConfig {
-            service: Some(ForgeService::with_credentials(backend.clone())),
-            credential_source: Some(Arc::new(Source(snapshot))),
-            ..Default::default()
-        }),
-        None,
-    );
-    let pr = goat2_contracts::PullRequestRef {
-        host: "example.test".into(),
-        repository: "org/repo".into(),
-        number: 1.try_into().unwrap(),
-    };
+    let host = write_host(&dir, backend.clone());
+    let pr = fixture_pr();
     let result = host
         .pull_request_workflow_runs(abs("repo"), pr, Some(1), false)
         .await
@@ -2234,25 +1879,7 @@ async fn watch_batch_uses_one_pinned_request_and_preserves_null_fallback() {
         std::sync::Mutex::new(Vec::new()),
         std::sync::atomic::AtomicBool::new(false),
     ));
-    let snapshot = CredentialSnapshot::external(
-        CredentialMetadata {
-            provider: "github".into(),
-            origin: "https://example.test".into(),
-            account: Some("fixture".into()),
-            secret_kind: None,
-        },
-        SecretValue::new("fixture-secret"),
-    )
-    .unwrap();
-    let host = super::super::ForgeHost::open(
-        dir.path().into(),
-        Some(super::super::ForgeHostConfig {
-            service: Some(ForgeService::with_credentials(backend.clone())),
-            credential_source: Some(Arc::new(Source(snapshot))),
-            ..Default::default()
-        }),
-        None,
-    );
+    let host = write_host(&dir, backend.clone());
     let target = |number| {
         (
             abs("repo"),
@@ -2348,20 +1975,8 @@ async fn watch_batch_discards_credentials_rotated_before_or_after_dispatch() {
             calls: AtomicUsize::new(0),
             switch_at,
         };
-        let host = super::super::ForgeHost::open(
-            dir.path().into(),
-            Some(super::super::ForgeHostConfig {
-                service: Some(ForgeService::with_credentials(backend.clone())),
-                credential_source: Some(Arc::new(source)),
-                ..Default::default()
-            }),
-            None,
-        );
-        let pr = goat2_contracts::PullRequestRef {
-            host: "example.test".into(),
-            repository: "org/repo".into(),
-            number: 1.try_into().unwrap(),
-        };
+        let host = write_host_with_source(&dir, backend.clone(), Arc::new(source));
+        let pr = fixture_pr();
         assert_eq!(
             host.pull_request_watch_fingerprints(&[(abs("repo"), pr)])
                 .await

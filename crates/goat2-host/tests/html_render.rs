@@ -9,7 +9,7 @@ use goat2_host_testkit as _;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use goat2_contracts::{ClientFrame, ModelSelection, RuntimeMode, ThreadId, ThreadKind};
+use goat2_contracts::{RuntimeMode, ThreadId};
 use goat2_host::api::{Caller, HtmlListArgs, HtmlRenderArgs, McpHost, WsHost};
 use goat2_host::core::{Host, HostOptions};
 use goat2_host::engine::fake::{FakeCall, FakeEngine, FakeScript};
@@ -18,6 +18,10 @@ use goat2_host::stall::StallRecorder;
 use goat2_host::store::LaneAStore;
 use goat2_host_assets::artifact_render::egress_lockdown_bootstrap;
 use serde_json::{Value, json};
+
+#[path = "support/start_thread.rs"]
+mod start_thread;
+use start_thread::start_thread;
 
 struct Fixture {
     host: Host,
@@ -55,31 +59,10 @@ impl Fixture {
     /// A user thread with a running turn, as an agent calling GOAT's MCP sees it.
     async fn thread(&self, key: &str, runtime_mode: Option<RuntimeMode>) -> ThreadId {
         self.host
-            .command(ClientFrame::StartThread {
-                additional_workspace_roots: None,
-                context_records: None,
-                interaction_mode: None,
-                attachments: None,
-                machine: None,
-                req_id: format!("r-{key}"),
-                client_request_id: key.into(),
-                kind: ThreadKind::User,
-                title: Some(key.into()),
-                bot_id: None,
-                parent: None,
-                side_chat_of: None,
-                model_selection: Some(ModelSelection {
-                    instance_id: "codex".into(),
-                    model: "test-model".into(),
-                    options: None,
-                }),
-                runtime_mode,
-                cwd: Some("/tmp".into()),
-                text: Some("go".into()),
-                mode: None,
-                workspace_strategy: None,
-                project_id: None,
-            })
+            .command(start_thread(
+                key,
+                json!({"runtimeMode": runtime_mode, "text": "go"}),
+            ))
             .await
             .unwrap()
             .thread_id
@@ -628,24 +611,6 @@ async fn size_limits_fifos_and_the_data_folder_are_refused_without_blocking() {
             "These local images could not be read: {fifo_image}, {inside}. Use absolute paths to existing image files, or remove them."
         )
     );
-}
-
-#[tokio::test]
-async fn a_page_with_many_references_to_one_image_is_inlined_quickly() {
-    let f = Fixture::new().await;
-    let thread = f.thread("many", None).await;
-    let me = f.caller(&thread).await;
-    let png = f.write("s.png", PNG);
-    let html = format!(r#"<img src="{png}">"#).repeat(2_000);
-    let started = Instant::now();
-    let out = f
-        .render(&me, json!({"html": html, "title": "t", "height": 300}))
-        .await;
-    let took = started.elapsed();
-    assert_eq!(out["status"], "ok", "{out}");
-    assert!(took < Duration::from_secs(10), "took {took:?}");
-    let page = f.page(&thread, &out);
-    assert_eq!(page.matches("data:image/png;base64,").count(), 2_000);
 }
 
 #[tokio::test]

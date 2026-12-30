@@ -38,6 +38,13 @@ impl EngineSession for FakeSession {
         }
         Ok(skills)
     }
+    fn set_goat_turn(&self, goat_turn: Option<String>) {
+        let mut shared = self.engine.lock_shared();
+        match goat_turn {
+            Some(id) => shared.goat_turns.insert(self.thread_id.clone(), id),
+            None => shared.goat_turns.remove(&self.thread_id),
+        };
+    }
     fn goal_recorded(&self, goal: Option<goat2_contracts::ProviderGoal>, recorded: bool) {
         self.engine
             .lock_shared()

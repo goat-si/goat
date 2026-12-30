@@ -7,10 +7,7 @@ interface Picture {
   readonly canvas: HTMLCanvasElement;
 }
 
-/**
- * Draws the images of a terminal over its text, one bitmap for both renderers. An image behind the text (z below 0) shows
- * only through cells that have neither text nor a background of their own.
- */
+/** Negative z images show only through cells without text or an explicit background. */
 export class ImageLayer {
   private readonly mount: HTMLElement;
   private readonly before: HTMLElement;

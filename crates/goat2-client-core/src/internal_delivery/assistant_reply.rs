@@ -9,6 +9,7 @@ use std::borrow::Cow;
 use goat2_contracts::leaf_directives::strip_leaf_directives;
 
 use super::assistant_sanitize::{BlockRules, strip_protocol_blocks};
+use super::citation_tags::strip_citation_tags;
 use super::turn_echo::no_reply_echo_answer_start;
 
 /// The visible text of an assistant reply.
@@ -41,9 +42,9 @@ pub fn sanitize_assistant_reply(text: &str, streaming: bool) -> String {
         },
     );
     if stripped.changed {
-        stripped.text
+        strip_citation_tags(&stripped.text).into_owned()
     } else {
-        answer.to_owned()
+        strip_citation_tags(answer).into_owned()
     }
 }
 

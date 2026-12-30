@@ -5,10 +5,10 @@ use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 
 use goat2_host_kit::durable_fs::{sync_file_durable, sync_parent_dir};
+use goat2_host_kit::primitives::sha256_hex;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
-use super::{create_private, file_sha256, hex, is_link_like};
+use super::{create_private, file_sha256, is_link_like};
 
 /// Names tried when files with other content have the first ones.
 const MAX_NAMES: usize = 8;
@@ -23,7 +23,7 @@ pub struct BackupRecord {
 /// Copies `bytes` to a new file in `folder` with mode 0600. The name is made from `stem` and the content, so that the
 /// same content is kept once. Never writes over a file and refuses a link at the name.
 pub fn create_backup(folder: &Path, stem: &str, bytes: &[u8]) -> io::Result<BackupRecord> {
-    let sha256 = hex(&Sha256::digest(bytes));
+    let sha256 = sha256_hex(bytes);
     for number in 0..MAX_NAMES {
         let suffix = if number == 0 {
             String::new()

@@ -25,10 +25,8 @@ export function parseCodexFeedbackCommand(text: string): { readonly reason?: str
   return reason ? { reason } : {};
 }
 
-// An async question outlives the subagent's run, but once that run ends the
-// parent is no longer waiting on the answer, so it stops counting as input.
-// The activity run stays set when a follow-up is queued behind a blocked run;
-// older servers omit it, so fall back to the latest run's status.
+// An async question stops counting as input when its run ends.
+// Queued follow-ups can hide a blocked run, so use the latest status only on older servers without activity data.
 const isChildRunLive = (
   thread: Pick<OrchestrationV2ThreadShell, "activityRunStatus" | "status">,
 ) =>

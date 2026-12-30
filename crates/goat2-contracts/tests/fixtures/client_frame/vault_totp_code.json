@@ -1,0 +1,6 @@
+{
+  "type": "vault_totp_code",
+  "reqId": "r",
+  "clientRequestId": "c",
+  "id": "sec_1"
+}

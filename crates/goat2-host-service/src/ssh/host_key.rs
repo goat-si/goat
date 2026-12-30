@@ -744,11 +744,8 @@ pub async fn check_sign_in(runner: &dyn SshRunner, extra: &[String], alias: &str
 /// A file that inherited write access for other accounts from its folder is refused by OpenSSH for Windows ("Bad
 /// permissions") when it is an Include'd config, and would let another account change a pinned key.
 pub fn write_private(path: &Path, text: &str) -> Result<(), String> {
-    let tmp = write_fresh(path, text)?;
-    std::fs::rename(&tmp, path).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        format!("could not write {}: {e}", path.display())
-    })?;
+    goat2_host_kit::durable_fs::write_file_atomic_private(path, text.as_bytes())
+        .map_err(|e| format!("could not write {}: {e}", path.display()))?;
     #[cfg(windows)]
     if !goat2_host_kit::owner_acl::is_owner_only(path)
         .map_err(|e| format!("could not check {}: {e}", path.display()))?
@@ -793,36 +790,25 @@ pub fn write_user_file(path: &Path, text: &str) -> Result<(), String> {
 }
 
 /// Writes `text` to a fresh, randomly named file beside `path` that only its owner can use, and returns its path.
+#[cfg(windows)]
 fn write_fresh(path: &Path, text: &str) -> Result<std::path::PathBuf, String> {
     use std::io::Write as _;
-    let mut random = [0u8; 8];
-    ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut random)
-        .map_err(|_| "no system random".to_owned())?;
-    let suffix: String = random.iter().map(|b| format!("{b:02x}")).collect();
+    let suffix = goat2_host_kit::primitives::random_hex(8);
     let name = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
     let tmp = path.with_file_name(format!(".{name}.goat2-{suffix}"));
-    #[cfg(windows)]
     let pinned =
         goat2_host_kit::owner_acl::Pinned::create(&tmp, goat2_host_kit::owner_acl::Kind::File)
             .map_err(|e| format!("could not write {}: {e}", path.display()))?;
-    let mut options = std::fs::OpenOptions::new();
-    #[cfg(windows)]
-    options.write(true);
-    #[cfg(not(windows))]
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.mode(0o600);
-    }
-    let written = options.open(&tmp).and_then(|mut file| {
-        file.write_all(text.as_bytes())
-            .and_then(|()| file.sync_all())
-    });
-    #[cfg(windows)]
+    let written = std::fs::OpenOptions::new()
+        .write(true)
+        .open(&tmp)
+        .and_then(|mut file| {
+            file.write_all(text.as_bytes())
+                .and_then(|()| file.sync_all())
+        });
     drop(pinned);
     if let Err(e) = written {
         let _ = std::fs::remove_file(&tmp);

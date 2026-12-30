@@ -1,0 +1,510 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+use goat2_contracts::MachinePath;
+use goat2_mesh::pen::{
+    ControlError, DeliveryListener, PenNode, Registration, RegistrationEvent, ServiceKey,
+    SnapshotWatch, WatchStale, listen_deliveries, register, watch_snapshots,
+};
+use tokio::sync::{mpsc, watch};
+
+use crate::api::WsHost;
+use crate::control_plane::VoterPath;
+use crate::ws::WsOptions;
+use crate::ws::peer::{PeerAccess, PeerIo, PeerRole, peer_router, serve_peers};
+use crate::ws::phone::{
+    PhoneDeliveryClient, PhoneGate, PhoneServices, phone_router_with_services,
+    serve_phones_and_temp_web,
+};
+use goat2_host_mesh::memory::sync as mem_sync;
+
+use super::raft::{
+    RaftServiceSession, handle_raft_connect_result, schedule_raft_reconnect,
+    spawn_raft_registration,
+};
+use super::{
+    AbortOnDrop, AbortTaskOnDrop, ClearOnDrop, CloseOnDrop, ClosePhonesOnDrop,
+    DetachControlPlaneOnDrop, DetachOnDrop, MeshParts, RaftReconnectBackoff, Reopens, SERVICE,
+    SNAPSHOT_STALE_LIMIT, SecretSources, dispatch_delivery, dispatch_raft_delivery, join_opt,
+    lost_relays, member_ids, node_info, push_target, recv_delivery, recv_opt, recv_snapshot,
+    refused_while_stale, sleep_until_opt, watch_changed_opt,
+};
+
+fn spawn_phone_router(
+    host: &Arc<dyn WsHost>,
+    node: &PenNode,
+    options: WsOptions,
+    mesh: &MeshParts,
+    phone_gate: PhoneGate,
+    active_phones: &Arc<crate::pen_links::ActiveClientStreams>,
+) -> (
+    mpsc::Sender<(PeerIo, PhoneDeliveryClient)>,
+    Arc<goat2_host_mesh::temp_web_sessions::TemporaryWebSessions>,
+    Vec<AbortOnDrop>,
+) {
+    // a paired phone's or temporary web session's streams: the dedicated phone router, never peer_router
+    let (phone_streams, mut raw_phone_rx) = mpsc::channel::<(PeerIo, PhoneDeliveryClient)>(128);
+    let (tracked_phone_tx, phone_rx) = mpsc::channel(128);
+    let phone_tracker = Arc::clone(active_phones);
+    let mut guards = vec![AbortOnDrop(tokio::spawn(async move {
+        while let Some((io, client)) = raw_phone_rx.recv().await {
+            if tracked_phone_tx
+                .send((phone_tracker.track(io), client))
+                .await
+                .is_err()
+            {
+                break;
+            }
+        }
+    }))];
+    let push_data_dir = node.dir.parent().map(Path::to_path_buf);
+    let (temp_web_sessions, temp_web_revoke_replay) =
+        crate::ws::pen_delivery::temp_web_sessions_for_pen_service(push_data_dir.as_deref());
+    if let Some(replay) = temp_web_revoke_replay {
+        guards.push(AbortOnDrop(replay));
+    }
+    let phone_services = PhoneServices {
+        assets: host.assets(),
+        uploads: host.uploads(),
+        speech: mesh.speech.clone(),
+        push_target: Some(Arc::new({
+            let d = push_data_dir.clone();
+            move || d.as_deref().and_then(push_target)
+        })),
+        artifacts: host
+            .artifact_render()
+            .map(|svc| goat2_host_assets::artifact_render::router(Some(svc))),
+        account_data_dir: push_data_dir.clone(),
+        account_router: None,
+        temp_web_sessions: Some(temp_web_sessions.clone()),
+        host_bound_port: push_data_dir
+            .as_deref()
+            .and_then(|dir| crate::ws::phone::live_host_bound_port(dir, &host.ui_token())),
+        devices: mesh.devices.clone(),
+    };
+    guards.push(AbortOnDrop(tokio::spawn(serve_phones_and_temp_web(
+        phone_rx,
+        phone_router_with_services(
+            host.clone(),
+            mesh.phones.clone(),
+            phone_gate,
+            options,
+            phone_services,
+        ),
+    ))));
+    (phone_streams, temp_web_sessions, guards)
+}
+
+/// One run: from the first snapshot until the watch, the registration or the node's identity
+/// changes; `pen_seen` is notified once it registered with Pen.
+pub(super) async fn session(
+    host: &Arc<dyn WsHost>,
+    node: &PenNode,
+    options: WsOptions,
+    mesh: &MeshParts,
+    pen_seen: Option<&Arc<tokio::sync::Notify>>,
+) -> Result<String, String> {
+    if host.this_machine().is_none() {
+        return Err("this machine's identity is not known yet".into());
+    }
+    let mut first_watch = watch_snapshots(node).await.map_err(|e| e.to_string())?;
+    let first = first_watch
+        .snapshots
+        .recv()
+        .await
+        .ok_or("the snapshot watch closed")?;
+    // The open watch; None while it is being opened again (reopen_at, then reopen_task), when the rest of the run
+    // (deliveries, registrations, phones, Raft) keeps going.
+    let mut snapshots: Option<SnapshotWatch> = Some(first_watch);
+    let mut reopen_at: Option<tokio::time::Instant> = None;
+    let mut reopen_task: AbortTaskOnDrop<Result<SnapshotWatch, ControlError>> =
+        AbortTaskOnDrop(None);
+    // Set when the watch ends, cleared by the next snapshot (SNAPSHOT_STALE_LIMIT).
+    let mut stale_until: Option<tokio::time::Instant> = None;
+    if first.mesh.is_empty() || first.self_id.is_empty() {
+        return Err("this node is in no mesh".into());
+    }
+    let key = ServiceKey::random();
+    let (_pin_tx, pin) = watch::channel(goat2_mesh::pen::DeliveryPin {
+        channel: node.channel,
+        key: key.clone(),
+        name: SERVICE.into(),
+        mesh: first.mesh.clone(),
+        self_id: first.self_id.clone(),
+    });
+    let access = PeerAccess::new(first.self_id.clone());
+    if let Some(drain_registry) = &mesh.drain_registry
+        && let Some(device_id) = host
+            .this_machine()
+            .map(|m| m.node_id)
+            .or_else(|| mesh.local_device_id.clone())
+    {
+        access.bind_drain_registry(drain_registry.clone(), device_id);
+    }
+    access.set_members(member_ids(&first));
+    // Connections on this network (docs/design/pen-lan-off.md): Pen's report and advice, and its listener kept where the
+    // switch wants it for this run.
+    if let Some(lan) = &mesh.lan {
+        lan.observe(&first);
+    }
+    // when this run ends its Pen's listener report and advice no longer hold (pen-lan-off.md)
+    let _forget_pen = mesh.lan.clone().map(crate::pen_lan::ForgetPenOnDrop);
+    let _lan = mesh
+        .lan
+        .clone()
+        .map(|lan| AbortOnDrop(tokio::spawn(crate::pen_lan::reconcile(node.clone(), lan))));
+    let phone_gate = PhoneGate::new();
+    // axum runs each accepted stream in its own task, so aborting the server does not end them: when this run ends
+    // (returned or aborted on shutdown), every stream it admitted closes through its access / gate (review of
+    // 680b7738955, P1)
+    let _close = CloseOnDrop(access.clone());
+    let _close_phones = ClosePhonesOnDrop(phone_gate.clone());
+    let mut listener: DeliveryListener = listen_deliveries(pin).await.map_err(|e| e.to_string())?;
+    let mut registration: Registration = register(node, SERVICE, listener.port, &key)
+        .await
+        .map_err(|e| e.to_string())?;
+    // the events stay with this run; the registration is shared with the phone list, which sends its ops on it
+    let mut events = std::mem::replace(&mut registration.events, mpsc::channel(1).1);
+    let registration = Arc::new(registration);
+    mesh.phones.set_node(node_info(node, &first));
+    mesh.phones.attach(registration.clone()).await;
+    let _phones = DetachOnDrop(mesh.phones.clone());
+    tracing::info!(mesh = %first.mesh, node = %first.self_id, "pen service goat2 registered");
+    if let Some(seen) = pen_seen {
+        seen.notify_one();
+    }
+    let (peers, peer_rx) = mpsc::channel(512);
+    let _server = AbortOnDrop(tokio::spawn(serve_peers(
+        peer_rx,
+        peer_router(host.clone(), access.clone(), options.clone()),
+    )));
+    let active_phones = Arc::new(crate::pen_links::ActiveClientStreams::default());
+    let (phone_streams, temp_web_sessions, _phone_guards) =
+        spawn_phone_router(host, node, options, mesh, phone_gate, &active_phones);
+    // a phone's pairing streams (service-pair on this machine's invite): the pairing handler, never the peer router
+    let (pairings, pairing_rx) = mpsc::channel(16);
+    let machine_host = host.clone();
+    let _pairing_server = AbortOnDrop(tokio::spawn(crate::phone_pairing::serve_pairings(
+        pairing_rx,
+        crate::phone_pairing::pairing_router(
+            Arc::new(move || crate::phone_pairing::phone_machine(machine_host.as_ref())),
+            mesh.phones.clone(),
+        ),
+    )));
+    // the other members' cards: one link per member through Pen (no Pen binary: this run serves but does not dial)
+    let pen_links = crate::pen_links::pen_binary(node.channel).map(|binary| {
+        crate::pen_links::PenLinks::with_on_change(
+            node.clone(),
+            binary,
+            first.self_id.clone(),
+            mesh.links.clone(),
+            mesh.bindings.clone(),
+            mesh.alerts.clone(),
+            mesh.on_change.clone(),
+        )
+    });
+    if let Some(links) = &pen_links {
+        active_phones.attach(links);
+        let obs_host = host.clone();
+        links.add_active_client_check(Arc::new(move || obs_host.has_fleet_observers()));
+        links.set_peer_access(access.clone());
+        mem_sync::configure_pen_links_memory(links, node, &first.mesh, host.memory());
+        links.sync(&first.members);
+    }
+    let _clear_memory_access = host.memory().map(|memory| {
+        memory.set_peer_access(Some(access.clone()));
+        struct ClearMemoryAccessOnDrop(Arc<crate::memory::MemoryService>);
+        impl Drop for ClearMemoryAccessOnDrop {
+            fn drop(&mut self) {
+                self.0.set_peer_access(None);
+            }
+        }
+        ClearMemoryAccessOnDrop(memory)
+    });
+    *mesh.current.lock().unwrap_or_else(|p| p.into_inner()) = pen_links.clone();
+    let _current = ClearOnDrop(mesh.current.clone());
+    // Reconcile when a TOFU binding arrives after the first snapshot (at most once a minute), and
+    // hourly so seven-day holds still expire on a host that stays running (Perf-R7).
+    let _card_holds = pen_links.as_ref().map(|links| {
+        // Subscribe first, so a binding saved during the first reconcile still triggers a pass.
+        let bindings = mesh.bindings.watch_changes();
+        host.reconcile_remote_card_holds(links);
+        let (host, links) = (host.clone(), links.clone());
+        let cadence = goat2_host_kit::scan_loop::ScanCadence {
+            active: Duration::from_secs(60),
+            idle: Duration::from_secs(60 * 60),
+            idle_streak: 1,
+        };
+        AbortOnDrop(tokio::spawn(goat2_host_kit::scan_loop::run_on_changes(
+            cadence,
+            bindings,
+            move || {
+                host.reconcile_remote_card_holds(&links);
+                mem_sync::notify_memory_mesh_ready(host.memory());
+            },
+        )))
+    });
+    // Replicated Raft control plane over Pen service `goat2-raft` (logical `goat2.raft`).
+    // Degrades cleanly while recovering with bounded exponential backoff so `goat2` card links stay healthy.
+    let active_cp = mesh
+        .control_plane
+        .as_ref()
+        .filter(|cp| cp.is_active())
+        .cloned();
+    let _detach_cp = active_cp
+        .as_ref()
+        .map(|cp| DetachControlPlaneOnDrop(cp.clone()));
+    let mut raft_backoff = RaftReconnectBackoff::new(mesh.raft_reconnect_policy);
+    let mut raft_retry_at: Option<tokio::time::Instant> = None;
+    let mut raft_reg: Option<RaftServiceSession> = None;
+    let mut raft_connect_task: AbortTaskOnDrop<Result<RaftServiceSession, String>> =
+        AbortTaskOnDrop(None);
+    if let Some(cp) = &active_cp {
+        cp.sync_pen_snapshot(&first.members, &mesh.bindings);
+        cp.set_bindings(Some(mesh.bindings.clone()));
+        if let Some(binary) = crate::pen_links::pen_binary(node.channel) {
+            cp.attach_transport(
+                Arc::new(crate::control_plane::PenRaftDialer::new(
+                    node.clone(),
+                    binary,
+                    cp.peers(),
+                    mesh.bindings.clone(),
+                )),
+                Some(mesh.bindings.clone()),
+            );
+        }
+        // Spawn initial `goat2-raft` registration off the main select loop so a slow or stalled
+        // Pen registration never blocks `goat2` deliveries, snapshots, or phone updates.
+        spawn_raft_registration(&mut raft_connect_task, node, &first.mesh, &first.self_id);
+    }
+
+    let mut last_snapshot = first.clone();
+    let secret_sources = SecretSources(mesh.secret_intake.clone());
+    secret_sources.compare(&last_snapshot);
+    let sync_all = |snapshot: &goat2_mesh::pen::Snapshot| {
+        sync_peer_access_and_paths(
+            &access,
+            snapshot,
+            &mesh.phones,
+            active_cp.as_deref(),
+            &mesh.bindings,
+            pen_links.as_deref(),
+        );
+    };
+    sync_all(&last_snapshot);
+    access.set_fleet_hub_mesh(Some(&last_snapshot.mesh));
+    mem_sync::notify_memory_mesh_ready(host.memory());
+    let mut cp_membership_rx = active_cp.as_ref().map(|cp| cp.watch_membership());
+    let mut phones_membership_rx = mesh.phones.watch_membership();
+    let mut reopens = Reopens::default();
+
+    loop {
+        let raft_disconnected = raft_reg.is_none();
+        let raft_connecting = raft_connect_task.is_some();
+        let reopening = reopen_task.is_some();
+        let (mut raft_listener, mut raft_events) = match raft_reg.as_mut() {
+            Some(r) => (Some(&mut r.listener), Some(&mut r.events)),
+            None => (None, None),
+        };
+        let mut drop_raft_reason: Option<String> = None;
+        let mut reconnected_raft: Option<RaftServiceSession> = None;
+        tokio::select! {
+            delivery = listener.deliveries.recv() => {
+                let Some(delivery) = delivery else { return Ok("the delivery listener closed".into()) };
+                if refused_while_stale(stale_until.is_some(), &delivery.identity.from) {
+                    tracing::debug!(target: "goat2_host::pen_service", "member stream refused: the member list is being refreshed");
+                    continue;
+                }
+                dispatch_delivery(
+                    delivery, &access, pen_links.as_deref(), &mesh.phones,
+                    &temp_web_sessions, &pairings, &phone_streams, &peers,
+                );
+            }
+            delivery = recv_delivery(&mut raft_listener) => match delivery {
+                Some(delivery) if refused_while_stale(stale_until.is_some(), &delivery.identity.from) => {
+                    tracing::debug!(target: "goat2_host::pen_service", "raft stream refused: the member list is being refreshed");
+                }
+                Some(delivery) => if let Some(cp) = &active_cp { dispatch_raft_delivery(delivery, &access, cp); },
+                None => drop_raft_reason = Some("goat2-raft delivery listener closed".into()),
+            },
+            () = sleep_until_opt(raft_retry_at), if active_cp.is_some() && raft_disconnected && !raft_connecting && raft_retry_at.is_some() => {
+                raft_retry_at = None;
+                if let Some(cp) = &active_cp {
+                    if !cp.is_active() { cp.set_raft_service_health(None); }
+                    else { spawn_raft_registration(&mut raft_connect_task, node, &first.mesh, &first.self_id); }
+                }
+            }
+            joined = join_opt(&mut raft_connect_task), if raft_connecting => {
+                if let Some(cp) = &active_cp {
+                    reconnected_raft = handle_raft_connect_result(cp, joined, &mut raft_backoff, &mut raft_retry_at);
+                }
+            }
+            snapshot = recv_snapshot(&mut snapshots) => {
+                let Some(snapshot) = snapshot else {
+                    // a watch that ended (a gen gap, lag, or the node closing it) is opened again in place: the run,
+                    // its registration and its links stay (lane D G1b/G1c: ending the run dropped every link); a bad
+                    // line or a refusal ends the run. Reopens keep a floor (lane E P2 on 1720d106688) and wait in
+                    // their own branch below, so nothing else in the run waits for them.
+                    access.set_fleet_hub_mesh(None);
+                    let stale = match snapshots.take() {
+                        Some(mut ended) => (&mut ended.stale).await.ok(),
+                        None => None,
+                    };
+                    if !matches!(stale, Some(WatchStale::Lagged) | Some(WatchStale::Gap { .. }) | Some(WatchStale::Closed)) {
+                        return Ok(format!("the snapshot watch ended: {stale:?}"));
+                    }
+                    let Some(wait) = reopens.next(std::time::Instant::now()) else {
+                        return Ok(format!("the snapshot watch kept ending: {stale:?}"));
+                    };
+                    tracing::debug!(?stale, wait_ms = wait.as_millis() as u64, "pen snapshot watch ended; opening it again");
+                    reopen_at = Some(tokio::time::Instant::now() + wait);
+                    stale_until.get_or_insert(tokio::time::Instant::now() + SNAPSHOT_STALE_LIMIT);
+                    continue;
+                };
+                stale_until = None;
+                if snapshot.mesh != first.mesh || snapshot.self_id != first.self_id {
+                    // another mesh or node identity: every stream of this run ends and the service starts over
+                    return Ok("the node's mesh or identity changed".into());
+                }
+                access.set_members(member_ids(&snapshot));
+                if let Some(lan) = &mesh.lan { lan.observe(&snapshot); }
+                mesh.phones.set_node(node_info(node, &snapshot));
+                if let Some(links) = &pen_links {
+                    links.sync(&snapshot.members);
+                    // links pinned on a relay that lost its uplink dial again over a live path
+                    let lost = lost_relays(&last_snapshot, &snapshot);
+                    if !lost.is_empty() { links.retire_links_on_lost_relays(&lost); }
+                }
+                if let Some(cp) = &active_cp { cp.sync_pen_snapshot(&snapshot.members, &mesh.bindings); }
+                let newly_reachable = mem_sync::snapshot_has_newly_reachable_member(&last_snapshot, &snapshot);
+                last_snapshot = snapshot;
+                secret_sources.compare(&last_snapshot);
+                sync_all(&last_snapshot);
+                access.set_fleet_hub_mesh(Some(&last_snapshot.mesh));
+                if newly_reachable { mem_sync::notify_memory_mesh_ready(host.memory()); }
+            }
+            () = sleep_until_opt(stale_until), if stale_until.is_some() => {
+                return Ok(format!("no fresh snapshot within {} s: the member list is stale", SNAPSHOT_STALE_LIMIT.as_secs()));
+            }
+            () = sleep_until_opt(reopen_at), if reopen_at.is_some() && !reopening => {
+                reopen_at = None;
+                let node = node.clone();
+                reopen_task.set(tokio::spawn(async move { watch_snapshots(&node).await }));
+            }
+            joined = join_opt(&mut reopen_task), if reopening => {
+                let err = match joined {
+                    Ok(Ok(watch)) => { snapshots = Some(watch); continue; }
+                    Ok(Err(err)) => err.to_string(),
+                    Err(join_err) => format!("the watch open was aborted: {join_err}"),
+                };
+                // the node did not take the watch (its socket is gone for a moment, or its watcher places are full):
+                // try again under the same floor and burst limit, never ending the run on one failed open
+                let Some(wait) = reopens.next(std::time::Instant::now()) else {
+                    return Ok(format!("the snapshot watch could not be opened again: {err}"));
+                };
+                tracing::debug!(%err, wait_ms = wait.as_millis() as u64, "pen snapshot watch did not open again; trying later");
+                reopen_at = Some(tokio::time::Instant::now() + wait);
+            }
+            changed = watch_changed_opt(&mut cp_membership_rx) => {
+                if changed { sync_all(&last_snapshot); } else { cp_membership_rx = None; }
+            }
+            changed = phones_membership_rx.changed() => if changed.is_ok() { sync_all(&last_snapshot); },
+            event = events.recv() => match event {
+                // an invite that is used up or burned ends at the node; its waiting pairings end at expiry or answer
+                Some(RegistrationEvent::Line(_) | RegistrationEvent::InviteExhausted { .. } | RegistrationEvent::InviteBurned { .. }) => {}
+                Some(RegistrationEvent::Replaced { id }) => {
+                    tracing::warn!(mesh = %first.mesh, node = %first.self_id, channel = ?node.channel, service = SERVICE, registration_id = %id,
+                        "pen service goat2 registration was replaced by another host on this Pen node; only one host per Pen node channel may serve it");
+                    return Ok(format!("registration {id} was replaced by another host"));
+                }
+                Some(RegistrationEvent::Closed) | None => return Ok("the registration ended".into()),
+            },
+            event = recv_opt(&mut raft_events) => match event {
+                Some(RegistrationEvent::Line(_) | RegistrationEvent::InviteExhausted { .. } | RegistrationEvent::InviteBurned { .. }) => {}
+                Some(RegistrationEvent::Replaced { id }) => drop_raft_reason = Some(format!("goat2-raft registration {id} was replaced by another host")),
+                Some(RegistrationEvent::Closed) | None => drop_raft_reason = Some("goat2-raft registration closed".into()),
+            },
+            // the node did not take the phone list: a broken registration stays broken, so register again
+            () = mesh.phones.rejoin_wanted() => return Ok("the node did not take the phone list".into()),
+        }
+        if let Some(session) = reconnected_raft {
+            raft_reg = Some(session);
+        }
+        if let Some(reason) = drop_raft_reason {
+            let connected_for = raft_reg.take().map(|r| r.connected_at.elapsed());
+            if let Some(cp) = &active_cp {
+                schedule_raft_reconnect(
+                    cp,
+                    &mut raft_backoff,
+                    &mut raft_retry_at,
+                    connected_for,
+                    reason,
+                    "pen service goat2-raft disconnected; scheduling reconnect",
+                );
+            }
+        }
+    }
+}
+
+/// Synchronizes `PeerAccess` members, revocations, and roles (`Phone` vs full `Peer`) from the
+/// live Pen snapshot, paired phones list, and active Raft control-plane state, and forwards
+/// observed peer transport paths (`Direct` vs `Relay`) into the control plane.
+///
+/// Full mesh peers — including active Raft cluster voters — retain `PeerRole::Peer` so cross-node
+/// `RemoteDispatch`, `MemorySync`, `ReadUsage`, and `ControlRaft` all continue working across the
+/// cluster; paired phones remain `PeerRole::Phone` (fail-closed on the peer router) and revoked
+/// members are explicitly revoked.
+pub(crate) fn sync_peer_access_and_paths(
+    access: &PeerAccess,
+    snapshot: &goat2_mesh::pen::Snapshot,
+    phones: &crate::phones::Phones,
+    control_plane: Option<&crate::control_plane::ControlPlaneHandle>,
+    _bindings: &crate::pen_links::Bindings,
+    pen_links: Option<&crate::pen_links::PenLinks>,
+) {
+    access.set_members(member_ids(snapshot));
+    for revoked in &snapshot.revoked {
+        access.revoke_member(revoked.node_id.clone());
+    }
+
+    let phone_ids: BTreeSet<String> = phones.rows().into_iter().map(|p| p.id).collect();
+    let mut roles: BTreeMap<String, PeerRole> = BTreeMap::new();
+    for member in &snapshot.members {
+        if member.node_id == snapshot.self_id {
+            continue;
+        }
+        let role = if phone_ids.contains(&member.node_id) {
+            PeerRole::Phone
+        } else {
+            PeerRole::Peer
+        };
+        roles.insert(member.node_id.clone(), role);
+    }
+    for phone_id in phone_ids {
+        roles.insert(phone_id, PeerRole::Phone);
+    }
+    access.set_member_roles(roles);
+
+    if let (Some(cp), Some(links)) = (control_plane.filter(|cp| cp.is_active()), pen_links) {
+        let observed_paths: Vec<(String, VoterPath)> = snapshot
+            .members
+            .iter()
+            .filter(|m| m.node_id != snapshot.self_id)
+            .filter_map(|m| {
+                links.active_path_for_node(&m.node_id).map(|path| {
+                    let vp = if path == MachinePath::Relay {
+                        VoterPath::Relay
+                    } else {
+                        VoterPath::Direct
+                    };
+                    (m.node_id.clone(), vp)
+                })
+            })
+            .collect();
+        if !observed_paths.is_empty() {
+            cp.observe_peer_paths(observed_paths);
+        }
+    }
+}

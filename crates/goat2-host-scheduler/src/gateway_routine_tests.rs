@@ -2,6 +2,7 @@
 // B-01/B-03/B-04: webhook routines through the live production gateway (router, outbox, consumer).
 mod tests {
     use crate::runner::ServiceRunnerTestExt as _;
+    use crate::tests::{gateway_host as host_in, serve_gateway as serve};
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
@@ -22,43 +23,6 @@ mod tests {
         fn drop(&mut self) {
             self.server.abort();
         }
-    }
-
-    async fn host_in(dir: &std::path::Path) -> crate::core::Host {
-        let (store, _) = crate::store::LaneAStore::open(dir).unwrap();
-        let host = crate::core::Host::open(
-            crate::core::HostOptions::new(
-                dir.to_path_buf(),
-                1,
-                "test-token".into(),
-                dir.display().to_string(),
-            ),
-            Arc::new(store),
-            Arc::new(crate::engine::fake::FakeEngine::new(
-                crate::engine::fake::FakeScript::default(),
-            )),
-            crate::stall::StallRecorder::open(dir).unwrap(),
-        )
-        .unwrap();
-        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
-        host.start(&[]).await.unwrap();
-        host
-    }
-
-    async fn serve(host: &crate::core::Host) -> (String, tokio::task::JoinHandle<()>) {
-        let (router, gateway) = crate::gateway::production(host, "test-token".into()).unwrap();
-        host.scheduled_tasks().start_webhook_consumer(host, gateway);
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move {
-            axum::serve(
-                listener,
-                router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
-            )
-            .await
-            .unwrap();
-        });
-        (format!("http://{addr}"), server)
     }
 
     async fn rig() -> Rig {

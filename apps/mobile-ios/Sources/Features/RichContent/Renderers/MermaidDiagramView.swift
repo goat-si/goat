@@ -724,7 +724,7 @@ public struct MermaidDiagramView: View {
         guard resolved.contains("<style") else { return resolved }
         let vars = MermaidThemeVariables.variables(for: palette)
             .sorted(by: { $0.key < $1.key })
-            .map { "\($0.key):\(LiveHtmlSecurityPolicy.sanitizeCSSValue($0.value));" }
+            .map { "\($0.key):\(MermaidPeleEngine.sanitizeThemeTokenValue($0.value));" }
             .joined()
         return "<style>:root{\(vars)}</style>\(resolved)"
     }

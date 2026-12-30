@@ -9,9 +9,13 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
-use goat2_contracts::{CommandAction, ContentStreamKind, ItemId, TurnItem, TurnItemBody};
+use goat2_contracts::{
+    CommandAction, ContentStreamKind, ItemId, ProviderFailure, TurnItem, TurnItemBody,
+};
+use goat2_engine_api::tool_redaction::scrub_unified_patch_with;
 use goat2_engine_api::{
-    EngineEvent, ResolvedExternalMcpServer, SessionSpec, SteerStatus, ToolRedaction, TurnOutcome,
+    EngineEvent, ResolvedExternalMcpServer, SessionSpec, SteerStatus, SubagentUpdateDetail,
+    ToolRedaction, TurnOutcome,
 };
 
 /// Shared per-session secret redactor for engine replies, errors, logs, and events.
@@ -122,6 +126,29 @@ impl EngineRedaction {
         }
     }
 
+    /// A unified patch, whose `-` and `+` would hide a key at the start of a line from the rules.
+    fn scrub_opt_patch(&self, patch: &mut Option<String>) {
+        if let Some(text) = patch.as_mut() {
+            *text = scrub_unified_patch_with(text, |part| self.scrub_text(part));
+        }
+    }
+
+    fn scrub_failure(&self, failure: &mut ProviderFailure) {
+        self.scrub_string_in_place(&mut failure.message);
+        self.scrub_opt_string(&mut failure.code);
+        self.scrub_opt_string(&mut failure.log);
+    }
+
+    /// The texts of a subagent's detail. Its ids stay as they are: the host finds the task by them.
+    fn scrub_subagent_detail(&self, detail: &mut SubagentUpdateDetail) {
+        self.scrub_opt_string(&mut detail.last_tool_name);
+        self.scrub_opt_string(&mut detail.last_tool_summary);
+        self.scrub_opt_string(&mut detail.transcript_path);
+        if let Some(workflow) = detail.workflow.as_mut() {
+            workflow.for_each_text(|text| self.scrub_string_in_place(text));
+        }
+    }
+
     pub fn scrub_turn_item(&self, item: &mut TurnItem) {
         self.scrub_opt_string(&mut item.title);
         match &mut item.body {
@@ -170,8 +197,8 @@ impl EngineRedaction {
                 ..
             } => {
                 self.scrub_string_in_place(file_name);
-                self.scrub_opt_string(diff_str);
-                self.scrub_opt_string(patch);
+                self.scrub_opt_patch(diff_str);
+                self.scrub_opt_patch(patch);
                 if let Some(changes) = changes.as_mut() {
                     for change in changes {
                         self.scrub_string_in_place(&mut change.path);
@@ -245,19 +272,20 @@ impl EngineRedaction {
                 self.scrub_opt_string(summary);
             }
             TurnItemBody::SystemNotice { message, .. } => self.scrub_string_in_place(message),
-            TurnItemBody::Error { failure, .. } => {
-                self.scrub_string_in_place(&mut failure.message);
-                self.scrub_opt_string(&mut failure.log);
-            }
+            TurnItemBody::Error { failure, .. } => self.scrub_failure(failure),
             TurnItemBody::Subagent {
                 prompt,
                 progress,
                 result,
+                workflow,
                 ..
             } => {
                 self.scrub_string_in_place(prompt);
                 self.scrub_opt_string(progress);
                 self.scrub_opt_string(result);
+                if let Some(workflow) = workflow.as_mut() {
+                    workflow.for_each_text(|text| self.scrub_string_in_place(text));
+                }
             }
             TurnItemBody::WorkspacePreparation { error, log, .. } => {
                 self.scrub_string_in_place(error);
@@ -399,18 +427,32 @@ impl EngineEventRedactor {
                 status,
                 mut title,
                 mut progress,
-                ..
+                mut detail,
             } => {
                 self.redaction.scrub_opt_string(&mut title);
                 self.redaction.scrub_opt_string(&mut progress);
+                if let Some(detail) = detail.as_deref_mut() {
+                    self.redaction.scrub_subagent_detail(detail);
+                }
                 out.push(EngineEvent::SubagentUpdate {
                     turn_id,
                     subagent_id,
                     status,
                     title,
                     progress,
-                    // These drivers report none, so none passes here unredacted.
-                    detail: None,
+                    detail,
+                });
+            }
+            EngineEvent::ProviderRetry {
+                turn_id,
+                mut failure,
+                retry,
+            } => {
+                self.redaction.scrub_failure(&mut failure);
+                out.push(EngineEvent::ProviderRetry {
+                    turn_id,
+                    failure,
+                    retry,
                 });
             }
             EngineEvent::SteerUpdated {
@@ -569,7 +611,7 @@ impl EngineEventRedactor {
 
 /// An empty reasoning delta carries nothing to redact and shows that the model still thinks. Text
 /// that is held back stays held.
-pub(crate) fn is_sign_of_life(kind: Option<&ContentStreamKind>, text: &str) -> bool {
+fn is_sign_of_life(kind: Option<&ContentStreamKind>, text: &str) -> bool {
     text.is_empty() && kind == Some(&ContentStreamKind::ReasoningText)
 }
 
@@ -737,5 +779,79 @@ mod tests {
         };
         assert!(!message.contains(secret), "{message}");
         assert_eq!(reset_at.as_deref(), Some("2027-01-15T10:00:00.000Z"));
+    }
+
+    /// OmO reports a subagent's detail; every driver can report a retry.
+    #[test]
+    fn a_retry_and_a_subagents_detail_pass_without_their_secrets() {
+        let secret = "random-server-password-12345";
+        let redaction = EngineRedaction::default().with_extra_secrets([secret]);
+        let mut redactor = EngineEventRedactor::new(Arc::new(redaction));
+        let mut workflow = goat2_contracts::WorkflowRunSnapshot::new(
+            "task-1",
+            goat2_contracts::WorkflowRunStatus::Running,
+        );
+        workflow.workflow_name = Some(format!("deploy {secret}"));
+        let detail = SubagentUpdateDetail {
+            parent_task_id: Some("task-0".into()),
+            workflow: Some(workflow),
+            last_tool_summary: Some(format!("curl {secret}")),
+            tokens: Some(7),
+            ..Default::default()
+        };
+        let mut out = redactor.apply(EngineEvent::SubagentUpdate {
+            turn_id: None,
+            subagent_id: "sub".into(),
+            status: goat2_contracts::TurnItemStatus::Running,
+            title: None,
+            progress: None,
+            detail: Some(Box::new(detail)),
+        });
+        let EngineEvent::SubagentUpdate {
+            detail: Some(detail),
+            ..
+        } = &out[0]
+        else {
+            panic!("{out:?}");
+        };
+        assert_eq!(detail.parent_task_id.as_deref(), Some("task-0"));
+        assert_eq!(detail.tokens, Some(7));
+        assert_eq!(detail.last_tool_summary.as_deref(), Some("curl [redacted]"));
+        out.extend(redactor.apply(EngineEvent::ProviderRetry {
+            turn_id: "turn".into(),
+            failure: ProviderFailure {
+                class: goat2_contracts::ProviderFailureClass::ProviderError,
+                message: format!("refused {secret}"),
+                code: Some("overloaded".into()),
+                retryable: Some(true),
+                reset_at: None,
+                log: Some(secret.into()),
+            },
+            retry: goat2_contracts::ProviderRetry {
+                attempt: 1,
+                max_attempts: None,
+                retry_delay_ms: None,
+            },
+        }));
+        let shown = format!("{out:?}");
+        assert!(!shown.contains(secret), "{shown}");
+        assert!(
+            shown.contains("deploy [redacted]") && shown.contains("overloaded"),
+            "{shown}"
+        );
+    }
+
+    /// The rules do not match a key right after a dash, so a deleted line needs its prefix off.
+    #[test]
+    fn a_key_on_a_deleted_patch_line_is_redacted() {
+        let key = "sk-proj-abcdefghijklmnopqrstuvwxyz0123456789";
+        let mut patch = Some(format!("@@ -1 +1 @@\n-{key}\n+gone"));
+        EngineRedaction::default().scrub_opt_patch(&mut patch);
+        let patch = patch.unwrap();
+        assert!(!patch.contains(key), "{patch}");
+        assert!(
+            patch.starts_with("@@ -1 +1 @@\n-") && patch.ends_with("\n+gone"),
+            "{patch}"
+        );
     }
 }

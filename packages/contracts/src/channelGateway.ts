@@ -389,7 +389,6 @@ export const ChannelOpenAsk = Schema.Struct({
   requestId: Schema.optionalKey(TrimmedNonEmptyString),
 });
 export type ChannelOpenAsk = typeof ChannelOpenAsk.Type;
-/** How many asks a read returns unless it asks for more. */
 export const CHANNEL_OPEN_ASKS_DEFAULT_LIMIT = 50;
 export const CHANNEL_OPEN_ASKS_MAX_LIMIT = 500;
 /** Servers with the goatBotOpenAsksLimit capability honour `limit`; older ones return the default. */

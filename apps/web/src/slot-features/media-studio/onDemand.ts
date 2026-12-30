@@ -1,3 +1,4 @@
+import { subscribeToSet } from "../../lib/subscribeToSet.ts";
 // One chunk that is fetched once, when something first needs it; after a failure the next load fetches it again.
 export interface OnDemandState<T> { readonly value: T | null; readonly failed: boolean }
 
@@ -11,12 +12,7 @@ export function onDemand<T>(fetchChunk: () => Promise<T>) {
   };
   return {
     read: () => state,
-    subscribe: (listener: () => void) => {
-      listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-      };
-    },
+    subscribe: subscribeToSet(listeners),
     load: (): Promise<T> =>
       (pending ??= fetchChunk().then(
         (value) => {

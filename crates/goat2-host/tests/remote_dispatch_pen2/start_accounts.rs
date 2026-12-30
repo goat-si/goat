@@ -119,7 +119,7 @@ fn forget_answers(host: &Host) {
 async fn work_on_this_machine_starts_on_an_account_that_can_run_or_the_one_it_names() {
     let a = make_peer("peer-a", &["peer-a"], manual_script()).await;
     add_account(&a.host, "work").await;
-    let (_, me) = create_active_thread(&a.host, &a.fake, "me", "Me", RuntimeMode::FullAccess).await;
+    let (_, me) = a.active_thread("me", "Me", RuntimeMode::FullAccess).await;
     let mcp = a.host.mcp();
     let none = serde_json::Value::Null;
 
@@ -183,7 +183,7 @@ async fn work_on_another_machine_starts_on_an_account_that_machine_chooses() {
     let (a, b, _dialer) = two_peers().await;
     add_account(&b.host, "work").await;
     pause(&b.host, &["codex"]);
-    let (_, me) = create_active_thread(&a.host, &a.fake, "me", "Me", RuntimeMode::FullAccess).await;
+    let (_, me) = a.active_thread("me", "Me", RuntimeMode::FullAccess).await;
     let mcp = a.host.mcp();
     let none = serde_json::Value::Null;
     let to_b = Some("peer-b");
@@ -217,8 +217,7 @@ async fn a_callers_account_the_other_machine_does_not_have_is_no_obstacle() {
     let (a, b, _dialer) = two_peers().await;
     add_account(&a.host, "only_here").await;
     pause(&a.host, &["codex"]);
-    let (_, first) =
-        create_active_thread(&a.host, &a.fake, "me", "Me", RuntimeMode::FullAccess).await;
+    let (_, first) = a.active_thread("me", "Me", RuntimeMode::FullAccess).await;
     let none = serde_json::Value::Null;
     // A thread of the account only this machine has launches onto the other one.
     let value = unwrap_ok(
@@ -228,7 +227,7 @@ async fn a_callers_account_the_other_machine_does_not_have_is_no_obstacle() {
     );
     assert_eq!(account_of(&a.host, &value), "only_here");
     let id = ThreadId::new(value["threadId"].as_str().unwrap().to_owned());
-    let me = wait_for_active_caller(&a.host, &a.fake, &id).await;
+    let me = a.active_caller(&id).await;
     let value = unwrap_ok(
         (a.host.mcp())
             .thread_launch(&me, launch(Some("peer-b"), none, None))
@@ -242,7 +241,7 @@ async fn a_callers_account_the_other_machine_does_not_have_is_no_obstacle() {
 #[tokio::test]
 async fn a_used_up_default_stops_unnamed_work_also_when_its_check_fails_or_is_pending() {
     let (a, b, _dialer) = two_peers().await;
-    let (_, me) = create_active_thread(&a.host, &a.fake, "me", "Me", RuntimeMode::FullAccess).await;
+    let (_, me) = a.active_thread("me", "Me", RuntimeMode::FullAccess).await;
     let mcp = a.host.mcp();
     let none = serde_json::Value::Null;
     for (to, machine) in [(None, &a), (Some("peer-b"), &b)] {
@@ -299,7 +298,7 @@ async fn a_used_up_default_stops_unnamed_work_also_when_its_check_fails_or_is_pe
 #[tokio::test]
 async fn unnamed_work_waits_for_a_default_that_is_being_checked() {
     let (a, b, _dialer) = two_peers().await;
-    let (_, me) = create_active_thread(&a.host, &a.fake, "me", "Me", RuntimeMode::FullAccess).await;
+    let (_, me) = a.active_thread("me", "Me", RuntimeMode::FullAccess).await;
     let mcp = a.host.mcp();
     let none = serde_json::Value::Null;
     for (to, machine) in [(None, &a), (Some("peer-b"), &b)] {
@@ -350,7 +349,7 @@ async fn unnamed_work_waits_for_a_default_that_is_being_checked() {
 #[tokio::test]
 async fn named_work_is_refused_on_a_closed_or_signed_out_account() {
     let (a, b, _dialer) = two_peers().await;
-    let (_, me) = create_active_thread(&a.host, &a.fake, "me", "Me", RuntimeMode::FullAccess).await;
+    let (_, me) = a.active_thread("me", "Me", RuntimeMode::FullAccess).await;
     let mcp = a.host.mcp();
     let named = |id: &str| serde_json::json!({"instanceId": id, "model": "gpt-6.1-terra"});
     let target = |id: &str| serde_json::json!({"providerInstanceId": id});
@@ -387,7 +386,7 @@ async fn a_retry_after_a_crash_keeps_the_account_its_thread_has() {
     let (a, b, _dialer) = two_peers().await;
     add_account(&a.host, "work").await;
     add_account(&b.host, "work").await;
-    let (_, me) = create_active_thread(&a.host, &a.fake, "me", "Me", RuntimeMode::FullAccess).await;
+    let (_, me) = a.active_thread("me", "Me", RuntimeMode::FullAccess).await;
     let mcp = a.host.mcp();
     let named = serde_json::json!({"instanceId": "codex", "model": "gpt-6.1-terra"});
     let starts = [(None, serde_json::Value::Null), (None, named.clone())]

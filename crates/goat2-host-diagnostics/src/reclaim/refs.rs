@@ -1,7 +1,5 @@
-//! Whether a provider conversation is named anywhere. A thread's card names only the conversation it
-//! runs in; the agents that one started have conversations of their own, named only inside it. So a
-//! conversation counts as unused only when nothing that stays names it: neither a file of GOAT nor a
-//! conversation that is kept. Old conversations that only name each other are unused together.
+//! Thread cards omit subagent conversations. Keep all conversations reachable from retained
+//! files or conversations. Unreferenced cycles may be reclaimed together.
 
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
@@ -15,9 +13,7 @@ const SKIP: &[&str] = &[
     "hub-transfer.sqlite",
     "storage-reclaim",
 ];
-/// Folders that say nothing about who still needs a conversation: checkouts, programs, caches, logs,
-/// credentials, attachments, and the providers' own (their conversations are read by profile). Every
-/// other folder is read, so a new one that names conversations protects them without a change here.
+/// Scan new folders by default to protect references. Read providers separately by profile.
 const SKIP_DIRS: &[&str] = &[
     "agent-downloads",
     "antigravity-tmp",
@@ -59,8 +55,7 @@ const SKIP_DIRS: &[&str] = &[
 /// The provider's own lists of every conversation it ever had: being in one is no sign of use.
 const SKIP_LISTS: &[&str] = &["conversation_summaries.db", "jetbox_summaries_proto.pb"];
 const CHUNK: usize = 1024 * 1024;
-/// `xxxxxxxx-xxxx-xxxx` and `-xxxx-xxxxxxxxxxxx`: either half of an id is a mention, so one that a
-/// database page boundary cuts in two still counts.
+/// Either UUID half counts as a mention in case a database page boundary splits the ID.
 const HALF: usize = 18;
 
 struct Search<'a> {
@@ -71,11 +66,9 @@ struct Search<'a> {
     by: HashMap<&'a str, HashSet<&'a str>>,
 }
 
-/// What the look found out about the conversations in question.
 #[derive(Debug, Default)]
 pub(super) struct Names {
-    /// Those nothing that stays names, by family: each with every one that names it or that it names.
-    /// One that is in none must stay.
+    /// Connected groups eligible for removal. Keep every ID outside these groups.
     pub families: Vec<HashSet<String>>,
 }
 
@@ -207,11 +200,9 @@ impl<'a> Search<'a> {
     }
 }
 
-/// Ephemeral brain subtrees/duplicates strictly anchored under `profile/brain/<uuid>/` that hold
-/// tool output overflow, task logs, temp media, or chunked copies of transcripts. Authoritative
-/// conversation references live in `conversations/<uuid>.db`, `brain/<uuid>/.system_generated/subagents/`,
-/// `brain/<uuid>/.system_generated/messages/`, `brain/<uuid>/.system_generated/logs/transcript.jsonl`,
-/// and `threads/`/`deleted-threads/`.
+/// Skip disposable copies only under `profile/brain/<uuid>/`. Authoritative references
+/// remain in the conversation DB, subagents, messages, compact transcript and both live
+/// and deleted threads.
 fn is_ephemeral_brain_path(brain: &Path, path: &Path) -> bool {
     let Ok(rel) = path.strip_prefix(brain) else {
         return false;
@@ -233,9 +224,8 @@ fn is_ephemeral_brain_path(brain: &Path, path: &Path) -> bool {
     )
 }
 
-/// Looks for the names of the conversations `asked` about, each given with the profile it is in: the
-/// same id in another profile is another copy, which stays. `Err` (also when `stop` says so): not
-/// everything was read, so nothing may be concluded.
+/// Check references per profile. Keep copies in other profiles and draw no conclusions
+/// on error, including cancellation.
 pub(super) fn mentioned(
     data_dir: &Path,
     profiles: &[PathBuf],
@@ -289,8 +279,7 @@ pub(super) fn mentioned(
             };
             for entry in entries {
                 let entry = entry?;
-                // Only this name says whose the files are: further inside, a started agent's id can
-                // name the record its parent keeps of it.
+                // Nested filenames can identify a child recorded by its parent.
                 let name = entry.file_name().to_string_lossy().into_owned();
                 let own = name
                     .get(..36)

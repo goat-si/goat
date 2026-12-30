@@ -19,6 +19,7 @@ pub mod conpty;
 pub mod external_volume;
 pub mod fs_gate;
 pub mod gemini_api;
+pub mod goat_turn;
 pub mod headless_auth;
 pub mod home;
 pub mod image_tokens;

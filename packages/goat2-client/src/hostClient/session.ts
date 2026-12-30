@@ -117,6 +117,7 @@ export class SessionHostClient extends HostClientCore {
     this.publishProjects({ projects: [], unavailable: reason });
     this.publishProjectClones({ clones: [], unavailable: reason });
     this.publishFleet({ snapshot: null, unavailable: reason });
+    this.fleetSummaryFeed.onRefusal(reason);
     this.publishInbox({ loaded: false, items: [], unavailable: reason });
     this.lastInbox = null;
     for (const notify of this.connectionListeners) notify();

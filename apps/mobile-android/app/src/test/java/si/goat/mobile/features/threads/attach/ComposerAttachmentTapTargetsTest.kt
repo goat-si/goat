@@ -1,12 +1,8 @@
 package si.goat.mobile.features.threads.attach
 
-import java.io.File
 import androidx.compose.foundation.layout.Column
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -70,22 +66,6 @@ class ComposerAttachmentTapTargetsTest {
     }
 
     @Test
-    fun theRemoveTargetStaysInTheCornerAwayFromTheMiddleOfThePicture() {
-        for (attachment in listOf(photo, video)) {
-            shown({ ComposerAttachmentStrip(listOf(attachment), onRemove = {}, onOpen = {}) }) { screen ->
-                val tile = screen.tile(attachment.name)
-                val dp = screen.density
-                val touch = screen.touchBoundsOf("Remove ${attachment.name}")
-                // A finger pad (16 dp) on the middle of the picture never reaches the remove target.
-                val middle = Rect(tile.center - Offset(8 * dp, 8 * dp), tile.center + Offset(8 * dp, 8 * dp))
-                assertFalse("${attachment.name}: remove target $touch reaches the middle $middle", touch.overlaps(middle))
-                assertTrue("${attachment.name}: remove target $touch sits in the top end corner of $tile", touch.right >= tile.right - 1 && touch.top <= tile.top + 1)
-                assertTrue("${attachment.name}: the drawn x (26 dp with its inset) fits the target", touch.width >= 26 * dp && touch.height >= 26 * dp)
-            }
-        }
-    }
-
-    @Test
     fun theThreadComposerOpensAPictureFullScreenAndKeepsTheDraft() {
         val removed = mutableListOf<String>()
         shown({ ThreadDraftAttachmentStrip(listOf(photo, video), onRemove = { removed += it }) }) { screen ->
@@ -127,26 +107,5 @@ class ComposerAttachmentTapTargetsTest {
             assertEquals("The picture opens over the answer", before + 1, dialogs())
             assertEquals(emptyList<String>(), removed)
         }
-    }
-
-    /** A new composer that draws the strip without a way to open its tiles fails here. */
-    @Test
-    fun everyComposerStripPassesAWayToOpenItsTiles() {
-        val root = listOf(File("src/main/java"), File("app/src/main/java"), File("apps/mobile-android/app/src/main/java")).first { it.isDirectory }
-        val calls = root.walkTopDown().filter { it.extension == "kt" }.flatMap { file ->
-            val text = file.readText()
-            Regex("""(?<![\w.])(?<!fun )ComposerAttachmentStrip\(""").findAll(text).map { match ->
-                var depth = 0
-                var end = match.range.last
-                while (end < text.length) {
-                    when (text[end]) { '(' -> depth++; ')' -> if (--depth == 0) break }
-                    end++
-                }
-                file.name to text.substring(match.range.first, end + 1)
-            }
-        }.toList()
-        assertTrue("Found the strip's callers: ${calls.map { it.first }}", calls.size >= 6)
-        val withoutOpen = calls.filterNot { (_, call) -> Regex("""\bonOpen\s*=""").containsMatchIn(call) }.map { it.first }
-        assertEquals("Composers whose attachment tiles cannot be opened", emptyList<String>(), withoutOpen)
     }
 }

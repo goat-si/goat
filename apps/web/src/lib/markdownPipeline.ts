@@ -58,8 +58,7 @@ const CONVERSATION_SCHEME_RE = /^[\u0000-\u0020]*conversation:/i;
 const CODEX_SCHEME_RE = /^[\u0000-\u0020]*codex:/i;
 const COMPOSER_THREAD_LINK_PROTOCOL = "thread";
 const COMPOSER_THREAD_SCHEME_RE = /^[\u0000-\u0020]*thread:/i;
-// #5665: a desktop channel's thread link (goat2-nightly://threads/<id>) in a message is GOAT's thread link: it is turned
-// into the composer `thread:` form before sanitizing, which would drop the unknown scheme.
+// Convert desktop thread links to the internal thread: form before sanitization strips unknown schemes.
 const CHANNEL_THREAD_SCHEME_RE = /^[\u0000-\u0020]*goat2(?:-[a-z0-9]+)?:\/\/threads\//i;
 
 /** Kinds remarkGithubAlerts (GITHUB_ALERT_MARKER) and remarkAssistantInsights emit; ChatMarkdown has a presentation for each. */

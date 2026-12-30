@@ -1,6 +1,7 @@
 // UI-01: one live view per device. Two right panels can be on screen together (a thread and a bot pane in the
 // workspace) and both can show the same device; each would open its own stream and fight over the device's single
 // input connection. The panel shown last holds the device, the others say where it is and can take it back.
+import { subscribeToSet } from "../lib/subscribeToSet.ts";
 import { useSyncExternalStore } from "react";
 
 const claims = new Map<string, readonly string[]>();
@@ -10,12 +11,7 @@ const emit = () => {
   for (const listener of [...listeners]) listener();
 };
 
-const subscribe = (listener: () => void) => {
-  listeners.add(listener);
-  return () => {
-    listeners.delete(listener);
-  };
-};
+const subscribe = subscribeToSet(listeners);
 
 export const deviceLiveViewKey = (environmentId: string, hostId: string, deviceId: string) =>
   `${environmentId}\u0000${hostId}\u0000${deviceId}`;
@@ -34,7 +30,6 @@ export function claimDeviceLiveView(key: string, viewId: string): () => void {
   };
 }
 
-/** The view that shows the device now, or null when no visible view holds it. */
 export function deviceLiveViewOwner(key: string): string | null {
   const current = claims.get(key);
   return current?.[current.length - 1] ?? null;

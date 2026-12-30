@@ -10,8 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use goat2_pen_proto::wire;
-use goat2_pen_relay::budget::BudgetConfig;
-use goat2_pen_relay::transport::{Relay, TransportConfig, Wiring};
+use goat2_pen_relay::transport::{Relay, Wiring};
 use goat2_pen_relay::{Config, Hooks, Limits, MemoryPressure, ReadKind, RelayService as _, Role};
 use p3a_support::*;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -111,6 +110,19 @@ fn short(auth: u64, pending: u64, idle: u64) -> Config {
     }
 }
 
+/// A node that never answers its challenge.
+async fn silent_node(t: &Target) -> Node {
+    let opts = NodeOpts {
+        silent: true,
+        ..NodeOpts::default()
+    };
+    node(t, opts).await
+}
+
+fn node_path() -> String {
+    format!("/v1/node/{}", identity().node_id())
+}
+
 async fn with_hooks(config: Config) -> (RustRelay, Arc<Rec>) {
     let rec = Arc::new(Rec::default());
     let wiring = Wiring {
@@ -124,14 +136,7 @@ async fn with_hooks(config: Config) -> (RustRelay, Arc<Rec>) {
 async fn p3a_timers_close_unanswered_challenges_sessions_and_idle_sockets() {
     // relayserver_test.go:312-318, 398-416.
     let rs = start_rust(short(300, 0, 0), Wiring::default()).await;
-    let mut n = node(
-        &rs.target,
-        NodeOpts {
-            silent: true,
-            ..NodeOpts::default()
-        },
-    )
-    .await;
+    let mut n = silent_node(&rs.target).await;
     assert_eq!(n.code().await, i32::from(RELAY_AUTH));
 
     let rs = start_rust(short(0, 300, 0), Wiring::default()).await;
@@ -234,48 +239,18 @@ async fn p3a_a_room_is_freed_and_every_counter_returns_to_zero() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn p3a_serve_http_caps_answer_429_and_count_an_ipv6_slash_64_as_one_source() {
     // relayserver_test.go:641-656 (without the listener's caps, as Go's test serves ServeHTTP alone) and 721-754.
-    let relay = Relay::new(
-        Config {
-            transport: TransportConfig {
-                max_sockets: 2,
-                ..TransportConfig::default()
-            },
-            ..Config::default()
-        },
-        Wiring::default(),
-    )
-    .unwrap();
+    let mut config = Config::default();
+    config.transport.max_sockets = 2;
+    let relay = Relay::new(config, Wiring::default()).unwrap();
     let rs = serve_with(relay, false, None).await;
-    let _a = node(
-        &rs.target,
-        NodeOpts {
-            silent: true,
-            ..NodeOpts::default()
-        },
-    )
-    .await;
-    let _b = node(
-        &rs.target,
-        NodeOpts {
-            silent: true,
-            ..NodeOpts::default()
-        },
-    )
-    .await;
-    let path = format!("/v1/node/{}", identity().node_id());
+    let _a = silent_node(&rs.target).await;
+    let _b = silent_node(&rs.target).await;
+    let path = node_path();
     assert_eq!(dial_status(&rs.target, &path, &[]).await, 429);
 
-    let relay = Relay::new(
-        Config {
-            transport: TransportConfig {
-                max_per_ip: 1,
-                ..TransportConfig::default()
-            },
-            ..Config::default()
-        },
-        Wiring::default(),
-    )
-    .unwrap();
+    let mut config = Config::default();
+    config.transport.max_per_ip = 1;
+    let relay = Relay::new(config, Wiring::default()).unwrap();
     let from: RemoteOf = Arc::new(|req| {
         req.headers()
             .get("x-test-from")
@@ -289,7 +264,7 @@ async fn p3a_serve_http_caps_answer_429_and_count_an_ipv6_slash_64_as_one_source
         ("[2001:db8:1:2:ffff::9]:4001", 429),
         ("[2001:db8:1:3::1]:4002", 101),
     ] {
-        let path = format!("/v1/node/{}", identity().node_id());
+        let path = node_path();
         if want == 101 {
             held.push(
                 WsPeer::dial(&rs.target, &path, &[("x-test-from", addr)])
@@ -310,42 +285,23 @@ async fn p3a_serve_http_caps_answer_429_and_count_an_ipv6_slash_64_as_one_source
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn p3a_with_a_public_origin_other_hosts_get_421_and_only_that_origin_authenticates() {
     // relayserver_test.go:608-639.
-    let rs = start_rust(
-        Config {
-            transport: TransportConfig {
-                public_origin: "ws://relay.test".into(),
-                ..TransportConfig::default()
-            },
-            ..Config::default()
-        },
-        Wiring::default(),
-    )
-    .await;
+    let mut config = Config::default();
+    config.transport.public_origin = "ws://relay.test".into();
+    let rs = start_rust(config, Wiring::default()).await;
     let t = &rs.target;
-    let path = format!("/v1/node/{}", identity().node_id());
+    let path = node_path();
     assert_eq!(
         dial_status(t, &path, &[("host", "other.example")]).await,
         421
     );
-    let mut wrong = node(
-        t,
-        NodeOpts {
-            host: Some("relay.test".into()),
-            origin: Some("ws://other.example".into()),
-            ..NodeOpts::default()
-        },
-    )
-    .await;
+    let signed_for = |origin: &str| NodeOpts {
+        host: Some("relay.test".into()),
+        origin: Some(origin.into()),
+        ..NodeOpts::default()
+    };
+    let mut wrong = node(t, signed_for("ws://other.example")).await;
     assert_eq!(wrong.code().await, i32::from(RELAY_AUTH));
-    let mut right = node(
-        t,
-        NodeOpts {
-            host: Some("relay.test".into()),
-            origin: Some("ws://relay.test".into()),
-            ..NodeOpts::default()
-        },
-    )
-    .await;
+    let mut right = node(t, signed_for("ws://relay.test")).await;
     right.wait_online().await;
     assert!(rs.relay.online(&right.node_id));
 }
@@ -367,13 +323,7 @@ async fn p3a_memory_pressure_refuses_upgrades_1013_busy() {
         ..Wiring::default()
     };
     let rs = start_rust(Config::default(), wiring).await;
-    let mut p = WsPeer::dial(
-        &rs.target,
-        &format!("/v1/node/{}", identity().node_id()),
-        &[],
-    )
-    .await
-    .0;
+    let mut p = WsPeer::dial(&rs.target, &node_path(), &[]).await.0;
     let end = p.ended().await;
     assert_eq!((end.code, end.reason.as_str()), (1013, "busy"));
     tight.0.store(false, Ordering::SeqCst);
@@ -400,7 +350,7 @@ async fn p3a_drop_uplink_close_and_online() {
     let mut n = ready(t, NodeOpts::default()).await;
     rs.relay.close().await;
     assert_eq!(n.code().await, -1);
-    let path = format!("/v1/node/{}", identity().node_id());
+    let path = node_path();
     assert_eq!(
         dial_status(t, &path, &[]).await,
         429,
@@ -456,14 +406,9 @@ async fn p3a_a_peer_that_stops_reading_is_dropped_after_the_write_timeout() {
 async fn p3a_session_data_past_the_queue_budget_ends_its_session_4408() {
     // budget_internal_test.go:12-45 and share_internal_test.go:31-77: a client that stops reading fills only its own
     // share; its session ends, the uplink and other sessions stay.
-    let mut config = Config {
-        budget: BudgetConfig {
-            max_queued: 1 << 20,
-            max_queued_per_source: 1 << 20,
-            max_reading: 0,
-        },
-        ..Config::default()
-    };
+    let mut config = Config::default();
+    config.budget.max_queued = 1 << 20;
+    config.budget.max_queued_per_source = 1 << 20;
     config.limits.write_timeout = Duration::from_secs(30);
     let rs = start_rust(config, Wiring::default()).await;
     let t = &rs.target;
@@ -485,13 +430,8 @@ async fn p3a_session_data_past_the_queue_budget_ends_its_session_4408() {
 async fn p3a_a_message_the_large_read_pool_cannot_hold_ends_its_session_4408() {
     // held_internal_test.go:105-136 through a socket: one source holds an eighth of MaxReading (here 128 KiB), so a
     // 300 KiB message cannot grow past 208 KiB, while a 100 KiB one needs no charge at all.
-    let config = Config {
-        budget: BudgetConfig {
-            max_reading: 1 << 20,
-            ..BudgetConfig::default()
-        },
-        ..Config::default()
-    };
+    let mut config = Config::default();
+    config.budget.max_reading = 1 << 20;
     let rs = start_rust(config, Wiring::default()).await;
     let t = &rs.target;
     let mut n = ready(t, NodeOpts::default()).await;

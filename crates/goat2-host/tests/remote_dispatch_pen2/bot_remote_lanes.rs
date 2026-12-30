@@ -67,7 +67,7 @@ async fn until(label: &str, mut done: impl FnMut() -> bool) {
 async fn a_bots_remote_task_holds_a_lane_until_the_peers_result() {
     let a = bot_peer("peer-a").await;
     let b = bot_peer("peer-b").await;
-    delegation_delivery::connect(&a, &b);
+    connect(&a, &b);
     let (bot, caller) = bot_caller(&a.host);
 
     let first = unwrap_ok(
@@ -111,7 +111,7 @@ async fn a_bots_remote_task_holds_a_lane_until_the_peers_result() {
     });
 
     // The worker's progress report keeps the lane.
-    let worker_caller = wait_for_active_caller(&b.host, &b.fake, &worker).await;
+    let worker_caller = b.active_caller(&worker).await;
     unwrap_ok(
         b.host
             .mcp()
@@ -149,7 +149,7 @@ async fn a_bots_remote_task_holds_a_lane_until_the_peers_result() {
     // A keyed retry of the finished work reaches the peer, which answers
     // it from its record: no report will come for it, so it holds no lane.
     // The reports woke the bot: it calls from that run now.
-    let caller = wait_for_active_caller(&a.host, &a.fake, &caller.thread_id).await;
+    let caller = a.active_caller(&caller.thread_id).await;
     let replay = unwrap_ok(
         a.host
             .mcp()
@@ -175,7 +175,7 @@ async fn a_bots_remote_task_holds_a_lane_until_the_peers_result() {
 async fn a_bots_remote_launch_that_never_started_frees_its_lane_at_once() {
     let a = bot_peer("peer-a").await;
     let b = bot_peer("peer-b").await;
-    delegation_delivery::connect(&a, &b);
+    connect(&a, &b);
     let (bot, caller) = bot_caller(&a.host);
 
     // Peer B no longer takes this machine: the launch fails before its frame leaves.

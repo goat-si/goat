@@ -353,19 +353,6 @@ export function summarizeLaunchGroup(states: readonly LaunchChildState[]): {
   };
 }
 
-/** A launch group's fold line: "3 threads · 1 running · 1 needs you". */
-export function launchGroupSummaryText(summary: ReturnType<typeof summarizeLaunchGroup>): string {
-  return [
-    `${summary.count} ${summary.count === 1 ? "thread" : "threads"}`,
-    summary.running > 0 ? `${summary.running} running` : null,
-    summary.attention > 0
-      ? `${summary.attention} ${summary.attention === 1 ? "needs" : "need"} you`
-      : null,
-  ]
-    .filter((part) => part !== null)
-    .join(" · ");
-}
-
 /**
  * The children an expanded group lists: up to the limit, or all once shown in full. The child on
  * the open thread's path stays listed however far down it sorts.

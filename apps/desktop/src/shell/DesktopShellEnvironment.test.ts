@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import {
-  CACHED_LAUNCH_SHELL_GRACE_MS,
+  COLD_LAUNCH_SHELL_WAIT_MS,
   DesktopShellEnvironment,
   discoverWithRetries,
   installPosixEnvironment,
@@ -38,13 +38,6 @@ const options = (run: CommandRunner, cacheFile = join(mkdtempSync(join(tmpdir(),
 });
 
 describe("installPosixEnvironment (v1 rules)", () => {
-  it("puts the login shell PATH first, then the inherited one, without repeats", async () => {
-    const env: NodeJS.ProcessEnv = { PATH: "/usr/bin:/bin", SHELL: "/bin/zsh" };
-    const answered = await installPosixEnvironment(env, options(answering({ PATH: "/opt/homebrew/bin:/Users/me/.local/bin:/usr/bin" })));
-    assert.equal(answered, true);
-    assert.equal(env.PATH, "/opt/homebrew/bin:/Users/me/.local/bin:/usr/bin:/bin");
-  });
-
   it("falls back to launchctl's PATH when no shell answers, and the answer does not count as the person's", async () => {
     const calls: string[] = [];
     const run: CommandRunner = async (command) => {
@@ -73,7 +66,6 @@ describe("installPosixEnvironment (v1 rules)", () => {
     assert.equal(env.PATH, "/launchd/bin:/usr/bin");
   });
 
-
   it("keeps inherited values, prefers the shell's for preferred names, and hydrates locale together", async () => {
     const env: NodeJS.ProcessEnv = { PATH: "/usr/bin", SHELL: "/bin/zsh", SSH_AUTH_SOCK: "/inherited.sock", JAVA_HOME: "/inherited/java" };
     await installPosixEnvironment(
@@ -95,24 +87,6 @@ describe("installPosixEnvironment (v1 rules)", () => {
 });
 
 describe("DesktopShellEnvironment", () => {
-  it("fills the host env, caches a good answer, and a later launch starts from the cache", async () => {
-    const inherited = { PATH: "/usr/bin:/bin", SHELL: "/bin/zsh", HOME };
-    const opts = options(answering({ PATH: "/shell/bin:/usr/bin" }));
-    const target: NodeJS.ProcessEnv = { ...inherited, GOAT2_HOST_TOKEN: "t" };
-    const first = new DesktopShellEnvironment(inherited, opts);
-    assert.equal(first.installCached(target), false);
-    assert.equal(target.PATH, "/usr/bin:/bin" + WELL_KNOWN, "no cache: inherited PATH + well-known folders");
-    assert.equal(await first.refresh(target), true);
-    assert.equal(target.PATH, "/shell/bin:/usr/bin:/bin" + WELL_KNOWN);
-    assert.equal(target.GOAT2_HOST_TOKEN, "t", "non-shell names untouched");
-    assert.equal(existsSync(opts.cacheFile), true);
-
-    const next: NodeJS.ProcessEnv = { ...inherited };
-    const second = new DesktopShellEnvironment(inherited, { ...opts, run: answering({}) });
-    assert.equal(second.installCached(next), true);
-    assert.equal(next.PATH, "/shell/bin:/usr/bin:/bin" + WELL_KNOWN);
-  });
-
   it("ignores a cache made for another shell, and does not cache an answer from no shell", async () => {
     const opts = options(answering({ PATH: "/shell/bin" }));
     await new DesktopShellEnvironment({ PATH: "/usr/bin", SHELL: "/bin/zsh" }, opts).refresh({});
@@ -336,8 +310,6 @@ describe("login shell probe, for real", () => {
     assert.equal(leaked, false, "the probe's child outlived app quit");
     assert.equal(await discovery.first, false);
   });
-
-
 });
 
 describe("retries (v1 discoverWithRetries)", () => {
@@ -429,14 +401,6 @@ const pathKeys = (env: NodeJS.ProcessEnv) => Object.keys(env).filter((name) => n
 const WINDOWS_SHELL = "C:/Program Files/Git/bin/bash.exe";
 
 describe("Windows spells it Path (corpus env-path-vs-PATH-casing)", () => {
-  it("installPosixEnvironment merges into the inherited Path instead of adding a second PATH", async () => {
-    const env: NodeJS.ProcessEnv = { Path: "C:\\Windows\\system32", SHELL: WINDOWS_SHELL };
-    const answered = await installPosixEnvironment(env, { ...options(answering({ PATH: "C:\\shims" })), platform: "win32" });
-    assert.equal(answered, true);
-    assert.deepEqual(pathKeys(env), ["Path"], "a second PATH key sits next to Path");
-    assert.equal(env.Path, "C:\\shims;C:\\Windows\\system32");
-  });
-
   it("the host env, the cache and a cached launch keep exactly one Path with the merged value", async () => {
     const inherited = { Path: "C:\\Windows\\system32", SHELL: WINDOWS_SHELL };
     const opts = { ...options(answering({ PATH: "C:\\shims" })), platform: "win32" as const };
@@ -580,52 +544,60 @@ describe("a Finder launch gets the login shell's credentials and proxies (#5591,
     }
   });
 
-  it("a host start waits for the shell within a bound, and a key exported since the cache was written reaches it", async () => {
+  it("starts without login-shell stall on warm cache (while awaiting macOS session CA), bounds cold launches, and waits for owed credentials/proxies", async () => {
     const inherited = { PATH: "/usr/bin", SHELL: "/bin/zsh", HOME };
     const opts = options(answering({ PATH: "/shell/bin" }));
     await new DesktopShellEnvironment(inherited, opts).refresh({});
 
-    // The person added the key to ~/.zshrc after that launch; the shell answers before the grace ends.
-    const target: NodeJS.ProcessEnv = { ...inherited };
-    const environment = new DesktopShellEnvironment(inherited, { ...opts, run: answering({ PATH: "/shell/bin", ANTHROPIC_API_KEY: KEY }) });
-    assert.equal(environment.installCached(target), true);
-    assert.equal(environment.needsLiveAnswer, false);
-    const waits: number[] = [];
-    const discovery = environment.startDiscovery(target, { delays: [] });
-    await environment.hostStartReady(discovery.first, true, (ms) => {
-      waits.push(ms);
-      return new Promise<void>(() => undefined);
-    });
-    assert.deepEqual(waits, [CACHED_LAUNCH_SHELL_GRACE_MS]);
-    assert.equal(target.ANTHROPIC_API_KEY, KEY, "the host started without the key the shell exports");
-
-    // A shell that never answers holds a cached start only for the bound; the bound is longer when values are owed.
+    // Warm cache without owed live-only settings: waits only for fast session CA recovery, NEVER for the login shell.
+    let releaseCA!: (value: string) => void;
+    const caPromise = new Promise<string>((resolve) => (releaseCA = resolve));
     const never = new Promise<boolean>(() => undefined);
-    const bounded = async (owed: boolean) => {
-      const seen: number[] = [];
-      const written = options(answering(owed ? { PATH: "/shell/bin", HTTPS_PROXY: PROXY } : { PATH: "/shell/bin" }));
-      await new DesktopShellEnvironment(inherited, written).refresh({});
-      const { cacheFile } = written;
-      const launch = new DesktopShellEnvironment(inherited, { ...options(answering({})), cacheFile });
-      assert.equal(launch.installCached({ ...inherited }), true);
-      await launch.hostStartReady(never, true, async (ms) => {
-        seen.push(ms);
-      });
-      return seen;
-    };
-    assert.deepEqual(await bounded(false), [CACHED_LAUNCH_SHELL_GRACE_MS]);
-    assert.deepEqual(await bounded(true), [LIVE_ANSWER_WAIT_MS]);
-
-    // Without a cached answer the start waits for the first answer itself, as before.
-    let release!: (answered: boolean) => void;
-    const first = new Promise<boolean>((resolve) => (release = resolve));
-    let started = false;
-    const pending = new DesktopShellEnvironment(inherited, options(answering({}))).hostStartReady(first, false, async () => undefined).then(() => (started = true));
+    const cachedTarget: NodeJS.ProcessEnv = { ...inherited };
+    const warmLaunch = new DesktopShellEnvironment(inherited, {
+      ...opts,
+      run: async (command) => (command === "/bin/launchctl" ? caPromise : never.then(() => "")),
+    });
+    assert.equal(warmLaunch.installCached(cachedTarget), true);
+    assert.equal(warmLaunch.needsLiveAnswer, false);
+    assert.equal(cachedTarget.LC_CTYPE, "en_US.UTF-8", "macOS fallback locale applied immediately");
+    const warmDiscovery = warmLaunch.startDiscovery(cachedTarget, { delays: [] });
+    const warmWaits: number[] = [];
+    let warmResolved = false;
+    const warmReady = warmLaunch.hostStartReady(warmDiscovery.first, true, async (ms) => {
+      warmWaits.push(ms);
+    }).then(() => {
+      warmResolved = true;
+    });
     await new Promise((resolve) => setImmediate(resolve));
-    assert.equal(started, false);
-    release(true);
-    await pending;
-    assert.equal(started, true);
+    assert.equal(warmResolved, false, "warm macOS spawn must await fast launchSessionCA");
+    releaseCA("/Library/Certificates/Corp.pem\n");
+    await warmReady;
+    assert.equal(warmResolved, true);
+    assert.equal(cachedTarget.NODE_EXTRA_CA_CERTS, "/Library/Certificates/Corp.pem");
+    assert.deepEqual(warmWaits, [], "cached launch without owed live-only env must not stall on login shell");
+
+    // Uncached cold launch: bounded by COLD_LAUNCH_SHELL_WAIT_MS instead of 10 s.
+    const coldTarget: NodeJS.ProcessEnv = { ...inherited };
+    const coldLaunch = new DesktopShellEnvironment(inherited, options(answering({ PATH: "/shell/bin" })));
+    assert.equal(coldLaunch.installCached(coldTarget), false);
+    const coldWaits: number[] = [];
+    await coldLaunch.hostStartReady(never, false, async (ms) => {
+      coldWaits.push(ms);
+    });
+    assert.deepEqual(coldWaits, [COLD_LAUNCH_SHELL_WAIT_MS]);
+
+    // Cache explicitly says the shell exported live-only credentials/proxies absent from launch env: waits up to LIVE_ANSWER_WAIT_MS.
+    const owedOpts = options(answering({ PATH: "/shell/bin", HTTPS_PROXY: PROXY }));
+    await new DesktopShellEnvironment(inherited, owedOpts).refresh({});
+    const owedLaunch = new DesktopShellEnvironment(inherited, { ...options(answering({})), cacheFile: owedOpts.cacheFile });
+    assert.equal(owedLaunch.installCached({ ...inherited }), true);
+    assert.equal(owedLaunch.needsLiveAnswer, true);
+    const owedWaits: number[] = [];
+    await owedLaunch.hostStartReady(never, true, async (ms) => {
+      owedWaits.push(ms);
+    });
+    assert.deepEqual(owedWaits, [LIVE_ANSWER_WAIT_MS]);
   });
 
   it("firstAnswer settles once the shell's proxy variables are in the target, and at once before discovery", async () => {

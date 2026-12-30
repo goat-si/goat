@@ -326,12 +326,6 @@ final class LiveProjectsManagerClient: ProjectsManagerClient, @unchecked Sendabl
         return !owner.isEmpty && owner.count <= 100 && !repoName.isEmpty
     }
 
-    private static func nonEmpty(_ raw: Any?) -> String? {
-        guard let str = raw as? String else { return nil }
-        let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : trimmed
-    }
-
     private static func parseCreatedProject(
         from rawJSON: String?,
         environmentID: String,
@@ -342,10 +336,10 @@ final class LiveProjectsManagerClient: ProjectsManagerClient, @unchecked Sendabl
         // `ProjectCreateResult` flattens `Project` fields directly onto `value.projectCreated`.
         let created = (root?["projectCreated"] as? [String: Any]) ?? root
         let projectObj = (created?["id"] != nil ? created : (created?["project"] as? [String: Any])) ?? created
-        let id = Self.nonEmpty(projectObj?["id"]) ?? UUID().uuidString
-        let title = Self.nonEmpty(projectObj?["title"]) ?? fallbackTitle
-        let workspaceRoot = Self.nonEmpty(projectObj?["workspaceRoot"]) ?? fallbackRoot
-        let defaultModelID = Self.nonEmpty((projectObj?["defaultModelSelection"] as? [String: Any])?["model"])
+        let id = TextValue.nonEmpty(projectObj?["id"]) ?? UUID().uuidString
+        let title = TextValue.nonEmpty(projectObj?["title"]) ?? fallbackTitle
+        let workspaceRoot = TextValue.nonEmpty(projectObj?["workspaceRoot"]) ?? fallbackRoot
+        let defaultModelID = TextValue.nonEmpty((projectObj?["defaultModelSelection"] as? [String: Any])?["model"])
         let envMode: ProjectThreadEnvMode
         switch (projectObj?["defaultThreadEnvMode"] as? String)?.lowercased() {
         case "local": envMode = .local
@@ -357,9 +351,9 @@ final class LiveProjectsManagerClient: ProjectsManagerClient, @unchecked Sendabl
             environmentID: environmentID,
             title: title,
             workspaceRoot: workspaceRoot,
-            repositoryIdentity: Self.nonEmpty((projectObj?["repositoryIdentity"] as? [String: Any])?["canonicalKey"]),
-            isPinned: Self.nonEmpty(projectObj?["pinnedAt"]) != nil,
-            isArchived: Self.nonEmpty(projectObj?["archivedAt"]) != nil,
+            repositoryIdentity: TextValue.nonEmpty((projectObj?["repositoryIdentity"] as? [String: Any])?["canonicalKey"]),
+            isPinned: TextValue.nonEmpty(projectObj?["pinnedAt"]) != nil,
+            isArchived: TextValue.nonEmpty(projectObj?["archivedAt"]) != nil,
             isScratch: false,
             isGitRepository: true,
             defaultModelID: defaultModelID,

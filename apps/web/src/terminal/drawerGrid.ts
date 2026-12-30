@@ -10,10 +10,6 @@ export type TerminalGrid = { cols: number; rows: number };
  * the layer's `gap-1.5`, in rem. */
 const SIDEBAR_REM = 9 + 0.375;
 
-/**
- * The grid of a new drawer tab in the shown drawer under scope (default: the document), or null when there is none to
- * measure (no shown drawer, no live surface in it yet, or no DOM).
- */
 export function measureDrawerTerminalGrid(scope?: ParentNode | null): TerminalGrid | null {
   if (typeof document === "undefined") return null;
   const drawers = (scope ?? document).querySelectorAll<HTMLElement>('[data-thread-terminal-drawer][data-terminal-owner="drawer"]');

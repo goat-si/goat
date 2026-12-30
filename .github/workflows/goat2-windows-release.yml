@@ -1494,6 +1494,8 @@ jobs:
               fi
             fi
 
+            node scripts/release/windows-cua-smoke.ts "$win_install_dir"
+
             # shellcheck disable=SC2016
             GOAT2_UNINST="$(cygpath -w "$install_dir/Uninstall.exe")" GOAT2_INSTALL_DIR="$win_install_dir" \
               pwsh -NoProfile -NonInteractive -Command '

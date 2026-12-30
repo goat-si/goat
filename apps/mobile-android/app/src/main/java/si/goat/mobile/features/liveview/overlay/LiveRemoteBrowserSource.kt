@@ -443,7 +443,13 @@ internal class LiveRemoteBrowserSource(
             // A computer that lists nothing here, such as one without the desktop app, shows its page through the picture alone.
             if (list.named.isEmpty()) return
             val selected = viewModel.uiState.value.selectedTabId
-            val known = list.known.map { RemoteBrowserTab(it.tabId, it.owner) }
+            val known = list.known.map {
+                RemoteBrowserTab(
+                    tabId = it.tabId,
+                    owner = it.owner,
+                    url = if (it.owner == RemoteBrowserTabOwner.AGENT) it.url else null,
+                )
+            }
             // The list can still name a page nobody knows about, or miss one that closed while the phone was away. Then the picture knows.
             val uncertain = selected?.takeIf { id -> known.none { it.tabId == id } && (id !in list.named || list.open.any { it.tabId == id }) }
                 ?.takeUnless { pictureSaysGone && known.isNotEmpty() }

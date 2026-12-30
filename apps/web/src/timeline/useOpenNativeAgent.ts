@@ -3,10 +3,7 @@ import { usePanelThreadId } from "../rightPanel/panelThreadContext.ts";
 import { rightPanelThreadRef } from "../rightPanel/rightPanelControls.ts";
 import { useTimelineConversationLink, useTimelineThreadId } from "./threadContext.ts";
 
-/**
- * Opens a native subagent of this timeline's thread in the agents panel, by the engine's id for it. `agentKey` names one
- * the list knows under another key.
- */
+/** The agents panel may know a native subagent under a different key than the engine uses. */
 export function useOpenNativeAgent(fallbackThreadId = ""): (subagentId: string, driver?: string, agentKey?: string) => void {
   const links = useTimelineConversationLink();
   const ownThreadId = useTimelineThreadId() ?? fallbackThreadId;

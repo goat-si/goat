@@ -12,11 +12,11 @@ interface ConformanceVectors {
 }
 
 // This package builds without Node types; the test runner provides them.
-async function readVectorFile(): Promise<string> {
+async function readVectorFile(name = "text_vectors.json"): Promise<string> {
   const fs = (await import("node:fs" as string)) as { readFileSync(path: object, encoding: "utf8"): string };
   const { URL } = globalThis as unknown as { URL: new (input: string, base: string) => object };
   const url = new URL(
-    "../../../../crates/goat2-contracts/src/genui/text_vectors.json",
+    "../../../../crates/goat2-contracts/src/genui/" + name,
     (import.meta as unknown as { url: string }).url,
   );
   return fs.readFileSync(url, "utf8");
@@ -33,6 +33,15 @@ const blockedByEgress = (title: string) => {
   const result = card(title);
   return !result.ok && result.code === "egress_or_script_blocked";
 };
+
+it("refuses a repeated identifier in one list, like Rust", async () => {
+  const vectors = JSON.parse(await readVectorFile("unique_vectors.json")) as { name: string; code: string | null; root: object }[];
+  const answers = vectors.map(({ name, root }) => {
+    const result = parseGenUiCard(JSON.stringify({ version: 1, cardId: "c", root }));
+    return [name, result.ok ? null : result.code];
+  });
+  expect(answers).toEqual(vectors.map(({ name, code }) => [name, code]));
+});
 
 describe("zero-egress parity with the Rust validator", () => {
   it("reads the pinned shared vector file", async () => {

@@ -91,6 +91,7 @@ internal class WorkspaceTabViewModelsHolder : ViewModel() {
 
     private var activeNavigator: GoatNavigator? = null
     private var navigationClient: GoatCoreClient? = null
+    private var streamsWindow: AutoCloseable? = null
     private var previewDemo = false
 
     /** Shared Threads tab filter state so dock FAB reacts to Terminals filter without forcing eager VM init (`S1-02`). */
@@ -104,6 +105,11 @@ internal class WorkspaceTabViewModelsHolder : ViewModel() {
     fun navigator(state: GoatNavigationState, client: GoatCoreClient, demo: Boolean): GoatNavigator {
         activeNavigator?.takeIf { it.state === state && navigationClient === client && previewDemo == demo }?.let { return it }
         val streams = wave11fServicesFor(client)
+        if (navigationClient !== client) {
+            val before = streamsWindow
+            streamsWindow = streams.openWindow()
+            before?.close()
+        }
         val registry = GoatDestinationRegistry().apply {
             registerWorkspaceDestinations(client, draftStore(client), demo, streams.remoteBrowserSource, streams.devicePreviewSource) {
                 lastOpenedThreadId
@@ -201,6 +207,7 @@ internal class WorkspaceTabViewModelsHolder : ViewModel() {
     internal val currentModels: WorkspaceTabViewModels get() = checkNotNull(models)
 
     override fun onCleared() {
+        streamsWindow?.close()
         rootJob?.cancel()
         uiScope?.cancel()
         computeScope?.cancel()

@@ -4,6 +4,20 @@ import ObjectiveC
 import GoatClientCore
 #endif
 
+/// Foreground & background lifecycle hook implemented by `LiveGoatCoreClient` (and safely forwarded
+/// through `CutoverGatedGoatCoreClient` / `DeferredLiveGoatCoreClient` without bypassing Keychain cutover).
+public protocol LiveReconnectLifecycleClient: AnyObject, Sendable {
+    func handleSceneDidBecomeActive()
+    func handleSceneDidEnterBackground()
+    /// A person asked for fresh data: redial what is down and replace what is stuck, then wait briefly for the result.
+    func forceReconnectAndRefresh() async
+}
+
+public extension LiveReconnectLifecycleClient {
+    func handleSceneDidEnterBackground() {}
+    func forceReconnectAndRefresh() async {}
+}
+
 private enum LiveConnectionRecoveryAssociation {
     nonisolated(unsafe) static var key: UInt8 = 0
 }
@@ -14,6 +28,8 @@ private enum LiveConnectionRecoveryAssociation {
 extension LiveGoatCoreClient {
     /// Pen's refusal: GOAT on that machine ended this phone's session, or refused its dial.
     private static let penRefusedCode: UInt16 = 4401
+    /// The relay's: this account used up its data.
+    static let relayDataCapCode: UInt16 = 4430
     /// The one refusal only pairing again can end: GOAT there no longer lists this phone.
     private static let unlistedRefusal = "unlisted"
     private static let unregisteredRefusal = "unregistered"
@@ -81,7 +97,7 @@ extension LiveGoatCoreClient {
         guard state.consumeHeartbeat(generation: generation), !isEffectivelyBackgrounded() else { return }
         let nowMs = UInt64(max(0, Date().timeIntervalSince1970 * 1000.0))
         let evicted = evictStalledPendingDials(nowMs: nowMs)
-        if !evicted.isEmpty { resetPenPathsForRoaming(reason: "stalled-dial") }
+        if !evicted.isEmpty, lock.withLock({ socketIDByEnv.isEmpty }) { resetPenPathsForRoaming(reason: "stalled-dial") }
         for entry in evicted where entry.wasGoverned { scheduleReconnectBackoff(for: entry.environmentID) }
         // Only returns the home machine when it has no socket, dial or timer left to bring it back.
         connectMachinesWithStagger(governedHomeMachineForAutoConnect(), immediateWaveSize: 1)
@@ -185,6 +201,34 @@ extension LiveGoatCoreClient {
     func reconnectDelayCap(environmentID: String) -> TimeInterval {
         connectionRecovery.lastClose(environmentID: environmentID)?.refusalReason == Self.unregisteredRefusal
             ? min(reconnectMaxDelaySeconds, Self.unregisteredRecheckSeconds) : reconnectMaxDelaySeconds
+    }
+
+    // MARK: - The relay's data cap (4430)
+
+    /// Every dial asks here first. Nil means not now. A dial that comes too early leaves a single timer for the end of the wait.
+    func demandAfterDataCap(environmentID: String, demand: LiveMobileSocketGovernor.Demand) -> LiveMobileSocketGovernor.Demand? {
+        let state = connectionRecovery
+        if let remaining = state.dataCapRemaining(environmentID: environmentID) {
+            if demand == .explicitDirect { state.noteAskedDuringDataCap(environmentID: environmentID) }
+            armTimerAfterDataCap(environmentID: environmentID, remaining: remaining)
+            return nil
+        }
+        guard let isAsked = state.takeEndedDataCap(environmentID: environmentID), demand != .explicitDirect else { return demand }
+        // The close gave up the direct slot. What the person looks at takes it back, anything else only when it is free.
+        if focusedThreadTarget()?.transportEnvironmentID == environmentID {
+            return socketGovernor.currentDirectEnvironmentID == nil ? .directIfFree : .explicitDirect
+        }
+        return isAsked || socketGovernor.isFocusedEnvironment(environmentID) ? .directIfFree : demand
+    }
+
+    private func armTimerAfterDataCap(environmentID: String, remaining: TimeInterval) {
+        guard !isEffectivelyBackgrounded() else { return }
+        let timer = lock.withLock { () -> DispatchWorkItem? in
+            guard pairedMachines[environmentID] != nil, !revokedEnvIDs.contains(environmentID),
+                  socketIDByEnv[environmentID] == nil, pendingSocketIDByEnv[environmentID] == nil else { return nil }
+            return replaceReconnectTimerLocked(environmentID: environmentID, attempt: reconnectAttemptByEnv[environmentID] ?? 1)
+        }
+        if let timer { reconnectQueue.asyncAfter(deadline: .now() + remaining, execute: timer) }
     }
 
     // MARK: - Relayed machines
@@ -376,7 +420,17 @@ extension LiveGoatCoreClient {
     var hasConnectionHeartbeatForTesting: Bool { connectionRecovery.hasHeartbeat }
 }
 
-extension CutoverGatedGoatCoreClient {
+extension CutoverGatedGoatCoreClient: LiveReconnectLifecycleClient {
+    public func handleSceneDidBecomeActive() {
+        guard cutoverGate.allowsClientStartupSync else { return }
+        (underlying as? any LiveReconnectLifecycleClient)?.handleSceneDidBecomeActive()
+    }
+
+    public func handleSceneDidEnterBackground() {
+        guard cutoverGate.allowsClientStartupSync else { return }
+        (underlying as? any LiveReconnectLifecycleClient)?.handleSceneDidEnterBackground()
+    }
+
     public func forceReconnectAndRefresh() async {
         guard cutoverGate.allowsClientStartupSync else { return }
         await (underlying as? any LiveReconnectLifecycleClient)?.forceReconnectAndRefresh()
@@ -384,6 +438,10 @@ extension CutoverGatedGoatCoreClient {
 }
 
 extension DeferredLiveGoatCoreClient {
+    func handleSceneDidEnterBackground() {
+        (resolvedClientIfReady() as? any LiveReconnectLifecycleClient)?.handleSceneDidEnterBackground()
+    }
+
     func forceReconnectAndRefresh() async {
         await (resolvedClientIfReady() as? any LiveReconnectLifecycleClient)?.forceReconnectAndRefresh()
     }

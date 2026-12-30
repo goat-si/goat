@@ -1,14 +1,7 @@
-//! SB-04: Codex background terminals keep the process (v1 codexThreadStatuses.ts `terminalsRunning`).
-//!
-//! A command Codex runs on a PTY (unified exec) can outlive its turn: a dev server, a watcher. It is a
-//! child of the app-server and dies with it, so the driver must not count as quiet while one runs:
-//! neither the host's idle reclaim nor the driver's own idle exit may stop the process. Codex lists
-//! them per thread (`thread/backgroundTerminals/list`). Each time the driver becomes otherwise quiet
-//! it asks for its own thread and every native subagent thread it has seen (v1 asks the root and its
-//! descendants, CodexAdapterV2.ts:6480-6497; a command's `processId` is often unknown, so it is not the
-//! trigger), and again every [RECHECK] while one still runs. The list counts as out from the moment it
-//! is due, so the busy flag the host reads never shows a quiet gap. This module only decides; the
-//! actor sends and applies.
+//! PTY commands can outlive a turn but die with the app-server. Before declaring idle, check the
+//! session and every known subagent thread, even without a process ID (CodexAdapterV2.ts:6480-6497).
+//! Count a due query as busy immediately so host reclaim sees no gap. Repeat every [RECHECK] while
+//! terminals run.
 
 use std::collections::BTreeSet;
 use std::time::Duration;
@@ -31,7 +24,6 @@ const MAX_THREADS: usize = 256;
 /// JSON-RPC invalid request: Codex's answer for a thread it no longer has loaded.
 const INVALID_REQUEST: i64 = -32600;
 
-/// What one thread's list said.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Terminals {
     Running,
@@ -40,11 +32,8 @@ pub(super) enum Terminals {
     Gone,
 }
 
-/// v1's rule (codexThreadStatuses.ts terminalsRunning): only an older Codex without the method, an
-/// empty page or an unloaded thread (v1 CodexExitedCommandItems.ts: unloading ended its terminals)
-/// means none. Any other answer (an error, no answer, a page GOAT cannot read) counts as running,
-/// so nothing is stopped on a guess. An empty page means none whatever its cursor, as in v1, so a
-/// cursor that never ends cannot hold the process forever.
+/// Only a missing method, unloaded thread or empty page means no terminals. Ignore cursors on empty
+/// pages to avoid endless polling. Treat errors and unreadable replies as busy.
 pub(super) fn terminals(result: &Result<Value, CallError>) -> Terminals {
     match result {
         Ok(page) => {
@@ -190,7 +179,6 @@ impl TerminalWatch {
         self.in_flight.is_some() || !self.running.is_empty()
     }
 
-    /// When to ask again.
     pub(super) fn deadline(&self) -> Option<Instant> {
         (self.checked && self.in_flight.is_none())
             .then_some(self.recheck_at)

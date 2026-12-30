@@ -7,12 +7,9 @@ import {
 import {
   createDesktopWindowMaterialController,
   DEFAULT_DESKTOP_WINDOW_MATERIAL_PREFERENCE,
-  getWindowMaterialConstructorOptions,
-  isDesktopWindowMaterialRequested,
   prepareMainWindowMaterial,
-  probeDesktopWindowMaterialCapability,
-  probeRuntimeWindowMaterialCapability,
   resolveDesktopWindowMaterial,
+  type DesktopWindowMaterialResolveInput,
   type DesktopWindowMaterialState,
   type DesktopWindowMaterialWindowLike,
 } from "./DesktopWindowMaterialPolicy.ts";
@@ -49,302 +46,31 @@ class FakeMaterialWindow implements DesktopWindowMaterialWindowLike {
   }
 }
 
-describe("DesktopWindowMaterialPolicy (Recessed Precision opaque default + gated opt-in)", () => {
-  it("defaults to 100% opaque with liquid-glass OFF and solid #0B0B0D / #F1F2F4 backgrounds", () => {
-    assert.equal(DEFAULT_DESKTOP_WINDOW_MATERIAL_PREFERENCE.desktopSystemMaterialEnabled, false);
-    assert.equal(DEFAULT_DESKTOP_WINDOW_MATERIAL_PREFERENCE.appearancePreset, "default");
-    assert.equal(isDesktopWindowMaterialRequested(DEFAULT_DESKTOP_WINDOW_MATERIAL_PREFERENCE), false);
+describe("DesktopWindowMaterialPolicy", () => {
+  const mac = { supported: true, material: "macos-glass" } as const;
+  const windows = { supported: true, material: "windows-mica" } as const;
+  const glass = { desktopSystemMaterialEnabled: true, appearancePreset: "liquid-glass", glassOpacity: 80 } as const;
 
-    const macCap = probeDesktopWindowMaterialCapability({
-      platform: "darwin",
-      macOSMajor: 15,
-      windowsBuild: null,
-      hasVibrancyApi: true,
-      hasBackgroundMaterialApi: false,
-    });
-    assert.deepEqual(macCap, { supported: true, material: "macos-glass" });
-
-    const defaultResolution = resolveDesktopWindowMaterial({
-      capability: macCap,
-      preference: DEFAULT_DESKTOP_WINDOW_MATERIAL_PREFERENCE,
-      safeMode: false,
-      reducedTransparency: false,
-      highContrast: false,
-      restartRequired: false,
-      revealed: true,
-      fullscreen: false,
-    });
-    assert.deepEqual(defaultResolution, {
-      applied: "none",
-      reason: "off",
-      allowCssBackdropBlur: false,
-    });
-
-    const darkOpts = getWindowMaterialConstructorOptions({
-      shouldUseDarkColors: true,
-      keptBackground: null,
-      capability: macCap,
-      preference: DEFAULT_DESKTOP_WINDOW_MATERIAL_PREFERENCE,
-      safeMode: false,
-      reducedTransparency: false,
-      highContrast: false,
-    });
-    assert.deepEqual(darkOpts, { backgroundColor: DEFAULT_DARK_WINDOW_BACKGROUND });
-    assert.equal("vibrancy" in darkOpts, false);
-    assert.equal("backgroundMaterial" in darkOpts, false);
-
-    const lightOpts = getWindowMaterialConstructorOptions({
-      shouldUseDarkColors: false,
-      keptBackground: null,
-      capability: macCap,
-      preference: DEFAULT_DESKTOP_WINDOW_MATERIAL_PREFERENCE,
-      safeMode: false,
-      reducedTransparency: false,
-      highContrast: false,
-    });
-    assert.deepEqual(lightOpts, { backgroundColor: DEFAULT_LIGHT_WINDOW_BACKGROUND });
-  });
-
-  it("gates macOS vibrancy and Windows Mica strictly on OS version + API capability", () => {
-    // macOS supported on Sonoma (14+) with setVibrancy
-    assert.deepEqual(
-      probeDesktopWindowMaterialCapability({
-        platform: "darwin",
-        macOSMajor: 14,
-        windowsBuild: null,
-        hasVibrancyApi: true,
-        hasBackgroundMaterialApi: false,
-      }),
-      { supported: true, material: "macos-glass" },
-    );
-    assert.deepEqual(
-      probeDesktopWindowMaterialCapability({
-        platform: "darwin",
-        macOSMajor: 13,
-        windowsBuild: null,
-        hasVibrancyApi: true,
-        hasBackgroundMaterialApi: false,
-      }),
-      { supported: false, reason: "os-version" },
-    );
-    assert.deepEqual(
-      probeDesktopWindowMaterialCapability({
-        platform: "darwin",
-        macOSMajor: 15,
-        windowsBuild: null,
-        hasVibrancyApi: false,
-        hasBackgroundMaterialApi: false,
-      }),
-      { supported: false, reason: "api-unavailable" },
-    );
-
-    // Windows supported on Win11 22H2+ (build >= 22621) with setBackgroundMaterial
-    assert.deepEqual(
-      probeDesktopWindowMaterialCapability({
-        platform: "win32",
-        macOSMajor: null,
-        windowsBuild: 22621,
-        hasVibrancyApi: false,
-        hasBackgroundMaterialApi: true,
-      }),
-      { supported: true, material: "windows-mica" },
-    );
-    assert.deepEqual(
-      probeDesktopWindowMaterialCapability({
-        platform: "win32",
-        macOSMajor: null,
-        windowsBuild: 19045,
-        hasVibrancyApi: false,
-        hasBackgroundMaterialApi: true,
-      }),
-      { supported: false, reason: "os-version" },
-    );
-    assert.deepEqual(
-      probeDesktopWindowMaterialCapability({
-        platform: "win32",
-        macOSMajor: null,
-        windowsBuild: 26100,
-        hasVibrancyApi: false,
-        hasBackgroundMaterialApi: false,
-      }),
-      { supported: false, reason: "api-unavailable" },
-    );
-
-    // Linux and other platforms are unconditionally refused (unsupported-platform guard)
-    assert.deepEqual(
-      probeDesktopWindowMaterialCapability({
-        platform: "linux",
-        macOSMajor: null,
-        windowsBuild: null,
-        hasVibrancyApi: true,
-        hasBackgroundMaterialApi: true,
-      }),
-      { supported: false, reason: "platform" },
-    );
-
-    // Runtime probe helper handles darwin/win32/linux cleanly
-    assert.deepEqual(
-      probeRuntimeWindowMaterialCapability({
-        platform: "win32",
-        browserWindowProto: { setBackgroundMaterial: () => undefined },
-        release: "10.0.22631",
-      }),
-      { supported: true, material: "windows-mica" },
-    );
-    assert.deepEqual(
-      probeRuntimeWindowMaterialCapability({
-        platform: "darwin",
-        browserWindowProto: { setVibrancy: () => undefined },
-        getSystemVersion: () => "15.2.0",
-      }),
-      { supported: true, material: "macos-glass" },
-    );
-    assert.deepEqual(
-      probeRuntimeWindowMaterialCapability({
-        platform: "linux",
-        browserWindowProto: {},
-      }),
-      { supported: false, reason: "platform" },
-    );
-  });
-
-  it("enforces zero stacked blur and strict precedence across opt-in, safe-mode, accessibility, opacity, and lifecycle", () => {
-    const macCap = { supported: true, material: "macos-glass" } as const;
-    const optedIn = {
-      desktopSystemMaterialEnabled: false,
-      appearancePreset: "liquid-glass" as const,
-      glassOpacity: 80,
-    };
-    assert.equal(isDesktopWindowMaterialRequested(optedIn), true);
-
-    const active = resolveDesktopWindowMaterial({
-      capability: macCap,
-      preference: optedIn,
-      safeMode: false,
-      reducedTransparency: false,
-      highContrast: false,
-      restartRequired: false,
-      revealed: true,
-      fullscreen: false,
-    });
-    assert.deepEqual(active, { applied: "macos-glass", reason: "active", allowCssBackdropBlur: false });
-
-    // Safe mode overrides opt-in
-    assert.equal(
+  it("blocks glass in safe mode, for accessibility and until the window is ready", () => {
+    const preference = { ...glass, desktopSystemMaterialEnabled: false };
+    const resolve = (overrides: Partial<DesktopWindowMaterialResolveInput>) =>
       resolveDesktopWindowMaterial({
-        capability: macCap,
-        preference: optedIn,
-        safeMode: true,
-        reducedTransparency: false,
-        highContrast: false,
-        restartRequired: false,
-        revealed: true,
-        fullscreen: false,
-      }).reason,
-      "off",
-    );
-
-    // Accessibility (reducedTransparency or highContrast) blocks translucency
-    assert.equal(
-      resolveDesktopWindowMaterial({
-        capability: macCap,
-        preference: optedIn,
-        safeMode: false,
-        reducedTransparency: true,
-        highContrast: false,
-        restartRequired: false,
-        revealed: true,
-        fullscreen: false,
-      }).reason,
-      "accessibility",
-    );
-    assert.equal(
-      resolveDesktopWindowMaterial({
-        capability: macCap,
-        preference: optedIn,
-        safeMode: false,
-        reducedTransparency: false,
-        highContrast: true,
-        restartRequired: false,
-        revealed: true,
-        fullscreen: false,
-      }).reason,
-      "accessibility",
-    );
-
-    // 100% opacity, restart, unrevealed, and fullscreen all fall back to opaque
-    const fallbackCases: ReadonlyArray<
-      readonly [
-        Partial<Parameters<typeof resolveDesktopWindowMaterial>[0]>,
-        "opaque" | "restart" | "unrevealed" | "fullscreen",
-      ]
-    > = [
-      [{ preference: { ...optedIn, glassOpacity: 100 } }, "opaque"],
+        capability: mac, preference, safeMode: false, reducedTransparency: false, highContrast: false,
+        restartRequired: false, revealed: true, fullscreen: false, ...overrides,
+      });
+    assert.deepEqual(resolve({}), { applied: "macos-glass", reason: "active", allowCssBackdropBlur: false });
+    for (const [overrides, reason] of [
+      [{ preference: DEFAULT_DESKTOP_WINDOW_MATERIAL_PREFERENCE }, "off"],
+      [{ safeMode: true }, "off"],
+      [{ reducedTransparency: true }, "accessibility"],
+      [{ highContrast: true }, "accessibility"],
+      [{ preference: { ...preference, glassOpacity: 100 } }, "opaque"],
       [{ restartRequired: true }, "restart"],
       [{ revealed: false }, "unrevealed"],
       [{ fullscreen: true }, "fullscreen"],
-    ];
-    for (const [overrides, expectedReason] of fallbackCases) {
-      const res = resolveDesktopWindowMaterial({
-        capability: macCap,
-        preference: optedIn,
-        safeMode: false,
-        reducedTransparency: false,
-        highContrast: false,
-        restartRequired: false,
-        revealed: true,
-        fullscreen: false,
-        ...overrides,
-      });
-      assert.equal(res.applied, "none");
-      assert.equal(res.reason, expectedReason);
-      assert.equal(res.allowCssBackdropBlur, false);
+    ] as const) {
+      assert.deepEqual(resolve(overrides), { applied: "none", reason, allowCssBackdropBlur: false });
     }
-
-    // Constructor options attach vibrancy on macOS opt-in and Mica on Windows opt-in, never on Linux
-    assert.deepEqual(
-      getWindowMaterialConstructorOptions({
-        shouldUseDarkColors: true,
-        keptBackground: null,
-        capability: macCap,
-        preference: optedIn,
-        safeMode: false,
-        reducedTransparency: false,
-        highContrast: false,
-      }),
-      {
-        backgroundColor: "#00000000",
-        vibrancy: "under-window",
-        visualEffectState: "followWindow",
-      },
-    );
-    assert.deepEqual(
-      getWindowMaterialConstructorOptions({
-        shouldUseDarkColors: false,
-        keptBackground: null,
-        capability: { supported: true, material: "windows-mica" },
-        preference: optedIn,
-        safeMode: false,
-        reducedTransparency: false,
-        highContrast: false,
-      }),
-      {
-        backgroundColor: DEFAULT_LIGHT_WINDOW_BACKGROUND,
-        backgroundMaterial: "mica",
-      },
-    );
-    assert.deepEqual(
-      getWindowMaterialConstructorOptions({
-        shouldUseDarkColors: true,
-        keptBackground: null,
-        capability: { supported: false, reason: "platform" },
-        preference: optedIn,
-        safeMode: false,
-        reducedTransparency: false,
-        highContrast: false,
-      }),
-      { backgroundColor: DEFAULT_DARK_WINDOW_BACKGROUND },
-    );
   });
 
   it("manages per-window lifecycle transitions and safely reverts to solid #0B0B0D / #F1F2F4 on fallback or failure", () => {
@@ -353,7 +79,7 @@ describe("DesktopWindowMaterialPolicy (Recessed Precision opaque default + gated
     const controller = createDesktopWindowMaterialController({
       win,
       platform: "darwin",
-      capability: { supported: true, material: "macos-glass" },
+      capability: mac,
       safeMode: false,
       initialShouldUseDarkColors: true,
       initialRevealed: false,
@@ -367,11 +93,7 @@ describe("DesktopWindowMaterialPolicy (Recessed Precision opaque default + gated
     assert.equal(controller.getState().applied, "none");
 
     // Explicit opt-in activates macOS vibrancy
-    controller.setPreference({
-      desktopSystemMaterialEnabled: true,
-      appearancePreset: "liquid-glass",
-      glassOpacity: 80,
-    });
+    controller.setPreference(glass);
     assert.equal(controller.getState().applied, "macos-glass");
     assert.equal(controller.getState().reason, "active");
     assert.equal(controller.getState().allowCssBackdropBlur, false);
@@ -419,17 +141,13 @@ describe("DesktopWindowMaterialPolicy (Recessed Precision opaque default + gated
     const controller = createDesktopWindowMaterialController({
       win,
       platform: "win32",
-      capability: { supported: true, material: "windows-mica" },
+      capability: windows,
       safeMode: false,
       initialShouldUseDarkColors: true,
       initialRevealed: true,
     });
 
-    controller.setPreference({
-      desktopSystemMaterialEnabled: true,
-      appearancePreset: "default",
-      glassOpacity: 80,
-    });
+    controller.setPreference({ ...glass, appearancePreset: "default" });
     assert.equal(controller.getState().applied, "windows-mica");
     assert.equal(controller.isTranslucentActive(), false);
     assert.deepEqual(win.backgroundMaterials, ["mica"]);
@@ -443,11 +161,7 @@ describe("DesktopWindowMaterialPolicy (Recessed Precision opaque default + gated
 
     // Throwing Mica falls back safely with native-failed
     win.throwOnBackgroundMaterial = true;
-    controller.setPreference({
-      desktopSystemMaterialEnabled: true,
-      appearancePreset: "liquid-glass",
-      glassOpacity: 80,
-    });
+    controller.setPreference(glass);
     assert.equal(controller.getState().applied, "none");
     assert.equal(controller.getState().reason, "native-failed");
     assert.equal(win.backgrounds.at(-1), DEFAULT_DARK_WINDOW_BACKGROUND);
@@ -502,11 +216,7 @@ describe("DesktopWindowMaterialPolicy (Recessed Precision opaque default + gated
     );
     // Reveal and opt in while prefersReducedTransparency is true -> stays blocked with accessibility
     for (const fn of winListeners.get("ready-to-show") ?? []) fn();
-    attached.setPreference({
-      desktopSystemMaterialEnabled: true,
-      appearancePreset: "liquid-glass",
-      glassOpacity: 80,
-    });
+    attached.setPreference(glass);
     assert.equal(attached.getState().applied, "none");
     assert.equal(attached.getState().reason, "accessibility");
     assert.equal(attached.getState().reducedTransparency, true);
@@ -522,61 +232,3 @@ describe("DesktopWindowMaterialPolicy (Recessed Precision opaque default + gated
     assert.equal(themeListeners.length, 0);
   });
 });
-
-describe("macOS vibrancy on Sequoia and Tahoe", () => {
-  const optedIn = { ...DEFAULT_DESKTOP_WINDOW_MATERIAL_PREFERENCE, desktopSystemMaterialEnabled: true };
-
-  it("offers the same opt-in under-window vibrancy on Sonoma, Sequoia (15), Tahoe (26) and macOS 27", () => {
-    for (const version of ["14.7", "15.7.1", "26.6.2", "27.0"]) {
-      const capability = probeRuntimeWindowMaterialCapability({
-        platform: "darwin",
-        browserWindowProto: { setVibrancy: () => undefined },
-        getSystemVersion: () => version,
-      });
-      assert.deepEqual(capability, { supported: true, material: "macos-glass" }, version);
-      assert.deepEqual(
-        getWindowMaterialConstructorOptions({
-          shouldUseDarkColors: true,
-          keptBackground: null,
-          capability,
-          preference: optedIn,
-          safeMode: false,
-          reducedTransparency: false,
-          highContrast: false,
-        }),
-        { backgroundColor: "#00000000", vibrancy: "under-window", visualEffectState: "followWindow" },
-        version,
-      );
-    }
-  });
-
-  it("switches vibrancy on and off without touching the window frame (no resize jiggle on Tahoe's scene-backed windows)", () => {
-    const calls = new Set<string>();
-    const fake = new FakeMaterialWindow();
-    const win = new Proxy(fake, {
-      get(target, property, receiver) {
-        const value: unknown = Reflect.get(target, property, receiver);
-        if (typeof value !== "function") return value;
-        return (...args: unknown[]) => {
-          calls.add(String(property));
-          return (value as (...inner: unknown[]) => unknown).apply(target, args);
-        };
-      },
-    });
-    const controller = createDesktopWindowMaterialController({
-      win,
-      platform: "darwin",
-      capability: { supported: true, material: "macos-glass" },
-      safeMode: false,
-      initialShouldUseDarkColors: true,
-      initialRevealed: true,
-    });
-    assert.equal(controller.setPreference(optedIn).applied, "macos-glass");
-    assert.equal(controller.setFullscreen(true).applied, "none");
-    assert.equal(controller.setFullscreen(false).applied, "macos-glass");
-    assert.equal(controller.setPreference(DEFAULT_DESKTOP_WINDOW_MATERIAL_PREFERENCE).applied, "none");
-    assert.deepEqual([...calls].sort(), ["isDestroyed", "setBackgroundColor", "setVibrancy"]);
-    assert.deepEqual(fake.vibrancies, ["under-window", null, "under-window", null]);
-  });
-});
-

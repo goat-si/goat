@@ -132,6 +132,40 @@ public enum NotificationApprovalCanonical {
 /// Enforces end-to-end provenance, single-use receipt claim, expiry, and fresh host re-verification
 /// for iOS notification quick-approve actions (P1-4 / P0-1 defense in depth).
 public enum NotificationActionSecurityGuard {
+    /// Non-consuming validation of a delivery receipt prior to dialing on a cold/quiesced wake.
+    /// Rejects forged, mismatched, expired, or already-consumed alerts without burning the receipt.
+    public static func validateDeliveryReceipt(
+        delivery: NotificationDeliveryContext,
+        payload: InteractiveNotificationPayload,
+        ledger: ApprovalAlertReceiptLedger?,
+        nowMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000)
+    ) -> NotificationApprovalProvenance {
+        guard delivery.categoryIdentifier == InteractiveNotificationActionCoordinator.needsYouApprovalCategoryIdentifier,
+              let requestID = payload.requestID,
+              let ledger
+        else { return .unverified }
+        let expectedSource: ApprovalAlertSource = delivery.isRemotePush ? .sealedPush : .localHostFrame
+        let rawThread = payload.threadID.map { HostScopedThreadID.rawThreadID(from: $0) }
+        let result = ledger.validate(
+            receiptID: delivery.receiptID,
+            expectedSource: expectedSource,
+            notificationIdentifier: delivery.notificationIdentifier,
+            eventID: delivery.eventID,
+            environmentID: payload.environmentID,
+            threadID: rawThread,
+            requestID: requestID,
+            categoryIdentifier: delivery.categoryIdentifier,
+            shownTitle: delivery.shownTitle,
+            shownSubtitle: delivery.shownSubtitle,
+            shownBody: delivery.shownBody,
+            nowMs: nowMs
+        )
+        if case .claimed(let receipt) = result {
+            return .verified(receipt)
+        }
+        return .unverified
+    }
+
     /// Claims a durable single-use receipt matching the exact OS delivery context (`trigger`,
     /// `request.identifier`, `eventID`, `environmentID`, `threadID`, `requestID`, `category`,
     /// `title`, `subtitle`, `body`).
@@ -190,6 +224,9 @@ public enum NotificationActionSecurityGuard {
         guard live.isAttached(environmentID: envID) else {
             return "Computer is offline; open GOAT to approve."
         }
+        // On a cold or quiesced lock-screen wake the socket just connected and may not have received
+        // its inbox snapshot yet: ask the host for a fresh inbox list before resolving the target.
+        await live.refreshFreshInboxIfNeeded(environmentID: envID, requestID: requestID)
         let target: LiveGoatCoreClient.InboxRPCTarget
         do {
             target = try await live.readyInboxRPCTarget(decisionID: decisionID)

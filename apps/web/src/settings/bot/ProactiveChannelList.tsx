@@ -1,5 +1,3 @@
-// The Slack or Discord channels the main bot reads for its proactive messages: one row each, with who added it, and the
-// four changes a person can make. Each change is the exact reverse of another, like in the chat with the bot.
 import { useState, type CSSProperties, type ReactNode } from "react";
 import type { ProactiveBotSettings, ProactiveSourcesSettings, ProactiveWatchedChannel } from "@goat2/contracts-rs";
 import { parseCsvTokens, type ProactiveSettingsChange } from "../../bot-home/proactiveClient.ts";
@@ -21,7 +19,6 @@ const channelKey = (source: ChannelSource, id: string) => `${source}:${id}`;
 const listOf = (sources: ProactiveSourcesSettings, source: ChannelSource) =>
   source === "slack" ? sources.slackChannelIds : sources.discordChannelIds;
 
-/** The sources with another list of ids for one platform. */
 function withIds(sources: ProactiveSourcesSettings, source: ChannelSource, ids: string[]): ProactiveSourcesSettings {
   return source === "slack" ? { ...sources, slackChannelIds: ids } : { ...sources, discordChannelIds: ids };
 }
@@ -30,7 +27,6 @@ function detailsOf(sources: ProactiveSourcesSettings, source: ChannelSource, id:
   return sources.channels?.find((channel) => channel.source === source && channel.id === id);
 }
 
-/** Whether a muted entry has a row in one of the lists, where it can be unmuted. */
 export function isListedChannel(sources: ProactiveSourcesSettings, key: string): boolean {
   return (["slack", "discord"] as const).some((source) => listOf(sources, source).some((id) => channelKey(source, id) === key));
 }
@@ -105,7 +101,6 @@ export function ProactiveChannelList({ source, settings, disabled, inputStyle, o
 
   const submit = async () => {
     if (disabled || added.length === 0) return;
-    // What was typed stays when it could not be saved.
     if (await onChange(addChannels(source, added))) setDraft("");
   };
 

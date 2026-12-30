@@ -12,9 +12,7 @@ const clean = (text: string): string => withoutControls(text.replace(/\r\n?/g, "
 const head = (text: string, max: number): string => (text.length <= max ? text : [...text].slice(0, max).join(""));
 
 export interface QuoteSource {
-  /** The message's Markdown. */
   readonly markdown: string;
-  /** The part of it the person selected, when they quoted a part. */
   readonly selected?: string | undefined;
   /** The host's own id of the message. */
   readonly messageId: string;
@@ -76,7 +74,6 @@ export function quoteLeaving(key: string | null, quote: QuotedMessage): QuotedMe
   return { ...quote, sourceThreadId: quote.sourceThreadId ?? at.threadId, ...(machine === undefined ? {} : { sourceMachineId: machine }) };
 }
 
-/** A quote out of the stash as the chat with this threadKey sends it. */
 export function quoteArriving(key: string | null, quote: QuotedMessage): QuotedMessage {
   if (key === null) return quote;
   const at = placeOf(key);
@@ -103,7 +100,6 @@ export function withQuote<T extends Record<string, unknown>>(item: T, quote: Quo
   return { ...item, ...shownQuote(text, quote, Array.isArray(attachments) && attachments.length > 0) };
 }
 
-/** The whole stored quote, for when its message is not on screen. */
 export const storedQuoteText = (quote: QuotedMessageView): string =>
   quote.legacy ? quote.excerpt : (quote.selectedText ?? quote.excerpt);
 

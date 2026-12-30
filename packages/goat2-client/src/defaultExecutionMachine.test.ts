@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-  defaultExecutionMachineOptions,
   encodeDefaultExecutionMachine,
   executionMachineBlocksStart,
   normalizeLastExecutionMachine,
@@ -37,23 +36,6 @@ describe("parseDefaultExecutionMachine", () => {
 });
 
 describe("resolveDefaultExecutionMachine", () => {
-  it("waits while settings are unknown", () => {
-    expect(resolve({ settingsKnown: false })).toEqual({ kind: "pending", source: null });
-  });
-
-  it("last: this machine when unset, the last machine when it can take work, else this machine silently", () => {
-    expect(resolve({})).toEqual({ kind: "local", source: "last" });
-    expect(resolve({ lastUsedNodeId: "win-pc" })).toEqual({ kind: "local", source: "last" });
-    expect(resolve({ lastUsedNodeId: "mac-studio" })).toEqual({ kind: "remote", source: "last", nodeId: "mac-studio", name: "Mac Studio" });
-    expect(resolve({ lastUsedNodeId: "mini" })).toEqual({ kind: "local", source: "last" });
-    expect(resolve({ lastUsedNodeId: "gone" })).toEqual({ kind: "local", source: "last" });
-    expect(resolve({ lastUsedNodeId: "mac-studio", fleetKnown: false })).toEqual({ kind: "pending", source: "last" });
-  });
-
-  it("an older host without the setting behaves as last", () => {
-    expect(resolve({ setting: undefined, lastUsedNodeId: "mac-studio" })).toMatchObject({ kind: "remote", nodeId: "mac-studio" });
-  });
-
   it("hub: Home when it can take work, this machine when none is set or this is Home, unavailable otherwise", () => {
     expect(resolve({ setting: "hub" })).toEqual({ kind: "remote", source: "hub", nodeId: "mac-studio", name: "Mac Studio" });
     expect(resolve({ setting: "hub", hubNodeId: null })).toEqual({ kind: "local", source: "hub" });
@@ -76,19 +58,5 @@ describe("resolveDefaultExecutionMachine", () => {
     expect(executionMachineBlocksStart(resolve({ settingsKnown: false }))).toBe(true);
     expect(executionMachineBlocksStart(resolve({ setting: "mac-studio" }))).toBe(false);
     expect(executionMachineBlocksStart(resolve({ lastUsedNodeId: "mini" }))).toBe(false);
-  });
-});
-
-describe("defaultExecutionMachineOptions", () => {
-  it("lists Last used, Hub, this machine, others by name, then a saved machine that left", () => {
-    const options = defaultExecutionMachineOptions({ setting: "gone", localNodeId: "win-pc", localName: "Windows PC", hubNodeId: "mac-studio", machines });
-    expect(options.map((o) => [o.value, o.name, o.available, o.missing])).toEqual([
-      ["last", null, true, false],
-      ["hub", "Mac Studio", true, false],
-      ["win-pc", "Windows PC", true, false],
-      ["mini", "Mac mini", false, false],
-      ["mac-studio", "Mac Studio", true, false],
-      ["gone", null, false, true],
-    ]);
   });
 });

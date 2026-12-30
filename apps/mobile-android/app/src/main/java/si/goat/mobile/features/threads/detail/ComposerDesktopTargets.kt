@@ -74,20 +74,20 @@ internal object ComposerDesktopTargets {
     fun mentions(apps: List<DesktopTarget>): MentionTargets {
         val rows = ArrayList<ComposerSuggestion>()
         val records = LinkedHashMap<String, ComposerContextWireRecord>()
-        fun add(id: String, title: String, subtitle: String, link: String, record: ComposerContextWireRecord, aliases: List<String> = emptyList()) {
-            if (records.putIfAbsent(id, record) == null) rows += ComposerSuggestion(id, SuggestionTrigger.MENTION, link, title, subtitle, aliases)
+        fun add(id: String, title: String, subtitle: String, record: ComposerContextWireRecord, aliases: List<String> = emptyList()) {
+            if (records.putIfAbsent(id, record) == null) rows += ComposerSuggestion(id, SuggestionTrigger.MENTION, ComposerContextWire.link(record), title, subtitle, aliases)
         }
-        apps.forEachIndexed { index, app ->
+        for (app in apps) {
             add(
-                "app:${app.bundleId}", app.name, app.bundleId, ComposerContextWireCodec.formatAppMention(app.name, app.bundleId),
-                ComposerContextWireRecord.App(ComposerContextWireCodec.safeMentionId("app", app.bundleId, index = index), app.bundleId, app.name),
+                "app:${app.bundleId}", app.name, app.bundleId,
+                ComposerContextWireRecord.App(ComposerContextWire.mentionId("app", app.bundleId), app.bundleId, app.name),
                 app.aliases,
             )
             for ((windowId, title) in app.windows) {
                 val target = "${app.bundleId}:$windowId"
                 add(
-                    "window:$target", title, app.name, ComposerContextWireCodec.formatWindowMention(app.name, app.bundleId, windowId, title),
-                    ComposerContextWireRecord.Window(ComposerContextWireCodec.safeMentionId("window", target, index = index), app.bundleId, windowId, app.name, title),
+                    "window:$target", title, app.name,
+                    ComposerContextWireRecord.Window(ComposerContextWire.mentionId("window", target), app.bundleId, windowId, app.name, title),
                 )
             }
         }
@@ -100,9 +100,8 @@ internal object ComposerDesktopTargets {
             if (tab.owner != RemoteBrowserTabOwner.AGENT) return@mapNotNull null
             val url = tab.url?.trim()?.takeIf { it.length in 1..MAX_URL_CHARS } ?: return@mapNotNull null
             val title = tab.title?.trim()?.ifEmpty { null } ?: url
-            val mentionId = ComposerContextWireCodec.tabMentionId(tab.tabId)
-            ComposerSuggestion("tab:${tab.tabId}", SuggestionTrigger.MENTION, ComposerContextWireCodec.formatTabMention(title, mentionId), title, url) to
-                ComposerContextWireRecord.Tab(mentionId, tab.tabId, title, url)
+            val record = ComposerContextWireRecord.Tab(ComposerContextWire.mentionId("tab", tab.tabId), tab.tabId, title, url)
+            ComposerSuggestion("tab:${tab.tabId}", SuggestionTrigger.MENTION, ComposerContextWire.link(record), title, url) to record
         }
         return MentionTargets(offered.map { it.first }, offered.associate { (row, record) -> row.id to record })
     }

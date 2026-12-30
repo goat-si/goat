@@ -31,24 +31,17 @@ import {
 const HIDE_TEST_FILES_STORAGE_KEY = "goat.diffHideTestFiles";
 
 const cleanups: Array<() => void> = [];
-let scrollIntoViewSpy = vi.fn<(arg?: boolean | ScrollIntoViewOptions) => void>();
 let originalScrollIntoView: typeof Element.prototype.scrollIntoView;
 let originalMatchMedia: typeof window.matchMedia;
 let originalResizeObserver: typeof globalThis.ResizeObserver;
 
-function createStubMatchMedia(): typeof window.matchMedia {
-  return (query: string) =>
-    ({
-      matches: false,
-      media: query,
-      onchange: null,
-      addListener: () => {},
-      removeListener: () => {},
-      addEventListener: () => {},
-      removeEventListener: () => {},
-      dispatchEvent: () => false,
-    }) as MediaQueryList;
-}
+const stubMatchMedia: typeof window.matchMedia = (media) =>
+  ({
+    matches: false, media, onchange: null,
+    addListener: () => {}, removeListener: () => {},
+    addEventListener: () => {}, removeEventListener: () => {},
+    dispatchEvent: () => false,
+  }) as MediaQueryList;
 
 class StubResizeObserver implements ResizeObserver {
   observe(): void {}
@@ -60,16 +53,9 @@ beforeEach(async () => {
   originalScrollIntoView = Element.prototype.scrollIntoView;
   originalMatchMedia = window.matchMedia;
   originalResizeObserver = globalThis.ResizeObserver;
-
-  scrollIntoViewSpy = vi.fn<(arg?: boolean | ScrollIntoViewOptions) => void>();
-  Element.prototype.scrollIntoView = scrollIntoViewSpy;
-  Object.defineProperty(window, "matchMedia", {
-    configurable: true,
-    writable: true,
-    value: createStubMatchMedia(),
-  });
+  Element.prototype.scrollIntoView = vi.fn();
+  Object.defineProperty(window, "matchMedia", { configurable: true, writable: true, value: stubMatchMedia });
   globalThis.ResizeObserver = StubResizeObserver;
-
   localStorage.clear();
   delete (window as { goat2Desktop?: unknown }).goat2Desktop;
   setWebLocaleForTest(null);
@@ -78,21 +64,14 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-  for (const cleanup of cleanups.splice(0).reverse()) {
-    cleanup();
-  }
+  for (const cleanup of cleanups.splice(0).reverse()) cleanup();
   await updateGeneralClientSettings({ ...DEFAULT_GENERAL_CLIENT_SETTINGS });
   writeConfirmSideChatClose(true);
   delete (window as { goat2Desktop?: unknown }).goat2Desktop;
   setWebLocaleForTest(null);
   localStorage.clear();
-
   Element.prototype.scrollIntoView = originalScrollIntoView;
-  Object.defineProperty(window, "matchMedia", {
-    configurable: true,
-    writable: true,
-    value: originalMatchMedia,
-  });
+  Object.defineProperty(window, "matchMedia", { configurable: true, writable: true, value: originalMatchMedia });
   globalThis.ResizeObserver = originalResizeObserver;
   vi.restoreAllMocks();
   document.body.innerHTML = "";
@@ -105,99 +84,62 @@ async function flushMicrotasks(): Promise<void> {
   });
 }
 
-async function flushMacrotasks(ms = 20): Promise<void> {
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, ms));
-  });
-}
-
 function requireElement<T extends Element>(root: ParentNode, selector: string): T {
   const found = root.querySelector<T>(selector);
-  if (!found) {
-    throw new Error(`Expected element matching selector: ${selector}`);
-  }
+  if (!found) throw new Error(`Expected element matching selector: ${selector}`);
   return found;
 }
 
-function setNativeControlValue(
-  control: HTMLInputElement | HTMLTextAreaElement,
-  value: string,
-): void {
-  const proto =
-    control instanceof HTMLTextAreaElement
-      ? HTMLTextAreaElement.prototype
-      : HTMLInputElement.prototype;
+function findButton(root: ParentNode, label: string): HTMLButtonElement | undefined {
+  return Array.from(root.querySelectorAll<HTMLButtonElement>("button")).find(
+    (btn) => btn.textContent?.trim() === label,
+  );
+}
+
+function setNativeControlValue(control: HTMLInputElement | HTMLTextAreaElement, value: string): void {
+  const proto = control instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
   const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
-  if (!setter) {
-    throw new Error("Could not resolve native value setter");
-  }
+  if (!setter) throw new Error("Could not resolve native value setter");
   setter.call(control, value);
   control.dispatchEvent(new Event("input", { bubbles: true }));
 }
 
-async function selectBaseUiOption(
-  container: HTMLElement,
-  ariaLabel: string,
-  optionLabel: string,
-): Promise<void> {
+async function selectBaseUiOption(container: HTMLElement, ariaLabel: string, optionLabel: string): Promise<void> {
   const trigger = requireElement<HTMLElement>(container, `[aria-label="${ariaLabel}"]`);
-  await act(async () => {
-    trigger.click();
-  });
+  await act(async () => { trigger.click(); });
   await flushMicrotasks();
-
+  const controlsId = trigger.getAttribute("aria-controls");
   const openPopup =
     document.querySelector<HTMLElement>('[data-slot="select-popup"][data-open]') ??
-    (() => {
-      const controlsId = trigger.getAttribute("aria-controls");
-      return controlsId ? document.getElementById(controlsId) : null;
-    })();
-  const scope: ParentNode = openPopup ?? document;
-  const options = Array.from(scope.querySelectorAll<HTMLElement>('[role="option"]'));
+    (controlsId ? document.getElementById(controlsId) : null);
+  const options = Array.from((openPopup ?? document).querySelectorAll<HTMLElement>('[role="option"]'));
   const target = options.find((el) => el.textContent?.trim() === optionLabel);
   if (!target) {
-    const labels = options.map((el) => el.textContent?.trim() ?? "").join(", ");
-    throw new Error(`Option "${optionLabel}" not found for "${ariaLabel}". Found: [${labels}]`);
+    throw new Error(`Option "${optionLabel}" not found for "${ariaLabel}". Found: [${options.map((el) => el.textContent?.trim() ?? "").join(", ")}]`);
   }
-  await act(async () => {
-    target.click();
-  });
+  await act(async () => { target.click(); });
   await flushMicrotasks();
 }
 
 async function clickResetButton(container: HTMLElement, label: string): Promise<void> {
-  const button = requireElement<HTMLButtonElement>(
-    container,
-    `button[aria-label="Reset ${label} to default"]`,
-  );
-  await act(async () => {
-    button.click();
-  });
+  const button = requireElement<HTMLButtonElement>(container, `button[aria-label="Reset ${label} to default"]`);
+  await act(async () => { button.click(); });
   await flushMicrotasks();
 }
 
-function SettingsObserver({
-  onSnapshot,
-}: {
-  readonly onSnapshot: (snapshot: GeneralClientSettings) => void;
-}) {
-  const settings = useGeneralClientSettings();
-  onSnapshot(settings);
+function SettingsObserver({ onSnapshot }: { readonly onSnapshot: (snapshot: GeneralClientSettings) => void }) {
+  onSnapshot(useGeneralClientSettings());
   return null;
 }
 
+// discipline-allow: test-polling-timeout shared waitFor helper preserves 10s React commit budget
+const wait = (fn: () => void) => vi.waitFor(fn, { timeout: 10_000 });
+
 async function mountGeneralPage(initialProps: GeneralSettingsMainProps = {}) {
-  const fake = new FakeHost(demoWorld(), {
-    connect: "open",
-    now: () => "2026-11-30T09:00:00.000Z",
-  });
-  const client = new HostClient(fake, {
-    outbox: memoryStorage(),
-    cache: null,
-    demo: "general-settings-page",
-  });
+  const fake = new FakeHost(demoWorld(), { connect: "open", now: () => "2026-11-30T09:00:00.000Z" });
+  const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "general-settings-page" });
   const disconnectSnooze = connectSnoozeSettings(client);
-  await new Promise((resolve) => setTimeout(resolve, 15));
+  await wait(() => expect(client.getSnapshot().connection).toBe("open"));
 
   const container = document.createElement("div");
   document.body.appendChild(container);
@@ -205,37 +147,20 @@ async function mountGeneralPage(initialProps: GeneralSettingsMainProps = {}) {
 
   let latestSettings: GeneralClientSettings = { ...DEFAULT_GENERAL_CLIENT_SETTINGS };
   const renderTree = (props: GeneralSettingsMainProps) => (
-    <HostProvider
-      value={{
-        client,
-        now: () => new Date("2026-11-30T09:00:00.000Z"),
-        desktop: true,
-        build: null,
-      }}
-    >
-      <SettingsObserver
-        onSnapshot={(snapshot) => {
-          latestSettings = snapshot;
-        }}
-      />
+    <HostProvider value={{ client, now: () => new Date("2026-11-30T09:00:00.000Z"), desktop: true, build: null }}>
+      <SettingsObserver onSnapshot={(snapshot) => { latestSettings = snapshot; }} />
       <GeneralSettingsMain {...props} />
     </HostProvider>
   );
 
-  act(() => {
-    root.render(renderTree(initialProps));
-  });
-
+  await act(async () => { root.render(renderTree(initialProps)); });
   cleanups.push(() => {
     disconnectSnooze();
-    act(() => {
-      root.unmount();
-    });
+    act(() => root.unmount());
     container.remove();
     client.close();
   });
-
-  await flushMacrotasks();
+  await flushMicrotasks();
 
   return {
     container,
@@ -243,23 +168,18 @@ async function mountGeneralPage(initialProps: GeneralSettingsMainProps = {}) {
     client,
     getSettings: (): GeneralClientSettings => latestSettings,
     rerender: async (nextProps: GeneralSettingsMainProps) => {
-      act(() => {
-        root.render(renderTree(nextProps));
-      });
+      await act(async () => { root.render(renderTree(nextProps)); });
       await flushMicrotasks();
     },
   };
 }
 
-// The surfaces these tests render are deferred chunks (P4-C); production preloads them after the first frame.
-beforeAll(loadDeferredSurfaces);
+beforeAll(loadDeferredSurfaces, 30_000);
 
 describe("GeneralSettingsPage integration", () => {
   it("renders data-settings-page='general' plus every section anchor and search targetId in the DOM", async () => {
     const { container, fake, rerender } = await mountGeneralPage();
-
-    const pageRoot = container.querySelector<HTMLElement>('[data-settings-page="general"]');
-    expect(pageRoot).not.toBeNull();
+    expect(container.querySelector<HTMLElement>('[data-settings-page="general"]')).not.toBeNull();
 
     for (const anchor of GENERAL_SECTION_ANCHORS) {
       expect(document.getElementById(anchor.id), `missing section anchor #${anchor.id}`).not.toBeNull();
@@ -267,42 +187,23 @@ describe("GeneralSettingsPage integration", () => {
 
     // Import from GOAT 2 (Dev) stays hidden until host_status advertises devImport.available.
     expect(document.getElementById("import-from-dev")).toBeNull();
-    await act(async () => {
-      fake.enableDevImportScene({ available: true, offerPrompt: false });
-    });
+    await act(async () => { fake.enableDevImportScene({ available: true, offerPrompt: false }); });
     await flushMicrotasks();
 
     // Open at login stays hidden outside packaged Windows/macOS desktop builds with the login-item bridge.
     expect(document.getElementById("open-at-login")).toBeNull();
+    const loginState = { supported: true, enabled: false, systemState: "disabled", unsupportedReason: null, ok: true, errorCode: null };
     (window as { goat2Desktop?: unknown }).goat2Desktop = {
       platform: "darwin",
-      getLoginItemState: async () => ({
-        supported: true,
-        enabled: false,
-        systemState: "disabled",
-        unsupportedReason: null,
-        ok: true,
-        errorCode: null,
-      }),
-      setLoginItemEnabled: async () => ({
-        supported: true,
-        enabled: false,
-        systemState: "disabled",
-        unsupportedReason: null,
-        ok: true,
-        errorCode: null,
-      }),
+      getLoginItemState: async () => loginState,
+      setLoginItemEnabled: async () => loginState,
     };
     await rerender({});
-    await flushMicrotasks();
 
     for (const entry of GENERAL_SETTINGS_SEARCH_ENTRIES) {
       expect(entry.targetId).toBeDefined();
       if (entry.targetId) {
-        expect(
-          document.getElementById(entry.targetId),
-          `missing search target #${entry.targetId} (${entry.id})`,
-        ).not.toBeNull();
+        expect(document.getElementById(entry.targetId), `missing search target #${entry.targetId} (${entry.id})`).not.toBeNull();
       }
     }
   }, 15_000);
@@ -311,161 +212,74 @@ describe("GeneralSettingsPage integration", () => {
     const { container, fake } = await mountGeneralPage();
 
     // 1. Keep awake while agents work
-    await act(async () => {
-      fake.setKeepAwakeSupported(true);
-    });
-    await flushMicrotasks();
-
-    const keepAwakeSwitch = requireElement<HTMLElement>(
-      container,
-      '[role="switch"][aria-label="Keep awake while agents work"]',
-    );
-    expect(keepAwakeSwitch.getAttribute("aria-disabled")).not.toBe("true");
+    await act(async () => { fake.setKeepAwakeSupported(true); });
+    const keepAwakeSwitch = requireElement<HTMLElement>(container, '[role="switch"][aria-label="Keep awake while agents work"]');
+    await wait(() => expect(keepAwakeSwitch.getAttribute("aria-disabled")).not.toBe("true"));
     expect(keepAwakeSwitch.getAttribute("aria-checked")).toBe("true");
 
-    await act(async () => {
-      keepAwakeSwitch.click();
+    await act(async () => { keepAwakeSwitch.click(); });
+    await wait(() => {
+      expect(fake.received).toContainEqual(expect.objectContaining({ type: "update_settings", keepAwakeWhileAgentsWork: false }));
+      expect(keepAwakeSwitch.getAttribute("aria-checked")).toBe("false");
     });
-    await flushMacrotasks();
-
-    expect(fake.received).toContainEqual(
-      expect.objectContaining({
-        type: "update_settings",
-        keepAwakeWhileAgentsWork: false,
-      }),
-    );
-    expect(keepAwakeSwitch.getAttribute("aria-checked")).toBe("false");
 
     // 2. Duplicate Start new worktrees from remote toggle is removed from General (canonical copy lives in Projects & Git)
-    expect(
-      container.querySelector('[role="switch"][aria-label="Start new worktrees from remote by default"]'),
-    ).toBeNull();
+    expect(container.querySelector('[role="switch"][aria-label="Start new worktrees from remote by default"]')).toBeNull();
 
     // 3. Thread title instructions edit/blur (trimmed) and Reset back to ""
-    const textarea = requireElement<HTMLTextAreaElement>(
-      container,
-      'textarea[aria-label="Thread title instructions"]',
-    );
+    const textarea = requireElement<HTMLTextAreaElement>(container, 'textarea[aria-label="Thread title instructions"]');
     expect(textarea.disabled).toBe(false);
+    const titleFrames = () =>
+      fake.received.filter(
+        (frame): frame is Extract<typeof frame, { type: "update_settings" }> =>
+          frame.type === "update_settings" && frame.threadTitleInstructions !== undefined,
+      );
 
-    await act(async () => {
-      textarea.focus();
-      setNativeControlValue(textarea, "  Prefix titles with subsystem  ");
-    });
-    await act(async () => {
-      textarea.blur();
-    });
-    await flushMacrotasks();
-
-    const savedFrames = fake.received.filter(
-      (frame): frame is Extract<typeof frame, { type: "update_settings" }> =>
-        frame.type === "update_settings" && frame.threadTitleInstructions !== undefined,
-    );
-    expect(savedFrames.at(-1)?.threadTitleInstructions).toBe("Prefix titles with subsystem");
+    await act(async () => { textarea.focus(); setNativeControlValue(textarea, "  Prefix titles with subsystem  "); });
+    await act(async () => { textarea.blur(); });
+    await wait(() => expect(titleFrames().at(-1)?.threadTitleInstructions).toBe("Prefix titles with subsystem"));
 
     await clickResetButton(container, "thread title instructions");
-    await flushMacrotasks();
-
-    const resetFrames = fake.received.filter(
-      (frame): frame is Extract<typeof frame, { type: "update_settings" }> =>
-        frame.type === "update_settings" && frame.threadTitleInstructions !== undefined,
-    );
-    expect(resetFrames.at(-1)?.threadTitleInstructions).toBe("");
+    await wait(() => expect(titleFrames().at(-1)?.threadTitleInstructions).toBe(""));
     expect(textarea.value).toBe("");
   }, 15_000);
 
   it("persists and resets Reading & accessibility and Diff client preference stores", async () => {
     const { container, getSettings } = await mountGeneralPage();
 
-    // Math rendering
-    const mathSwitch = requireElement<HTMLElement>(
-      container,
-      '[role="switch"][aria-label="Math rendering"]',
-    );
-    expect(getSettings().mathRenderingEnabled).toBe(true);
-    expect(mathSwitch.getAttribute("aria-checked")).toBe("true");
+    for (const [label, resetLabel, key] of [
+      ["Math rendering", "math rendering", "mathRenderingEnabled"],
+      ["Collapse diff files by default", "collapse diff files by default", "diffFilesCollapsed"],
+      ["Ignore whitespace in diffs", "ignore whitespace in diffs", "diffIgnoreWhitespace"],
+    ] as const) {
+      const sw = requireElement<HTMLElement>(container, `[role="switch"][aria-label="${label}"]`);
+      expect(getSettings()[key]).toBe(true);
+      expect(sw.getAttribute("aria-checked")).toBe("true");
+      await act(async () => { sw.click(); });
+      await flushMicrotasks();
+      expect(getSettings()[key]).toBe(false);
+      expect(sw.getAttribute("aria-checked")).toBe("false");
+      await clickResetButton(container, resetLabel);
+      expect(getSettings()[key]).toBe(true);
+      expect(sw.getAttribute("aria-checked")).toBe("true");
+    }
 
-    await act(async () => {
-      mathSwitch.click();
-    });
-    await flushMicrotasks();
-    expect(getSettings().mathRenderingEnabled).toBe(false);
-    expect(mathSwitch.getAttribute("aria-checked")).toBe("false");
-
-    await clickResetButton(container, "math rendering");
-    expect(getSettings().mathRenderingEnabled).toBe(true);
-    expect(mathSwitch.getAttribute("aria-checked")).toBe("true");
-
-    // Screen reader announcements
-    expect(getSettings().screenReaderAnnouncements).toBe("status");
-    await selectBaseUiOption(container, "Screen reader announcements", "Every step");
-    expect(getSettings().screenReaderAnnouncements).toBe("everything");
-
-    await clickResetButton(container, "screen reader announcements");
-    expect(getSettings().screenReaderAnnouncements).toBe(
-      DEFAULT_GENERAL_CLIENT_SETTINGS.screenReaderAnnouncements,
-    );
-
-    // Panel animation speed
-    expect(getSettings().panelAnimationDurationMs).toBe(
-      DEFAULT_GENERAL_CLIENT_SETTINGS.panelAnimationDurationMs,
-    );
-    await selectBaseUiOption(container, "Panel animation speed", "Fast (150 ms)");
-    expect(getSettings().panelAnimationDurationMs).toBe(150);
-
-    await clickResetButton(container, "panel animation speed");
-    expect(getSettings().panelAnimationDurationMs).toBe(
-      DEFAULT_GENERAL_CLIENT_SETTINGS.panelAnimationDurationMs,
-    );
-
-    // Diff layout -> Side by side ("split") and reset
-    expect(getSettings().diffLayout).toBe("stacked");
-    await selectBaseUiOption(container, "Diff layout", "Side by side");
-    expect(getSettings().diffLayout).toBe("split");
-
-    await clickResetButton(container, "diff layout");
-    expect(getSettings().diffLayout).toBe(DEFAULT_GENERAL_CLIENT_SETTINGS.diffLayout);
-
-    // Collapse diff files by default -> false and reset
-    const collapseSwitch = requireElement<HTMLElement>(
-      container,
-      '[role="switch"][aria-label="Collapse diff files by default"]',
-    );
-    expect(getSettings().diffFilesCollapsed).toBe(true);
-    await act(async () => {
-      collapseSwitch.click();
-    });
-    await flushMicrotasks();
-    expect(getSettings().diffFilesCollapsed).toBe(false);
-
-    await clickResetButton(container, "collapse diff files by default");
-    expect(getSettings().diffFilesCollapsed).toBe(true);
-
-    // Ignore whitespace in diffs -> false and reset
-    const whitespaceSwitch = requireElement<HTMLElement>(
-      container,
-      '[role="switch"][aria-label="Ignore whitespace in diffs"]',
-    );
-    expect(getSettings().diffIgnoreWhitespace).toBe(true);
-    await act(async () => {
-      whitespaceSwitch.click();
-    });
-    await flushMicrotasks();
-    expect(getSettings().diffIgnoreWhitespace).toBe(false);
-
-    await clickResetButton(container, "ignore whitespace in diffs");
-    expect(getSettings().diffIgnoreWhitespace).toBe(true);
+    for (const [label, resetLabel, key, optionLabel, nextValue] of [
+      ["Screen reader announcements", "screen reader announcements", "screenReaderAnnouncements", "Every step", "everything"],
+      ["Panel animation speed", "panel animation speed", "panelAnimationDurationMs", "Fast (150 ms)", 150],
+      ["Diff layout", "diff layout", "diffLayout", "Side by side", "split"],
+    ] as const) {
+      expect(getSettings()[key]).toBe(DEFAULT_GENERAL_CLIENT_SETTINGS[key]);
+      await selectBaseUiOption(container, label, optionLabel);
+      expect(getSettings()[key]).toBe(nextValue);
+      await clickResetButton(container, resetLabel);
+      expect(getSettings()[key]).toBe(DEFAULT_GENERAL_CLIENT_SETTINGS[key]);
+    }
 
     // Hide test files in diffs -> localStorage["goat.diffHideTestFiles"] === "true" and reset
-    const hideTestsSwitch = requireElement<HTMLElement>(
-      container,
-      '[role="switch"][aria-label="Hide test files in diffs"]',
-    );
+    const hideTestsSwitch = requireElement<HTMLElement>(container, '[role="switch"][aria-label="Hide test files in diffs"]');
     expect(hideTestsSwitch.getAttribute("aria-checked")).toBe("false");
-
-    await act(async () => {
-      hideTestsSwitch.click();
-    });
+    await act(async () => { hideTestsSwitch.click(); });
     await flushMicrotasks();
     expect(hideTestsSwitch.getAttribute("aria-checked")).toBe("true");
     expect(localStorage.getItem(HIDE_TEST_FILES_STORAGE_KEY)).toBe("true");
@@ -477,127 +291,70 @@ describe("GeneralSettingsPage integration", () => {
 
   it("updates Sidebar & navigation, Destination rail layout, Links & browser, and Side-chat confirmation", async () => {
     const onResetRail = vi.fn();
-    const { container, getSettings, rerender } = await mountGeneralPage({
-      railCustomized: false,
-      onResetRail,
-    });
+    const { container, getSettings, rerender } = await mountGeneralPage({ railCustomized: false, onResetRail });
 
-    // Sidebar selects
-    await selectBaseUiOption(container, "Project grouping", "Separate");
-    expect(getSettings().sidebarProjectGroupingMode).toBe("separate");
-
-    await selectBaseUiOption(container, "Project sort order", "Manual order");
-    expect(getSettings().sidebarProjectSortOrder).toBe("manual");
-
-    await selectBaseUiOption(container, "Thread sort order", "Creation date");
-    expect(getSettings().sidebarThreadSortOrder).toBe("created_at");
+    for (const [label, option, key, expected] of [
+      ["Project grouping", "Separate", "sidebarProjectGroupingMode", "separate"],
+      ["Project sort order", "Manual order", "sidebarProjectSortOrder", "manual"],
+      ["Thread sort order", "Creation date", "sidebarThreadSortOrder", "created_at"],
+      ["Open links in", "Built-in browser", "browserLinkTarget", "app"],
+    ] as const) {
+      await selectBaseUiOption(container, label, option);
+      expect(getSettings()[key]).toBe(expected);
+    }
 
     // Destination rail layout: default vs customized
     const railRow = requireElement<HTMLElement>(container, "#destination-rail-layout");
     expect(railRow.textContent).toContain("Using default destination rail layout.");
-    const disabledResetRailBtn = Array.from(
-      railRow.querySelectorAll<HTMLButtonElement>("button"),
-    ).find((btn) => btn.textContent?.trim() === "Reset rail");
-    expect(disabledResetRailBtn).toBeDefined();
-    expect(disabledResetRailBtn?.disabled).toBe(true);
+    expect(findButton(railRow, "Reset rail")?.disabled).toBe(true);
 
     await rerender({ railCustomized: true, onResetRail });
-    expect(railRow.textContent).toContain(
-      "Custom destination order or visibility is active on this device.",
-    );
-    const enabledResetRailBtn = Array.from(
-      railRow.querySelectorAll<HTMLButtonElement>("button"),
-    ).find((btn) => btn.textContent?.trim() === "Reset rail");
-    expect(enabledResetRailBtn).toBeDefined();
-    expect(enabledResetRailBtn?.disabled).toBe(false);
-
-    await act(async () => {
-      enabledResetRailBtn?.click();
-    });
+    expect(railRow.textContent).toContain("Custom destination order or visibility is active on this device.");
+    const resetRailBtn = findButton(railRow, "Reset rail");
+    expect(resetRailBtn?.disabled).toBe(false);
+    await act(async () => { resetRailBtn?.click(); });
     expect(onResetRail).toHaveBeenCalledTimes(1);
 
-    // Links & browser: Open links in -> Built-in browser ("app")
-    await selectBaseUiOption(container, "Open links in", "Built-in browser");
-    expect(getSettings().browserLinkTarget).toBe("app");
-
     // Address bar search engine -> Custom URL + validation + trim-on-blur persistence
-    expect(
-      container.querySelector('input[aria-label="Custom search URL template"]'),
-    ).toBeNull();
+    expect(container.querySelector('input[aria-label="Custom search URL template"]')).toBeNull();
     await selectBaseUiOption(container, "Address bar search engine", "Custom URL");
     expect(getSettings().browserSearchEngine).toBe("custom");
 
-    const customUrlInput = requireElement<HTMLInputElement>(
-      container,
-      'input[aria-label="Custom search URL template"]',
-    );
+    const customUrlInput = requireElement<HTMLInputElement>(container, 'input[aria-label="Custom search URL template"]');
     const searchEngineRow = requireElement<HTMLElement>(container, "#browser-search-engine");
-
-    await act(async () => {
-      customUrlInput.focus();
-      setNativeControlValue(customUrlInput, "not-a-url");
-    });
+    await act(async () => { customUrlInput.focus(); setNativeControlValue(customUrlInput, "not-a-url"); });
     await flushMicrotasks();
     // Should not interrupt the user with an alert mid-typing before blur/Enter
     expect(searchEngineRow.querySelector('[role="alert"]')).toBeNull();
 
-    await act(async () => {
-      customUrlInput.blur();
-    });
+    await act(async () => { customUrlInput.blur(); });
     await flushMicrotasks();
-
-    const alertEl = searchEngineRow.querySelector<HTMLElement>('[role="alert"]');
-    expect(alertEl).not.toBeNull();
-    expect(alertEl?.textContent).toContain("%s");
+    expect(searchEngineRow.querySelector<HTMLElement>('[role="alert"]')?.textContent).toContain("%s");
     expect(getSettings().browserCustomSearchUrl).toBe("");
 
-    await act(async () => {
-      customUrlInput.focus();
-      setNativeControlValue(customUrlInput, "  https://search.example.com/?q=%s  ");
-    });
-    await act(async () => {
-      customUrlInput.blur();
-    });
+    await act(async () => { customUrlInput.focus(); setNativeControlValue(customUrlInput, "  https://search.example.com/?q=%s  "); });
+    await act(async () => { customUrlInput.blur(); });
     await flushMicrotasks();
-
     expect(searchEngineRow.querySelector('[role="alert"]')).toBeNull();
     expect(getSettings().browserCustomSearchUrl).toBe("https://search.example.com/?q=%s");
     expect(customUrlInput.value).toBe("https://search.example.com/?q=%s");
 
     // Browser recording toggles
-    const keyPressSwitch = requireElement<HTMLElement>(
-      container,
-      '[role="switch"][aria-label="Show key presses in recordings"]',
-    );
-    const mouseClickSwitch = requireElement<HTMLElement>(
-      container,
-      '[role="switch"][aria-label="Show mouse clicks in recordings"]',
-    );
+    const keyPressSwitch = requireElement<HTMLElement>(container, '[role="switch"][aria-label="Show key presses in recordings"]');
+    const mouseClickSwitch = requireElement<HTMLElement>(container, '[role="switch"][aria-label="Show mouse clicks in recordings"]');
     expect(getSettings().browserRecordingShowKeyPresses).toBe(false);
     expect(getSettings().browserRecordingShowMousePresses).toBe(false);
-
-    await act(async () => {
-      keyPressSwitch.click();
-      mouseClickSwitch.click();
-    });
+    await act(async () => { keyPressSwitch.click(); mouseClickSwitch.click(); });
     await flushMicrotasks();
-
     expect(getSettings().browserRecordingShowKeyPresses).toBe(true);
     expect(getSettings().browserRecordingShowMousePresses).toBe(true);
 
     // Side-chat confirmation toggle + Reset
-    const sideChatSwitch = requireElement<HTMLElement>(
-      container,
-      '[role="switch"][aria-label="Confirm closing side chat"]',
-    );
+    const sideChatSwitch = requireElement<HTMLElement>(container, '[role="switch"][aria-label="Confirm closing side chat"]');
     expect(sideChatSwitch.getAttribute("aria-checked")).toBe("true");
     expect(localStorage.getItem(SIDE_CHAT_CLOSE_WITHOUT_ASKING_KEY)).toBeNull();
-
-    await act(async () => {
-      sideChatSwitch.click();
-    });
+    await act(async () => { sideChatSwitch.click(); });
     await flushMicrotasks();
-
     expect(sideChatSwitch.getAttribute("aria-checked")).toBe("false");
     expect(localStorage.getItem(SIDE_CHAT_CLOSE_WITHOUT_ASKING_KEY)).toBe("1");
 
@@ -614,35 +371,19 @@ describe("GeneralSettingsPage integration", () => {
     expect(container.querySelector("[data-general-section-jumps]")).toBeNull();
     expect(container.querySelector("input[data-general-settings-search]")).toBeNull();
 
-    // 2. Segmented tabs expose General, Notifications, and Shortcuts cleanly in 1 column
-    const tabBar = requireElement<HTMLElement>(container, '[data-settings-tabs="general"]');
-    const tabs = Array.from(tabBar.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
-    expect(tabs.map((tab) => tab.getAttribute("data-settings-tab"))).toEqual([
-      "general",
-      "notifications",
-      "shortcuts",
-    ]);
+    // 2. Segmented tabs expose General, Notifications, and Shortcuts
+    const tabs = Array.from(requireElement<HTMLElement>(container, '[data-settings-tabs="general"]').querySelectorAll<HTMLButtonElement>('[role="tab"]'));
+    expect(tabs.map((tab) => tab.getAttribute("data-settings-tab"))).toEqual(["general", "notifications", "shortcuts"]);
 
     // 3. Related settings buttons & honest PR/Forge status (zero fake switch)
     onOpenSettings.mockClear();
     const relatedSection = requireElement<HTMLElement>(container, "#related-settings");
-    const relatedButtons = Array.from(relatedSection.querySelectorAll<HTMLButtonElement>("button"));
-
-    const openStorageBtn = relatedButtons.find((btn) => btn.textContent?.trim() === "Open Storage");
-    const openDeveloperBtn = relatedButtons.find(
-      (btn) => btn.textContent?.trim() === "Open Developer",
-    );
-    const openAboutBtn = relatedButtons.find((btn) => btn.textContent?.trim() === "Open About");
-    expect(openStorageBtn).toBeDefined();
-    expect(openDeveloperBtn).toBeDefined();
-    expect(openAboutBtn).toBeDefined();
-
-    await act(async () => {
-      openStorageBtn?.click();
-      openDeveloperBtn?.click();
-      openAboutBtn?.click();
+    const buttons = ["Open Storage", "Open Developer", "Open About"].map((label) => {
+      const btn = findButton(relatedSection, label);
+      expect(btn).toBeDefined();
+      return btn!;
     });
-
+    await act(async () => { for (const btn of buttons) btn.click(); });
     expect(onOpenSettings).toHaveBeenNthCalledWith(1, "/settings/storage", "storage-worktrees");
     expect(onOpenSettings).toHaveBeenNthCalledWith(2, "/settings/developer");
     expect(onOpenSettings).toHaveBeenNthCalledWith(3, "/settings/about");

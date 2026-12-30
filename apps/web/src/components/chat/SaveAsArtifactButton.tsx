@@ -1,7 +1,4 @@
-// GOAT Artifacts P1-D: one-click "Save as artifact" for a live visual (LiveVisualFrame) or an html.render page
-// (HtmlRenderDialog). It writes a new html artifact linked to the thread (and its project) on the machine that runs
-// the thread, through artifact_create; a retry after a lost answer reuses the same request key, so it never writes twice.
-// Shown only when that machine's host has artifacts (host_status.artifacts, remoteArtifacts for another machine).
+// Saving targets the thread's machine, so remote threads also require remoteArtifacts support.
 import { useState } from "react";
 import type { ScopedThreadRef } from "@goat2/contracts";
 import { BookmarkIcon, CheckIcon } from "~/components/solar";

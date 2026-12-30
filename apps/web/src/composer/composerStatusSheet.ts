@@ -1,3 +1,4 @@
+import { subscribeToSet } from "../lib/subscribeToSet.ts";
 import { useWebT, webT } from "../i18n/index.ts";
 import { effectiveThreadCwd } from "../host/threadCwd.ts";
 // One-shot session status summary sheet opened by `/status` in the composer (U-23c).
@@ -188,12 +189,7 @@ function emit(): void {
   }
 }
 
-function subscribe(listener: () => void): () => void {
-  listeners.add(listener);
-  return () => {
-    listeners.delete(listener);
-  };
-}
+const subscribe = subscribeToSet(listeners);
 
 export function openComposerStatusSheet(scopeKey: string, snapshot: ComposerStatusSnapshot): void {
   activeSheet = { scopeKey, snapshot };

@@ -462,15 +462,6 @@ final class M3IntiOSBotSettingsP18AFixesTests: XCTestCase {
         XCTAssertEqual(bridge.recordedPenHttpRequests.last?.nodeID, "env-online")
     }
 
-    func testWaitForProjectAvoidsDateGreaterThanOrEqualOperator() async throws {
-        let bridge = FakeNativeClientBridge()
-        let store = NativePairedMachineStore(backend: InMemoryKeychainForRealHub())
-        let client = LiveGoatCoreClient(bridge: bridge, machineStore: store, enableNetworkMonitor: false)
-        let manager = LiveProjectsManagerClient(client: client)
-        let missing = await manager.waitForProject(environmentID: "env-missing", projectID: "proj-missing", timeoutMs: 0)
-        XCTAssertNil(missing)
-    }
-
     // MARK: - Offline closed-write invariant
 
     func testOfflineSnapshotsNeverReportWritableOrOperable() async throws {

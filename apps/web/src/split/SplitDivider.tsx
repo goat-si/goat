@@ -1,7 +1,5 @@
-// The one divider of every split: the thread multiplexer, the Terminals workspace, the bot home's split thread and its
-// docked panel. A 10px band takes the pointer over a 1px line. A drag is drawn at most once per frame through onPreview
-// and saved once through onCommit, so a store or the disk never sees the frames between. Escape or a cancelled pointer
-// puts the start value back, and a drag never takes focus from the terminal or composer the person is typing in.
+// Preview at most once per frame and persist only the final size.
+// Cancellation restores the initial size, and dragging preserves terminal or composer focus.
 import { useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { useLatestRef } from "../lib/useLatest.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
@@ -22,7 +20,6 @@ export interface SplitDividerProps {
   readonly unitPx?: ((divider: HTMLElement) => number) | undefined;
   readonly step: number;
   readonly largeStep: number;
-  /** Draws a value without saving it. */
   readonly onPreview: (value: number, divider: HTMLElement) => void;
   readonly onCommit: (value: number) => void;
   /** Drops the preview after Escape, a cancelled pointer or a drag that ended where it began. Left out, the start value is drawn again. */

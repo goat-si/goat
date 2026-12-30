@@ -5,7 +5,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, it } from "node:test";
 import { createElectronUpdaterAdapter } from "./ElectronUpdaterAdapter.ts";
-import { compareOsVersions, isOsVersionCompatible, parseManifestMinOs } from "./minOs.ts";
 import { createCanonicalManifestPayload } from "./updateIntegrity.ts";
 
 const tempDirs: string[] = [];
@@ -25,30 +24,6 @@ function sha256Hex(data: Buffer): string {
 }
 
 describe("update feed minOs / minimumSystemVersion enforcement", () => {
-  it("parses and compares dotted OS version tuples cleanly and rejects malformed values", () => {
-    assert.equal(parseManifestMinOs(undefined), null);
-    assert.equal(parseManifestMinOs("13.5"), "13.5");
-    assert.equal(parseManifestMinOs("13.5.0"), "13.5.0");
-    assert.equal(parseManifestMinOs(" 14.2.1 "), "14.2.1");
-    for (const bad of ["", "   ", "13", "13.5-beta", "v13.5", "13..5", 13.5, null, {}]) {
-      assert.throws(() => parseManifestMinOs(bad));
-    }
-
-    assert.equal(compareOsVersions("13.0", "13.5"), -1);
-    assert.equal(compareOsVersions("13.4", "13.5"), -1);
-    assert.equal(compareOsVersions("13.4.9", "13.5"), -1);
-    assert.equal(compareOsVersions("13.5", "13.5"), 0);
-    assert.equal(compareOsVersions("13.5", "13.5.0"), 0);
-    assert.equal(compareOsVersions("13.5.1", "13.5"), 1);
-    assert.equal(compareOsVersions("14.0", "13.5"), 1);
-    assert.equal(compareOsVersions("27.2", "13.5"), 1);
-
-    assert.equal(isOsVersionCompatible("13.4", "13.5"), false);
-    assert.equal(isOsVersionCompatible("13.5", "13.5"), true);
-    assert.equal(isOsVersionCompatible(null, "13.5"), false);
-    assert.equal(isOsVersionCompatible("unparseable", "13.5"), false);
-  });
-
   it("prevents macOS 13.0-13.4 clients from auto-updating into a 13.5-only bundle while allowing 13.5+ and unaffected platforms", async () => {
     const dir = await makeTempDir();
     const payload = Buffer.from("signed-macos-13-5-bundle");

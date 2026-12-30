@@ -1,4 +1,3 @@
-// Monochrome Point-and-Ask SnapShot attachment metadata bar (PRD Part 6, DESIGN.md tokens).
 import { useState } from "react";
 import type { SnapShotSource } from "@goat2/contracts";
 import { useWebT } from "../../i18n/index.ts";

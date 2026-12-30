@@ -6,10 +6,7 @@ import { useEffect, useState } from "react";
 import { useDeadlinePassed } from "../hooks/useDeadline.ts";
 import { FaceSeat, type FaceSubject } from "./faceStage.ts";
 
-/**
- * The face to show. It re-reads the clock only when the inputs change or a hold, the finished
- * beat or the sleep threshold passes, so an idle face never re-renders on its own.
- */
+/** Read the clock only on input changes or animation deadlines so idle faces never re-render on a timer. */
 export function useGoatBotFaceState(input: GoatBotFaceInput): GoatBotFaceState {
   const key = goatBotFaceKey(input);
   // The clock is read inside the updaters so a restarted render gets the current time.

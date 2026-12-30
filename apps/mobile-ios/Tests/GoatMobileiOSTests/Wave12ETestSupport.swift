@@ -87,54 +87,6 @@ actor Wave12EGatedReviewService: PRInlineReviewService {
     }
 }
 
-/// Holds the first decision load open so a later load can finish first.
-actor Wave12EGatedDecisionService: DecisionHistoryService {
-    let inner: PreviewDecisionHistoryService
-    private var calls = 0
-    private var firstStarted: CheckedContinuation<Bool, Never>?
-    private var hasFirstStarted = false
-    private var gate: CheckedContinuation<Void, Never>?
-
-    init(inner: PreviewDecisionHistoryService = PreviewDecisionHistoryService()) {
-        self.inner = inner
-    }
-
-    /// Bounded like the review gate: false after 5 s without the first load.
-    func waitUntilFirstLoadStarted() async -> Bool {
-        if hasFirstStarted { return true }
-        let timeout = Task { [weak self] in
-            // discipline-allow: test-fixed-sleep 5 s upper bound only; the wait resumes when the first load starts and this turns a hang into a failure
-            try? await Task.sleep(for: .seconds(5))
-            await self?.expireFirstStarted()
-        }
-        defer { timeout.cancel() }
-        return await withCheckedContinuation { firstStarted = $0 }
-    }
-
-    private func expireFirstStarted() {
-        firstStarted?.resume(returning: false)
-        firstStarted = nil
-    }
-
-    func releaseFirstLoad() {
-        gate?.resume()
-        gate = nil
-    }
-
-    func loadTargets() async -> DecisionHistoryTargets { await inner.loadTargets() }
-
-    func loadDecisions(environmentID: String, includeClosed: Bool, limit: Int) async throws -> DecisionHistoryPage {
-        calls += 1
-        if calls == 1 {
-            hasFirstStarted = true
-            firstStarted?.resume(returning: true)
-            firstStarted = nil
-            await withCheckedContinuation { gate = $0 }
-        }
-        return try await inner.loadDecisions(environmentID: environmentID, includeClosed: includeClosed, limit: limit)
-    }
-}
-
 /// Shared fixtures for the Wave 12E test classes.
 protocol Wave12EFixtures {}
 

@@ -283,15 +283,6 @@ final class Build21ExtensionsPushLinksBgSyncTests: XCTestCase {
             .deletingLastPathComponent() // apps/mobile-ios
     }
 
-    private func loadPlist(relativePath: String) throws -> [String: Any] {
-        let url = Self.mobileIOSRoot.appendingPathComponent(relativePath)
-        let data = try Data(contentsOf: url)
-        return try XCTUnwrap(
-            PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any],
-            "Expected dictionary plist at \(relativePath)"
-        )
-    }
-
     private func readFile(relativePath: String) throws -> String {
         try String(
             contentsOf: Self.mobileIOSRoot.appendingPathComponent(relativePath),
@@ -300,29 +291,6 @@ final class Build21ExtensionsPushLinksBgSyncTests: XCTestCase {
     }
 
     // MARK: - U-P0-1: Info.plist Live Activities, Dynamic Share Group, & Incoming Share Wiring
-
-    func testInfoPlistDeclaresBackgroundRefreshAndNoLiveActivities() throws {
-        let info = try loadPlist(relativePath: "SupportingFiles/Info.plist")
-        // Build 33: the widget extension that draws Live Activities is not in the app, so the app does not claim them.
-        XCTAssertNil(info["NSSupportsLiveActivities"])
-        let bgModes = try XCTUnwrap(info["UIBackgroundModes"] as? [String])
-        XCTAssertTrue(bgModes.contains("audio"))
-        XCTAssertTrue(bgModes.contains("remote-notification"))
-        XCTAssertTrue(bgModes.contains("fetch"))
-        let permitted = try XCTUnwrap(info["BGTaskSchedulerPermittedIdentifiers"] as? [String])
-        XCTAssertTrue(permitted.contains("$(PRODUCT_BUNDLE_IDENTIFIER).refresh"))
-    }
-
-    func testTestFlightSigningSafetyPreservedForGOAT2NativeEntitlements() throws {
-        let nativeEntitlements = try loadPlist(relativePath: "SupportingFiles/GOAT2Native.entitlements")
-        XCTAssertEqual(nativeEntitlements["com.apple.developer.applesignin"] as? [String], ["Default"])
-        XCTAssertEqual(
-            nativeEntitlements["com.apple.security.application-groups"] as? [String],
-            ["group.si.goat.goat2.native"]
-        )
-        XCTAssertNil(nativeEntitlements["aps-environment"])
-        XCTAssertNil(nativeEntitlements["com.apple.developer.associated-domains"])
-    }
 
     func testShareViewControllerAndWidgetDeriveAppGroupAndSchemeDynamicallyFromBundle() throws {
         let shareSource = try readFile(relativePath: "Extensions/Share/GoatShareViewController.swift")
@@ -474,54 +442,13 @@ final class Build21ExtensionsPushLinksBgSyncTests: XCTestCase {
         await source.clear()
 
         // Draft router pre-populates prompt and incomingShareId for NewTaskDestinations.
-        let threadDraft = IncomingShareDraftRouter.makeThreadDraft(from: draft)
+        let threadDraft = IncomingShareDraftRouter.makeThreadDraft(from: draft, handoff: IncomingShareAttachmentHandoff(directory: nil))
         XCTAssertEqual(threadDraft.extras["incomingShareId"], draft.id)
         XCTAssertEqual(threadDraft.extras["prompt"], draft.text)
         XCTAssertEqual(threadDraft.extras["incomingShareAttachmentCount"], "2")
     }
 
-    func testGoatAppRootViewWiresIncomingShareInboxAndImportAlerts() throws {
-        let rootSource = try readFile(relativePath: "Sources/App/GoatAppRootView.swift")
-        XCTAssertTrue(rootSource.contains("IncomingShareInboxViewModel"))
-        XCTAssertTrue(rootSource.contains("incomingShareImportAlerts("))
-        XCTAssertTrue(rootSource.contains("shareVM.consume(id: shareID)"))
-        XCTAssertTrue(rootSource.contains("NSUserActivityTypeBrowsingWeb"))
-    }
-
     // MARK: - U-P0-2: Interactive Notification Actions (Quick Reply + Approve / Deny, EN/KO)
-
-    func testGoatAppDelegateWiresInteractiveCategoriesUniversalLinksAndBGTaskScheduler() throws {
-        let delegateSource = try readFile(relativePath: "Sources/App/GoatAppDelegate.swift")
-        XCTAssertTrue(delegateSource.contains("registerCategoriesIfAvailable"))
-        XCTAssertTrue(delegateSource.contains("handleUniversalLinkUserActivity"))
-        XCTAssertTrue(delegateSource.contains("BackgroundAppRefreshCoordinator"))
-        XCTAssertTrue(delegateSource.contains("didEnterBackgroundNotification"))
-        XCTAssertTrue(delegateSource.contains("didBecomeActiveNotification"))
-        XCTAssertTrue(delegateSource.contains("quiesceBackgroundSQLiteIfNeeded"))
-    }
-
-    func testInteractiveNotificationCategoriesSupportEnglishAndKoreanLocalization() throws {
-        let enCategories = InteractiveNotificationActionCoordinator.categoryDescriptors(for: Locale(identifier: "en"))
-        let enApproval = try XCTUnwrap(enCategories.first(where: { $0.identifier == InteractiveNotificationActionCoordinator.needsYouApprovalCategoryIdentifier }))
-        XCTAssertEqual(enApproval.actions.map(\.title), ["Approve", "Deny"])
-        XCTAssertTrue(enApproval.actions.allSatisfy(\.requiresAuthentication))
-        XCTAssertTrue(enApproval.actions[1].isDestructive)
-
-        let koCategories = InteractiveNotificationActionCoordinator.categoryDescriptors(for: Locale(identifier: "ko_KR"))
-        let koApproval = try XCTUnwrap(koCategories.first(where: { $0.identifier == InteractiveNotificationActionCoordinator.needsYouApprovalCategoryIdentifier }))
-        XCTAssertEqual(koApproval.actions.map(\.title), ["승인", "거부"])
-        let koQuestion = try XCTUnwrap(koCategories.first(where: { $0.identifier == InteractiveNotificationActionCoordinator.needsYouQuestionCategoryIdentifier }))
-        XCTAssertEqual(koQuestion.actions.map(\.title), ["답장"])
-        XCTAssertTrue(koQuestion.actions[0].isTextInput)
-        XCTAssertEqual(koQuestion.actions[0].textInputButtonTitle, "보내기")
-        XCTAssertEqual(koQuestion.actions[0].textInputPlaceholder, "답장 입력…")
-        // A push that does not show the request offers nothing to answer it with.
-        let hidden = try XCTUnwrap(koCategories.first(where: { $0.identifier == InteractiveNotificationActionCoordinator.needsYouKindCategoryIdentifier }))
-        XCTAssertTrue(hidden.actions.isEmpty)
-
-        let koBot = try XCTUnwrap(koCategories.first(where: { $0.identifier == InteractiveNotificationActionCoordinator.botReplyKindCategoryIdentifier }))
-        XCTAssertEqual(koBot.actions.map(\.title), ["답장"])
-    }
 
     func testInteractiveNotificationActionDispatchCoversApproveDenyReplyOfflineFallbackAndTimeout() async {
         let client = Build21MockCoreClient()

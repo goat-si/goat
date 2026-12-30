@@ -1,7 +1,5 @@
-//! Codex settings that hold its native subagents to the thread's GOAT limit (SessionSpec
-//! `native_subagent_limit`), ported from GOAT v1
-//! `apps/server/src/orchestration-v2/Adapters/CodexNativeSubagentConfig.ts` @ 916b5ccc1b2, and the
-//! version check it needs (v1 `packages/shared/src/semver.ts` parseSemver / compareSemverVersions).
+//! Enforce the GOAT native subagent limit with version-specific Codex settings
+//! (CodexNativeSubagentConfig.ts).
 
 use serde_json::{Map, Value, json};
 

@@ -1,11 +1,6 @@
-//! Host window-stack safety policy and peer-metadata redaction (`check_desktop_target_safe`).
-//!
-//! Live OS window-stack probing (macOS CoreGraphics, Windows Win32/DWM, Linux compositor) is owned
-//! by `cua-driver`, which fails closed with redacted refusal metadata (`window_occluded`,
-//! `window_stack_occluded`, `window_stack_unverified`, `security_prompt_active`,
-//! `password_field_protected`). The host keeps baseline target guards (`check_target_baseline_safe`)
-//! and pure policy/redaction evaluation (`check_desktop_target_safe`) for injectable test probes
-//! and cross-boundary verification without leaking peer window titles, bundle IDs, or foreign PIDs.
+//! The driver probes CoreGraphics, Win32/DWM or the Linux compositor and fails closed. The host
+//! enforces baseline target guards and evaluates supplied stacks without exposing peer titles,
+//! bundle IDs or foreign PIDs.
 
 use super::frames::Rect;
 use crate::cua::manifest::is_excluded_application;
@@ -15,19 +10,14 @@ use serde_json::{Map, Value, json};
 /// Delivery modality of a desktop action, governing how live window-stack checks apply.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeliveryMode {
-    /// Background AX/element delivery (`click(ref)`, `set_value`, `invoke_menu`, `select_text`)
-    /// without coordinate or foreground HID dispatch. Normal unrelated windows in front do NOT
-    /// block background AX calls, while secure input, excluded targets, private surfaces, and
-    /// elevated security prompts (e.g. SecurityAgent/loginwindow) still fail closed.
+    /// Background AX ignores ordinary occlusion. Secure input, exclusions, private surfaces and
+    /// elevated security prompts still block delivery.
     BackgroundElement,
-    /// Coordinate pointer delivery (`click({x,y})`, `right_click({x,y})`, `drag`, `scroll({x,y})`,
-    /// `move_cursor({x,y})`) or explicit foreground HID delivery (`foreground: true`,
-    /// `bring_to_front`). Every target screen point must be unoccluded in live front-to-back
-    /// z-order (excluding only explicit non-interactive GOAT cursor overlay window IDs).
+    /// Coordinate or foreground HID delivery requires every target point clear in live z-order.
+    /// Ignore only identified non-interactive GOAT cursor overlays.
     CoordinateOrForeground,
-    /// Keyboard delivery (`type_text`, `press_key`). Checks secure input, target exclusion,
-    /// target private browsing, and fails closed if an excluded/security-prompt/private window is
-    /// frontmost (or occludes foreground HID delivery).
+    /// Typing and key presses check secure input, exclusions and private surfaces on the target
+    /// and frontmost windows.
     Keyboard,
 }
 
@@ -40,9 +30,8 @@ pub struct LiveWindowRecord {
     /// Internal-only title used solely for private-browsing classification; NEVER emitted in
     /// errors, logs, or `Debug` output.
     pub title: Option<String>,
-    /// True when the OS probe had permission to read window titles (e.g. Screen Recording granted
-    /// on macOS). When `false`, a missing title on a browser window is treated as unknown rather
-    /// than "not private".
+    /// Without title access (e.g. macOS Screen Recording), a missing browser title leaves
+    /// privacy unknown.
     pub title_readable: bool,
     pub bounds: Rect,
     pub layer: i32,
@@ -50,8 +39,7 @@ pub struct LiveWindowRecord {
     pub is_on_screen: bool,
     pub alpha: f64,
     pub is_host_owned: bool,
-    /// True ONLY for GOAT's own non-interactive cursor overlay windows (e.g. `computer-use-helper`
-    /// overlay panel), NEVER for the interactive GOAT desktop app window.
+    /// Only GOAT's non-interactive cursor overlay qualifies, never the desktop app.
     pub is_goat_overlay: bool,
 }
 
@@ -80,16 +68,12 @@ pub struct WindowStackTarget {
     pub bundle_id: Option<String>,
     pub private_mode_enabled: bool,
     pub secure_input_active: bool,
-    /// True when a TCC-granted native helper performs authoritative private-title verification at
-    /// dispatch time (so a host lacking its own Screen Recording grant does not falsely block
-    /// non-private browser targets when `CGPreflightScreenCaptureAccess()` is false on the host).
+    /// A TCC-authorized helper can verify private titles at dispatch even when the host lacks
+    /// Screen Recording.
     pub helper_verifies_private_titles: bool,
-    /// Optional PID of GOAT's own non-interactive cursor overlay helper process so its overlay
-    /// panel (which floats right above the bound target) is skipped without excluding the main
-    /// interactive GOAT desktop app window.
+    /// Skip only the cursor helper's overlay, keeping interactive GOAT windows in scope.
     pub overlay_pid: Option<u32>,
-    /// True when the OS process inspector confirmed the target PID is still alive (used by the
-    /// off-screen `BackgroundElement` branch so exited/stale targets still fail closed).
+    /// Off-screen AX delivery requires OS confirmation that the target PID is alive.
     pub target_pid_alive: bool,
 }
 
@@ -269,8 +253,7 @@ pub fn redact_peer_window_metadata(
     }
 }
 
-/// Fail-closed target-level check used when no global live window stack is available
-/// (e.g. Linux Wayland `PlatformDriverOwned` or test passthrough).
+/// Fail closed on target guards even when the driver owns occlusion (e.g. Wayland).
 pub fn check_target_baseline_safe(target: &WindowStackTarget) -> DesktopTargetSafetyOutcome {
     if target.secure_input_active {
         return DesktopTargetSafetyOutcome::Unsafe(DesktopTargetUnsafeRefusal {
@@ -297,10 +280,8 @@ pub fn check_target_baseline_safe(target: &WindowStackTarget) -> DesktopTargetSa
     DesktopTargetSafetyOutcome::Safe
 }
 
-/// Fail-closed live window-stack safety verification (`checkDesktopTargetSafe(liveWindows, points)`).
-///
-/// Validates target visibility, z-order occlusion, excluded apps, host-owned windows, secure
-/// input, and private browsing surfaces without ever leaking peer or excluded window metadata.
+/// Check visibility, occlusion, exclusion, host ownership, secure input and private browsing.
+/// Redact peer metadata on refusal.
 pub fn check_desktop_target_safe(
     target: &WindowStackTarget,
     delivery_mode: DeliveryMode,
@@ -343,10 +324,8 @@ pub fn check_desktop_target_safe(
         .enumerate()
         .find(|(_, w)| w.window_id == target.window_id && w.pid == target.pid && w.is_on_screen);
 
-    // Background AX element delivery can validly address a window that is minimized or on another
-    // Space (not returned by on-screen-only OS window queries). Still fail closed if the target
-    // PID is no longer alive, if the target is a browser whose private title cannot be verified,
-    // or if an elevated system security prompt is active anywhere on screen.
+    // Minimized and off-Space windows may be absent. Background AX still requires a live PID,
+    // verifiable browser privacy and no elevated security prompt.
     let Some((target_pos, target_win)) = target_match else {
         if delivery_mode == DeliveryMode::BackgroundElement {
             if !target.target_pid_alive {
@@ -442,9 +421,8 @@ pub fn check_desktop_target_safe(
         });
     }
 
-    // Windows strictly in front of the target in z-order (higher layer or lower z_order index
-    // among same-or-higher layers, skipping invisible windows, desktop background layers < 0,
-    // non-interactive GOAT cursor overlays, and non-private same-app popovers/menus/sheets).
+    // Compare layer before z-order. Ignore hidden and desktop windows, cursor overlays and
+    // ordinary same-app menus, sheets and popovers.
     let front_windows: Vec<&LiveWindowRecord> = live_windows
         .iter()
         .enumerate()
@@ -491,19 +469,15 @@ pub fn check_desktop_target_safe(
         .iter()
         .find(|w| w.layer >= 0 && is_visible_normal_candidate(w))
         .map(|w| w.window_id);
-    // On macOS, Menubar (layer 24), Control Center (layer 25), and Dock (layer 20) always precede
-    // normal (layer 0) app windows in CGWindowListCopyWindowInfo; compute the frontmost window on
-    // the target's own layer so `is_frontmost` remains accurate for layer-0 apps.
+    // macOS lists the Dock, menu bar and Control Center above layer 0. Check the target's own
+    // layer too.
     let frontmost_target_layer_id = live_windows
         .iter()
         .find(|w| w.layer == target_win.layer && is_visible_normal_candidate(w))
         .map(|w| w.window_id);
 
-    // For all delivery modes: an elevated excluded security prompt (layer > 0, e.g.
-    // SecurityAgent / AuthorizationHost / loginwindow) blocks immediately. In Keyboard mode, an
-    // excluded/private window that is frontmost (or an excluded non-host window covering the
-    // target) also blocks immediately without falsely blocking background typing behind GOAT's
-    // own app window.
+    // Elevated security prompts block all modes. Keyboard also checks frontmost excluded or
+    // private windows and excluded coverage. GOAT's own coverage alone is harmless.
     for front in &front_windows {
         let excluded = is_excluded_window(front);
         let private = is_private_window(front, target.private_mode_enabled);
@@ -647,14 +621,9 @@ pub fn check_desktop_target_safe(
     DesktopTargetSafetyOutcome::Safe
 }
 
-/// Resolves absolute screen points to verify for a desktop input (including drag start, midpoint,
-/// and end so composite drags re-verify across the entire trajectory).
-///
-/// Coordinate space handling:
-/// - `coordinate_space == "window_points"`: window-relative points offset by `window_basis` / `window_bounds`.
-/// - `snapshot_id` present (Windows/Linux screenshot pixel targets): scaled from `screenshot_pixels`
-///   into `window_bounds` and offset by window origin (matching `input_reply.rs`).
-/// - Otherwise: coordinates are already in global screen coordinates (never double-offset).
+/// Resolve global points including drag start, midpoint and end. Offset `window_points` by the
+/// window basis. Scale Windows/Linux `snapshot_id` pixels to window bounds before offsetting
+/// (see input_reply.rs). Other coordinates are already global.
 pub fn resolve_screen_points_for_input(
     tool: &str,
     forwarded: &Map<String, Value>,
@@ -736,8 +705,6 @@ pub fn resolve_screen_points_for_input(
             let (ox, oy) = origin?;
             Some((ox + wx, oy + wy))
         } else {
-            // Coordinates not tagged `window_points` or `snapshot_id` are already in global
-            // screen coordinates; never double-offset by the window origin.
             Some((wx, wy))
         }
     };
@@ -854,8 +821,7 @@ pub fn target_occlusion_coverage(target: Rect, covering: &[Rect]) -> f64 {
 /// verification (`PlatformDriverOwned`). Older drivers fail closed on mutating input.
 pub const DRIVER_WINDOW_STACK_SAFETY_MIN_VERSION: &str = "0.73.1-goat.14";
 
-/// True when `version` is `>= DRIVER_WINDOW_STACK_SAFETY_MIN_VERSION` and therefore owns
-/// live OS window-stack occlusion/security-prompt safety checks.
+/// Whether the driver can enforce live occlusion and security-prompt checks.
 pub fn driver_supports_window_stack_safety(version: &str) -> bool {
     crate::cua::desktop::input_plan::driver_version_at_least(
         version,
@@ -863,9 +829,7 @@ pub fn driver_supports_window_stack_safety(version: &str) -> bool {
     )
 }
 
-/// Production live window-stack probe: delegates live OS window-stack probing to `cua-driver`
-/// across macOS, Windows, and Linux (`PlatformDriverOwned`) while host-side baseline checks
-/// (`check_target_baseline_safe`) continue enforcing secure-input and excluded-app guards.
+/// Delegate live checks to the platform driver while retaining host baseline guards.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct SystemLiveWindowStackProbe;
 

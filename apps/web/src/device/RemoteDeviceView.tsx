@@ -18,7 +18,6 @@ import { useWebT } from "./webI18n";
 
 /** Another machine's device state has no event stream here, so it is read again while the tab is shown. */
 export const REMOTE_DEVICE_TAB_POLL_MS = 5000;
-/** Live remote phone frame cadence while a remote device is active and visible. */
 export const REMOTE_PHONE_FRAME_POLL_MS = 900;
 const SWIPE_THRESHOLD_PX = 12;
 const ALLOWED_RELAY_KEYS = new Set([

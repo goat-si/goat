@@ -142,95 +142,29 @@ fn derive_bot_face_matches_rn_shapes_fnv1a_golden_vectors() {
 }
 
 #[test]
-fn mobile_theme_registry_covers_all_12_palettes_and_rn_tokens() {
-    let all = all_mobile_theme_palettes();
-    assert_eq!(all.len(), 12, "expected 6 palettes x 2 appearances = 12");
-
-    assert_eq!(
-        normalize_mobile_theme_id("goat-code"),
-        MobileThemePaletteId::GoatCode
-    );
-    assert_eq!(
-        normalize_mobile_theme_id("stock"),
-        MobileThemePaletteId::GoatCode
-    );
-    assert_eq!(
-        normalize_mobile_theme_id("default"),
-        MobileThemePaletteId::GoatCode
-    );
-    assert_eq!(
-        normalize_mobile_theme_id("GOAT"),
-        MobileThemePaletteId::GoatCode
-    );
-    assert_eq!(
-        normalize_mobile_theme_id("goat-code-dark"),
-        MobileThemePaletteId::GoatCode
-    );
-    assert_eq!(
-        normalize_mobile_theme_id("goat-chat-light"),
-        MobileThemePaletteId::GoatChat
-    );
-    assert_eq!(
-        normalize_mobile_theme_id("grove"),
-        MobileThemePaletteId::Grove
-    );
-    assert_eq!(
-        normalize_mobile_theme_id("ocean"),
-        MobileThemePaletteId::Ocean
-    );
-    assert_eq!(
-        normalize_mobile_theme_id("ember"),
-        MobileThemePaletteId::Ember
-    );
-    assert_eq!(
-        normalize_mobile_theme_id("iris"),
-        MobileThemePaletteId::Iris
-    );
-    assert_eq!(
-        normalize_mobile_theme_id("unknown-theme"),
-        MobileThemePaletteId::GoatCode
-    );
-
-    let light_goat = resolve_mobile_theme_palette("goat-code", false);
-    assert_eq!(light_goat.id, "goat-code");
-    assert_eq!(light_goat.label, "GOAT");
-    assert!(!light_goat.is_dark);
-    assert_eq!(light_goat.screen, "#F1F2F4");
-    assert_eq!(light_goat.canvas, "#FBFCFD");
-    assert_eq!(light_goat.surface, "#EFF1F5");
-    assert_eq!(light_goat.surface_raised, "#FDFDFE");
-    assert_eq!(light_goat.card, "#FDFDFE");
-    assert_eq!(light_goat.grouped_card, "#EFF1F5");
-    assert_eq!(light_goat.user_bubble, "#EFF1F5");
-    assert_eq!(light_goat.goat_person_message, "#15171B");
-    assert_eq!(light_goat.goat_person_message_foreground, "#FBFCFD");
-    assert_eq!(light_goat.goat_bot_message, "#EBECEE");
-    assert_eq!(light_goat.goat_bot_message_border, "#DCDDDE");
-
-    let dark_goat = resolve_mobile_theme_palette("stock", true);
-    assert_eq!(dark_goat.id, "goat-code");
-    assert!(dark_goat.is_dark);
-    assert_eq!(dark_goat.screen, "#0B0B0D");
-    assert_eq!(dark_goat.canvas, "#16171A");
-    assert_eq!(dark_goat.surface, "#24262C");
-    assert_eq!(dark_goat.surface_raised, "#2B2E35");
-    assert_eq!(dark_goat.card, "#24262C");
-    assert_eq!(dark_goat.grouped_card, "#2B2E35");
-    assert_eq!(dark_goat.user_bubble, "#24262C");
-    assert_eq!(dark_goat.goat_person_message, "#3B3C3F");
-    assert_eq!(dark_goat.goat_person_message_foreground, "#F1F2F5");
-    assert_eq!(dark_goat.goat_bot_message, "#212225");
-    assert_eq!(dark_goat.goat_bot_message_border, "#2C2D30");
-    assert_eq!(dark_goat.pr_draft, "#BCC2CF");
-
-    for palette in &all {
-        if palette.is_dark {
-            assert_eq!(palette.screen, "#0B0B0D", "{} dark screen", palette.id);
-            assert_eq!(palette.pr_draft, "#BCC2CF", "{} dark pr_draft", palette.id);
-        } else {
-            assert_eq!(palette.screen, "#F1F2F4", "{} light screen", palette.id);
-        }
+fn theme_aliases_resolve_to_the_requested_appearance() {
+    for (name, expected) in [
+        ("goat-code", MobileThemePaletteId::GoatCode),
+        ("stock", MobileThemePaletteId::GoatCode),
+        ("default", MobileThemePaletteId::GoatCode),
+        ("GOAT", MobileThemePaletteId::GoatCode),
+        ("goat-code-dark", MobileThemePaletteId::GoatCode),
+        ("goat-chat-light", MobileThemePaletteId::GoatChat),
+        ("grove", MobileThemePaletteId::Grove),
+        ("ocean", MobileThemePaletteId::Ocean),
+        ("ember", MobileThemePaletteId::Ember),
+        ("iris", MobileThemePaletteId::Iris),
+        ("unknown-theme", MobileThemePaletteId::GoatCode),
+    ] {
+        assert_eq!(normalize_mobile_theme_id(name), expected, "{name}");
     }
+
+    let light = resolve_mobile_theme_palette("goat-code", false);
+    let dark = resolve_mobile_theme_palette("stock", true);
+    assert_eq!(light.id, "goat-code");
+    assert_eq!(dark.id, light.id);
+    assert!(!light.is_dark);
+    assert!(dark.is_dark);
 }
 
 #[test]

@@ -8,21 +8,13 @@ import { CHAT_LANE_PADDING } from "../surfaces.ts";
 const NO_LINES: readonly LogLine[] = [];
 
 export interface SettledLines {
-  /** What the timeline shows. */
   readonly lines: readonly LogLine[];
   /** The view's subscription is replaying (thread_caught_up has not come yet). */
   readonly replaying: boolean;
 }
 
-/**
- * The lines a thread's timeline shows. A subscription's replay arrives in many frames: a thread on another machine
- * replays 400-650 frames over the Pen relay in 0.4-0.9 s (docs/lanes/remote-open-latency.md). Showing each one made rows
- * appear, re-measure and jump while the list kept re-pinning to its end (owner P0, 2026-12-04). Until thread_caught_up
- * the timeline keeps the lines it had when the subscription began (lines kept from an earlier view, or none), then
- * shows the caught-up lines in one paint, so the list opens once at its end and later lines append there.
- * A view whose subscription failed is not replaying: it shows every line it holds (an unreachable machine's error
- * turns caughtUp off on the same subscription, and holding its opening lines blanked the thread, owner bug 2026-12-11).
- */
+/** Hold the opening lines until thread_caught_up to avoid scroll jumps across hundreds of Pen frames
+ * (docs/lanes/remote-open-latency.md). Errors also clear caughtUp, so show all available lines on failure. */
 export function useSettledLines(view: ThreadView | undefined): SettledLines {
   const [held, setHeld] = useState<{ threadId: string; subId: string | null; lines: readonly LogLine[] } | null>(null);
   if (!view) return { lines: NO_LINES, replaying: false };
@@ -42,12 +34,7 @@ function SkeletonAnswer() {
   );
 }
 
-/**
- * Stands in for a timeline whose history is still on its way (nothing kept to show yet). Its bars stand in the chat
- * column the rows will fill (CHAT_LANE_PADDING, then v1's `.chat-content-lane`), so the skeleton, the composer and the
- * loaded rows share both edges with the details card open or closed. An answer, the person's bubble and an answer, as a
- * conversation ends. The bars rest still and wait a beat, so a fast open never flashes them.
- */
+/** Match the chat column with or without the details card, and delay the skeleton to avoid flashing on fast opens. */
 export function TimelineReplaySkeleton() {
   const t = useWebT();
   return (

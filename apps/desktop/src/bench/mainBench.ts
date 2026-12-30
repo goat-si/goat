@@ -1,12 +1,5 @@
-// Bench mode, main.ts's side (Part 14 P14-0), kept out of main.ts. The ademark harness measures the packaged app with no
-// debugger through marks the app writes to the harness's FIFO or pipe (desktopBench.ts). startMainBench returns null
-// unless a GOAT2_BENCH* variable is set, and main.ts's every bench call is bench?.x(...): a normal launch loads none of
-// desktopBench.ts and runs nothing for it.
-//
-// With a bench variable set, desktopBench.ts loads with import() and nothing waits for it (main.ts's ready handler holds
-// the first window only for the subsystem chunk): each use chains on that load, marks with the event's own time, so no
-// mark or renderer report is lost or late however the load races the first window. Once the load settled with bench
-// mode refused, pages are no longer told to install the probe. The host's environment loses every GOAT2_BENCH* variable.
+// The first window can open before the benchmark module loads. Queue reports and capture
+// ready-to-show at the event so the import delay does not skew the measurement.
 import { app, BrowserWindow } from "electron";
 import { homedir, userInfo } from "node:os";
 import { defaultDataDirs } from "../app/desktopChannel.ts";
@@ -17,14 +10,10 @@ import { liveHostPidOf } from "./liveHost.ts";
 export interface MainBench {
   /** goat2:host-info's extra field: the page's preload installs its probe (bench/benchProbe.ts), unless refused. */
   hostInfo(): { readonly bench?: true };
-  /**
-   * goat2:bench-renderer: taken only from a trusted top frame (main.ts trustedInvoke), passed on once bench mode is on.
-   * The app window that sends the first trusted report (the first window's "usable") is the one the scenario drives.
-   */
+  // The first trusted report selects the window that receives input.
   report(event: Electron.IpcMainEvent, payload: unknown, trusted: (event: Electron.IpcMainEvent) => boolean): void;
 }
 
-/** The bench driver's view of an app window: its id, the preload command channel and real input events. */
 export function benchWindowPort(win: BrowserWindow): BenchWindowPort {
   return {
     id: win.webContents.id,
@@ -70,7 +59,6 @@ export function startMainBench(
       return null;
     },
   );
-  // The app's first window: its ready-to-show is marked with the event's own time (BrowserWindow events, no main.ts hook).
   app.once("browser-window-created", (_event, win) => {
     win.once("ready-to-show", () => {
       const at = process.hrtime.bigint();

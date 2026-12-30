@@ -42,7 +42,7 @@ final class M3IntiOSRealHubTests: XCTestCase {
         XCTAssertEqual(qr.version, 2)
         XCTAssertEqual(qr.relays, ["wss://158-180-76-7.sslip.io"])
         XCTAssertEqual(qr.direct, ["100.64.1.9:47021"])
-        XCTAssertEqual(qr.inferredRouteKind, .tailscaleDirect)
+        XCTAssertEqual(qr.routeKind, .tailscaleDirect)
         // Must be unpadded Base64URL for Rust `decode_b64url` (`URL_SAFE_NO_PAD`)!
         XCTAssertFalse(qr.serverNoisePubB64.contains("="))
         XCTAssertFalse(qr.serverNoisePubB64.contains("+"))

@@ -6,10 +6,6 @@ import { goatBotPreviewText } from "@goat2/client/goat-bot-preview-text";
 import type { ScopedThreadRef } from "@goat2/contracts";
 import type { ThreadCard } from "@goat2/contracts-rs";
 
-/**
- * A side chat's tab name. Jun's open point (PRD part3/side-chat.md section 10): fixed "Side N" (built) or an automatic
- * title after the first answer; this function and sideChatNumber are the one place to change.
- */
 export function sideChatTitle(n: number): string {
   return "Side " + n;
 }
@@ -20,7 +16,6 @@ export function sideChatNumber(title: string): number | null {
   return match ? Number(match[1]) : null;
 }
 
-/** The thread shell fields that place a side chat under its parent and order its tab. */
 interface SideChatShell {
   readonly id: string;
   readonly environmentId: string;
@@ -31,11 +26,8 @@ interface SideChatShell {
   readonly deletedAt: string | null;
 }
 
-/**
- * The parent's live side chats, oldest first. A GOAT 2 card carries no creation time (seam cardShell maps createdAt from
- * updatedAt) and thread ids are random, so the order is the number in "Side N", which only grows; side chats without a
- * number come first, by their shell's createdAt.
- */
+/** Card timestamps reflect updates and IDs are random, so order by side number.
+ * Unnumbered chats come first in shell timestamp order. */
 export function listSideChatThreads<Shell extends SideChatShell>(
   shells: ReadonlyArray<Shell>,
   parent: ScopedThreadRef,
@@ -67,7 +59,6 @@ export function retireSideChatCommand(threadId: string) {
   return { type: "archive_thread", threadId, archived: true } as const;
 }
 
-/** Reopens an archived side chat (Undo toast or archived side-chats drawer). */
 export function restoreSideChatCommand(threadId: string) {
   return { type: "archive_thread", threadId, archived: false } as const;
 }
@@ -85,10 +76,6 @@ export function truncateSideChatSummary(raw: string, maxChars = SIDE_CHAT_SUMMAR
   return chars.slice(0, Math.max(1, maxChars - 1)).join("").trimEnd() + "…";
 }
 
-/**
- * Computes a clean 40-char auto-summary for a side chat from its custom title (when distinct from "Side N"),
- * its first user prompt in `lines`, or its latest answer excerpt. Returns null when the side chat has no summary yet.
- */
 export function sideChatAutoSummary(
   card: Pick<ThreadCard, "title" | "latestAnswerExcerpt"> | undefined,
   lines?: ReadonlyArray<{ readonly type: string; readonly text?: string | undefined; readonly from?: { readonly kind?: string | undefined } | undefined }>,
@@ -117,11 +104,7 @@ export function sideChatAutoSummary(
   return null;
 }
 
-/**
- * Assigns permanent numbered tab labels ("Side 1", "Side 2", …) for all side chats belonging to `parentId`,
- * preserving any remembered or explicit "Side N" label so host auto-titles or archive/restore timestamps
- * never renumber or swap tabs.
- */
+/** Preserve remembered or explicit numbers so automatic titles and archive or restore events cannot swap tabs. */
 export function permanentSideChatLabels(
   cards: Readonly<
     Record<
@@ -204,10 +187,7 @@ export function listArchivedSideChatThreads<
     );
 }
 
-/**
- * Whether closing the side chat asks first (PRD part3/side-chat.md section 1: when the side chat has a conversation): an answer, a run or a
- * question on the card, a message still in the outbox, or a user message in the lines this client holds.
- */
+/** Pending input counts as a conversation so closing the tab archives the thread instead of deleting it. */
 export function sideChatHasMessages(
   card: Pick<ThreadCard, "latestAnswerExcerpt" | "status"> | undefined,
   lines: ReadonlyArray<{ readonly type: string }> | undefined,

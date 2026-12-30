@@ -1,15 +1,15 @@
 //! Deterministic zero-sleep tests for ConnectionGovernor, OPT-4, OPT-8, route racing,
 //! sticky winner hysteresis, fast failover, 1:1 socket_id fencing, and circuit breaker.
 
+use super::tests_regressions::{host, lan, relay};
 use crate::contracts::{AppLifecyclePhase, ClientSurface};
 
 use super::{
     CatalogHostInput, ConnectionStatus, ConnectionSupervisor, DIRECT_HEAD_START_MS,
     DIRECT_SOCKET_BACKGROUND_CLOSE_MS, DIRECT_SOCKET_RELAY_IDLE_CLOSE_MS,
-    DIRECT_SOCKET_SWITCH_GRACE_MS, DirectAddressHint, DrainState, GovernorHostState, HostRole,
-    KEEPALIVE_MOBILE_QUIET_INTERVAL_MS, MOBILE_RESUME_SETTLE_MS, MachineConnectionKind,
-    NetworkConnectivity, PEN_OVER_CAP_BACKOFF_MS, PEN_OVER_CAP_CLOSE_CODE, PeerReachability,
-    RouteCandidate, RouteKind, RoutePreference, STICKY_WINNER_HYSTERESIS_MS,
+    DIRECT_SOCKET_SWITCH_GRACE_MS, DirectAddressHint, GovernorHostState,
+    KEEPALIVE_MOBILE_QUIET_INTERVAL_MS, MOBILE_RESUME_SETTLE_MS, NetworkConnectivity,
+    PEN_OVER_CAP_BACKOFF_MS, PEN_OVER_CAP_CLOSE_CODE, RouteKind, STICKY_WINNER_HYSTERESIS_MS,
     SocketEventDisposition, SocketEvictionReason, SubscriptionFreezeReason, SupervisorCommand,
     SupervisorConfig, SupervisorEvent,
 };
@@ -26,18 +26,8 @@ fn seed_host(sup: &mut ConnectionSupervisor, id: &str, with_direct: bool) {
         vec![]
     };
     sup.upsert_host(CatalogHostInput {
-        environment_id: id.into(),
-        display_name: format!("Host {id}"),
-        role: HostRole::Linked,
-        connection_kind: MachineConnectionKind::Pen,
-        is_hub: id == "home",
-        enabled: true,
-        reachability: PeerReachability::Reachable,
-        server_version: Some("0.2.0".into()),
-        drain_state: DrainState::Active,
-        route_preference: RoutePreference::Auto,
         direct_addresses,
-        last_seen_ms: Some(1_000),
+        ..host(id)
     })
     .expect("upsert host");
 }
@@ -160,20 +150,7 @@ fn route_racing_sticky_hysteresis_fast_failover_and_socket_id_fencing() {
     let mut sup = ConnectionSupervisor::with_default_config();
     seed_host(&mut sup, "env-1", true);
 
-    let candidates = vec![
-        RouteCandidate {
-            route_id: "lan-1".into(),
-            route_kind: RouteKind::DirectLan,
-            endpoint: "192.168.1.25:8443".into(),
-            rtt_estimate_ms: Some(12),
-        },
-        RouteCandidate {
-            route_id: "relay-1".into(),
-            route_kind: RouteKind::PenRelay,
-            endpoint: "wss://relay.goat.si".into(),
-            rtt_estimate_ms: Some(80),
-        },
-    ];
+    let candidates = vec![lan("lan-1", "192.168.1.25:8443", 12), relay("relay-1", 80)];
 
     let sock_ids = sup
         .request_connect("env-1", candidates.clone(), 1_000)
@@ -480,4 +457,133 @@ fn circuit_breaker_over_cap_and_revocation_semantics() {
             ..
         } if environment_id == "env-cb"
     )));
+}
+
+#[test]
+fn circuit_breaker_escalates_with_jitter_and_resets_on_recovery() {
+    let config = SupervisorConfig {
+        circuit_failure_threshold: 2,
+        circuit_cooldown_ms: 10_000,
+        rng_seed: 0x1234_5678_9ABC_DEF0,
+        ..SupervisorConfig::default()
+    };
+    let mut sup = ConnectionSupervisor::new(config).expect("valid config");
+    seed_host(&mut sup, "env-offline", false);
+
+    // Failure 1 -> Backoff.
+    let s1 = sup
+        .request_connect("env-offline", vec![], 1_000)
+        .expect("dial 1");
+    let _ = sup.take_commands();
+    sup.on_socket_closed("env-offline", &s1[0], None, "timeout".into(), 1_500);
+    let retry_1 = match sup.host_state("env-offline") {
+        GovernorHostState::Backoff { retry_at_ms, .. } => retry_at_ms,
+        other => panic!("expected Backoff, got {other:?}"),
+    };
+
+    // Failure 2 -> CircuitOpen trip #1: [10_000, 12_500] ms.
+    sup.tick(retry_1);
+    let d2 = sup
+        .take_commands()
+        .into_iter()
+        .find_map(|c| match c {
+            SupervisorCommand::DialSocket { socket_id, .. } => Some(socket_id),
+            _ => None,
+        })
+        .expect("dial 2");
+    let t2 = retry_1 + 100;
+    sup.on_socket_closed("env-offline", &d2, None, "offline".into(), t2);
+    let cooldown_1 = match sup.host_state("env-offline") {
+        GovernorHostState::CircuitOpen {
+            cooldown_until_ms, ..
+        } => cooldown_until_ms - t2,
+        other => panic!("expected CircuitOpen #1, got {other:?}"),
+    };
+    assert!(
+        (10_000..=12_500).contains(&cooldown_1),
+        "trip #1 cooldown should be in [10_000, 12_500], got {cooldown_1}"
+    );
+
+    // Failure 3 -> CircuitOpen trip #2: escalated 2x [20_000, 25_000] ms.
+    let wake_2 = t2 + cooldown_1;
+    sup.tick(wake_2);
+    let d3 = sup
+        .take_commands()
+        .into_iter()
+        .find_map(|c| match c {
+            SupervisorCommand::DialSocket { socket_id, .. } => Some(socket_id),
+            _ => None,
+        })
+        .expect("dial 3");
+    let t3 = wake_2 + 100;
+    sup.on_socket_closed("env-offline", &d3, None, "offline".into(), t3);
+    let cooldown_2 = match sup.host_state("env-offline") {
+        GovernorHostState::CircuitOpen {
+            cooldown_until_ms, ..
+        } => cooldown_until_ms - t3,
+        other => panic!("expected CircuitOpen #2, got {other:?}"),
+    };
+    assert!(
+        (20_000..=25_000).contains(&cooldown_2),
+        "trip #2 cooldown should escalate to [20_000, 25_000], got {cooldown_2}"
+    );
+
+    // Failure 4 -> CircuitOpen trip #3: capped at 4x [40_000, 50_000] ms.
+    let wake_3 = t3 + cooldown_2;
+    sup.tick(wake_3);
+    let d4 = sup
+        .take_commands()
+        .into_iter()
+        .find_map(|c| match c {
+            SupervisorCommand::DialSocket { socket_id, .. } => Some(socket_id),
+            _ => None,
+        })
+        .expect("dial 4");
+    let t4 = wake_3 + 100;
+    sup.on_socket_closed("env-offline", &d4, None, "offline".into(), t4);
+    let cooldown_3 = match sup.host_state("env-offline") {
+        GovernorHostState::CircuitOpen {
+            cooldown_until_ms, ..
+        } => cooldown_until_ms - t4,
+        other => panic!("expected CircuitOpen #3, got {other:?}"),
+    };
+    assert!(
+        (40_000..=50_000).contains(&cooldown_3),
+        "trip #3 cooldown should escalate to [40_000, 50_000], got {cooldown_3}"
+    );
+
+    // Failure 5 -> CircuitOpen trip #4: stays bounded at 4x [40_000, 50_000] ms.
+    let wake_4 = t4 + cooldown_3;
+    sup.tick(wake_4);
+    let d5 = sup
+        .take_commands()
+        .into_iter()
+        .find_map(|c| match c {
+            SupervisorCommand::DialSocket { socket_id, .. } => Some(socket_id),
+            _ => None,
+        })
+        .expect("dial 5");
+    let t5 = wake_4 + 100;
+    sup.on_socket_closed("env-offline", &d5, None, "offline".into(), t5);
+    let cooldown_4 = match sup.host_state("env-offline") {
+        GovernorHostState::CircuitOpen {
+            cooldown_until_ms, ..
+        } => cooldown_until_ms - t5,
+        other => panic!("expected CircuitOpen #4, got {other:?}"),
+    };
+    assert!(
+        (40_000..=50_000).contains(&cooldown_4),
+        "trip #4 cooldown should stay bounded in [40_000, 50_000], got {cooldown_4}"
+    );
+
+    // Network path change immediately clears circuit escalation and dials.
+    sup.on_network_path_changed(t5 + 1_000);
+    let recovery_dials = sup.take_commands();
+    assert!(
+        recovery_dials.iter().any(|c| matches!(
+            c,
+            SupervisorCommand::DialSocket { environment_id, .. } if environment_id == "env-offline"
+        )),
+        "network recovery must immediately redial an offline host"
+    );
 }

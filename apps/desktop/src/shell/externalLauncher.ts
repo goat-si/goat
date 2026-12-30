@@ -1,8 +1,3 @@
-// External editor & file manager launcher lifted from GOAT v1:
-// - packages/contracts/src/editor.ts (EDITORS, EditorId, EditorLaunchStyle, FileManagerRevealKind)
-// - packages/shared/src/editor.ts (resolveEditorCommand, macOS/Windows/Linux bundle & Toolbox discovery, OpenZFS zed probe)
-// - apps/server/src/process/externalLauncher.ts (resolveCommandEditorArgs, file-manager open/reveal, .app validation, env sanitization)
-// Adapted to plain Node/Electron (no Effect services) with injectable deps for unit testing.
 import { execFile as nodeExecFile, spawn as nodeSpawn } from "node:child_process";
 import { constants as fsConstants } from "node:fs";
 import { homedir } from "node:os";
@@ -270,11 +265,7 @@ export function validateTargetPath(rawPath: string): string {
   return trimmed;
 }
 
-/**
- * Enforces an absolute local filesystem path: rejects relative paths, leading `-` flag injection,
- * POSIX `//` prefixes, Windows UNC (`\\server\share`, `//server/share`), device paths (`\\?\`, `\\.\`),
- * and drive-relative paths (`C:foo`).
- */
+// Require local absolute paths to exclude option injection, network shares and device paths.
 export function validateAbsoluteLocalPath(rawPath: string, platform: NodeJS.Platform): string {
   const validated = validateTargetPath(rawPath);
   if (validated.startsWith("-")) {
@@ -292,11 +283,8 @@ export function validateAbsoluteLocalPath(rawPath: string, platform: NodeJS.Plat
   return validated;
 }
 
-/**
- * Resolves a safe `cmd.exe /d /s /c` launch for Windows `.cmd`/`.bat` shims (Node 22+ rejects
- * direct `spawn` of `.cmd`/`.bat` with `shell: false` via EINVAL). Rejects any cmd metacharacter
- * or trailing backslash that could escape quoting.
- */
+// Node 22+ rejects direct .cmd and .bat spawns. Reject metacharacters and trailing backslashes
+// that can break out of cmd.exe quoting.
 export function resolveWindowsCmdShimLaunch(
   command: string,
   args: readonly string[],
@@ -341,7 +329,6 @@ export function formatTargetWithPosition(rawPath: string, line?: number, col?: n
   if (col !== undefined && (!Number.isInteger(col) || col < 1)) {
     throw new Error(`Invalid column number: ${String(col)}`);
   }
-  // If caller already appended :line[:col], keep it untouched.
   if (parseTargetPathAndPosition(validated) !== null) return validated;
   return col !== undefined ? `${validated}:${line}:${col}` : `${validated}:${line}`;
 }
@@ -374,10 +361,6 @@ export function resolveCommandEditorArgs(
   }
 }
 
-/**
- * Strips Electron Node-mode, GOAT 2 internal (`GOAT2_*`), and Node inspector environment variables
- * before launching an external editor process (v1 readExternalLaunchEnv + GOAT 2 inspectorGuard).
- */
 export function sanitizeExternalLaunchEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const sanitized: NodeJS.ProcessEnv = { ...env };
   delete sanitized.ELECTRON_RUN_AS_NODE;

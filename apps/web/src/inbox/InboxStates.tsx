@@ -1,4 +1,3 @@
-// Matched-geometry loading skeletons and safe wire-slug humanizer for Inbox surfaces (UX-STATE-01).
 import { ChevronRightIcon } from "../components/solar";
 import { Button } from "../components/ui/button";
 import { localizeHostError } from "../i18n/hostErrors.ts";
@@ -7,11 +6,7 @@ import "../motion/microMotion.css";
 
 const SNAKE_SLUG_RE = /^[a-z0-9]+(?:_[a-z0-9]+)+$/;
 
-/**
- * Formats wholly snake_case wire reason slugs (e.g. `policy_requires_approval`) into readable
- * sentence-case text while leaving natural agent/host prose untouched (running known host errors
- * through `localizeHostError`).
- */
+/** Only convert whole snake_case reason codes to sentence case. Preserve prose except for known host errors. */
 export function humanizeInboxReason(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed) return "";

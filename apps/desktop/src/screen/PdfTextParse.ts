@@ -1,5 +1,4 @@
-// The PDF object layer of PdfText.ts: lexer, values, indirect objects (object streams included), filters and the page
-// tree, every structure bounded by PDF_TEXT_LIMITS. The Rust copy is direct_cdp/pdf_text/parse.rs.
+// Bounded PDF object layer for PdfText.ts; Rust parity in direct_cdp/pdf_text/parse.rs.
 import { constants as zlibConstants, inflateSync } from "node:zlib";
 
 export const PDF_TEXT_LIMITS = {
@@ -7,20 +6,12 @@ export const PDF_TEXT_LIMITS = {
   maxObjects: 20_000,
   maxPages: 1_000,
   maxStreamBytes: 4 * 1024 * 1024,
-  /** Decoded bytes per document, every stream counted each time it is read (repeated references included). */
   maxDecodedBytes: 32 * 1024 * 1024,
-  /** ToUnicode mapping entries written per document, overwrites included. */
   maxCmapEntries: 1_000_000,
-  /** Bytes the object parser may consume per document (objects, trailers, object-stream entries; a re-parse counts). */
   maxParsedBytes: 32 * 1024 * 1024,
-  /** Values the object parser may build per document, counted as it builds them (a re-parse counts again). */
   maxParsedNodes: 1_000_000,
-  /** Visits per document: page-tree edges, content references and filter stages, each counted before it is
-   * followed, failed lookups and empty streams included, so shared arrays cannot multiply the walk. */
   maxWork: 1_000_000,
-  /** Longest text one ToUnicode code may map to (ligatures and decompositions are a few units). */
   maxCmapDestUnits: 256,
-  /** Text all ToUnicode mappings of a document may hold, in UTF-16 units. */
   maxCmapChars: 4_000_000,
   maxOperators: 2_000_000,
   maxNesting: 32,
@@ -51,12 +42,9 @@ export class Budget {
   work = 0;
   operators = 0;
   truncated = false;
-  /** Something that was read could not be (a stream that would not decode, an object or content that would not
-   * parse, a form past the depth cap): the print scan then cannot vouch for the whole document. */
+  // True when any decode/parse/depth cap failed so scanPdfText fails closed.
   incomplete = false;
 }
-
-// ---- Lexer (shared by objects and content streams) ----
 
 export const WS = new Set([0, 9, 10, 12, 13, 32]);
 const DELIM = new Set([0x28, 0x29, 0x3c, 0x3e, 0x5b, 0x5d, 0x7b, 0x7d, 0x2f, 0x25]);
@@ -73,7 +61,6 @@ type Tok =
 export class Lexer {
   readonly b: Uint8Array;
   pos: number;
-  /** Values parseValue may still build from this lexer; past it parseValue answers undefined and sets exhausted. */
   room = Number.POSITIVE_INFINITY;
   exhausted = false;
   constructor(b: Uint8Array, pos = 0) {
@@ -183,7 +170,6 @@ export class Lexer {
         else if (n === 13) {
           if (b[this.pos] === 10) this.pos += 1;
         } else if (n === 10) {
-          // a line continuation adds nothing
         } else if (n >= 0x30 && n <= 0x37) {
           let code = n - 0x30;
           for (let k = 0; k < 2; k += 1) {
@@ -207,12 +193,8 @@ export class Lexer {
   }
 }
 
-export /**
- * The next "N G obj" header at or after `from`: the object number and where "obj" ends. Linear: each "obj" walks back
- * over whitespace and digits only up to the previous token, so no run of digits is scanned twice (a regular
- * expression here backtracks quadratically on long digit runs). The Rust copy is parse.rs next_object_header.
- */
-function nextObjectHeader(b: Uint8Array, text: string, from: number): { readonly num: number; readonly end: number } | null {
+// Linear backward scan for "N G obj" (avoids quadratic regex backtracking on long digit runs).
+export function nextObjectHeader(b: Uint8Array, text: string, from: number): { readonly num: number; readonly end: number } | null {
   const isDigit = (c: number | undefined): boolean => c !== undefined && c >= 0x30 && c <= 0x39;
   const isWord = (c: number | undefined): boolean =>
     c !== undefined && ((c >= 0x30 && c <= 0x39) || (c >= 0x41 && c <= 0x5a) || (c >= 0x61 && c <= 0x7a) || c === 0x5f);
@@ -249,10 +231,6 @@ export function latin1(bytes: Uint8Array): string {
   return parts.join("");
 }
 
-/**
- * Parses one value; undefined on malformed or too deeply nested input (the caller stops reading it), or once the
- * lexer's room is spent: every value is counted before it is built, so a budget holds however large the array.
- */
 export function parseValue(lx: Lexer, depth: number, first?: Tok): PdfValue | undefined {
   if (depth > PDF_TEXT_LIMITS.maxNesting) return undefined;
   if (lx.room <= 0) {
@@ -309,8 +287,6 @@ export function parseValue(lx: Lexer, depth: number, first?: Tok): PdfValue | un
   }
 }
 
-// ---- Document ----
-
 export class PdfDoc {
   readonly objects = new Map<number, PdfObject>();
   readonly trailers: PdfDict[] = [];
@@ -321,7 +297,6 @@ export class PdfDoc {
     this.budget = budget;
   }
 
-  /** Charges `units` of document work; false once the work budget is spent (the caller stops there). */
   spend(units: number): boolean {
     this.budget.work += units;
     if (this.budget.work <= PDF_TEXT_LIMITS.maxWork) return true;
@@ -330,11 +305,6 @@ export class PdfDoc {
     return false;
   }
 
-  /**
-   * Parses one value at `start` within what is left of the document's parse budgets: the lexer sees only the bytes
-   * left and may build only the values left, so nothing past a budget is ever allocated. Null once a budget is spent
-   * (the load stops there); the value is undefined when the input there does not parse.
-   */
   private parseAt(data: Uint8Array, start: number): { readonly value: PdfValue | undefined; readonly end: number } | null {
     const clip = Math.min(data.length, start + Math.max(0, PDF_TEXT_LIMITS.maxParsedBytes - this.budget.parsed));
     const lx = new Lexer(clip === data.length ? data : data.subarray(0, clip), start);
@@ -463,14 +433,10 @@ export class PdfDoc {
     return null;
   }
 
-  /** The decoded stream bytes, or null for an unsupported filter, corrupt data or past the decoded-bytes budget. */
+  // Charge work, filter stages, raw input, and decoded output on every read so repeated refs cannot multiply work.
   decode(stream: PdfStream): Uint8Array | null {
-    // Every read is work, one unit plus one per filter stage, charged before the filters are even listed: a large
-    // filter array shared by an empty stream that many references repeat cannot multiply the work.
     const filter = this.resolve(stream.dict.get("Filter"));
     if (!this.spend(1 + (Array.isArray(filter) ? filter.length : 1))) return null;
-    // Every read counts, its input before decoding and its output after, so a content array or form that repeats one
-    // stream cannot multiply the work, and nothing is read once the budget is spent.
     if (this.budget.decoded + stream.raw.length > PDF_TEXT_LIMITS.maxDecodedBytes) {
       this.budget.truncated = true;
       this.budget.incomplete = true;
@@ -508,7 +474,6 @@ export class PdfDoc {
         try {
           data = inflateSync(data, { maxOutputLength: room, finishFlush: zlibConstants.Z_SYNC_FLUSH });
         } catch (error) {
-          // Past the size cap the stream is skipped and the result says it was cut; a corrupt stream is skipped.
           if (error instanceof RangeError) this.budget.truncated = true;
           return null;
         }
@@ -521,7 +486,6 @@ export class PdfDoc {
         }
         data = out;
       } else return null;
-      // Every stage stays within the per-stream cap, so a filter chain cannot grow past it.
       if (data.length > PDF_TEXT_LIMITS.maxStreamBytes) {
         this.budget.truncated = true;
         return null;
@@ -530,7 +494,6 @@ export class PdfDoc {
     return data;
   }
 
-  /** Pages in reading order with their resources: the catalog's page tree, else every page object by number. */
   pages(): Array<{ readonly dict: PdfDict; readonly resources: PdfDict | null }> {
     const out: Array<{ dict: PdfDict; resources: PdfDict | null }> = [];
     const seen = new Set<PdfDict>();
@@ -563,7 +526,6 @@ export class PdfDoc {
     return out;
   }
 
-  /** Streams that look like page content when no page survived (a cut download): no Type, Subtype or font data. */
   looseContentStreams(): PdfStream[] {
     const out: PdfStream[] = [];
     for (const [, obj] of [...this.objects.entries()].sort(([a], [b]) => a - b)) {
@@ -592,7 +554,6 @@ function asciiHex(data: Uint8Array): Uint8Array {
   return Uint8Array.from(out);
 }
 
-/** ASCII85 decoding, or null past `cap` output bytes ("z" turns one byte into four). */
 function ascii85(data: Uint8Array, cap: number): Uint8Array | null {
   const out: number[] = [];
   const group: number[] = [];

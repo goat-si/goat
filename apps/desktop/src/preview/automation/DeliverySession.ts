@@ -1,17 +1,5 @@
-// The P3-B redaction delivery session (agreed with P3-S, 2026-11-30): the cross-call fence for page text sent to one
-// model conversation. Every observe() / logs() / read / fetch / evaluate result is admitted here before it leaves the
-// port. Recipient = ref.threadId, shared by all of that thread's tabs and calls. Secrets and history stay in P3-B
-// memory; the host gets only Delivery metadata.
-//
-// Strict fail-closed secret memory per recipient:
-// - Sensitive DOM field values, user-entered filledSecrets (`filled: true`), and eligible credential cookies
-//   (filtered by `shouldRedactCookie` so public locale/currency/boolean/city/domain/analytics/consent cookies neither
-//   shred public text nor bloat the dictionary) are enrolled and NEVER evicted while the session lives.
-// - Caps (recipients, values, value sizes, forms, incomplete history) remain strictly fail-closed (`redaction_history_lost`).
-//   Safe tab housekeeping (`list_tabs`, direct `select_tab`, `close_tab`, `status`, `emulate({ reset: true })`) checks
-//   `isLost()` and returns redacted metadata so the thread browser never permanently bricks on cap loss.
-//
-// Restart (owner decision 2026-11-30, option A): sessions live in memory only (no secrets at rest).
+// Per-thread in-memory redaction delivery session: masks and tracks cross-call fragment coverage
+// across observe/logs/fetch/evaluate outputs, failing closed (redaction_history_lost) on any cap hit.
 import { type AutomationRefusal, refusal } from "./AutomationPort.ts";
 import {
   COVERAGE_MIN_VALUE,
@@ -36,9 +24,7 @@ const PROJECTION_PADDING = ["A".repeat(64), "0".repeat(64)];
 
 export interface Delivery {
   readonly recipient: string;
-  /** Per recipient, from 1, in this desktop process. */
   readonly seq: number;
-  /** The recipient's first delivery since this desktop process started: earlier masking memory is gone. */
   readonly historyReset: boolean;
 }
 
@@ -46,10 +32,8 @@ export interface DeliveryLimits {
   readonly maxRecipients: number;
   readonly maxValues: number;
   readonly maxForms: number;
-  /** One value's length, and all of a recipient's values together (checked before encoding; review P2-3 on 13dc2f5). */
   readonly maxValueChars: number;
   readonly maxTotalValueChars: number;
-  /** Distinct delivered tokens kept to seed coverage for values learned later (review P1-2 on 13dc2f5). */
   readonly maxHistoryTokens: number;
   readonly maxHistoryChars: number;
 }
@@ -68,7 +52,6 @@ export interface RememberOptions {
   readonly selectLabels?: ReadonlyArray<string>;
 }
 
-/** The forms a value is tracked in (lower case): verbatim, JSON, URL-encoded, form-encoded, digits of a numeric value. */
 export function coverageForms(value: string): string[] {
   const forms = new Set<string>([value, JSON.stringify(value).slice(1, -1)]);
   for (const encode of [encodeURIComponent, (text: string) => new URLSearchParams({ v: text }).toString().slice(2)]) {
@@ -84,7 +67,6 @@ export function coverageForms(value: string): string[] {
 
 const NUMERIC = /^[+-]?(?:0x[\da-f_]+|0o[0-7_]+|0b[01_]+|(?:\d[\d_]*\.?[\d_]*|\.\d[\d_]*)(?:e[+-]?\d+)?)$/i;
 
-/** A delivered string's tokens (lower case): whitespace and punctuation runs, plus numeric spellings normalised. */
 export function fragmentTokens(text: string): string[] {
   const out = new Set<string>();
   for (const word of text.split(/\s+/u)) {
@@ -104,21 +86,18 @@ export function fragmentTokens(text: string): string[] {
 interface Session {
   readonly values: Set<string>;
   readonly cookies: Map<string, Cookie>;
-  /** Raw values already enrolled in session.coverage (distinct from values/cookies so mask-only entries can later upgrade to coverage). */
+  /** Distinct from values/cookies so mask-only entries can later upgrade to coverage tracking. */
   readonly coverageValues: Set<string>;
   valueChars: number;
-  /** form -> covered positions. */
   readonly coverage: Map<string, Uint8Array>;
-  /** Distinct tokens already delivered (lower case), to seed a later value's coverage. */
   readonly history: Set<string>;
   historyChars: number;
-  /** false once a delivered token could not be kept: a new value cannot be checked (fail closed). */
+  /** False once a delivered token could not be retained; future coverage enrollments fail closed. */
   historyComplete: boolean;
   tail: string;
   seq: number;
 }
 
-/** Marks every occurrence of every fragment in form; returns the new map or undefined when no new positions were covered. */
 function cover(form: string, covered: Uint8Array, fragments: Iterable<string>): Uint8Array | undefined {
   let next: Uint8Array | undefined;
   for (const fragment of fragments) {
@@ -182,14 +161,10 @@ export function createDeliverySessions(input: {
   };
 
   return {
-    /** True when this recipient's redaction memory has been permanently invalidated. */
     isLost(recipient: string): boolean {
       return lost.has(recipient);
     },
 
-    /**
-     * Adds secrets a tab of this recipient holds or GOAT filled. false: a cap was hit and the recipient is lost.
-     */
     remember(
       recipient: string,
       values: ReadonlyArray<string>,
@@ -256,14 +231,12 @@ export function createDeliverySessions(input: {
       return true;
     },
 
-    /** The raw values this recipient's masking knows (field values, filled secrets, cookies): main-process checks only. */
     knownValues(recipient: string): ReadonlyArray<string> | AutomationRefusal {
       const session = sessionFor(recipient);
       if (session === null) return lostRefusal(recipient);
       return [...session.values, ...[...session.cookies.values()].map((cookie) => cookie.value)];
     },
 
-    /** The masking finalizeObservation / finalizeLogs use for this recipient. */
     masking(recipient: string): ObservationMasking | AutomationRefusal {
       const session = sessionFor(recipient);
       if (session === null) return lostRefusal(recipient);
@@ -275,11 +248,7 @@ export function createDeliverySessions(input: {
       });
     },
 
-    /**
-     * Admits a finished result's slots (observationSlots / logsSlots) for delivery: contiguous check against the
-     * tail, prefix projection and the coverage rule; it may replace slots. Refused: nothing is recorded and the
-     * result must not be sent.
-     */
+    /** Checks cross-call tail masking, prefix projection, and fragment coverage; refuses whole delivery on completion. */
     admit(recipient: string, slots: ReadonlyArray<Slot>): Delivery | AutomationRefusal {
       const session = sessionFor(recipient);
       if (session === null) return lostRefusal(recipient);
@@ -292,7 +261,7 @@ export function createDeliverySessions(input: {
       const tailSlot: Slot = { get: () => tail, set: () => undefined, max: Infinity, readOnly: true };
       maskAcrossSlots([tailSlot, ...slots], mask, input.replacement);
 
-      // Prefix projection: one P3-V pass over every candidate token, padded, one per line.
+      // Prefix projection: detect tokens that look like prefixes of redacted secrets.
       const tokens = [...new Set(slots.flatMap((slot) => slot.get().split(/\s+/u)).filter((token) => token.length >= MIN_FRAGMENT))];
       if (tokens.length > 0) {
         const flagged = new Set<string>();
@@ -368,7 +337,6 @@ export function createDeliverySessions(input: {
       return { recipient, seq: session.seq, historyReset: session.seq === 1 };
     },
 
-    /** The thread is gone: drop its session; its id is never served again in this process. */
     forget(recipient: string): void {
       sessions.delete(recipient);
       lost.add(recipient);

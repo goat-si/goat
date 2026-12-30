@@ -1,11 +1,10 @@
 package si.goat.mobile
 
-import android.graphics.Bitmap
-import android.graphics.Canvas
+import si.goat.mobile.testsupport.findComposeRoots
+import si.goat.mobile.testsupport.rootViews
 import android.os.Handler
 import android.os.Looper
 import android.view.View
-import android.view.ViewGroup
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.BroadcastFrameClock
 import androidx.compose.runtime.Composable
@@ -14,7 +13,6 @@ import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.ComposeView
-import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -22,7 +20,6 @@ import androidx.compose.ui.semantics.getAllSemanticsNodes
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextLayoutResult
-import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
@@ -65,41 +62,17 @@ internal class Beta25TestScreen(content: @Composable () -> Unit) {
         return done()
     }
 
-    /** Writes what is on screen to [name].png, only while AND_B31_RENDER_DIR names a folder. Needs native graphics. */
-    fun save(name: String) {
-        val folder = System.getenv("AND_B31_RENDER_DIR")?.takeIf { it.isNotBlank() } ?: return
-        val root = activity.window.decorView
-        val bitmap = Bitmap.createBitmap(root.width, root.height, Bitmap.Config.ARGB_8888)
-        // A sheet has a window of its own above the page.
-        val canvas = Canvas(bitmap)
-        windows().filter { it.width > 0 && it.isShown }.forEach { it.draw(canvas) }
-        File(folder).mkdirs()
-        File(folder, "$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
-    }
-
     fun close() {
         recomposer.cancel()
         job.cancel()
         controller.pause().stop().destroy()
     }
 
-    private fun nodes(): List<SemanticsNode> {
-        val owners = mutableListOf<ViewRootForTest>()
-        fun walk(view: View) {
-            if (view is ViewRootForTest) owners += view
-            if (view is ViewGroup) for (i in 0 until view.childCount) walk(view.getChildAt(i))
-        }
-        windows().forEach(::walk)
-        return owners.flatMap { it.measureAndLayoutForTest(); it.semanticsOwner.getAllSemanticsNodes(mergingEnabled = false) }
-    }
+    private fun nodes(): List<SemanticsNode> =
+        windows().flatMap(::findComposeRoots).flatMap { it.measureAndLayoutForTest(); it.semanticsOwner.getAllSemanticsNodes(mergingEnabled = false) }
 
     /** The page and what opens over it, from back to front. */
-    @Suppress("UNCHECKED_CAST")
-    private fun windows(): List<View> {
-        val global = Class.forName("android.view.WindowManagerGlobal")
-        val field = global.getDeclaredField("mViews").apply { isAccessible = true }
-        return (field.get(global.getMethod("getInstance").invoke(null)) as List<View>).toList()
-    }
+    private fun windows(): List<View> = rootViews()
 
     private fun SemanticsNode.shows(label: String) = config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == label } ||
         config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { it == label }

@@ -1,6 +1,7 @@
 //! Redaction for observed page data and screenshot decisions.
 use super::dynamic_secrets::DynamicSecretRedactor;
 use goat2_host_secrets::redact::{self, FieldAttributes};
+use goat2_secret_redaction::{hints_at_sensitive_field, sensitive_surfaces};
 use serde_json::{Value, json};
 
 #[path = "redact_observe.rs"]
@@ -301,31 +302,7 @@ pub(crate) fn is_sensitive_field(d: &FieldDescriptor) -> bool {
     );
     hints.into_iter().any(|s| {
         let s = hint_words(&s);
-        redact::is_secret_name(&s)
-            || [
-                "one-time-code",
-                "cc-number",
-                "cc-csc",
-                "cc-exp",
-                "cc-name",
-                "verification",
-                "security code",
-                "card",
-                "cvv",
-                "cvc",
-                "passcode",
-                "패스코드",
-                "패스워드",
-                "계좌",
-                "주민",
-                "인증",
-                "비밀",
-                "암호",
-                "카드",
-                "생년",
-            ]
-            .iter()
-            .any(|h| s.contains(h))
+        redact::is_secret_name(&s) || hints_at_sensitive_field(&s)
     }) || d.value.as_deref().is_some_and(contains_luhn_card_number)
 }
 pub(crate) fn redact_url(raw: &str) -> String {
@@ -405,16 +382,11 @@ fn rewrite_url(raw: &str, redactor: Option<&DynamicSecretRedactor>) -> String {
     }
     redact::redact_text(u.as_str())
 }
-/// First host labels of sign-in, identity, payment and credential pages: the one list for omitted
-/// subframes and for origins whose closed shadow roots and file choosers stay out of reach.
-const SENSITIVE_HOST_LABELS: &[&str] = &[
-    "account", "accounts", "auth", "billing", "card", "cert", "checkout", "id", "identity", "idp",
-    "login", "oauth", "passkey", "pay", "payment", "payments", "pg", "signin", "sso", "vault",
-];
 /// Whether the first label of host names a sign-in, payment or credential page.
 pub(crate) fn has_sensitive_host_label(host: &str) -> bool {
     host.split('.').next().is_some_and(|first| {
-        SENSITIVE_HOST_LABELS
+        sensitive_surfaces()
+            .host_labels
             .iter()
             .any(|label| first.eq_ignore_ascii_case(label))
     })

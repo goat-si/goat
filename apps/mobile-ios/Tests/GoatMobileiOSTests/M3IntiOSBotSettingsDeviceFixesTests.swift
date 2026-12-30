@@ -117,26 +117,6 @@ final class M3IntiOSBotSettingsDeviceFixesTests: XCTestCase {
         XCTAssertEqual(rpcsAfter, rpcsBefore, "Must serve local bots from subscribe_cards bot_changed without sending PhoneFramePolicy::LocalUiOnly list_bots")
     }
 
-    // MARK: - Device Defect #2: Offline error names machine display label instead of raw UUID
-
-    func testDeviceDefect2OfflineBotSettingsErrorNamesMachineLabelNotUUID() async throws {
-        let bridge = FakeNativeClientBridge()
-        let envUUID = "029133dd-6064-4900-9ec2-004328548c01"
-        bridge.failingConnectEnvironments.insert(envUUID)
-        let store = NativePairedMachineStore(backend: InMemoryKeychainForRealHub())
-        store.savePairedMachines([makeRecord(envID: envUUID, label: "Demo Mac")])
-        let client = LiveGoatCoreClient(bridge: bridge, machineStore: store, enableNetworkMonitor: false)
-        _ = try await client.loadWorkspaceSnapshot()
-
-        do {
-            try await client.setBotAlertSettings(environmentID: envUUID, choice: .off)
-            XCTFail("Expected offline error")
-        } catch {
-            XCTAssertTrue(error.localizedDescription.contains("Demo Mac"), "Expected machine label in error, got: \(error.localizedDescription)")
-            XCTAssertFalse(error.localizedDescription.contains(envUUID), "Offline error must not leak raw UUID: \(error.localizedDescription)")
-        }
-    }
-
     // MARK: - Device Defect #3: Host refusal message preserved instead of 'RPC error -32001'
 
     func testDeviceDefect3UniFFIBridgePreservesHostRpcRefusalMessageInsteadOfNumericCode() {

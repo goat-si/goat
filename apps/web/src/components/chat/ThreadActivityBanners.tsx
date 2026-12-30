@@ -287,7 +287,6 @@ export function backgroundWorkBannerItem(input: {
   };
 }
 
-/** The local checkout moved off the branch this thread last ran on. */
 export function branchMismatchBannerItem(input: {
   readonly mismatchKey: string;
   readonly mismatch: { readonly threadBranch: string; readonly currentBranch: string };

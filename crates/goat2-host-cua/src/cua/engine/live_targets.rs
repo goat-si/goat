@@ -277,6 +277,7 @@ impl CuaAppEngine {
         #[cfg(not(target_os = "macos"))]
         let source: Arc<dyn crate::cua::live_frames::FrameCaptureSource> = {
             let engine_for_apps = self.clone();
+            let engine_for_bounds = self.clone();
             Arc::new(crate::cua::live_frames::DriverFrameSource::new(
                 move || {
                     let engine = engine_for_source.clone();
@@ -308,6 +309,25 @@ impl CuaAppEngine {
                         }
                     }
                     apps
+                },
+                move |pid, window_id, bounds| {
+                    let engine = &engine_for_bounds;
+                    let targets = engine
+                        .live_targets
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    let mut live = engine
+                        .live_target_bounds
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    for (thread, entries) in targets.iter() {
+                        if entries
+                            .iter()
+                            .any(|e| (e.pid, e.window_id) == (pid, window_id))
+                        {
+                            live.insert((thread.clone(), pid, window_id), bounds);
+                        }
+                    }
                 },
             ))
         };

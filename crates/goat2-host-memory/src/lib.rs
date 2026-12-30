@@ -1,16 +1,10 @@
-//! GOAT 2 host: memory and `bot/notes`, moved out of goat2-host (PART_HOT Wave 1c: access, bot_notes,
-//! extract, model_manager, receipts, watcher; Wave 2 W2-memA: service, dream, mcp, commands, context,
-//! recall, links, peer; `docs/structure/41_host_crates.md`). goat2-host re-exports them at
-//! `goat2_host::memory` and `goat2_host::bot::notes`, and keeps only the dream leader oracle there
-//! (`HostDreamLeaderOracle`: it reads the host's control plane and Pen links).
-//!
-//! The module keeps its folder (`src/memory/`) so every moved file is a git rename.
+//! Host integration for Markdown memory and per-bot notes. The host supplies
+//! `HostDreamLeaderOracle` from its control plane and Pen links. See
+//! `docs/structure/41_host_crates.md`.
 
 pub(crate) use goat2_host_api as api;
 pub(crate) use goat2_host_kit::{http_guard, util};
 
-/// Path aliases for the moved glue: `crate::ws::peer` and `crate::remote_links` name what the facade
-/// re-exports from goat2-host-peer at those paths (W2-boot).
 pub(crate) mod ws {
     pub(crate) mod peer {
         pub(crate) use goat2_host_peer::access::PeerAccess;
@@ -27,9 +21,7 @@ mod memory;
 
 pub use memory::*;
 
-/// `bot/notes` (one markdown notes file per bot) and the notes writer lock it shares with
-/// `memory::bot_notes`; goat2-host re-exports both at their old paths (`bot::notes`,
-/// `bot::mcp::NOTES_LOCK`).
+/// One Markdown file per bot, with a writer lock shared by `memory::bot_notes`.
 pub mod bot {
     pub mod notes;
 

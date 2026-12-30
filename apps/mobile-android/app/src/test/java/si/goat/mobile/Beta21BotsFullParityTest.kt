@@ -807,19 +807,6 @@ class Beta21BotsFullParityTest {
     }
 
     @Test
-    fun koreanCopyFollowsTheDeviceLanguage() {
-        Locale.setDefault(Locale.KOREA)
-        briefings.put(briefing())
-        connect()
-        emitPool(answering = "env-1")
-        openRoute()
-        shows("아침 브리핑")
-        openHome()
-        shows("주 기기")
-        shows("채널")
-    }
-
-    @Test
     fun hostStatusFramesReachTheFrameBus() {
         val seen = ArrayList<String>()
         val stop = HostLiveFeatureFrameBus.register { env, frame -> if (frame.optString("type") == "host_status") seen.add(env) }

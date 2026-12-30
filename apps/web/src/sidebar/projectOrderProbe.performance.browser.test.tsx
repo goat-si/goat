@@ -1,6 +1,6 @@
 import { it, expect } from 'vitest'
 import type { Project } from '@goat2/contracts-rs'
-import { publishCardRevision } from '../host/cardRevisions'
+import { publishCardRevision } from '@goat2/client/card-sync'
 import { blankCard } from '../host/fakeHost'
 import { environmentProjectsOf, sidebarProjectGroupsOf, sidebarProjectLookupOf } from './sidebarProjects'
 

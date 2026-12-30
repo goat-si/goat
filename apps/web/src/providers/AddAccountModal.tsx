@@ -24,7 +24,6 @@ type Method = "browser" | "api-key";
 export function AddAccountModal({ provider: source, machine, onAdded, onClose }: {
   /** Any account of the provider: the new one uses the same driver. */
   readonly provider: ServerProviderEntry;
-  /** The machine the account is added on, as the page names it. */
   readonly machine: string;
   readonly onAdded: (instanceId: string) => void;
   readonly onClose: () => void;

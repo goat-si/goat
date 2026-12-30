@@ -1,10 +1,5 @@
-//! `dashboard [--no-open] [--stop]`: asks the running daemon for its local management page and opens it, or closes
-//! it (Phase 2b). The one-time token never goes on a command line: the browser opens the redirect file the daemon wrote
-//! (0600), which the daemon deletes once the token is used, expires or the dashboard stops; the link is printed only
-//! when no browser took it. The daemon is asked on a checked connection (only a Rust daemon passes).
-//!
-//! Owner: lane P2-I (dashboard). Ports: `pen/internal/cli/dashboard.go` and its browser helper (`browser_darwin.go`,
-//! `browser_other.go`, `browser_windows.go`); the texts are `goat2_pen_node::dashboard::verbs::dashboard`.
+//! Open the daemon's 0600 redirect file to keep the token off the command line. Print the link
+//! only if no browser opens it. The daemon deletes the file on token use, expiry or shutdown.
 
 use std::io::Write;
 
@@ -29,7 +24,6 @@ pub(super) fn run(inv: &Invocation<'_>) -> i32 {
     )
 }
 
-/// `run` with the home, the browser and the output passed in.
 fn run_with(
     args: &[String],
     open: &dyn Fn() -> Result<Home, String>,
@@ -61,7 +55,6 @@ fn run_with(
     )
 }
 
-/// `errNoDesktop`.
 #[cfg(not(target_os = "macos"))]
 const NO_DESKTOP: &str = "no desktop to open a browser on";
 
@@ -96,7 +89,6 @@ fn run_opener(
     })
 }
 
-/// `openInBrowser` (macOS).
 #[cfg(target_os = "macos")]
 fn open_in_browser(path: &str) -> Result<(), String> {
     run_opener("open", path, |_| {})
@@ -112,8 +104,7 @@ fn open_in_browser(path: &str) -> Result<(), String> {
     run_opener("xdg-open", path, |_| {})
 }
 
-/// `openInBrowser` (Windows): hands the file to the default browser; session 0 (a service, or ssh into the machine)
-/// has no desktop to show it on.
+/// Windows session 0 has no desktop for the default browser.
 #[cfg(windows)]
 fn open_in_browser(path: &str) -> Result<(), String> {
     use std::os::windows::process::CommandExt as _;

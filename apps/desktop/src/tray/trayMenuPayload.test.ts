@@ -64,7 +64,24 @@ it('accepts a valid payload and rejects malformed or oversized input', () => {
     { ...valid, bots: [{ botId: 'b', threadId: '', name: 'Bot', role: 'main' }] },
     { ...valid, bots: [{ botId: 'b', threadId: 't', name: 'Bot', role: 'admin' }] },
     { ...valid, bots: [{ botId: 'b', threadId: 't', name: 'Bot', role: 'member', pinned: 'yes' }] },
+    { ...valid, poolNotice: 3 },
+    { ...valid, poolNotice: 'x'.repeat(201) },
+    { ...valid, bots: [{ botId: 'goat', threadId: 't-main', name: 'GOAT', role: 'main', machine: 7 }] },
+    { ...valid, bots: [{ botId: 'goat', threadId: 't-main', name: 'GOAT', role: 'main', machine: 'm'.repeat(201) }] },
   ]) {
     assert.equal(parseTrayMenuPayload(input), null);
   }
+
+  const pool = {
+    needsYou: 0,
+    running: 0,
+    recentThreads: [],
+    bots: [{ botId: 'goat', threadId: 't-main', name: 'GOAT', role: 'main' as const, machine: 'mac-studio' }],
+    poolNotice: 'home-mac asleep · mac-studio answers',
+  };
+  assert.deepEqual(parseTrayMenuPayload(pool), pool);
+  assert.deepEqual(
+    parseTrayMenuPayload({ ...pool, bots: [{ ...pool.bots[0], machine: ' studio\u0007 ' }], poolNotice: ' line\n ' }),
+    { ...pool, bots: [{ ...pool.bots[0], machine: 'studio' }], poolNotice: 'line' },
+  );
 });

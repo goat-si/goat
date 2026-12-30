@@ -1,75 +1,37 @@
 use super::*;
 use std::os::unix::fs::PermissionsExt;
 
-fn text_busy() -> io::Error {
-    io::Error::from_raw_os_error(libc::ETXTBSY)
-}
-
-/// The seam replaces both the spawn and the pause, so no real fork races here.
-#[test]
-fn a_spawn_refused_with_text_busy_is_retried_a_bounded_number_of_times() {
-    // Busy twice, then the exec goes through: the third attempt succeeds.
-    let mut attempts = 0;
-    let mut pauses = Vec::new();
-    let result = retry_text_busy(
-        || {
-            attempts += 1;
-            if attempts <= 2 {
-                Err(text_busy())
-            } else {
-                Ok(attempts)
-            }
-        },
-        |wait| pauses.push(wait),
-    );
-    assert_eq!(result.unwrap(), 3);
-    assert_eq!(pauses, TEXT_BUSY_PAUSES);
-
-    // Still busy after every retry: the ETXTBSY error comes back, no further attempt.
-    let mut attempts = 0;
-    let error = retry_text_busy(
-        || -> io::Result<()> {
-            attempts += 1;
-            Err(text_busy())
-        },
-        |_| {},
-    )
-    .unwrap_err();
-    assert_eq!(error.raw_os_error(), Some(libc::ETXTBSY));
-    assert_eq!(attempts, TEXT_BUSY_PAUSES.len() + 1);
-
-    // Any other error is final at once.
-    let mut attempts = 0;
-    let error = retry_text_busy(
-        || -> io::Result<()> {
-            attempts += 1;
-            Err(io::Error::from(io::ErrorKind::NotFound))
-        },
-        |_| panic!("no pause for a missing program"),
-    )
-    .unwrap_err();
-    assert_eq!(error.kind(), io::ErrorKind::NotFound);
-    assert_eq!(attempts, 1);
-}
-
+/// Linux refuses to run a file someone holds open for writing. The refusal comes only after the
+/// retries of spawn_retrying_text_busy, whose last pause is 5 ms.
+#[cfg(target_os = "linux")]
 #[tokio::test]
-async fn child_spawn_retries_text_busy() {
-    let launch = Launch::new("/bin/sh").arg("-c").arg("exit 0");
-    text_busy_seam::fail_next(2);
-    let mut child = ChildProcess::spawn(&launch).expect("third attempt succeeds");
-    assert_eq!(text_busy_seam::attempts(), 3);
-    child.shutdown().await;
-    text_busy_seam::fail_next(u32::MAX);
-    let error = match ChildProcess::spawn(&launch) {
-        Ok(mut child) => {
-            child.shutdown().await;
-            panic!("expected ETXTBSY");
-        }
-        Err(error) => error,
-    };
+async fn a_busy_program_is_tried_again_before_it_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let program = dir.path().join("agent");
+    let writer = std::fs::File::create(&program).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let started = std::time::Instant::now();
+    let error = ChildProcess::spawn(&Launch::new(&program)).err().unwrap();
+    let elapsed = started.elapsed();
+    drop(writer);
     assert_eq!(error.raw_os_error(), Some(libc::ETXTBSY));
-    assert_eq!(text_busy_seam::attempts(), 3);
-    text_busy_seam::fail_next(0);
+    assert!(elapsed >= Duration::from_millis(5));
+}
+
+/// A launch's Debug output shows variable names, never values, arguments or paths.
+#[test]
+fn launch_debug_never_prints_values() {
+    let mut launch = Launch::new("/private/home/bin/agent").arg("--token=SECRET-ARG");
+    launch.cwd = Some("/private/home/cwd".into());
+    launch
+        .env_set
+        .push(("PROVIDER_API_KEY".into(), "SECRET-VALUE".into()));
+    launch.detached_marker = Some("SECRET-MARKER".into());
+    let shown = format!("{launch:?}");
+    assert!(shown.contains("PROVIDER_API_KEY"), "{shown}");
+    for secret in ["SECRET", "/private/home"] {
+        assert!(!shown.contains(secret), "{shown}");
+    }
 }
 
 #[test]
@@ -148,7 +110,9 @@ fn resolve_search_skips_denied_and_reports_missing() {
 async fn the_agent_runs_at_the_lowered_priority() {
     let launch = Launch::new("/bin/sh").arg("-c").arg("exec sleep 30");
     let mut child = ChildProcess::spawn(&launch).unwrap();
-    let expected = unix::target_priority(launch.nice);
+    // SAFETY: reading this thread's own priority.
+    let own = unsafe { libc::getpriority(libc::PRIO_PROCESS, 0) };
+    let expected = (own + launch.nice).min(19);
     // SAFETY: reading the priority of our own child.
     let got = unsafe { libc::getpriority(libc::PRIO_PROCESS, child.pid() as libc::id_t) };
     child.terminate_group().await;

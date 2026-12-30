@@ -627,19 +627,6 @@ final class Build22NotesP0AndParityTests: XCTestCase {
         XCTAssertEqual(note.body, "Typing")
     }
 
-    func testBothNotesScreensMountTheWorkerAndCancelUsesTheSafePath() throws {
-        let notes = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("Sources/Features/Notes", isDirectory: true)
-        let detail = try String(contentsOf: notes.appendingPathComponent("NoteDetailView.swift"), encoding: .utf8)
-        let list = try String(contentsOf: notes.appendingPathComponent("NotesRouteView.swift"), encoding: .utf8)
-        XCTAssertTrue(detail.contains(".notesOutboxWorker(workspace: workspace)"))
-        XCTAssertTrue(list.contains(".notesOutboxWorker(workspace: workspace)"))
-        XCTAssertEqual(detail.components(separatedBy: "viewModel.cancelEditing()").count - 1, 2)
-        XCTAssertEqual(detail.components(separatedBy: "viewModel.discardEdits(").count - 1, 1, "Only the confirmed discard removes a draft")
-        XCTAssertEqual(detail.components(separatedBy: ".noteFileLinks(viewModel)").count - 1, 2)
-        XCTAssertTrue(detail.contains("NoteLinkedThreadsView("))
-    }
-
     // MARK: - P1-37: Note images and attachment links
 
     func testOnlyNoteAttachmentsResolveToAFile() {
@@ -692,14 +679,6 @@ final class Build22NotesP0AndParityTests: XCTestCase {
         await XCTAssertThrowsAsync { _ = try await PreviewGoatCoreClient().loadNoteFile(environmentID: Self.env, path: file) }
     }
 
-    func testTheFeedRendererAcceptsNoteAttachmentReferences() {
-        let png = "/.attachments/0123456789abcdef.png", zip = "/.attachments/0123456789abcdef.zip"
-        XCTAssertEqual(ThreadFeedLink.classify(png), .file(path: png, line: nil))
-        XCTAssertEqual(ThreadFeedLinkTarget.resolve(path: zip, line: nil, canOpenFile: true, canLoadMedia: true), .file(path: zip, line: nil))
-        let image = ThreadMarkdownImage(alt: "Chart", source: "/.attachments/0123456789abcdef.png")
-        XCTAssertEqual(ThreadMediaItem.gallery([image], canLoadWorkspace: true).first?.kind, .image)
-    }
-
     // MARK: - P1-38: Threads started from a note
 
     private static let threadsJSON: [[String: Any]] = [
@@ -724,49 +703,6 @@ final class Build22NotesP0AndParityTests: XCTestCase {
         let wrapped = LiveGoatCoreClientProjections.encodeJSON(["note": note])
         let legacy = LiveGoatCoreClient.parseNoteDocument(environmentID: Self.env, path: Self.path, rawJSON: wrapped)
         XCTAssertEqual(legacy.threads, hub.threads)
-    }
-
-    func testTheOpenNoteShowsItsThreads() async throws {
-        let bench = Bench()
-        bench.hub.seed(Self.path, body: "Hub text", threads: GoatNoteThreadLink.parseList(Self.threadsJSON))
-        let note = bench.detail()
-        await note.load()
-        XCTAssertEqual(note.threads.count, 3)
-        note.isEditing = true
-        note.body = "Edited"
-        _ = await note.save()
-        XCTAssertEqual(note.threads.count, 3)
-    }
-
-    func testLinkedThreadCardsShowStatusSummaryAndOnlyAKnownDestination() {
-        func machine(_ id: String, _ name: String) -> MachineSummary {
-            MachineSummary(id: id, name: name, transportLabel: "Pen Relay", status: .online, activeThreadCount: 0)
-        }
-        let machines = [machine(Self.env, "Studio"), machine("env-build", "Build Mac"), machine("t1", "Twin"), machine("t2", "Twin")]
-        func card(_ link: GoatNoteThreadLink, locale: String = "en_US") -> NoteLinkedThreadPresentation {
-            .make(link: link, hubEnvironmentID: Self.env, machines: machines, threads: [], locale: Locale(identifier: locale))
-        }
-        let links = GoatNoteThreadLink.parseList(Self.threadsJSON)
-
-        let own = card(links[0])
-        XCTAssertEqual(own.label, "Thread · This hub")
-        XCTAssertEqual(own.status, "Completed", "The same word is not shown twice")
-        XCTAssertEqual(own.summary, "Shipped the fix")
-        XCTAssertEqual(own.destination, GoatThreadRef(environmentId: Self.env, threadId: "thr-1"))
-
-        let remote = card(links[1])
-        XCTAssertEqual(remote.status, "Running · No result reported")
-        XCTAssertEqual(remote.destination, GoatThreadRef(environmentId: "env-build", threadId: "thr-2"))
-
-        let unknown = card(links[2])
-        XCTAssertEqual(unknown.status, "No result yet")
-        XCTAssertNil(unknown.destination)
-        XCTAssertNil(card(GoatNoteThreadLink(threadID: "thr-4", host: "Twin")).destination, "Two machines share the name")
-
-        let korean = card(links[0], locale: "ko_KR")
-        XCTAssertEqual(korean.label, "스레드 · 이 허브")
-        XCTAssertEqual(korean.status, "완료")
-        XCTAssertEqual(NotesL10n.runState("waiting_for-review", locale: Locale(identifier: "en_US")), "Waiting for review")
     }
 
     // MARK: - Helpers

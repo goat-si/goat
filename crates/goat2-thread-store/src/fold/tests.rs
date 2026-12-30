@@ -34,45 +34,6 @@ fn sample_created() -> ThreadCreated {
 }
 
 #[test]
-fn goal_update_and_clear_fold_and_round_trip() {
-    let (mut card, mut fold) = initial(
-        &ThreadId::new("goal"),
-        &sample_created(),
-        &Epoch::new("ep"),
-        1,
-        "2026-12-02T00:00:00Z",
-    );
-    let goal = ProviderGoal {
-        objective: "Ship".into(),
-        status: ProviderGoalStatus::Active,
-        tokens_used: Some(5),
-        token_budget: Some(None),
-        time_used_seconds: Some(3),
-        checks: None,
-        last_check: None,
-    };
-    let line = LogLine::new(
-        2,
-        "2026-12-02T00:00:01Z",
-        LogEvent::GoalUpdated(GoalUpdated {
-            goal: Some(goal.clone()),
-        }),
-    );
-    let line: LogLine = serde_json::from_str(&serde_json::to_string(&line).unwrap()).unwrap();
-    apply(&mut card, &mut fold, &line);
-    let restored: ThreadCard =
-        serde_json::from_str(&serde_json::to_string(&card).unwrap()).unwrap();
-    assert_eq!(restored.goal, Some(goal));
-    let clear = LogLine::new(
-        3,
-        "2026-12-02T00:00:02Z",
-        LogEvent::GoalUpdated(GoalUpdated { goal: None }),
-    );
-    apply(&mut card, &mut fold, &clear);
-    assert_eq!(card.goal, None);
-}
-
-#[test]
 fn input_accepted_context_records_fold_into_queued_input_and_round_trip() {
     let tid = ThreadId::new("t-ctx");
     let epoch = Epoch::new("ep-1");

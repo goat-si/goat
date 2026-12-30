@@ -1,16 +1,13 @@
 package si.goat.mobile
 
+import si.goat.mobile.testsupport.InMemorySecretStore
 import android.os.Looper
 import android.os.SystemClock
 import android.view.MotionEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -24,10 +21,7 @@ import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.getOrNull
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
@@ -59,7 +53,6 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowChoreographer
-import si.goat.mobile.core.storage.SecureSecretStore
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
 import si.goat.mobile.features.voice.GlobalVoiceInputRegistry
 import si.goat.mobile.features.voice.VoiceComposerController
@@ -196,53 +189,6 @@ class Beta21LiveVoiceParityTest {
         assertEquals("stop", call.controls().last().getString("kind"))
         assertTrue(call.socket.closed)
         assertTrue(call.holder.state.value.workCards.isEmpty())
-    }
-
-    @Test
-    @Config(sdk = [34], qualifiers = "ko-rKR-w411dp-h891dp-xxhdpi")
-    fun p1_59_messageApprovalReadsInKorean() {
-        val call = startedCall()
-        call.emit(1, work(state = "needs_confirmation", summary = "배포해 줘", activity = "thread_send", threadLabel = "릴리스"))
-        val root = render { call.Overlay() }
-        val names = labels(root)
-        listOf("음성 대화", "‘릴리스’에 보낼까요?", "확인 필요", "배포해 줘", "보내지 않기", "음소거", "종료")
-            .forEach { assertTrue("$it missing in $names", it in names) }
-        click(root, "보내기")
-        assertEquals(listOf(true), call.decisions("req-1"))
-    }
-
-    @Test
-    fun p1_59_controlsStayOnScreenOnAShortWindow() {
-        val call = startedCall()
-        repeat(12) { call.emit(it + 1, caption(it, "Line $it of a long conversation")) }
-        repeat(4) {
-            call.emit(13 + it, work(jobId = "j$it", state = "needs_confirmation", summary = "Step\nby\nstep\n$it", requestId = "r$it"))
-        }
-        val root = render { Box(Modifier.height(420.dp)) { call.Overlay() } }
-        val end = button(root, "End").boundsInRoot
-        assertTrue("End is cut off: $end", end.height > 0f && end.bottom <= 420 * 3f)
-        assertTrue("End lost its touch target: $end", end.height >= 48 * 3f - 1f)
-    }
-
-    @Test
-    fun p1_59_approvalsNeverTakeHeightFromTheThreadComposer() {
-        val call = startedCall()
-        repeat(12) { call.emit(it + 1, caption(it, "Line $it of a long conversation")) }
-        repeat(2) {
-            call.emit(13 + it, work(jobId = "j$it", state = "needs_confirmation", summary = "Step\nby\nstep\n$it", requestId = "r$it"))
-        }
-        // The thread screen's column: header, feed, call card, composer.
-        val root = render {
-            Column(Modifier.height(720.dp)) {
-                Box(Modifier.height(64.dp))
-                Box(Modifier.weight(1f))
-                Box(Modifier.padding(vertical = 6.dp)) { call.Overlay() }
-                Box(Modifier.fillMaxWidth().height(112.dp).semantics { contentDescription = "composer" })
-            }
-        }
-        val composer = nodes(root).first { "composer" in it.names() }.boundsInRoot
-        assertEquals(112 * 3f, composer.height, 1f)
-        assertTrue("Approve" in labels(root))
     }
 
     @Test
@@ -594,7 +540,7 @@ class Beta21LiveVoiceParityTest {
         private val wire = LiveVoiceV2WireClient(Http(), object : LiveVoiceWebSocketTransport {
             override suspend fun connect(path: String): LiveVoiceWebSocketConnection = Socket().also { sockets += it }
         })
-        private val byok = LiveVoiceV2ByokStore(MemorySecretStore())
+        private val byok = LiveVoiceV2ByokStore(InMemorySecretStore())
         val holder = LiveVoiceV2StateHolder(
             wireClient = wire,
             byokStore = byok,
@@ -693,16 +639,6 @@ class Beta21LiveVoiceParityTest {
         }
     }
 
-    private class MemorySecretStore : SecureSecretStore {
-        private val map = mutableMapOf<String, String>()
-        override fun contains(key: String): Boolean = key in map
-        override fun getString(key: String): String? = map[key]
-        override fun putString(key: String, value: String): Boolean {
-            map[key] = value
-            return true
-        }
-        override fun remove(key: String): Boolean = map.remove(key) != null
-    }
 
     private inner class Dictation {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)

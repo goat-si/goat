@@ -32,7 +32,6 @@ function shorten(value: string): string {
   return /[\ud800-\udbff]$/.test(cut) ? cut.slice(0, -1) : cut;
 }
 
-/** "deletes", "deleted" and "deleting" are "delete". */
 const forms = (word: string) => [word, ...["s", "es", "d", "ed", "ing"].filter((end) => word.endsWith(end)).flatMap((end) => {
   const stem = word.slice(0, -end.length);
   return [stem, `${stem}e`];
@@ -52,10 +51,7 @@ function categoryOf(tool: string): ApprovalNameCategory {
 const PERMISSION = /^mcp__([^\s:]{1,80}?)__([^\s:]{1,300})(?=[\s:]|$)/;
 const NAMED_TOOL = /^(?:allow .{1,120}? to (?:use|run)|.{1,120}? wants to (?:use|run))(?: the)? tool ["“]([^"“”]{1,300})["”][.?]?$/i;
 
-/**
- * What an approval is about, from the tool's name. null when the request does not name one in a form an engine writes.
- * A server's own message never says who asks: it could name any app.
- */
+/** Trust only the engine’s tool name to identify the requester because a server message can name any app. */
 export function mcpApprovalSummary(kind: string, detail?: string | null, reason?: string | null, appName?: string | null): McpApprovalSummary | null {
   if (kind !== "permission" && kind !== "mcp-elicitation") return null;
   const text = clean((detail ?? "").slice(0, READ_CHARS));

@@ -8,17 +8,11 @@ import { useWebT } from "~/i18n/index";
 export const DRAFT_HERO_HEADING_CLASS =
   "w-full text-center font-semibold text-[1.375rem]/[1.875rem] text-foreground tracking-tight";
 
-/**
- * The project picker of the hero: plain text without a fill at rest, the tone's fill on hover and while open.
- * The sentence takes the padding back with -mx-1 around the picker, so the words keep their normal space.
- */
+/** Negative margins cancel the picker's padding so the sentence keeps normal word spacing. */
 export const DRAFT_HERO_PROJECT_CLASS = "bg-transparent px-1";
 
-/**
- * "What do you need done in <project>?", where the catalog's {project} says where each language puts the picker. When
- * the whole sentence does not fit on one line, the short question stands above the picker, which truncates on its own
- * line, so no language is left with half a sentence around a long name.
- */
+/** The translation positions the picker. If the sentence overflows,
+ * put the picker below a shorter question so only the name truncates. */
 export function DraftHeroProjectHeading({
   children,
   projectName,

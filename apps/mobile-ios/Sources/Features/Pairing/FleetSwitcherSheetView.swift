@@ -157,9 +157,6 @@ public struct FleetSwitcherSheetView: View {
 /// (`FleetSwitcherSheet.tsx:322-344`).
 struct FleetSwitcherTopBar: View {
     @Environment(\.locale) private var locale
-    private func localized(_ text: GoatL10nSourceText) -> String {
-        GoatL10n.sourceText(text, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
-    }
     @Environment(\.goatPalette) private var palette
     let counts: FleetCounts
     let onClose: () -> Void
@@ -182,7 +179,7 @@ struct FleetSwitcherTopBar: View {
                         .contentShape(Circle())
                 }
                 .buttonStyle(GoatPlainChromeButtonStyle())
-                .accessibilityLabel(localized("Close"))
+                .accessibilityLabel(locale.sourceText("Close"))
             }
             .padding(.horizontal, 16)
             .padding(.top, 18)
@@ -255,9 +252,6 @@ struct FleetSwitcherHeaderSection: View {
 /// RN rounded-2xl search bar (`FleetSwitcherSheet.tsx:375-410`).
 struct FleetSwitcherSearchField: View {
     @Environment(\.locale) private var locale
-    private func localized(_ text: GoatL10nSourceText) -> String {
-        GoatL10n.sourceText(text, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
-    }
     @Environment(\.goatPalette) private var palette
     @FocusState private var isFocused: Bool
     @Binding var text: String
@@ -295,7 +289,7 @@ struct FleetSwitcherSearchField: View {
                         .contentShape(Circle())
                 }
                 .buttonStyle(GoatPlainChromeButtonStyle())
-                .accessibilityLabel(localized("Clear search"))
+                .accessibilityLabel(locale.sourceText("Clear search"))
             }
         }
         .padding(.leading, 12)
@@ -357,20 +351,17 @@ struct FleetSwitcherFilterChip: View {
 
 struct FleetSwitcherEmptyState: View {
     @Environment(\.locale) private var locale
-    private func localized(_ text: GoatL10nSourceText) -> String {
-        GoatL10n.sourceText(text, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
-    }
     @Environment(\.goatPalette) private var palette
     let hasMachines: Bool
 
     var body: some View {
         VStack(spacing: 4) {
-            Text(hasMachines ? localized("No matching machines") : localized("No machines paired yet"))
+            Text(hasMachines ? locale.sourceText("No matching machines") : locale.sourceText("No machines paired yet"))
                 .font(.callout.weight(.semibold))
                 .foregroundStyle(palette.foreground.color)
             Text(hasMachines
-                 ? localized("Try a different search term or health filter.")
-                 : localized("Pair your desktop with a QR code to control bots and threads from here."))
+                 ? locale.sourceText("Try a different search term or health filter.")
+                 : locale.sourceText("Pair your desktop with a QR code to control bots and threads from here."))
                 .font(.subheadline)
                 .foregroundStyle(palette.foregroundMuted.color)
                 .multilineTextAlignment(.center)

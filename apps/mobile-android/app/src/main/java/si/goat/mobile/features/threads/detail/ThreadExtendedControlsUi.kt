@@ -510,7 +510,12 @@ internal fun ThreadExtendedControlsUi(
                     Row(Modifier.fillMaxWidth().heightIn(min = GoatTokens.MinTouchTarget), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                         Column(Modifier.weight(1f)) {
                             Text(hook.displayName, style = MaterialTheme.typography.bodyMedium, color = colors.foreground, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text("${hook.trustStatus}${if (hook.isManaged) " \u00b7 managed" else ""}", style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            val managedSuffix = if (hook.isManaged) {
+                                if (ComposerCopy.isKorean()) " \u00b7 관리됨" else " \u00b7 managed"
+                            } else {
+                                ""
+                            }
+                            Text("${hook.trustStatus}$managedSuffix", style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         Switch(checked = hook.enabled, enabled = !state.busy && !hook.isManaged, onCheckedChange = { onToggleHook(hook.hookId, it) })
                     }

@@ -16,7 +16,6 @@ const CARD_STYLE: CSSProperties = {
   width: "100%",
 };
 
-/** Table | Devices | Routing | Analysis. */
 export function FleetTabs(props: {
   readonly tab: FleetTab;
   readonly onTab: (tab: FleetTab) => void;
@@ -134,7 +133,6 @@ export function FleetLoadingSkeleton() {
   );
 }
 
-/** Fleet's page while its code loads: the title, the tabs, the band and the rows stand where the loaded page draws them. */
 export function FleetScreenPending(props: FleetScreenProps) {
   const tr = useWebT();
   const waiting = props.live && props.unavailable === null;

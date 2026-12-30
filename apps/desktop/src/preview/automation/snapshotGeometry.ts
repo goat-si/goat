@@ -1,15 +1,10 @@
-// DOMSnapshot.captureSnapshot reports boxes and scroll offsets in layout pixels: CSS pixels times the display's scale and
-// the page's zoom (Electron 45 probe: 2x on a Retina display). DOM.getBoxModel, the viewport and input coordinates are CSS
-// pixels, so a snapshot is converted once, before anything reads it.
+// Convert DOMSnapshot layout pixels to CSS pixels once so boxes and scroll offsets match input coordinates.
 import type { ScrollOffset } from "./Observation.ts";
 import type { DomSnapshot } from "./ObservationDraftBuilder.ts";
 
 export const finiteOr0 = (value: unknown): number => (typeof value === "number" && Number.isFinite(value) ? value : 0);
 
-/**
- * Layout pixels per CSS pixel, from Page.getLayoutMetrics (never from the page's own devicePixelRatio, which it can
- * redefine). Both sizes are whole pixels, so the longest one gives the most exact ratio.
- */
+// Use CDP metrics because the page can redefine devicePixelRatio. The longest axis minimizes rounding error.
 export const snapshotScaleOf = (metrics: unknown): number => {
   type Size = { readonly width?: unknown; readonly height?: unknown } | undefined;
   const { contentSize, cssContentSize } = (metrics ?? {}) as { readonly contentSize?: Size; readonly cssContentSize?: Size };
@@ -32,7 +27,6 @@ export const snapshotInCssPixels = (snapshot: DomSnapshot, scale: number): DomSn
   };
 };
 
-/** How far the snapshot's root document was scrolled. */
 export const rootScrollOf = (snapshot: DomSnapshot): ScrollOffset => ({
   x: finiteOr0(snapshot.documents[0]?.scrollOffsetX),
   y: finiteOr0(snapshot.documents[0]?.scrollOffsetY),

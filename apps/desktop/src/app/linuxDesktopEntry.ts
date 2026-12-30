@@ -89,11 +89,7 @@ export async function registerLinuxTarballDesktopEntry(options: LinuxDesktopEntr
   return true;
 }
 
-/**
- * L6: Refreshes user `~/.local/share/applications/goat2-desktop*.desktop` entries so `Exec=`,
- * `Icon=`, and `StartupWMClass=` remain in sync after an in-place tarball or AppImage update,
- * then runs bounded non-fatal `update-desktop-database` and `gtk-update-icon-cache`.
- */
+// In-place tarball and AppImage updates can leave stale launcher paths and icons.
 export async function refreshLinuxDesktopEntries(options: LinuxDesktopEntryRefreshOptions): Promise<readonly string[]> {
   const applicationsDir = options.applicationsDir ?? join(dataHome(), "applications");
   const iconsDir = options.iconsDir ?? join(dataHome(), "icons", "hicolor");

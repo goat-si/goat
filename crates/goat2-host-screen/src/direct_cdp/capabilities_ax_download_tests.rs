@@ -15,13 +15,13 @@ use super::lifecycle::HeadlessChromiumLifecycle;
 use super::redact::{ObserveLimits, finalize_observation};
 use super::socks::{EgressProxy, ProxyConfig};
 use super::stability::cleanup_detached_oopif;
-use super::tab::{Context, Controller, TabEntry, TabLifecycleState};
+use super::tab::{Context, TabEntry};
 use super::transport::{CdpError, CdpTarget, CdpTransport};
 use async_trait::async_trait;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::Arc;
-use tokio::sync::{Notify, mpsc};
+use tokio::sync::mpsc;
 use tokio::time::Instant;
 
 #[test]
@@ -303,50 +303,8 @@ async fn leak_free_oopif_detach_cleans_sessions_frame_sessions_and_frames() {
     state.tabs.insert(
         "tab-1".to_owned(),
         TabEntry {
-            tab_id: "tab-1".to_owned(),
-            thread_key: "thread-1".to_owned(),
-            generation: 1,
-            target_id: "tgt-1".to_owned(),
-            session_id: "sess-main".to_owned(),
-            external_tab_id: None,
-            agent_owned: true,
-            lifecycle_state: TabLifecycleState::Attached,
-            must_look_again: false,
             frame_sessions,
-            main_frame_id: "main-1".to_owned(),
-            context: ctx,
-            url: "https://example.org/".to_owned(),
-            title: String::new(),
-            loader_id: None,
-            nav_phase: "loaded",
-            surface_generation: 1,
-            doc_generation: 1,
-            controller: Controller::Agent,
-            live: Default::default(),
-            logs: Default::default(),
-            network: Default::default(),
-            routes: Default::default(),
-            downloads: Default::default(),
-            uploads: Default::default(),
-            popup: None,
-            seen_secrets: Vec::new(),
-            seen_overflow: false,
-            sweep: (false, false),
-            needs_fresh_observe: false,
-            unknown_effect: false,
-            kept: None,
-            dialog: None,
-            dialog_seq: 0,
-            emulation: None,
-            world: None,
-            pierced_closed_nodes: Default::default(),
-            oopif: Default::default(),
-            pending_file_chooser: None,
-            screenshot_scale: None,
-            op_lock: Arc::new(tokio::sync::Mutex::new(())),
-            paint_state: Default::default(),
-            changed: Arc::new(Notify::new()),
-            load_fired: true,
+            ..super::stability_transport_tests::attached_tab(ctx, "sess-main")
         },
     );
 

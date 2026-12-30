@@ -31,6 +31,57 @@ function extensionDetail(overrides: Record<string, unknown> = {}) {
   };
 }
 
+function demoExtension(): OpenVsxThemeExtension {
+  return {
+    collectionId: "open-vsx:demo.theme",
+    id: "demo.theme",
+    name: "Demo Theme",
+    publisher: "demo",
+    description: "",
+    downloadCount: 1,
+    iconUrl: null,
+    sourceUrl: null,
+    license: "MIT",
+    manifestUrl: `${ASSET_ROOT}/package.json`,
+    sha256Url: `${ASSET_ROOT}/demo.theme-1.0.0.sha256`,
+    version: "1.0.0",
+    vsixUrl: `${ASSET_ROOT}/demo.theme-1.0.0.vsix`,
+  };
+}
+
+function jsonResponse(value: unknown) {
+  return new Response(JSON.stringify(value), { status: 200 });
+}
+
+function searchResults(...namespaces: string[]) {
+  return jsonResponse({ extensions: namespaces.map((namespace) => ({ namespace, name: "theme" })) });
+}
+
+function detailWithFiles(namespace: string, files: Partial<ReturnType<typeof extensionDetail>["files"]>) {
+  return jsonResponse(extensionDetail({ namespace, files: { ...extensionDetail().files, ...files } }));
+}
+
+function packageChecksum(bytes: Uint8Array) {
+  return [...sha256(bytes)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+function stubPackageFetch(
+  extension: OpenVsxThemeExtension,
+  manifest: unknown,
+  checksum: () => string,
+  download: () => Response,
+) {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url === extension.manifestUrl) return jsonResponse(manifest);
+      if (url === extension.sha256Url) return new Response(checksum());
+      return download();
+    }),
+  );
+}
+
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
@@ -41,86 +92,30 @@ describe("Open VSX themes", () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
       if (url.includes("/-/search?")) {
-        return new Response(
-          JSON.stringify({
-            extensions: [
-              { namespace: "demo", name: "theme" },
-              { namespace: "icons", name: "theme" },
-              { namespace: "oversized", name: "theme" },
-              { namespace: "unlicensed", name: "theme" },
-              { namespace: "unavailable", name: "theme" },
-              { namespace: "closed", name: "theme" },
-              { namespace: "huge", name: "theme" },
-            ],
-          }),
-          { status: 200 },
-        );
+        return searchResults("demo", "icons", "oversized", "unlicensed", "unavailable", "closed", "huge");
       }
-      if (url.endsWith("/icons/theme")) {
-        return new Response(
-          JSON.stringify(
-            extensionDetail({
-              namespace: "icons",
-              files: {
-                ...extensionDetail().files,
-                manifest: `${ASSET_ROOT.replace("demo/theme", "icons/theme")}/package.json`,
-              },
-            }),
-          ),
-          { status: 200 },
-        );
+      for (const namespace of ["icons", "unlicensed"]) {
+        if (url.endsWith(`/${namespace}/theme`)) {
+          const root = ASSET_ROOT.replace("demo/theme", `${namespace}/theme`);
+          return detailWithFiles(namespace, { manifest: `${root}/package.json` });
+        }
       }
       if (url.endsWith("/oversized/theme")) {
-        return new Response(
-          JSON.stringify(
-            extensionDetail({
-              namespace: "oversized",
-              files: {
-                ...extensionDetail().files,
-                download: `${ASSET_ROOT.replace("demo/theme", "oversized/theme")}/oversized.vsix`,
-              },
-            }),
-          ),
-          { status: 200 },
-        );
-      }
-      if (url.endsWith("/unlicensed/theme")) {
-        return new Response(
-          JSON.stringify(
-            extensionDetail({
-              namespace: "unlicensed",
-              files: {
-                ...extensionDetail().files,
-                manifest: `${ASSET_ROOT.replace("demo/theme", "unlicensed/theme")}/package.json`,
-              },
-            }),
-          ),
-          { status: 200 },
-        );
+        const root = ASSET_ROOT.replace("demo/theme", "oversized/theme");
+        return detailWithFiles("oversized", { download: `${root}/oversized.vsix` });
       }
       if (url.endsWith("/unavailable/theme")) {
-        return new Response(
-          JSON.stringify(
-            extensionDetail({
-              namespace: "unavailable",
-              files: {
-                ...extensionDetail().files,
-                download: `${ASSET_ROOT.replace("demo/theme", "unavailable/theme")}/unavailable.vsix`,
-                manifest: `${ASSET_ROOT.replace("demo/theme", "unavailable/theme")}/package.json`,
-              },
-            }),
-          ),
-          { status: 200 },
-        );
+        const root = ASSET_ROOT.replace("demo/theme", "unavailable/theme");
+        return detailWithFiles("unavailable", {
+          download: `${root}/unavailable.vsix`,
+          manifest: `${root}/package.json`,
+        });
       }
       if (url.endsWith("/closed/theme")) {
-        return new Response(
-          JSON.stringify(extensionDetail({ namespace: "closed", license: "All Rights Reserved" })),
-          { status: 200 },
-        );
+        return jsonResponse(extensionDetail({ namespace: "closed", license: "All Rights Reserved" }));
       }
       if (url.endsWith("/huge/theme")) {
-        return new Response(JSON.stringify({ padding: "x".repeat(256 * 1024) }), { status: 200 });
+        return jsonResponse({ padding: "x".repeat(256 * 1024) });
       }
       if (url.endsWith("/oversized/theme/1.0.0/file/oversized.vsix")) {
         return new Response(null, {
@@ -135,27 +130,18 @@ describe("Open VSX themes", () => {
         return new Response(null, { headers: { "content-length": "1024" }, status: 200 });
       }
       if (url.endsWith("/icons/theme/1.0.0/file/package.json")) {
-        return new Response(JSON.stringify({ contributes: { iconThemes: [{}] } }), { status: 200 });
+        return jsonResponse({ contributes: { iconThemes: [{}] } });
       }
       if (url.endsWith("/unlicensed/theme/1.0.0/file/package.json")) {
-        return new Response(
-          JSON.stringify({ contributes: { themes: [{ path: "./theme.json" }] } }),
-          { status: 200 },
-        );
+        return jsonResponse({ contributes: { themes: [{ path: "./theme.json" }] } });
       }
-      if (url.endsWith("/unavailable/theme/1.0.0/file/package.json")) {
-        return new Response(
-          JSON.stringify({ license: "MIT", contributes: { themes: [{ path: "./theme.json" }] } }),
-          { status: 200 },
-        );
+      if (
+        url.endsWith("/unavailable/theme/1.0.0/file/package.json") ||
+        url.endsWith("/demo/theme/1.0.0/file/package.json")
+      ) {
+        return jsonResponse({ license: "MIT", contributes: { themes: [{ path: "./theme.json" }] } });
       }
-      if (url.endsWith("/demo/theme/1.0.0/file/package.json")) {
-        return new Response(
-          JSON.stringify({ license: "MIT", contributes: { themes: [{ path: "./theme.json" }] } }),
-          { status: 200 },
-        );
-      }
-      return new Response(JSON.stringify(extensionDetail()), { status: 200 });
+      return jsonResponse(extensionDetail());
     });
     vi.stubGlobal("fetch", fetchMock);
 
@@ -185,10 +171,7 @@ describe("Open VSX themes", () => {
       "fetch",
       vi.fn(async (input: RequestInfo | URL) => {
         if (String(input).includes("/-/search?")) {
-          return new Response(
-            JSON.stringify({ extensions: [{ namespace: "demo", name: "theme" }] }),
-            { status: 200 },
-          );
+          return searchResults("demo");
         }
         return new Response(null, { status: 429 });
       }),
@@ -273,41 +256,17 @@ describe("Open VSX themes", () => {
         type: "arraybuffer",
         comment: `PK\u0005\u0006${"x".repeat(26)}`,
       });
-      checksum = [...sha256(new Uint8Array(packageBytes))]
-        .map((byte) => byte.toString(16).padStart(2, "0"))
-        .join("");
+      checksum = packageChecksum(new Uint8Array(packageBytes));
     };
     await rebuildPackage();
     const manifest = {
       contributes: { themes: [{ label: "Wrong", path: "./themes/missing.json" }] },
     };
-    const extension: OpenVsxThemeExtension = {
-      collectionId: "open-vsx:demo.theme",
-      id: "demo.theme",
-      name: "Demo Theme",
-      publisher: "demo",
-      description: "",
-      downloadCount: 1,
-      iconUrl: null,
-      sourceUrl: null,
-      license: "MIT",
-      manifestUrl: `${ASSET_ROOT}/package.json`,
-      sha256Url: `${ASSET_ROOT}/demo.theme-1.0.0.sha256`,
-      version: "1.0.0",
-      vsixUrl: `${ASSET_ROOT}/demo.theme-1.0.0.vsix`,
-    };
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (input: string | URL | Request) => {
-        const url = String(input);
-        if (url === extension.manifestUrl) {
-          return new Response(JSON.stringify(manifest), { status: 200 });
-        }
-        if (url === extension.sha256Url) return new Response(`${checksum}  demo.vsix`);
-        return new Response(packageBytes, {
-          status: 200,
-          headers: { "Content-Length": String(packageBytes.byteLength) },
-        });
+    const extension = demoExtension();
+    stubPackageFetch(extension, manifest, () => `${checksum}  demo.vsix`, () =>
+      new Response(packageBytes, {
+        status: 200,
+        headers: { "Content-Length": String(packageBytes.byteLength) },
       }),
     );
 
@@ -380,40 +339,17 @@ describe("Open VSX themes", () => {
 
   it("stops import work when the request is cancelled", async () => {
     const packageBytes = new Uint8Array([1, 2, 3]);
-    const checksum = [...sha256(packageBytes)]
-      .map((byte) => byte.toString(16).padStart(2, "0"))
-      .join("");
+    const checksum = packageChecksum(packageBytes);
     const controller = new AbortController();
-    const extension: OpenVsxThemeExtension = {
-      collectionId: "open-vsx:demo.theme",
-      id: "demo.theme",
-      name: "Demo Theme",
-      publisher: "demo",
-      description: "",
-      downloadCount: 1,
-      iconUrl: null,
-      sourceUrl: null,
-      license: "MIT",
-      manifestUrl: `${ASSET_ROOT}/package.json`,
-      sha256Url: `${ASSET_ROOT}/demo.theme-1.0.0.sha256`,
-      version: "1.0.0",
-      vsixUrl: `${ASSET_ROOT}/demo.theme-1.0.0.vsix`,
-    };
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (input: string | URL | Request) => {
-        const url = String(input);
-        if (url === extension.manifestUrl) {
-          return new Response(
-            JSON.stringify({ contributes: { themes: [{ path: "./theme.json" }] } }),
-          );
-        }
-        if (url === extension.sha256Url) {
-          controller.abort();
-          return new Response(checksum);
-        }
-        return new Response(packageBytes);
-      }),
+    const extension = demoExtension();
+    stubPackageFetch(
+      extension,
+      { contributes: { themes: [{ path: "./theme.json" }] } },
+      () => {
+        controller.abort();
+        return checksum;
+      },
+      () => new Response(packageBytes),
     );
 
     await expect(importOpenVsxThemeExtension(extension, controller.signal)).rejects.toMatchObject({
@@ -422,33 +358,12 @@ describe("Open VSX themes", () => {
   });
 
   it("rejects a package whose Open VSX checksum does not match", async () => {
-    const extension: OpenVsxThemeExtension = {
-      collectionId: "open-vsx:demo.theme",
-      id: "demo.theme",
-      name: "Demo Theme",
-      publisher: "demo",
-      description: "",
-      downloadCount: 1,
-      iconUrl: null,
-      sourceUrl: null,
-      license: "MIT",
-      manifestUrl: `${ASSET_ROOT}/package.json`,
-      sha256Url: `${ASSET_ROOT}/demo.theme-1.0.0.sha256`,
-      version: "1.0.0",
-      vsixUrl: `${ASSET_ROOT}/demo.theme-1.0.0.vsix`,
-    };
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (input: string | URL | Request) => {
-        const url = String(input);
-        if (url === extension.manifestUrl) {
-          return new Response(
-            JSON.stringify({ contributes: { themes: [{ path: "./theme.json" }] } }),
-          );
-        }
-        if (url === extension.sha256Url) return new Response("0".repeat(64));
-        return new Response(new Uint8Array([1, 2, 3]));
-      }),
+    const extension = demoExtension();
+    stubPackageFetch(
+      extension,
+      { contributes: { themes: [{ path: "./theme.json" }] } },
+      () => "0".repeat(64),
+      () => new Response(new Uint8Array([1, 2, 3])),
     );
 
     await expect(importOpenVsxThemeExtension(extension)).rejects.toThrow("integrity check");

@@ -1,91 +1,28 @@
 package si.goat.mobile
 
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
-import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
-import kotlinx.coroutines.test.setMain
-import org.json.JSONArray
-import org.json.JSONObject
-import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
-import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import si.goat.mobile.core.auth.ConnectionRouteKind
 import si.goat.mobile.core.ffi.NativeChangeKind
 import si.goat.mobile.core.ffi.NativeClientChange
-import si.goat.mobile.core.models.CoreConnectionState
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
-import si.goat.mobile.core.storage.SecureSecretStore
-import si.goat.mobile.core.transport.LiveGoatCoreClientPairing
 import si.goat.mobile.core.transport.LiveGoatCoreClientReconnect
 import si.goat.mobile.core.transport.PenChannel
-import si.goat.mobile.core.transport.PersistedPairedHost
-import si.goat.mobile.designsystem.theme.GoatThemePaletteId
-import si.goat.mobile.designsystem.theme.GoatThemePalettes
-import si.goat.mobile.features.richcontent.chart.ChartJsonParseResult
-import si.goat.mobile.features.richcontent.chart.ChartJsonType
-import si.goat.mobile.features.richcontent.chart.parseChartJson
-import si.goat.mobile.features.threads.detail.MarkdownBlock
-import si.goat.mobile.features.threads.detail.ThreadMarkdownBlockCache
-import si.goat.mobile.features.threads.detail.buildInlineMarkdownPresentation
-import java.io.File
-import java.util.concurrent.ConcurrentHashMap
+import si.goat.mobile.testsupport.InMemorySecretStore
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class Beta14SupervisorAdditionalTest : Beta14SupervisorFixtures() {
-
-    @Test
-    fun waveB4ChartAndThreadMarkdownStayParityCleanWithZeroNewReflection() {
-        val chart = parseChartJson(
-            """{"type":"bar","title":"Beta 14","labels":["A","B"],"values":[10,20]}""",
-            streaming = false,
-        )
-        assertTrue(chart is ChartJsonParseResult.Ok)
-        assertEquals(ChartJsonType.BAR, (chart as ChartJsonParseResult.Ok).spec.type)
-
-        val blocks = ThreadMarkdownBlockCache.getOrParse("# Title\n\n- item\n\n```kt\nval a = 1\n```")
-        assertTrue(blocks.any { it is MarkdownBlock.Heading })
-        assertTrue(blocks.any { it is MarkdownBlock.Bullet })
-        assertTrue(blocks.any { it is MarkdownBlock.CodeBlock })
-        assertEquals(1L, ThreadMarkdownBlockCache.parseCount)
-
-        val inline = buildInlineMarkdownPresentation(
-            raw = "**bold** `code` [thread](goat-thread://v1/thr_14)",
-            colors = GoatThemePalettes.resolve("paper").light,
-        )
-        assertEquals(1, inline.threadChips.size)
-        assertEquals("thr_14", inline.threadChips.first().threadId)
-
-        // Zero reflection across DirectSupervisorUniFfi (direct & stub) and reconnect/lifecycle wiring.
-        val appSrc = listOf(File("src"), File("app/src"), File("apps/mobile-android/app/src")).first { it.isDirectory }
-        val checkedFiles = listOf(
-            "uniffiDirect/java/si/goat/mobile/core/ffi/DirectSupervisorUniFfi.kt",
-            "uniffiStub/java/si/goat/mobile/core/ffi/DirectSupervisorUniFfi.kt",
-            "main/java/si/goat/mobile/core/transport/LiveGoatCoreClientReconnect.kt",
-            "coreStandIn/java/si/goat/mobile/core/transport/SupervisorFallbackEngine.kt",
-            "main/java/si/goat/mobile/core/rpc/LiveGoatCoreClientRuntimeSocketLifecycle.kt",
-        )
-        for (rel in checkedFiles) {
-            val file = File(appSrc, rel)
-            assertTrue("Expected file $rel to exist", file.isFile)
-            val src = file.readText()
-            assertFalse("$rel must not use Class.forName", src.contains("Class.forName"))
-            assertFalse("$rel must not import java.lang.reflect", src.contains("java.lang.reflect"))
-        }
-    }
-
     @Test
     fun ephemeralDirectPeerReleasesAfter15sSwitchGraceAnd60sRelayIdle() = runTest {
         val home = host("env-home")

@@ -17,12 +17,6 @@ export interface VirtualClipboardPasteResult {
   readonly inShadowDom: boolean;
 }
 
-/**
- * Builds an in-frame script that locates the deepest active element across open Shadow DOM
- * boundaries (up to 32 levels), constructs a synthetic `ClipboardEvent("paste")` backed by a
- * virtual `DataTransfer` (never touching the host OS clipboard), and returns whether the page
- * handled it or requires fallback text insertion.
- */
 export function buildVirtualClipboardPasteExpression(text: string, html?: string): string {
   const payloadJson = JSON.stringify({ text, html: html ?? null, maxDepth: MAX_SHADOW_DESCENT_DEPTH });
   return `(() => {${OWNER_REALM_VALUE_SOURCE}
@@ -111,11 +105,7 @@ export interface OopifClipboardSender {
   sendForFrame(method: string, params?: Record<string, unknown>, frameId?: string): Promise<unknown>;
 }
 
-/**
- * Pastes text/HTML into the focused element across Shadow DOM and OOPIF boundaries using a
- * virtual `ClipboardEvent("paste")` + `DataTransfer` (and `Input.insertText` fallback if needed),
- * strictly isolated from the host OS clipboard.
- */
+// Paste through a virtual DataTransfer so the host clipboard stays untouched.
 export async function dispatchVirtualClipboardPaste(
   sender: OopifClipboardSender,
   input: VirtualClipboardPasteInput,

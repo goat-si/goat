@@ -1,7 +1,5 @@
-//! The HTTP side of an account-room upgrade: Go's `http.Error` answers, the handler's Upgrade check, and the request
-//! checks and 101 answer of coder/websocket's `Accept` (v1.8.14 `accept.go` `accept`, `verifyClientRequest`,
-//! `headerTokens`), with `CompressionDisabled` (no extension is ever negotiated) and `InsecureSkipVerify` (no
-//! Origin check: members authenticate with the challenge instead).
+//! Account-room upgrades follow coder/websocket v1.8.14 `accept.go` without compression or Origin checks. The
+//! challenge authenticates members.
 
 use std::fmt::Write as _;
 
@@ -51,8 +49,7 @@ pub(super) fn upgrade_is_websocket(headers: &HeaderMap) -> bool {
         .is_some_and(|v| equal_fold(trim(v.as_bytes()), "websocket"))
 }
 
-/// `verifyClientRequest`: Ok with the client's key, or the answer coder/websocket gives (`http.Error` with its
-/// message, plus the headers it sets).
+/// Return the client key or coder/websocket's error response with headers.
 pub(super) fn verify_client_request(req: &Parts) -> Result<String, Box<Response<Body>>> {
     if matches!(req.version, Version::HTTP_09 | Version::HTTP_10) {
         let msg = format!(
@@ -127,8 +124,7 @@ pub(super) fn verify_client_request(req: &Parts) -> Result<String, Box<Response<
     }
 }
 
-/// The 101 answer for a verified `key`: `Upgrade`, `Connection` and `Sec-WebSocket-Accept`, no subprotocol and
-/// no extension.
+/// The 101 response negotiates no subprotocol or extension.
 pub(super) fn switching_protocols(key: &str) -> Response<Body> {
     let Ok(accept) = HeaderValue::try_from(derive_accept_key(key.as_bytes())) else {
         return http_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error");
@@ -163,8 +159,7 @@ fn header_contains_token(headers: &HeaderMap, name: &HeaderName, token: &str) ->
         .any(|t| equal_fold(trim(t), token))
 }
 
-/// `strings.TrimSpace` on a header value: Unicode white space when the bytes are UTF-8, ASCII white space otherwise
-/// (Go never trims a byte that is not valid UTF-8).
+/// Trim Unicode whitespace on valid UTF-8 headers and ASCII whitespace otherwise.
 fn trim(b: &[u8]) -> &[u8] {
     match std::str::from_utf8(b) {
         Ok(s) => s.trim().as_bytes(),
@@ -172,8 +167,7 @@ fn trim(b: &[u8]) -> &[u8] {
     }
 }
 
-/// `strings.EqualFold` against an ASCII `target`: ASCII case folds, and so do the two non-ASCII letters whose
-/// Unicode fold orbit reaches ASCII (U+017F LATIN SMALL LETTER LONG S with `s`, U+212A KELVIN SIGN with `k`).
+/// Go's ASCII folds also match long s (U+017F) and Kelvin sign (U+212A).
 fn equal_fold(a: &[u8], target: &str) -> bool {
     let Ok(a) = std::str::from_utf8(a) else {
         return false;
@@ -196,10 +190,8 @@ fn equal_fold(a: &[u8], target: &str) -> bool {
     }
 }
 
-/// Go's `%q` (`strconv.Quote`) of header bytes: escapes as Go writes them, invalid UTF-8 as `\xNN`. Go also
-/// escapes non-ASCII runes outside its printable classes (letters, marks, numbers, punctuation, symbols); this keeps
-/// every non-ASCII rune that is neither a control nor white space, which differs only for unassigned and format
-/// runes in an error text.
+/// Go's `%q` escapes invalid UTF-8 as `\xNN`. Error text can differ for unassigned and format runes retained
+/// here.
 fn go_quote(b: &[u8]) -> String {
     let mut out = String::with_capacity(b.len() + 2);
     out.push('"');

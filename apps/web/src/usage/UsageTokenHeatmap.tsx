@@ -60,7 +60,6 @@ export function UsageTokenHeatmap({ heatmap, metric }: UsageTokenHeatmapProps) {
   const tipDate = tip?.date ?? null;
   const { cell, gap } = heatmap.weeks <= SHORT_MAX_WEEKS ? SHORT : LONG;
   const step = cell + gap;
-  // The tooltip sits in the card, outside the scrolling grid, below the cell it describes.
   const showTip = (date: string, target: HTMLElement) => {
     const card = target.closest<HTMLElement>("[data-usage-heatmap]");
     if (!card) return;

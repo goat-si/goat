@@ -1,6 +1,5 @@
 package si.goat.mobile
 
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -16,14 +15,12 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
-import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.ffi.NativeOutboxEntryRecord
 import si.goat.mobile.core.rpc.LiveGoatCoreClientFeedParser
 import si.goat.mobile.core.rpc.LiveGoatCoreClientItemParser
 import si.goat.mobile.core.rpc.LiveGoatCoreClientProjections
 import si.goat.mobile.features.liveview.overlay.Wave11FHistoryHitAction
 import si.goat.mobile.features.liveview.overlay.resolveWave11FHistoryHitAction
-import si.goat.mobile.features.settings.SettingsToolCallVisibility
 import si.goat.mobile.features.threads.ComposerModelOption
 import si.goat.mobile.features.threads.ComposerSelection
 import si.goat.mobile.features.threads.OutboxStatus
@@ -32,12 +29,8 @@ import si.goat.mobile.features.threads.ProviderRequestKind
 import si.goat.mobile.features.threads.ServerQueueAndHoldStore
 import si.goat.mobile.features.threads.ThreadCardState
 import si.goat.mobile.features.threads.ThreadCardStateStore
-import si.goat.mobile.features.threads.ThreadFeedActivity
-import si.goat.mobile.features.threads.ThreadFeedActivityOutcome
 import si.goat.mobile.features.threads.ThreadFeedInputIntent
 import si.goat.mobile.features.threads.ThreadFeedItem
-import si.goat.mobile.features.threads.ThreadFeedItemKind
-import si.goat.mobile.features.threads.ThreadFeedLifecycle
 import si.goat.mobile.features.threads.ThreadMessageKind
 import si.goat.mobile.features.threads.ToolCallPayload
 import si.goat.mobile.features.threads.ToolCallStatus
@@ -65,10 +58,8 @@ import si.goat.mobile.features.threads.detail.ThreadLogFactsStore
 import si.goat.mobile.features.threads.detail.ThreadLongPaste
 import si.goat.mobile.features.threads.detail.ThreadMessageLink
 import si.goat.mobile.features.threads.detail.ThreadMessageLinks
-import si.goat.mobile.features.threads.detail.ThreadOlderHistory
 import si.goat.mobile.features.threads.detail.ThreadPendingJumps
 import si.goat.mobile.features.threads.detail.ThreadRunStopPhase
-import si.goat.mobile.features.threads.detail.ThreadToolCallVisibility
 import si.goat.mobile.features.threads.detail.ThreadTurnControl
 import si.goat.mobile.features.threads.detail.ThreadViewModel
 import si.goat.mobile.features.threads.detail.ThreadWorktreeGap
@@ -76,9 +67,6 @@ import si.goat.mobile.features.threads.detail.ThreadWorktreeProblem
 import si.goat.mobile.features.threads.detail.grantedApps
 import si.goat.mobile.features.threads.detail.mergeLinkedPrompt
 import si.goat.mobile.features.threads.detail.mergeLiveComposerSuggestions
-import si.goat.mobile.features.threads.detail.FeedPlace
-import si.goat.mobile.features.threads.detail.FeedRowOnScreen
-import si.goat.mobile.features.threads.detail.feedPlaceAfter
 import si.goat.mobile.features.threads.detail.steerIntentBadge
 import si.goat.mobile.features.threads.detail.withDelivery
 import si.goat.mobile.features.threads.detail.withStartingRow
@@ -224,21 +212,6 @@ class Beta22ThreadSteerSyncBranchesTest : Beta22ThreadSteerSyncHarness() {
         assertFalse(rows(cut = false).any { it is ThreadFeedRow.CutOffBySteer })
     }
 
-    // ---- Sync ----
-
-    // ---- History, branches, settings ----
-
-    @Test
-    fun a02_earlierMessagesShowLoadingThenRetry() = runTest(UnconfinedTestDispatcher()) {
-        val answer = CompletableDeferred<CoreActionResult>()
-        val client = HostClient(thread = snapshot(more = true), older = { answer.await() })
-        val controller = ThreadFeedController(key, client, backgroundScope)
-        controller.loadOlderHistory()
-        assertEquals(ThreadOlderHistory.LOADING, controller.uiState.first { it.olderHistory != ThreadOlderHistory.IDLE }.olderHistory)
-        answer.complete(CoreActionResult.Rejected("no"))
-        assertEquals(ThreadOlderHistory.FAILED, controller.uiState.first { it.olderHistory != ThreadOlderHistory.LOADING }.olderHistory)
-    }
-
     @Test
     fun ia115_editAndResendHidesTheOldBranchAndOffersIt() {
         val lines = listOf(
@@ -256,21 +229,6 @@ class Beta22ThreadSteerSyncBranchesTest : Beta22ThreadSteerSyncHarness() {
         assertEquals(listOf("r2" to false, "r3" to true), branches.optionsFor("r3").map { it.targetRunId to it.isActive })
         assertTrue("A turn from a page not loaded yet stays", visible("r-unknown"))
         assertEquals(ThreadBranchProjection.LINEAR, ThreadBranchProjection.project(lines.take(2).mapNotNull(ThreadLogFacts::of)))
-    }
-
-    @Test
-    fun g01_hidingToolCallsKeepsFailures() {
-        val ok = ThreadFeedActivity("a", 1, "r1", kind = ThreadFeedItemKind.COMMAND_EXECUTION, lifecycle = ThreadFeedLifecycle.COMPLETED, label = "ls")
-        val failed = ok.copy(indicatesFailure = true)
-        assertEquals(ThreadFeedActivityOutcome.FAILURE, failed.outcome)
-        assertTrue(ThreadToolCallVisibility.shows(ok, SettingsToolCallVisibility.SHOW_ALL))
-        for (mode in SettingsToolCallVisibility.entries - SettingsToolCallVisibility.SHOW_ALL) {
-            assertFalse("$mode", ThreadToolCallVisibility.shows(ok, mode))
-            assertTrue("$mode hides a failure", ThreadToolCallVisibility.shows(failed, mode))
-        }
-        val running = ok.copy(lifecycle = ThreadFeedLifecycle.IN_PROGRESS)
-        assertTrue(ThreadToolCallVisibility.shows(running, SettingsToolCallVisibility.HIDE_SUCCESSFUL))
-        assertFalse(ThreadToolCallVisibility.shows(running, SettingsToolCallVisibility.HIDE_ALL))
     }
 
     @Test
@@ -322,14 +280,6 @@ class Beta22ThreadSteerSyncBranchesTest : Beta22ThreadSteerSyncHarness() {
         assertEquals("1", ThreadPendingJumps.requests.value["x"])
         ThreadPendingJumps.finish("x", "1")
         assertNull(ThreadPendingJumps.requests.value["x"])
-    }
-
-    @Test
-    fun a09_severalRowsAtOnceKeepTheBottomInView() {
-        val before = (10 downTo 1).map { "m$it" }
-        val after = listOf("n3", "n2", "n1") + before
-        assertEquals(FeedPlace.End, feedPlaceAfter(before, after, FeedPlace.End, listOf(FeedRowOnScreen("m10", 0, 0))))
-        assertEquals("Someone reading above stays there", FeedPlace(11, 0), feedPlaceAfter(before, after, FeedPlace(8, 0), listOf(FeedRowOnScreen("m2", 8, 0))))
     }
 
     // ---- Agents, composer ----

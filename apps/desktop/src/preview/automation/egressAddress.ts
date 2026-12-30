@@ -1,6 +1,3 @@
-// Address and hostname classification for the agent egress guard (egressGuard.ts): loopback,
-// blocked private/metadata ranges, the private LAN ranges a person's own page may reach, and
-// metadata hostnames. Pure functions over IP literals and hostnames; no DNS.
 import * as NodeNet from "node:net";
 
 const METADATA_HOSTNAMES: ReadonlySet<string> = new Set([
@@ -28,7 +25,6 @@ const PRIVATE_LAN_IPV6 = new NodeNet.BlockList();
 PRIVATE_LAN_IPV6.addSubnet("fc00::", 7, "ipv6");
 /** IMDS addresses inside the LAN ranges (AWS IPv6 IMDS). */
 const LAN_METADATA_IPV6_GROUPS: ReadonlyArray<ReadonlyArray<number>> = [[0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254]];
-/** Hostname suffixes that only resolve on the local network. */
 const LAN_HOSTNAME_SUFFIXES: ReadonlyArray<string> = [".local", ".lan", ".home.arpa", ".localdomain"];
 
 export const IPV4_MAPPED_V6 = new NodeNet.BlockList();

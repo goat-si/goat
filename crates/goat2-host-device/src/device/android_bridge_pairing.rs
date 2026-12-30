@@ -99,31 +99,7 @@ pub(crate) struct PairingStore {
     pairings: StdMutex<Vec<Pairing>>,
 }
 
-fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()
-        .and_then(|d| u64::try_from(d.as_millis()).ok())
-        .unwrap_or(0)
-}
-
-fn hex(bytes: &[u8]) -> String {
-    use std::fmt::Write as _;
-    bytes.iter().fold(String::new(), |mut out, b| {
-        let _ = write!(out, "{b:02x}");
-        out
-    })
-}
-
-fn unhex(text: &str) -> Option<Vec<u8>> {
-    if text.len() != 64 || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
-    }
-    (0..text.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(&text[i..i + 2], 16).ok())
-        .collect()
-}
+use goat2_host_kit::primitives::{hex_decode_fixed, hex_encode, now_ms};
 
 fn mac(token: &str, side: &str, device: &str, nonce: &str) -> Option<Hmac<Sha256>> {
     let mut mac = Hmac::<Sha256>::new_from_slice(token.as_bytes()).ok()?;
@@ -133,7 +109,7 @@ fn mac(token: &str, side: &str, device: &str, nonce: &str) -> Option<Hmac<Sha256
 
 /// The proof one side sends: hex HMAC-SHA256(token, "<side>|<deviceId>|<nonce>").
 pub(crate) fn proof(token: &str, side: &str, device: &str, nonce: &str) -> Option<String> {
-    mac(token, side, device, nonce).map(|m| hex(&m.finalize().into_bytes()))
+    mac(token, side, device, nonce).map(|m| hex_encode(&m.finalize().into_bytes()))
 }
 
 /// The address the app dials, ending in [ANDROID_BRIDGE_PATH]. Plain `ws` only to the same machine.
@@ -215,7 +191,7 @@ impl PairingStore {
         let mut id = [0u8; 8];
         rand::rng().fill_bytes(&mut secret);
         rand::rng().fill_bytes(&mut id);
-        let (id, token, now) = (hex(&id), URL_SAFE_NO_PAD.encode(secret), now_ms());
+        let (id, token, now) = (hex_encode(&id), URL_SAFE_NO_PAD.encode(secret), now_ms());
         let encoded: String = url::form_urlencoded::byte_serialize(endpoint.as_bytes()).collect();
         let invite = AndroidBridgeInvite {
             device_id: format!("{DEVICE_ID_PREFIX}{id}"),
@@ -263,7 +239,7 @@ impl PairingStore {
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'));
         let nonce_ok = URL_SAFE_NO_PAD.decode(nonce).is_ok_and(|n| n.len() == 32);
-        let sent = unhex(sent)?;
+        let sent = hex_decode_fixed::<32>(sent)?;
         if !device_ok || !nonce_ok {
             return None;
         }

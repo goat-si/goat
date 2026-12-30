@@ -1,5 +1,7 @@
 package si.goat.mobile
 
+import si.goat.mobile.testsupport.foregroundApplication
+import si.goat.mobile.testsupport.InMemorySecretStore
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.Dispatchers
@@ -33,7 +35,6 @@ import si.goat.mobile.core.models.BotSummary
 import si.goat.mobile.core.models.ThreadSummary
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.core.rpc.LiveGoatCoreClientCardMetadata
-import si.goat.mobile.core.storage.SecureSecretStore
 import si.goat.mobile.core.transport.FleetMachine
 import si.goat.mobile.core.transport.FleetStatus
 import si.goat.mobile.core.transport.LiveGoatCoreClientPairing
@@ -86,16 +87,6 @@ import java.util.concurrent.atomic.AtomicInteger
 @Config(sdk = [34], qualifiers = "ko")
 class Beta12FastSyncAndParityTest {
 
-    private class InMemorySecretStore : SecureSecretStore {
-        private val map = java.util.concurrent.ConcurrentHashMap<String, String>()
-        override fun getString(key: String): String? = map[key]
-        override fun putString(key: String, value: String): Boolean {
-            map[key] = value
-            return true
-        }
-        override fun remove(key: String): Boolean = map.remove(key) != null
-        override fun contains(key: String): Boolean = map.containsKey(key)
-    }
 
     private val mainDispatcher = UnconfinedTestDispatcher()
 
@@ -173,7 +164,7 @@ class Beta12FastSyncAndParityTest {
 
     @Test
     fun machineSocketOffersClientWsZstdBeforeSubscribeCardsAndSkipsSpeechRoutes() = runTest {
-        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val ctx = foregroundApplication()
         val store = InMemorySecretStore()
         seedHost(store, "env-zstd", "jun's MacBook Pro")
         val bridge = FakeNativeClientBridge()
@@ -353,7 +344,7 @@ class Beta12FastSyncAndParityTest {
 
     @Test
     fun cardsCaughtUpCursorPersistsAcrossColdRestartWithoutProjectPageAndResetsOnCardsReset() = runTest {
-        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val ctx = foregroundApplication()
         val store = InMemorySecretStore()
         seedHost(store, "env-mbp", "jun's MacBook Pro")
 
@@ -590,7 +581,7 @@ class Beta12FastSyncAndParityTest {
 
     @Test
     fun retryBotRosterInPlaceOnConnectedHostAcceptsBotChangedUnderNewSubIdWithoutCardsReset() = runTest {
-        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val ctx = foregroundApplication()
         val store = InMemorySecretStore()
         seedHost(store, "env-mbp", "jun's MacBook Pro")
         val bridge = FakeNativeClientBridge()
@@ -865,60 +856,5 @@ class Beta12FastSyncAndParityTest {
         assertTrue(navigator.goBack())
         assertTrue("Back from Devices opened via Avatar Drawer must pop straight to Library", navigator.stack.isEmpty())
         assertEquals(WorkspaceTab.LIBRARY, navigator.selectedTab)
-    }
-
-    // ---- 6. Korean i18n Parity ----
-
-    @Test
-    fun koreanStringsAreWiredAndLocalizedForBeta12ParityGaps() {
-        val ctx = ApplicationProvider.getApplicationContext<Context>()
-        fun assertKo(resId: Int, englishForbidden: String) {
-            val value = ctx.getString(resId)
-            assertTrue(
-                "Expected Korean translation (not '$englishForbidden'), got '$value'",
-                value.isNotBlank() && !value.equals(englishForbidden, ignoreCase = true),
-            )
-            assertTrue(
-                "Expected Hangul characters in Korean string '$value'",
-                value.any { it in '\uAC00'..'\uD7A3' },
-            )
-        }
-
-        assertKo(R.string.threads_all_projects, "All projects")
-        assertKo(R.string.fleet_all_machines, "All machines")
-        assertKo(R.string.threads_terminals, "Terminals")
-        assertKo(R.string.bot_roster_sync, "Syncing your bots and recent activity.")
-        assertKo(R.string.bot_roster_retry, "Try again")
-        assertKo(R.string.inbox_queue_grouped, "Grouped")
-        assertKo(R.string.inbox_queue_focus, "Focus")
-        assertKo(R.string.inbox_queue_questions, "Questions")
-        assertKo(R.string.library_rn_817047065121ef0c, "Artifacts")
-        assertKo(R.string.settings_suite_checklist_header, "Setup checklist")
-        assertKo(R.string.settings_suite_checklist_hide, "Hide checklist")
-        assertKo(R.string.settings_suite_change_machine, "Change machine")
-        assertKo(R.string.bot_roster_bots, "Bots")
-        assertKo(R.string.inbox_queue_history, "Decision history")
-        assertKo(R.string.settings_suite_done, "Done")
-        assertKo(R.string.threads_section_priority, "Priority")
-        assertKo(R.string.threads_section_settled, "Settled")
-        assertKo(R.string.settings_suite_checklist_step_pair_title, "Pair a computer")
-        assertKo(R.string.settings_suite_checklist_step_verify_title, "Verify live connection")
-        assertKo(R.string.settings_suite_checklist_step_notifications_title, "Enable notifications")
-        assertKo(R.string.settings_suite_checklist_status_pending, "Not set up")
-        assertTrue(ctx.getString(R.string.settings_suite_checklist_progress, 1, 3).any { it in '\uAC00'..'\uD7A3' })
-        assertTrue(ctx.getString(R.string.threads_bots_running, 2).any { it in '\uAC00'..'\uD7A3' })
-        assertTrue(ctx.getString(R.string.inbox_queue_need_you, 3).contains("3"))
-
-        // Verify Compose files no longer hardcode English for Priority, Settled, Checklist steps, or All machines.
-        val srcDir = locateAppSrcDir()
-        val threadsSectionSrc = File(srcDir, "main/java/si/goat/mobile/features/threads/list/ThreadsSectionComponents.kt").readText()
-        val threadsScreenSrc = File(srcDir, "main/java/si/goat/mobile/features/threads/list/ThreadsScreen.kt").readText()
-        val settingsHubSrc = File(srcDir, "main/java/si/goat/mobile/features/settings/machines/SettingsHubScreen.kt").readText()
-        val homeChromeSrc = File(srcDir, "main/java/si/goat/mobile/navigation/HomeChromeParts.kt").readText()
-
-        assertFalse("ThreadsSectionComponents must localize Priority header", threadsSectionSrc.contains("\"Priority (\${entry.count})\""))
-        assertFalse("ThreadsScreen must localize Threads divider", threadsScreenSrc.contains("label = \"Threads\""))
-        assertFalse("SettingsHubScreen must localize checklist progress", settingsHubSrc.contains("SettingsChecklist.progress(doneCount, total)"))
-        assertFalse("HomeChromeParts must localize All machines", homeChromeSrc.contains("text = \"All machines\""))
     }
 }

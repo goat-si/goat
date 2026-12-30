@@ -97,9 +97,7 @@ public final class LiveThreadBoardService: ThreadBoardServiceProtocol, @unchecke
             initialHighWater: initialHW,
             summaryObj: subSummary
         )
-        if let scope = loaded.scope {
-            scopeLock.withLock { scopeByBoardID[discoveredBoardID] = scope }
-        }
+        scopeLock.withLock { scopeByBoardID[discoveredBoardID] = loaded.scope }
         live.frames.botSettings.boardEvents.recordSnapshot(environmentID: envID, snapshot: loaded.snapshot)
         return loaded.snapshot
     }
@@ -127,9 +125,7 @@ public final class LiveThreadBoardService: ThreadBoardServiceProtocol, @unchecke
                             threadID: existing?.threadID ?? "",
                             fallbackTitle: existing?.title ?? "Thread board"
                         )
-                        if let scope = refreshed.scope {
-                            self?.scopeLock.withLock { self?.scopeByBoardID[boardID] = scope }
-                        }
+                        self?.scopeLock.withLock { self?.scopeByBoardID[boardID] = refreshed.scope }
                         live.frames.botSettings.boardEvents.recordSnapshot(environmentID: transportEnvID, snapshot: refreshed.snapshot)
                         var subPayload: [String: Any] = ["boardId": boardID, "v2": true]
                         if let epoch = refreshed.epoch, !epoch.isEmpty {
@@ -228,85 +224,57 @@ public final class LiveThreadBoardService: ThreadBoardServiceProtocol, @unchecke
             throw GoatCoreError.rpcFailure(message: "Invalid board plan response for '\(discoveredBoardID)'.")
         }
 
-        let boardEpoch = (readObj["epoch"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-            .nilIfEmpty
+        guard let boardEpoch = (readObj["epoch"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty else {
+            throw GoatCoreError.rpcFailure(message: "Invalid board read response for '\(discoveredBoardID)'.")
+        }
         let machineID = logicalEnvironmentID ?? remoteMachine?.nodeID ?? envID
-        let scope = boardEpoch.map {
-            ThreadBoardProjectorScope(
-                accountGeneration: 1,
-                environmentID: envID,
-                machineID: machineID,
-                boardID: discoveredBoardID,
-                epoch: $0
-            )
-        }
-
-        // Route canonical BoardSnapshotJson through Rust `BoardProjectorHandle` when available.
-        if let scope {
-            var envelope: [String: Any] = [
-                "read": readObj,
-                "members": membersObj,
-                "plan": planResultObj,
-            ]
-            if let summaryObj { envelope["summary"] = summaryObj }
-            if let resolvedReceipts = readObj["resolvedReceipts"] as? [[String: Any]], !resolvedReceipts.isEmpty {
-                envelope["receipts"] = resolvedReceipts
-            }
-            let combinedJSON = LiveGoatCoreClientProjections.encodeJSON(envelope)
-            do {
-                let projected = try projector.resetSnapshot(
-                    scope: scope,
-                    snapshotJSON: combinedJSON,
-                    threadID: threadID,
-                    fallbackTitle: fallbackTitle
-                )
-                let hw = max(initialHighWater, projected.snapshot.highWaterSeq)
-                return (named(projected.snapshot.with(highWaterSeq: hw), live: live), boardEpoch, scope)
-            } catch {
-                GoatCoreLog.warning("BoardProjectorHandle.resetSnapshot failed for \(discoveredBoardID): \(error)")
-            }
-        }
-
-        // Fallback projection delegating to shared `MobileWireBoardProjector` decoders.
-        let members = ThreadBoardViewModel.deduplicateLatest(
-            ((membersObj["members"] as? [[String: Any]]) ?? []).compactMap(MobileWireBoardProjector.decodeMember)
-        )
-        let membersByID = Dictionary(members.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
-        let channelNames = ((membersObj["channels"] as? [[String: Any]]) ?? [])
-            .compactMap { $0["name"] as? String }.filter { !$0.isEmpty }
-        let resolvedIDs = Set(((readObj["resolvedReceipts"] as? [[String: Any]]) ?? []).compactMap { receipt -> String? in
-            guard let id = receipt["eventId"] as? String, !id.isEmpty,
-                  ((receipt["state"] as? String)?.lowercased() ?? "resolved") == "resolved" else { return nil }
-            return id
-        })
-        let rawEvents = (readObj["events"] as? [[String: Any]]) ?? []
-        let untrustedIDs = MobileWireBoardProjector.extractUntrustedEventIDs(from: rawEvents)
-        let posts = rawEvents.compactMap {
-            MobileWireBoardProjector.decodeEvent(
-                $0, membersByID: membersByID, resolvedEventIDs: resolvedIDs, untrustedEventIDs: untrustedIDs
-            )
-        }
-        let parsedPlan = (planResultObj["plan"] as? [String: Any]).map(MobileWireBoardProjector.decodePlan)
-            ?? (goal: nil, outcomes: [])
-        let hw = max(
-            initialHighWater,
-            LiveGoatCoreClientProjections.uint64Value(readObj["highWater"]).map(Int.init) ?? 0,
-            posts.map(\.seq).max() ?? 0
-        )
-        let snapshot = ThreadBoardSnapshot(
+        let scope = ThreadBoardProjectorScope(
+            accountGeneration: 1,
+            environmentID: envID,
+            machineID: machineID,
             boardID: discoveredBoardID,
-            threadID: threadID,
-            title: fallbackTitle,
-            goal: parsedPlan.goal,
-            outcomes: parsedPlan.outcomes,
-            members: members,
-            posts: posts,
-            channels: channelNames.isEmpty ? ["main"] : channelNames,
-            isReadOnly: false,
-            canResolve: true,
-            highWaterSeq: hw
+            epoch: boardEpoch
         )
-        return (named(snapshot, live: live), boardEpoch, scope)
+        var envelope: [String: Any] = [
+            "read": readObj,
+            "members": membersObj,
+            "plan": planResultObj,
+        ]
+        if let summaryObj { envelope["summary"] = summaryObj }
+        if let resolvedReceipts = readObj["resolvedReceipts"] as? [[String: Any]], !resolvedReceipts.isEmpty {
+            envelope["receipts"] = resolvedReceipts
+        }
+        do {
+            let snapshot = try projector.resetSnapshot(
+                scope: scope,
+                snapshotJSON: LiveGoatCoreClientProjections.encodeJSON(envelope),
+                threadID: threadID,
+                fallbackTitle: fallbackTitle
+            )
+            let hw = max(initialHighWater, snapshot.highWaterSeq)
+            return (named(snapshot.with(highWaterSeq: hw), live: live), boardEpoch, scope)
+        } catch {
+            GoatCoreLog.warning("BoardProjectorHandle.resetSnapshot failed for \(discoveredBoardID): \(error)")
+        }
+
+        // The stateful projector refuses a value a newer host added to a closed list. The wire projector reads past it.
+        var read = readObj
+        read["members"] = membersObj["members"]
+        guard let projected = MobileWireBoardProjector.projectBoardReadResult(
+            rawJSON: LiveGoatCoreClientProjections.encodeJSON(read),
+            threadID: threadID,
+            fallbackTitle: fallbackTitle,
+            initialHighWater: initialHighWater,
+            isReadOnly: summaryObj.map(MobileWireBoardProjector.isReadOnly) ?? false
+        ) else {
+            throw GoatCoreError.rpcFailure(message: "Invalid board read response for '\(discoveredBoardID)'.")
+        }
+        let plan = MobileWireBoardProjector.decodePlan((planResultObj["plan"] as? [String: Any]) ?? [:])
+        let channels = MobileWireBoardProjector.decodeChannels((membersObj["channels"] as? [[String: Any]]) ?? [])
+        let snapshot = projected.snapshot.with(
+            goal: .some(plan.goal), outcomes: plan.outcomes, channels: channels.isEmpty ? nil : channels
+        )
+        return (named(snapshot, live: live), boardEpoch, nil)
     }
 
     /// Titles for the members that have none yet, from the threads this phone lists.
@@ -363,18 +331,10 @@ public final class LiveThreadBoardService: ThreadBoardServiceProtocol, @unchecke
         let actionRes = (root["boardAction"] as? [String: Any]) ?? root
         let resultObj = (actionRes["result"] as? [String: Any]) ?? actionRes
         let eventObj = (resultObj["event"] as? [String: Any]) ?? resultObj
-        if let parsed = MobileWireBoardProjector.decodeEvent(eventObj, membersByID: [:], resolvedEventIDs: []) {
-            return parsed
-        }
-        return ThreadBoardPost(
-            id: (eventObj["eventId"] as? String) ?? (eventObj["id"] as? String) ?? UUID().uuidString,
-            seq: (eventObj["seq"] as? Int) ?? 1,
-            authorID: (eventObj["authorMemberId"] as? String) ?? "owner",
-            authorName: (eventObj["authorAlias"] as? String) ?? "You",
-            kind: draft.kind,
-            body: draft.body,
-            channel: draft.channel.isEmpty ? "main" : draft.channel,
-            isUrgent: draft.isUrgent || draft.kind == .urgent
+        // The host took the post, so an answer that cannot be read shows the draft. An error would make people send it again.
+        return MobileWireBoardProjector.decodeEvent(eventObj) ?? ThreadBoardPost(
+            id: clientRequestID, seq: 0, authorID: "person", authorName: "You", kind: draft.kind, body: draft.body,
+            channel: draft.channel.isEmpty ? "main" : draft.channel, isUrgent: draft.isUrgent || draft.kind == .urgent
         )
     }
 
@@ -437,22 +397,6 @@ public final class LiveThreadBoardService: ThreadBoardServiceProtocol, @unchecke
             }
             continuation.onTermination = { _ in task.cancel() }
         }
-    }
-
-    static func parseBoardPlan(_ planObj: [String: Any]) -> (goal: ThreadBoardGoal?, outcomes: [ThreadBoardOutcome]) {
-        MobileWireBoardProjector.decodePlan(planObj)
-    }
-
-    static func parseBoardEvent(
-        _ ev: [String: Any],
-        membersByID: [String: ThreadBoardMember] = [:],
-        resolvedEventIDs: Set<String> = []
-    ) -> ThreadBoardPost? {
-        MobileWireBoardProjector.decodeEvent(ev, membersByID: membersByID, resolvedEventIDs: resolvedEventIDs)
-    }
-
-    static func parseBoardMember(_ obj: [String: Any]) -> ThreadBoardMember? {
-        MobileWireBoardProjector.decodeMember(obj)
     }
 }
 

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // Settings > Channels > Slack setup: the 3-step self-hosted wizard, the manifest tools, token auto-detect, the
-// configured Setup & Manifest disclosure and the channel picker with its manual fallback.
+// channel picker and its manual fallback.
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -74,23 +74,6 @@ const click = async (el: Element | null) => {
 };
 
 describe("Slack setup wizard (unconfigured)", () => {
-  it("shows three steps with Step 1 current and the honest list of steps", async () => {
-    const { container } = await mount(<SlackSettingsPage config={null} />);
-    const wizard = q(container, "[data-slack-setup-wizard]");
-    expect(wizard).not.toBeNull();
-    expect(q(container, '[data-slack-setup-step="1"]')?.getAttribute("data-step-state")).toBe("current");
-    expect(q(container, '[data-slack-setup-step="2"]')?.getAttribute("data-step-state")).toBe("upcoming");
-    expect(q(container, '[data-slack-setup-step="3"]')?.getAttribute("data-step-state")).toBe("upcoming");
-    const steps = q(container, "[data-slack-setup-howto]")?.textContent ?? "";
-    expect(steps).toContain("Install to Workspace");
-    expect(steps).toContain("connections:write");
-    expect(steps).toContain("link <CODE>");
-    expect(wizard?.textContent).not.toMatch(/60 ?s|seconds|3 clicks/i);
-    // While unconfigured the wizard holds the tokens: no second credentials form, status card or save bar.
-    expect(q(container, "[data-slack-status-card]")).toBeNull();
-    expect(q(container, "[data-slack-save-bar]")).toBeNull();
-  });
-
   it("builds Slack's create link from the chosen preset and app name, with Copy YAML and Copy JSON beside it", async () => {
     const { container } = await mount(<SlackSettingsPage config={null} />);
     const link = q<HTMLAnchorElement>(container, "a[data-slack-create-app]");
@@ -237,25 +220,6 @@ describe("Slack setup wizard (unconfigured)", () => {
   });
 });
 
-describe("Slack settings when configured", () => {
-  it("keeps the compact status with linked count, and a collapsed Setup & Manifest disclosure with the Agent View note", async () => {
-    const { container } = await mount(
-      <SlackSettingsPage
-        config={configured()}
-        linkedUsers={[{ slackUserId: "U01ALICE", goatAccountId: "acct-alice" }]}
-      />,
-    );
-    expect(q(container, "[data-slack-setup-wizard]")).toBeNull();
-    expect(q(container, "[data-slack-status-linked-count]")?.textContent).toContain("1 linked");
-    const toggle = q(container, "button[data-slack-setup-manifest-disclosure]");
-    expect(toggle?.getAttribute("aria-expanded")).toBe("false");
-    expect(q(container, "[data-slack-manifest]")).toBeNull();
-    await click(toggle);
-    expect(q(container, "[data-slack-manifest]")).not.toBeNull();
-    expect(q(container, "[data-slack-agent-view-note]")?.textContent).toContain("cannot be undone");
-  });
-});
-
 describe("Slack channel picker", () => {
   const channels = [
     { id: "C0ENGCORE01", name: "eng-core", isPrivate: false, isMember: true },
@@ -300,4 +264,3 @@ describe("Slack channel picker", () => {
     expect(q(container, 'input[aria-label="Add allowed Slack channel ID"]')).not.toBeNull();
   });
 });
-

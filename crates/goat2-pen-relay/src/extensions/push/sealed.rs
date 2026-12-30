@@ -1,7 +1,5 @@
-//! Sealed pushes (pen-push/3): the host encrypted the whole alert for one phone, and the relay carries it. The relay
-//! learns the device, a key id, a counter, whether it is an alert or a clear and an opaque collapse token; it cannot
-//! read, change or re-address the rest. Go: `push_sealed.go`. The host builds the same bytes in
-//! `goat2-contracts::sealed_push`; the shared vector is `sealed_push_vectors_v1.json`.
+//! pen-push/3 exposes only device, key ID, counter, alert/clear and collapse token. The encrypted alert is bound
+//! to one phone (`push_sealed.go`, `goat2-contracts::sealed_push`, `sealed_push_vectors_v1.json`).
 
 use goat2_pen_proto::strictjson::{self, Fields, Value};
 use sha2::{Digest, Sha256};

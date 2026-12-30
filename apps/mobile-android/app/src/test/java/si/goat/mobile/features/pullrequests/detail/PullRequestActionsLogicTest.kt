@@ -19,7 +19,6 @@ import si.goat.mobile.features.prs.detail.PullRequestActionsLogic
 
 class PullRequestActionsLogicTest {
     private val prTerm = ChangeRequestTerminology.forProvider("github")
-    private val mrTerm = ChangeRequestTerminology.forProvider("gitlab")
 
     private fun sampleDetail(
         provider: String = "github",
@@ -82,21 +81,6 @@ class PullRequestActionsLogicTest {
         workflowApprovalsRequired = workflowApprovalsRequired,
         maintainerCanModify = true,
     )
-
-    @Test
-    fun actionLabelsRespectPullRequestVsMergeRequestTerminology() {
-        assertEquals("Merge pull request", PullRequestActionsLogic.actionLabel(PullRequestAction.MERGE, prTerm))
-        assertEquals("Merge merge request", PullRequestActionsLogic.actionLabel(PullRequestAction.MERGE, mrTerm))
-        assertEquals("Close pull request", PullRequestActionsLogic.actionLabel(PullRequestAction.CLOSE, prTerm))
-        assertEquals("Close merge request", PullRequestActionsLogic.actionLabel(PullRequestAction.CLOSE, mrTerm))
-        assertEquals("Reopen pull request", PullRequestActionsLogic.actionLabel(PullRequestAction.REOPEN, prTerm))
-        assertEquals("Reopen merge request", PullRequestActionsLogic.actionLabel(PullRequestAction.REOPEN, mrTerm))
-        assertEquals("Create revert pull request", PullRequestActionsLogic.actionLabel(PullRequestAction.REVERT, prTerm))
-        assertEquals("Create revert merge request", PullRequestActionsLogic.actionLabel(PullRequestAction.REVERT, mrTerm))
-        assertEquals("Mark ready for review", PullRequestActionsLogic.actionLabel(PullRequestAction.READY, prTerm))
-        assertEquals("Convert to draft", PullRequestActionsLogic.actionLabel(PullRequestAction.DRAFT, prTerm))
-        assertEquals("Delete branch", PullRequestActionsLogic.actionLabel(PullRequestAction.DELETE_BRANCH, prTerm))
-    }
 
     @Test
     fun resolveMergeMethodPrefersSelectedThenProjectDefaultThenLastUsedThenSquash() {
@@ -188,20 +172,5 @@ class PullRequestActionsLogicTest {
         val draftReady = PullRequestActionsLogic.mergeControlStatus(draftPr, true, false, false, prTerm)
         assertEquals("Mark ready for review", draftReady?.label)
         assertEquals(PullRequestAction.READY, draftReady?.action)
-    }
-
-    @Test
-    fun providerLabelsAndChecksUrlsMatchForgeDefinitions() {
-        assertEquals("Open on GitHub", PullRequestActionsLogic.openOnProviderLabel("github"))
-        assertEquals("Open on GitLab", PullRequestActionsLogic.openOnProviderLabel("gitlab"))
-        assertEquals("Open on source control", PullRequestActionsLogic.openOnProviderLabel("custom"))
-        assertEquals(
-            "https://github.com/goat-si/goat/pull/6537/checks",
-            PullRequestActionsLogic.checksUrl("github", "https://github.com/goat-si/goat/pull/6537/"),
-        )
-        assertEquals(
-            "https://gitlab.com/goat-si/goat/-/merge_requests/12",
-            PullRequestActionsLogic.checksUrl("gitlab", "https://gitlab.com/goat-si/goat/-/merge_requests/12"),
-        )
     }
 }

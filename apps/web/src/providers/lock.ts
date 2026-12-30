@@ -1,8 +1,5 @@
-// Provider lock and deferred cross-provider switching rules for coding threads and bots.
-// Once a coding thread has started (session, active/finished run, or answer), its driver is locked unless the host
-// advertises `providers.providerHandoff: true` AND both the current and target providers support context handoff.
-// Bot threads remain unlocked across enabled providers. On both coding threads and bots, selecting a different provider
-// while a turn is active defers the switch until the next turn unless explicitly applied via "Switch now".
+// Changing drivers after a coding thread starts requires handoff support from the host and both providers.
+// Bots stay unlocked. During a turn, both defer provider changes unless the user chooses Switch now.
 import type { EngineDriver } from "@goat2/contracts-rs";
 import type { ThreadCard } from "../host/wire.ts";
 import { useProviderEntries, useProviderHandoff } from "./context.tsx";
@@ -14,15 +11,11 @@ export interface ProviderLock {
   readonly driver: string;
   /** A registry agent's id: the lock holds to that agent. */
   readonly acpAgentId: string | null;
-  /**
-   * True when the host advertises `providerHandoff: true` and the thread's current provider supports
-   * switching via context handoff; other providers that also support handoff are unlocked.
-   */
+  /** A handoff still requires support from the target provider. */
   readonly handoff?: boolean;
 }
 
 export interface DeriveProviderLockOptions {
-  /** True when the connected host advertises `providers.providerHandoff: true`. */
   readonly providerHandoff?: boolean;
 }
 
@@ -36,7 +29,6 @@ type HandoffCapableEntry = {
 
 type LockEntry = Pick<ServerProviderEntry, "instanceId" | "driver" | "acpAgentId"> & HandoffCapableEntry;
 
-/** True when a provider entry reports `capabilities.sessions.supportsProviderSwitchingViaHandoff === true`. */
 export function supportsProviderHandoff(entry: HandoffCapableEntry | null | undefined): boolean {
   return entry?.capabilities?.sessions?.supportsProviderSwitchingViaHandoff === true;
 }
@@ -62,7 +54,6 @@ export function shouldDeferProviderSwitch(opts: {
   return opts.turnActive && isCrossProviderSelection(opts.current, opts.next);
 }
 
-/** Named provider drivers a card can reference; typed against the EngineDriver union. */
 const NAMED_DRIVERS: Record<Exclude<EngineDriver, object>, true> = { codex: true, claudeAgent: true, grok: true, fx: true, antigravity: true, aside: true, opencode: true, cursor: true, muse: true, pi: true, omo: true, mhc: true };
 const DRIVER_KINDS = new Set<string>([...Object.keys(NAMED_DRIVERS), "acpRegistry"]);
 
@@ -113,7 +104,6 @@ export function matchesProviderLock(
   return lock.handoff === true && supportsProviderHandoff(entry);
 }
 
-/** Tooltip for a provider ruled out by the thread lock. */
 export const lockedProviderReason = (entry: ServerProviderEntry, lock?: ProviderLock | null) =>
   lock?.handoff === true
     ? webT("providers.lock.noHandoff", { name: title(entry) })

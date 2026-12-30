@@ -274,8 +274,7 @@ const GENERATIONS: usize = 4;
 const ACTIVE: &str = "computer-audit.jsonl";
 const PREFIX: &str = "computer-audit.jsonl.";
 
-// Moved down to goat2-host-screen (PART_HOT Wave 1c) so the app port names it without screen
-// depending on cua; `crate::cua::audit_log::AuditErrorCode` keeps resolving.
+// Screen owns the shared error type to avoid a dependency on computer use.
 pub use crate::screen::audit_error::AuditErrorCode;
 
 struct WriterState {

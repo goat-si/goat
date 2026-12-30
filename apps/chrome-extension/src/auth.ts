@@ -465,7 +465,14 @@ export class PersistentIdentityStore {
     return { instanceId, profileLabel, pairKey };
   }
 
-  async persistBootstrapPairKeyOnce(bootstrapKey: string): Promise<string> {
+  /** Leaves an instance id the host already paired, but whose key never arrived here. A stored key is kept. */
+  async replaceUnpairedInstance(): Promise<void> {
+    if ((await this.loadOrCreate()).pairKey !== null) return;
+    await this.storage.set({ [STORAGE_KEY_INSTANCE_ID]: generateInstanceId(), [STORAGE_KEY_PAIR_KEY]: null });
+  }
+
+  /** Stores the key together with the instance it belongs to. */
+  async persistBootstrapPairKeyOnce(bootstrapKey: string, instanceId: string): Promise<string> {
     decodePairKeyBytes(bootstrapKey);
     const current = await this.storage.get([STORAGE_KEY_PAIR_KEY]);
     const existing = current[STORAGE_KEY_PAIR_KEY];
@@ -477,7 +484,7 @@ export class PersistentIdentityStore {
         // Replace corrupted stored value.
       }
     }
-    await this.storage.set({ [STORAGE_KEY_PAIR_KEY]: bootstrapKey });
+    await this.storage.set({ [STORAGE_KEY_INSTANCE_ID]: instanceId, [STORAGE_KEY_PAIR_KEY]: bootstrapKey });
     return bootstrapKey;
   }
 

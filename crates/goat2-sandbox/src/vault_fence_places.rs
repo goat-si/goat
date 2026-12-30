@@ -1,5 +1,4 @@
-//! Places outside GOAT's data folders that the fence closes: sockets that act for whoever connects, and files that
-//! start programs later.
+//! Protect privileged sockets and future startup files outside GOAT data directories.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -7,8 +6,7 @@ use std::path::{Path, PathBuf};
 /// The files zsh reads, below `ZDOTDIR` or the home folder.
 const ZSH_FILES: &[&str] = &[".zshenv", ".zprofile", ".zshrc", ".zlogin", ".zlogout"];
 
-/// What else starts programs for a person later, below the home folder, on every system. The two ssh files decide
-/// what a connection runs.
+/// Home-relative startup files, including SSH files that control connection commands.
 const STARTUP_NAMES: &[&str] = &[
     ".bash_profile",
     ".bash_login",
@@ -65,10 +63,8 @@ const X11_FIRST_PORT: u16 = 6000;
 /// Makes key presses and clicks on Linux, for users that may open it.
 const LINUX_INPUT_DEVICE: &str = "/dev/uinput";
 
-/// What the environment of a host says about where `aws` and `op` look for their settings.
-///
-/// GOAT starts both without the fence, because they need the person's sign-in. Settings of `aws` can name programs, and
-/// its folder `cli` holds aliases that run commands. Whether those of `op` can is not known.
+/// GOAT runs `aws` and `op` unfenced for sign-in. Protect their settings because AWS configuration
+/// and CLI aliases can execute commands.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ToolEnv<'a> {
     pub home: Option<&'a Path>,
@@ -128,8 +124,7 @@ fn without_repeats<const N: usize>(paths: [Option<PathBuf>; N]) -> Vec<PathBuf> 
     out
 }
 
-/// Those of `paths` that a policy can name. The others would make it unusable, and a device such as `/dev/null` has to
-/// stay writable for everybody.
+/// Keep only paths the policy can protect without blocking shared devices like `/dev/null`.
 pub(super) fn protectable(paths: &[PathBuf]) -> impl Iterator<Item = PathBuf> + '_ {
     (paths.iter())
         .filter(|path| {
@@ -159,8 +154,8 @@ pub(super) fn startup_paths(home: Option<&Path>, zdotdir: Option<&Path>) -> Vec<
     out
 }
 
-/// The file in which macOS keeps the full paths of git, clang and the other tools in `/usr/bin` that only lead to the real ones. Whoever starts
-/// one of those, also outside the fence, starts what this file names. They work without writing to it. For [super::FenceInputs::settings_paths]. None on other systems.
+/// macOS tool selection file for [super::FenceInputs::settings_paths]. It controls which binaries
+/// `/usr/bin` wrappers launch even outside the fence. Absent on other systems.
 pub fn system_tool_paths() -> Option<PathBuf> {
     #[cfg(target_os = "macos")]
     return user_temp_dir().map(|folder| folder.join("xcrun_db"));
@@ -197,9 +192,7 @@ pub(super) fn service_sockets(home: Option<&Path>, tmux_tmpdir: Option<&Path>) -
     out
 }
 
-/// Where tmux of this user puts its sockets. Whoever reaches one can run commands in its terminals.
-///
-/// On Linux only a folder that exists can be hidden, so a host makes them before it starts an agent.
+/// tmux sockets allow command execution. Create their folders before Linux mounts hide them.
 pub fn tmux_folders(tmux_tmpdir: Option<&Path>) -> Vec<PathBuf> {
     #[cfg(unix)]
     {
@@ -217,10 +210,8 @@ pub fn tmux_folders(tmux_tmpdir: Option<&Path>) -> Vec<PathBuf> {
     }
 }
 
-/// The sockets of the display servers that exist now. Whoever reaches one can send input to every window.
-///
-/// On Linux a socket that appears during a session cannot be hidden from it, so a host asks again before each turn and
-/// ends the session when the answer names a new one.
+/// Display sockets allow input to any window. Linux cannot hide new ones mid-session, so recheck
+/// before every turn and end the session if one appears.
 pub fn display_sockets(
     runtime_dir: Option<&Path>,
     display: Option<&str>,

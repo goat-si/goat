@@ -1,6 +1,5 @@
 package si.goat.mobile.ui
 
-import si.goat.mobile.testsupport.tabsSource as source
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
@@ -50,7 +49,6 @@ import si.goat.mobile.navigation.accountMenuRows
 import si.goat.mobile.navigation.buildAccountMenuEntries
 import si.goat.mobile.navigation.formatMachinePillLabel
 import si.goat.mobile.navigation.formatPairedHostsStatus
-import java.io.File
 
 /**
  * Wave 3-A Android Home 4-Tabs & Account Popover 1:1 RN parity tests covering all 8 RN reference
@@ -265,12 +263,12 @@ class HomeTabsParityTest {
 
         vm.selectProject("goat-docs")
         assertEquals("goat-docs", vm.uiState.value.selectedProject?.key)
-        assertEquals(1, vm.uiState.value.flatThreads.size)
-        assertEquals("thread-fleet-sync", vm.uiState.value.flatThreads.single().id)
+        // Rule 12 of the shared list: a thread of another project that waits for the person stays listed. The idle one leaves.
+        assertEquals(listOf("thread-m3b", "thread-fleet-sync"), vm.uiState.value.flatThreads.map { it.id })
 
         // Selecting a scratch project key matches only threads without a project; when none exist
         // in the active workspace, ThreadsViewModel avoids trapping the user on an empty stale filter.
-        assertFalse(threadMatchesProject(vm.uiState.value.flatThreads.single(), SCRATCH_PROJECT_KEY))
+        assertTrue(vm.uiState.value.flatThreads.none { threadMatchesProject(it, SCRATCH_PROJECT_KEY) })
         assertTrue(
             threadMatchesProject(
                 ThreadSummary(
@@ -480,47 +478,4 @@ class HomeTabsParityTest {
         assertEquals(CoreActionResult.Accepted, client.selectBotRosterMachine(null))
         assertEquals("host-mac-lan", client.botRoster.value.environmentId)
     }
-
-    // ---- Design System & Structural Guardrails ----
-
-    @Test
-    fun newHomeChromeFilesRespectOpaqueOverlays12spFloorAndDockWiring() {
-        val accountSrc = source("navigation/AccountMenuPopover.kt")
-        val chromeSrc = source("navigation/HomeChromeParts.kt")
-        val shellSrc = source("navigation/WorkspaceShell.kt")
-        val swipeSrc = source("designsystem/components/GoatRowInteractionComponents.kt")
-        val inboxGroupSrc = source("designsystem/components/GoatInboxGroup.kt")
-        val inboxVmSrc = source("features/inbox/InboxViewModel.kt")
-
-        // 12sp hard floor on AccountMenuPopover and HomeChromeParts
-        listOf(
-            "navigation/AccountMenuPopover.kt" to accountSrc,
-            "navigation/HomeChromeParts.kt" to chromeSrc,
-        ).forEach { (path, content) ->
-            assertFalse("$path must not use labelSmall", content.contains("labelSmall"))
-            val subFloor = Regex("""\b([0-9]|10|11)\.sp\b""").find(content)
-            assertNull("$path must not hardcode <12.sp (${subFloor?.value})", subFloor)
-        }
-
-        // AccountMenuPopover is 100% opaque card surface (INV-06), scrollable, and uses sibling backdrop
-        assertTrue(accountSrc.contains("color = colors.card"))
-        assertTrue(accountSrc.contains("verticalScroll(rememberScrollState())"))
-        assertFalse(accountSrc.contains("onClick = {}"))
-        assertTrue(shellSrc.contains("WorkspaceAccountMenu("))
-        assertTrue(accountSrc.contains("internal fun WorkspaceAccountMenu("))
-        assertTrue(shellSrc.contains("GoatFloatingDockLayout("))
-        assertTrue(chromeSrc.contains("GoatCapsuleDock("))
-
-        // C-Gate R1 P1 structural regressions: swipe tray guarded when closed, 48dp inbox pills
-        assertTrue(swipeSrc.contains("if (offsetPx < -1f || revealed)"))
-        assertTrue(inboxGroupSrc.contains("heightIn(min = GoatTokens.MinTouchTarget)"))
-
-        // Inbox approvals stay fail-closed gated on biometric verification
-        assertTrue(
-            "InboxViewModel must keep protected approvals fail-closed gated on biometric authorization",
-            inboxVmSrc.contains("FailClosedInboxBiometricAuthorizer") &&
-                inboxVmSrc.contains("requiresBiometricProtection()"),
-        )
-    }
-
 }

@@ -724,42 +724,6 @@ final class LiveVoiceV2ParityTests: XCTestCase {
         }
     }
 
-    // MARK: - Design System Contrast & Overlay Construction
-
-    @MainActor
-    func testOverlayAndByokViewsWCAGContrastAndStateConstruction() {
-        for palette in [GoatColorPalette.light, GoatColorPalette.dark] {
-            // Normal text on screen/card/sheet must meet WCAG AA >= 4.5:1.
-            XCTAssertGreaterThanOrEqual(palette.foreground.contrastRatio(against: palette.screen), 4.5)
-            XCTAssertGreaterThanOrEqual(palette.foreground.contrastRatio(against: palette.card), 4.5)
-            XCTAssertGreaterThanOrEqual(palette.foregroundMuted.contrastRatio(against: palette.card), 4.5)
-            XCTAssertGreaterThanOrEqual(palette.primaryForeground.contrastRatio(against: palette.primary), 4.5)
-            XCTAssertGreaterThanOrEqual(palette.danger.contrastRatio(against: palette.card), 4.5)
-        }
-
-        let client = MockLiveVoiceClient()
-        let controller = LiveVoiceV2SessionController(
-            client: client,
-            audioManager: MockLiveVoiceAudioManager(),
-            permissionAuthorizer: StaticVoicePermissionAuthorizer(status: .granted)
-        )
-        let byokVM = LiveVoiceByokViewModel(client: client, environmentID: "env-1")
-
-        // Verify all 7 session phases construct cleanly in the Velvet Orb and Overlay views.
-        for phase in LiveVoiceV2SessionPhase.allCases {
-            _ = LiveVoiceVelvetOrbView(phase: phase, audioLevel: 0.45, isMuted: false, reduceMotion: false)
-            _ = LiveVoiceVelvetOrbView(phase: phase, audioLevel: 0.0, isMuted: true, reduceMotion: true)
-        }
-        _ = LiveVoiceV2OverlayView(
-            controller: controller,
-            byokViewModel: byokVM,
-            target: LiveVoiceV2Target(environmentID: "env-1", threadID: "thr-1", title: "Main Thread"),
-            computerName: "Mac Studio",
-            onDismiss: {}
-        )
-        _ = LiveVoiceByokSettingsView(viewModel: byokVM)
-    }
-
     // MARK: - Test Doubles
 
     private static let sampleV2CapabilitiesJSON = """

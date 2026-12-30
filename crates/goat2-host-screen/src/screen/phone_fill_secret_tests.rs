@@ -11,7 +11,6 @@ use goat2_phone::{BoundingBox, ElementRef, Goat2PhoneAdapter, MockPhoneDriver, O
 use serde_json::{Value, json};
 
 use super::*;
-use crate::screen::child::CellRequest;
 use crate::screen::supervisor::Supervisor;
 use crate::secrets::{
     FileSecretStore, LedgerError, LedgerRequest, SecretRef, SecretRequestLedger, SecretRequests,
@@ -177,24 +176,8 @@ async fn fill_each(supervisor: &Supervisor, refs: &[&str]) -> Value {
         "#,
         serde_json::to_string(refs).unwrap()
     );
-    let request = CellRequest {
-        run_id: "run-1",
-        turn_id: "turn-1",
-        cell_id: "cell-1",
-        code: &code,
-        reset: false,
-        limits: json!({}),
-        wall_ms: 30_000,
-        mode: crate::screen::goat_port::CellMode::Screen,
-        code_ctx: None,
-        binding_hints: crate::screen::ScreenBindingHints::empty(),
-        upload_roots: &[],
-        brain_deadline: None,
-    };
-    let result = supervisor
-        .run(supervisor.admit(THREAD).unwrap(), request)
-        .await
-        .unwrap();
+    let result =
+        super::tests::run_cell(supervisor, THREAD, "turn-1", "cell-1", &code, json!({})).await;
     let frame = result.frame.to_string();
     assert!(
         !frame.contains(CANARY),

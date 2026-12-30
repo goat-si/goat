@@ -1,5 +1,7 @@
 package si.goat.mobile
 
+import si.goat.mobile.testsupport.foregroundApplication
+import si.goat.mobile.testsupport.InMemorySecretStore
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -17,7 +19,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
-import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import si.goat.mobile.core.auth.ConnectionRouteKind
 import si.goat.mobile.core.auth.CoreActionResult
@@ -56,7 +57,6 @@ import si.goat.mobile.core.rpc.MobileWireFfi
 import si.goat.mobile.core.rpc.RoutedRpcParamsOutcome
 import si.goat.mobile.core.storage.CutoverPairedMachineRecord
 import si.goat.mobile.core.storage.CutoverPairedMachineStore
-import si.goat.mobile.core.storage.SecureSecretStore
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.library.projects.ApprovalCodec
@@ -100,16 +100,6 @@ class Beta20FfiWire2RpcCatalogTest {
             .idleFor(java.time.Duration.ofMillis(16))
     }
 
-    private class InMemorySecretStore : SecureSecretStore {
-        private val data = LinkedHashMap<String, String>()
-        override fun contains(key: String) = key in data
-        override fun getString(key: String) = data[key]
-        override fun putString(key: String, value: String): Boolean {
-            data[key] = value
-            return true
-        }
-        override fun remove(key: String) = data.remove(key) != null
-    }
 
     // -------------------------------------------------------------------------
     // R-19A: MobileWireFfi routed envelope, remote gates & fail-closed guards
@@ -461,7 +451,7 @@ class Beta20FfiWire2RpcCatalogTest {
             bridge = bridge,
             secretStore = store,
             ioDispatcher = dispatcher,
-            applicationContext = RuntimeEnvironment.getApplication(),
+            applicationContext = foregroundApplication(),
         )
         runCurrent()
         val socketId = bridge.openedManagedSockets.last { it.first == HUB_UUID }.second.socketId

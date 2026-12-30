@@ -284,7 +284,6 @@ pub struct ThreadMetadataListResponse {
     pub unavailable_turn_ids: Vec<String>,
 }
 
-/// A user input item.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum UserInput {
@@ -456,10 +455,8 @@ pub const GOAT_MCP_SERVER: &str = "goat";
 /// GOAT v1 `CodexThreadRuntimeParams.ts:90-101` @ 916b5ccc1b2, `goat-direct`).
 pub const GOAT_DIRECT_MCP_SERVER: &str = "goat-direct";
 
-/// GOAT 2's core listed meta-tools, served under [GOAT_DIRECT_MCP_SERVER] and disabled under
-/// [GOAT_MCP_SERVER] so `goat_describe` and `goat_call` stay outside Codex code mode and deferred
-/// loading while `goat` continues serving `goat_screen_run` (and any future non-core listed tools)
-/// without duplicating the core meta-tools.
+/// Serve goat_describe and goat_call only on [GOAT_DIRECT_MCP_SERVER] to keep them outside Code Mode
+/// and deferred loading. [GOAT_MCP_SERVER] still serves goat_screen_run.
 pub const GOAT_DIRECT_TOOLS: [&str; 2] = ["goat_describe", "goat_call"];
 
 /// Codex waits this long for a GOAT MCP call: longer than GOAT's hour-long wait tools (v1
@@ -538,10 +535,8 @@ pub struct ThreadOptions {
     pub disabled_user_mcp_servers: Vec<String>,
 }
 
-/// Feature switches a confined thread turns off. `web_search` is also set to the config mode
-/// `disabled` ([ThreadOptions::bot_api_confined_config]). The pinned app-server config has no
-/// `view_image` or `apply_patch` feature switch; file and command tools are the shell and
-/// unified-exec switches.
+/// Also disable web_search in [ThreadOptions::bot_api_confined_config]. The pinned schema lacks
+/// view_image and apply_patch switches, so disable shell and unified exec.
 const BOT_API_CONFINED_FEATURES_OFF: [&str; 8] = [
     "features.connectors",
     "features.plugins",
@@ -786,7 +781,6 @@ pub fn turn_start_params(
     }
 }
 
-/// `turn/steer` params.
 pub fn turn_steer_params(
     thread_id: &str,
     expected_turn_id: &str,

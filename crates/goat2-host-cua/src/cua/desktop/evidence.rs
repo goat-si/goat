@@ -1,4 +1,4 @@
-//! Port of v1 apps/server/src/screenCode/DesktopEvidence.ts @ 916b5ccc1b2 (slice 4b, in progress).
+//! Port of v1 apps/server/src/screenCode/DesktopEvidence.ts @ 916b5ccc1b2.
 
 use super::driver_replies::{DispatchCategory, DispatchResult};
 use super::driver_replies::{driver_error, driver_value};

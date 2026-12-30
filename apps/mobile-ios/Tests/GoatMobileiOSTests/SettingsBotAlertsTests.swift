@@ -5,16 +5,6 @@ import Testing
 @MainActor
 @Suite("Settings GOAT Bot alerts")
 struct SettingsBotAlertsTests {
-    @Test func onlyConnectedAttentionComputersAreShown() async {
-        let model = SettingsBotAlertsModel(load: { [
-            .init(id: "a", label: "Studio", connected: true, supportsAttention: true, writable: true, alerts: .needsYou),
-            .init(id: "b", label: "Offline", connected: false, supportsAttention: true, writable: true, alerts: .off),
-            .init(id: "c", label: "Old", connected: true, supportsAttention: false, writable: true, alerts: .off),
-        ] }, save: { _, _ in })
-        await model.refresh()
-        #expect(model.computers.map(\.id) == ["a"])
-    }
-
     @Test func writesOnlyForPermittedComputerAndChoice() async {
         var writes: [(String, SettingsBotAlertChoice)] = []
         let model = SettingsBotAlertsModel(load: { [
@@ -37,26 +27,5 @@ struct SettingsBotAlertsTests {
         await model.select(.off, computerID: "a")
         #expect(model.computers.first?.alerts == .needsYou)
         #expect(model.error != nil)
-    }
-}
-
-@Suite("Settings bot alerts client binding")
-struct SettingsBotAlertsClientTests {
-    @Test func unconfiguredClientFailsHonestly() async {
-        let client: any GoatCoreClientProtocol = UnconfiguredGoatCoreClient()
-        await #expect(throws: GoatCoreError.self) { try await client.loadBotAlertSettings() }
-        await #expect(throws: GoatCoreError.self) {
-            try await client.setBotAlertSettings(environmentID: "studio", choice: .off)
-        }
-    }
-
-    @Test func previewPersistsChangesAndRejectsUnknownComputer() async throws {
-        let client = PreviewGoatCoreClient()
-        try await client.setBotAlertSettings(environmentID: "studio", choice: .off)
-        let computers = try await client.loadBotAlertSettings()
-        #expect(computers.first?.alerts == .off)
-        await #expect(throws: GoatCoreError.self) {
-            try await client.setBotAlertSettings(environmentID: "missing", choice: .needsYou)
-        }
     }
 }

@@ -4,7 +4,7 @@
 // dock with Resend and Drop, and the answer goes to the thread's machine.
 import { act, forwardRef } from "react";
 import type { V1ComposerEditorHandle } from "../surfaces.ts";
-import { resetNewThreadWorkspace, setRemoteNewThreadOptions, targetNewThreadMachine } from "../surfaces.ts";
+import { resetNewThreadWorkspace } from "../surfaces.ts";
 
 vi.mock("@legendapp/list/react", () => ({
   LegendList: (props: { data: readonly unknown[]; renderItem: (info: { item: unknown; index: number }) => React.ReactNode }) => (
@@ -17,21 +17,20 @@ vi.mock("../surfaces.ts", async (importOriginal) => {
   return { ...actual, V1ComposerEditor: forwardRef<V1ComposerEditorHandle, React.ComponentProps<typeof actual.V1ComposerEditor>>((props, ref) => <actual.V1ComposerEditor {...props} ref={(value) => { editor = value; if (typeof ref === "function") ref(value); else if (ref) ref.current = value; }} />) };
 });
 import { createRoot } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi, beforeAll } from "vitest";
+import { afterEach, beforeEach, expect, it, vi, beforeAll } from "vitest";
 import { DOCK_PANELS } from "../dock/deferredDockPanels.tsx";
 import { ThreadColumn } from "./ThreadMode.tsx";
 import { V1StartedThreadCanvas, V1StartedThreadDetailsProvider, V1ThreadDetailsPopover } from "../details/V1ThreadDetailsPopover.tsx";
 import { useWorktreeHandoffFeedback } from "./WorktreeHandoff.tsx";
 import { HostProvider } from "../host/HostProvider.tsx";
+import { handoffEntries, startedCard } from "../host/__tests__/fakeHostFixtures.ts";
 import { HostClient } from "../host/client.ts";
-import { demoProviderEntries } from "../host/fakeProviders.ts";
 import { memoryStorage } from "../host/outbox.ts";
-import type { ConnectionState, Transport } from "../host/transport.ts";
+import { BotChatTestTransport, installTimelineDomShims } from "../bot-home/botChatTestHarness.tsx";
 import type { ClientFrame, HostFrame, ThreadCard } from "../host/wire.ts";
 import { ProvidersProvider } from "../providers/context.tsx";
 import { hostProviderPort } from "../providers/hostProviderPort.ts";
-import type { ServerProviderEntry } from "../providers/wire.ts";
-import { item as makeItem } from "../host/fakeHost.ts";
+import { line } from "../host/fakeHost.ts";
 import { threadKey } from "../host/threadIdentity.ts";
 
 // Loaded ahead, as the idle page does (markdownPrewarm.ts).
@@ -39,10 +38,7 @@ beforeAll(async () => { await Promise.all(DOCK_PANELS.map((part) => part.preload
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
-const origMatchMedia = window.matchMedia;
-const origRAF = globalThis.requestAnimationFrame;
-const origCAF = globalThis.cancelAnimationFrame;
-const origRO = globalThis.ResizeObserver;
+let restoreTimeline: () => void;
 const origScrollIntoView = HTMLElement.prototype.scrollIntoView;
 const origFonts = Object.getOwnPropertyDescriptor(document, "fonts");
 
@@ -50,28 +46,7 @@ beforeEach(() => {
   Object.defineProperty(document, "fonts", { configurable: true, value: { addEventListener: vi.fn(), removeEventListener: vi.fn(), ready: Promise.resolve() } });
   window.localStorage.clear();
   resetNewThreadWorkspace();
-  window.matchMedia = vi.fn((query: string) => ({
-    matches: false,
-    media: query,
-    onchange: null,
-    addEventListener: vi.fn(),
-    removeEventListener: vi.fn(),
-    addListener: vi.fn(),
-    removeListener: vi.fn(),
-    dispatchEvent: vi.fn(() => false),
-  })) as unknown as typeof window.matchMedia;
-  globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => {
-    cb(0);
-    return 1;
-  }) as typeof requestAnimationFrame;
-  globalThis.cancelAnimationFrame = vi.fn() as unknown as typeof cancelAnimationFrame;
-  if (typeof globalThis.ResizeObserver === "undefined") {
-    globalThis.ResizeObserver = class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    } as unknown as typeof ResizeObserver;
-  }
+  restoreTimeline = installTimelineDomShims();
   HTMLElement.prototype.scrollIntoView = vi.fn();
 });
 
@@ -83,112 +58,25 @@ afterEach(() => {
   editor = null;
   cleanup = null;
   document.body.innerHTML = "";
-  window.matchMedia = origMatchMedia;
-  globalThis.requestAnimationFrame = origRAF;
-  globalThis.cancelAnimationFrame = origCAF;
-  globalThis.ResizeObserver = origRO;
+  restoreTimeline();
   HTMLElement.prototype.scrollIntoView = origScrollIntoView;
   if (origFonts) Object.defineProperty(document, "fonts", origFonts);
   else Reflect.deleteProperty(document, "fonts");
 });
 
-class ScriptedTransport implements Transport {
-  state: ConnectionState = "open";
-  sent: ClientFrame[] = [];
-  private frameCbs = new Set<(f: HostFrame) => void>();
-  private stateCbs = new Set<(s: ConnectionState) => void>();
-  send(frame: ClientFrame) {
-    this.sent.push(frame);
-  }
-  onFrame(cb: (f: HostFrame) => void) {
-    this.frameCbs.add(cb);
-    return () => {
-      this.frameCbs.delete(cb);
-    };
-  }
-  onState(cb: (s: ConnectionState) => void) {
-    this.stateCbs.add(cb);
-    return () => {
-      this.stateCbs.delete(cb);
-    };
-  }
-  emit(frame: HostFrame) {
-    for (const cb of this.frameCbs) cb(frame);
-  }
-  close() {}
-}
-
-function handoffEntries(): ServerProviderEntry[] {
-  return demoProviderEntries("2026-12-01T00:00:00Z").map((entry) => {
-    const { message: _drop, ...probeRest } = entry.probe;
-    return {
-      ...entry,
-      capabilities: {
-        ...entry.capabilities,
-        sessions: {
-          ...entry.capabilities.sessions,
-          supportsProviderSwitchingViaHandoff: true,
-        },
-      },
-      ...(entry.instanceId === "claudeAgent"
-        ? {
-            probe: {
-              ...probeRest,
-              status: "ready" as const,
-              auth: { status: "authenticated" as const },
-            },
-          }
-        : {}),
-    };
-  });
-}
-
-function startedCard(patch: Partial<ThreadCard> = {}): ThreadCard {
-  return {
-    id: "t-started",
-    kind: "user",
-    title: "Started thread",
-    projectId: null,
-    botId: null,
-    parent: null,
-    engine: {
-      providerInstanceId: "codex",
-      modelSelection: { instanceId: "codex", model: "gpt-6.1-sol" },
-      runtimeMode: "full-access",
-      cwd: "/tmp/demo",
-    },
-    engineRef: { driver: "codex", id: "sess-1" },
-    status: "idle",
-    needsYou: null,
-    latestAnswerExcerpt: "Finished initial step.",
-    latestRunCompletedAt: "2026-12-01T00:00:00Z",
-    children: { running: 0, total: 0 },
-    followUpMode: "steer",
-    archivedAt: null,
-    updatedAt: "2026-12-01T00:00:01Z",
-    epoch: "e1",
-    appliedSeq: 2,
-    cardSeq: 2,
-    ...patch,
-  } as ThreadCard;
-}
-
-function mountThreadColumn(opts: { providerHandoff?: true; card?: ThreadCard | null; supported?: boolean; details?: true }) {
-  const transport = new ScriptedTransport();
+function mountThreadColumn(card: ThreadCard, { details = false } = {}) {
+  const transport = new BotChatTestTransport();
   const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
   const port = hostProviderPort(client);
-  let currentCard: ThreadCard | null = opts.card === undefined ? startedCard() : opts.card;
-
   const host = document.createElement("div");
   document.body.appendChild(host);
   const root = createRoot(host);
 
-  const renderCard = (nextCard: ThreadCard | null) => {
-    currentCard = nextCard;
-    const column = <ThreadColumn key={currentCard?.id ?? "new"} card={currentCard} onStarted={vi.fn()} />;
+  const renderCard = (currentCard: ThreadCard) => {
+    const column = <ThreadColumn key={currentCard.id} card={currentCard} onStarted={vi.fn()} />;
     // With details: the started thread's canvas and its details card around the column, as ThreadMode draws them.
-    const key = currentCard ? threadKey(currentCard.id, currentCard.machine) : null;
-    const body = opts.details && currentCard && key ? (
+    const key = threadKey(currentCard.id, currentCard.machine);
+    const body = details && key ? (
       <V1StartedThreadDetailsProvider>
         <V1ThreadDetailsPopover threadId={key} card={currentCard} cards={{ [key]: currentCard }} />
         <V1StartedThreadCanvas threadId={key} card={currentCard} cards={{ [key]: currentCard }}>{column}</V1StartedThreadCanvas>
@@ -212,7 +100,7 @@ function mountThreadColumn(opts: { providerHandoff?: true; card?: ThreadCard | n
     });
   };
 
-  renderCard(currentCard);
+  renderCard(card);
 
   const cardsSub = transport.sent.find((f): f is Extract<ClientFrame, { type: "subscribe_cards" }> => f.type === "subscribe_cards");
   if (!cardsSub) throw new Error("Expected subscribe_cards frame");
@@ -227,8 +115,9 @@ function mountThreadColumn(opts: { providerHandoff?: true; card?: ThreadCard | n
     transport.emit({
       type: "providers",
       subId: providersSub.subId,
-      providers: handoffEntries().map((p) => p.instanceId === "codex" ? { ...p, showInteractionModeToggle: opts.supported ?? true, planMode: { supported: opts.supported ?? true } } : p),
-      ...(opts.providerHandoff ? { providerHandoff: true } : {}),
+      providers: handoffEntries().map((p) => p.instanceId === "codex"
+        ? { ...p, showInteractionModeToggle: true, planMode: { supported: true } }
+        : p),
     });
   });
 
@@ -241,40 +130,67 @@ function mountThreadColumn(opts: { providerHandoff?: true; card?: ThreadCard | n
     client.close();
   };
 
-  const changeCommands = () =>
-    transport.sent.filter(
-      (f): f is Extract<ClientFrame, { type: "change_thread" }> => f.type === "change_thread",
-    );
-
-  return { transport, client, renderCard, changeCommands, host };
+  return { transport, client, renderCard, host, cardsSub };
 }
 
 const MACHINE = { nodeId: "macmini-node", name: "macmini" };
 
-it("a remote thread's empty composer offers its machine's next prompt until Tab, or until the machine withdraws it (#7088)", async () => {
-  const card = startedCard({ id: "suggest-r", title: "On macmini", machine: MACHINE } as Partial<ThreadCard>);
-  const { host, transport, client } = mountThreadColumn({ card });
-  const cards = transport.sent.find((frame) => frame.type === "subscribe_cards");
-  if (!cards || cards.type !== "subscribe_cards") throw new Error("missing card subscription");
-  const statusSub = transport.sent.find((f) => f.type === "subscribe_host_status") as (ClientFrame & { subId: string }) | undefined;
+function acceptedInput(at: string, text: string) {
+  return line(1, at, {
+    type: "input.accepted", inputId: "in1", text, from: { kind: "user" },
+    clientRequestId: "c1", mode: "followup", startsRun: true,
+  });
+}
+
+async function mountRemote(card: ThreadCard, commands?: { remoteThreadCommands: true; remoteMoreThreadCommands?: true }) {
+  const { host, transport, client, cardsSub } = mountThreadColumn(card);
+  const status = transport.sent.find((frame) => frame.type === "subscribe_host_status");
   await act(async () => {
-    transport.emit({ type: "card_changed", subId: cards.subId, card });
-    transport.emit({ type: "cards_caught_up", subId: cards.subId, cursor: { epoch: "e1", cardSeq: card.cardSeq } });
-    if (statusSub) transport.emit({ type: "host_status", subId: statusSub.subId, remoteThreadCommands: true } as unknown as HostFrame);
+    transport.emit({ type: "card_changed", subId: cardsSub.subId, card });
+    transport.emit({ type: "cards_caught_up", subId: cardsSub.subId, cursor: { epoch: "e1", cardSeq: card.cardSeq } });
+    if (commands && status) {
+      transport.emit({ type: "host_status", subId: status.subId, ...commands } as unknown as HostFrame);
+    }
     client.retryThreadView(threadKey(card.id, MACHINE));
     await Promise.resolve();
   });
-  const sub = transport.sent.findLast((frame) => frame.type === "subscribe_thread" && frame.machine?.nodeId === MACHINE.nodeId);
-  if (!sub || sub.type !== "subscribe_thread") throw new Error("missing remote subscription");
-  const emit = (frame: Record<string, unknown>) => act(async () => {
-    transport.emit({ subId: sub.subId, threadId: card.id, machine: MACHINE, ...frame } as unknown as HostFrame);
+  const subscribes = () => transport.sent.filter(
+    (f): f is Extract<ClientFrame, { type: "subscribe_thread" }> =>
+      f.type === "subscribe_thread" && f.machine?.nodeId === MACHINE.nodeId,
+  );
+  const sub = subscribes().at(-1);
+  if (!sub) throw new Error("missing remote subscription");
+  const address = { subId: sub.subId, threadId: card.id, machine: MACHINE };
+  const catchUp = (at: string, text: string) => act(async () => {
+    transport.emit({ type: "thread_event", ...address, line: acceptedInput(at, text) });
+    transport.emit({ type: "thread_caught_up", ...address, cursor: { epoch: "e1", seq: 1 } });
     await Promise.resolve();
   });
-  const offer = (text: string | null, sourceRunId = "run-1") =>
-    emit({ type: "prompt_suggestion", suggestion: text === null ? null : { text, sourceRunId, generatedAt: "2026-12-28T00:00:00Z" } });
+  return { host, transport, address, subscribes, catchUp };
+}
+
+function clickButton(button: HTMLElement) {
+  return act(async () => {
+    button.click();
+    await Promise.resolve();
+  });
+}
+
+it("a remote thread's empty composer offers its machine's next prompt until Tab, or until the machine withdraws it (#7088)", async () => {
+  const card = startedCard({ id: "suggest-r", title: "On macmini", machine: MACHINE } as Partial<ThreadCard>);
+  const { host, transport, address } = await mountRemote(card, { remoteThreadCommands: true });
+  const emit = (frame: HostFrame) => act(async () => {
+    transport.emit(frame);
+    await Promise.resolve();
+  });
+  const offer = (text: string | null, sourceRunId = "run-1") => emit({
+    ...address,
+    type: "prompt_suggestion",
+    suggestion: text === null ? null : { text, sourceRunId, generatedAt: "2026-12-28T00:00:00Z" },
+  });
   const ghost = () => host.querySelector('[data-composer-suggestion="true"]');
   const box = () => host.querySelector<HTMLElement>('[data-composer-editor-container] [role="textbox"]')!;
-  await emit({ type: "thread_caught_up", cursor: { epoch: "e1", seq: 1 } });
+  await emit({ ...address, type: "thread_caught_up", cursor: { epoch: "e1", seq: 1 } });
   await offer("Open a pull request");
   expect(ghost()?.textContent).toBe("Open a pull requestTab");
   await offer(null);
@@ -296,7 +212,7 @@ it.each([
 ])("keeps the handoff setup failure after the workspace card changes", async (setupScript, detail) => {
   const workspace = { mode: "root", root: "/tmp/demo", worktreePath: null, branch: "main", baseRef: null, managed: false, preparation: null } as NonNullable<ThreadCard["workspace"]>;
   const card = startedCard({ workspace });
-  const { host, transport, renderCard } = mountThreadColumn({ card, details: true });
+  const { host, transport, renderCard } = mountThreadColumn(card, { details: true });
   // The handoff is a row in the thread's details (#5447), never a form above the composer.
   expect(host.querySelector("[data-chat-composer-area] [data-worktree-handoff]")).toBeNull();
   await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="Toggle thread details panel"]')!.click());
@@ -324,28 +240,15 @@ it.each([
 it("a remote thread's resend hold shows Resend and Drop, and Drop is answered on its machine", async () => {
   const card = startedCard({ id: "desk-b", title: "Desk B", machine: MACHINE, status: "idle",
     needsYou: { kind: "resend", summary: "The engine could not start. Retry or drop?" } } as Partial<ThreadCard>);
-  const { host, transport, client } = mountThreadColumn({ card });
-  const cards = transport.sent.find((frame) => frame.type === "subscribe_cards");
-  if (!cards || cards.type !== "subscribe_cards") throw new Error("missing card subscription");
-  const statusSub = transport.sent.find((f) => f.type === "subscribe_host_status") as (ClientFrame & { subId: string }) | undefined;
-  await act(async () => {
-    transport.emit({ type: "card_changed", subId: cards.subId, card });
-    transport.emit({ type: "cards_caught_up", subId: cards.subId, cursor: { epoch: "e1", cardSeq: card.cardSeq } });
-    if (statusSub) transport.emit({ type: "host_status", subId: statusSub.subId, remoteThreadCommands: true } as unknown as HostFrame);
-    client.retryThreadView(threadKey(card.id, MACHINE));
-    await Promise.resolve();
-  });
-  const sub = transport.sent.findLast((frame) => frame.type === "subscribe_thread" && frame.machine?.nodeId === MACHINE.nodeId);
-  if (!sub || sub.type !== "subscribe_thread") throw new Error("missing remote subscription");
+  const { host, transport, address } = await mountRemote(card, { remoteThreadCommands: true });
   const at = "2026-12-05T06:00:00Z";
   await act(async () => {
-    transport.emit({ type: "thread_event", subId: sub.subId, threadId: card.id, machine: MACHINE, line: {
-      v: 1, seq: 1, at, type: "input.accepted", inputId: "in1", text: "land the train", from: { kind: "user" }, clientRequestId: "c1", mode: "followup", startsRun: true,
+    transport.emit({ type: "thread_event", ...address, line: acceptedInput(at, "land the train") });
+    transport.emit({ type: "thread_event", ...address, line: {
+      v: 1, seq: 2, at, type: "request.opened", requestId: "resend:r1", runId: "r1",
+      kind: "resend", summary: "The engine could not start. Retry or drop?",
     } } as unknown as HostFrame);
-    transport.emit({ type: "thread_event", subId: sub.subId, threadId: card.id, machine: MACHINE, line: {
-      v: 1, seq: 2, at, type: "request.opened", requestId: "resend:r1", runId: "r1", kind: "resend", summary: "The engine could not start. Retry or drop?",
-    } } as unknown as HostFrame);
-    transport.emit({ type: "thread_caught_up", subId: sub.subId, threadId: card.id, machine: MACHINE, cursor: { epoch: "e1", seq: 2 } } as unknown as HostFrame);
+    transport.emit({ type: "thread_caught_up", ...address, cursor: { epoch: "e1", seq: 2 } });
     await Promise.resolve();
   });
   // What the person sees: the hold and its two answers.
@@ -354,9 +257,9 @@ it("a remote thread's resend hold shows Resend and Drop, and Drop is answered on
   const drop = buttons().find((b) => b.textContent?.trim().startsWith("Drop"));
   expect(drop, "Drop is offered").toBeDefined();
   expect(buttons().some((b) => b.textContent?.trim().startsWith("Resend")), "Resend is offered").toBe(true);
-  await act(async () => { drop!.click(); await Promise.resolve(); });
+  await clickButton(drop!);
   const submit = buttons().find((b) => /^(Submit|Send|Answer|Continue)/.test(b.textContent?.trim() ?? ""));
-  if (!transport.sent.some((f) => f.type === "resolve_request") && submit) await act(async () => { submit.click(); await Promise.resolve(); });
+  if (!transport.sent.some((f) => f.type === "resolve_request") && submit) await clickButton(submit);
   const resolve = transport.sent.find((f) => f.type === "resolve_request") as Record<string, unknown> | undefined;
   expect(resolve).toMatchObject({ threadId: "desk-b", requestId: "resend:r1", outcome: "dropped", machine: { nodeId: "macmini-node" } });
 });
@@ -367,34 +270,19 @@ it("a remote thread's held Codex turn shows Stop that turn, and Stop runs on its
   Range.prototype.getClientRects ??= () => ({ length: 0, item: () => null, [Symbol.iterator]: [][Symbol.iterator] }) as unknown as DOMRectList;
   const card = startedCard({ id: "held-r", title: "Held on macmini", machine: MACHINE, status: "running", activeRunId: "run-1",
     startHold: { runId: "run-1", reason: "unowned_turn", nativeTurnId: "native-42" } } as Partial<ThreadCard>);
-  const { host, transport, client } = mountThreadColumn({ card });
-  const cards = transport.sent.find((frame) => frame.type === "subscribe_cards");
-  if (!cards || cards.type !== "subscribe_cards") throw new Error("missing card subscription");
-  const statusSub = transport.sent.find((f) => f.type === "subscribe_host_status") as (ClientFrame & { subId: string }) | undefined;
-  await act(async () => {
-    transport.emit({ type: "card_changed", subId: cards.subId, card });
-    transport.emit({ type: "cards_caught_up", subId: cards.subId, cursor: { epoch: "e1", cardSeq: card.cardSeq } });
-    if (statusSub) transport.emit({ type: "host_status", subId: statusSub.subId, remoteThreadCommands: true, remoteMoreThreadCommands: true } as unknown as HostFrame);
-    client.retryThreadView(threadKey(card.id, MACHINE));
-    await Promise.resolve();
+  const { host, transport, catchUp } = await mountRemote(card, {
+    remoteThreadCommands: true,
+    remoteMoreThreadCommands: true,
   });
-  const sub = transport.sent.findLast((frame) => frame.type === "subscribe_thread" && frame.machine?.nodeId === MACHINE.nodeId);
-  if (!sub || sub.type !== "subscribe_thread") throw new Error("missing remote subscription");
-  await act(async () => {
-    transport.emit({ type: "thread_event", subId: sub.subId, threadId: card.id, machine: MACHINE, line: {
-      v: 1, seq: 1, at: "2026-12-05T06:00:00Z", type: "input.accepted", inputId: "in1", text: "go", from: { kind: "user" }, clientRequestId: "c1", mode: "followup", startsRun: true,
-    } } as unknown as HostFrame);
-    transport.emit({ type: "thread_caught_up", subId: sub.subId, threadId: card.id, machine: MACHINE, cursor: { epoch: "e1", seq: 1 } } as unknown as HostFrame);
-    await Promise.resolve();
-  });
+  await catchUp("2026-12-05T06:00:00Z", "go");
   // What the person sees: the hold banner with its Stop (it was hidden for a thread on another machine).
   expect(host.textContent).toContain("Waiting for another Codex turn");
   const stop = [...host.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Stop that turn");
   expect(stop, "Stop that turn is offered").toBeDefined();
-  await act(async () => { stop!.click(); await Promise.resolve(); });
+  await clickButton(stop!);
   const confirm = [...document.body.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Stop turn");
   expect(confirm).toBeDefined();
-  await act(async () => { confirm!.click(); await Promise.resolve(); });
+  await clickButton(confirm!);
   const sent = transport.sent.find((f) => f.type === "stop_held_turn") as Record<string, unknown> | undefined;
   expect(sent).toMatchObject({ threadId: "held-r", nativeTurnId: "native-42", machine: { nodeId: "macmini-node" } });
 });
@@ -403,29 +291,14 @@ it("a remote thread's held Codex turn shows Stop that turn, and Stop runs on its
 // "mbp-hub is offline or unreachable" while mbp-hub was online, and the notice's Retry sat under the floating details card.
 it("an unreachable machine's notice sits in the chat lane above the lines the view kept, and Retry resumes from its cursor", async () => {
   const card = startedCard({ id: "far-r", title: "On macmini", machine: MACHINE } as Partial<ThreadCard>);
-  const { host, transport, client } = mountThreadColumn({ card });
-  const cards = transport.sent.find((frame) => frame.type === "subscribe_cards");
-  if (!cards || cards.type !== "subscribe_cards") throw new Error("missing card subscription");
-  await act(async () => {
-    transport.emit({ type: "card_changed", subId: cards.subId, card });
-    transport.emit({ type: "cards_caught_up", subId: cards.subId, cursor: { epoch: "e1", cardSeq: card.cardSeq } });
-    client.retryThreadView(threadKey(card.id, MACHINE));
-    await Promise.resolve();
-  });
-  const subscribes = () => transport.sent.filter((f): f is Extract<ClientFrame, { type: "subscribe_thread" }> => f.type === "subscribe_thread" && f.machine?.nodeId === MACHINE.nodeId);
-  const sub = subscribes().at(-1);
-  if (!sub) throw new Error("missing remote subscription");
-  await act(async () => {
-    transport.emit({ type: "thread_event", subId: sub.subId, threadId: card.id, machine: MACHINE, line: {
-      v: 1, seq: 1, at: "2026-12-11T06:00:00Z", type: "input.accepted", inputId: "in1", text: "land the train", from: { kind: "user" }, clientRequestId: "c1", mode: "followup", startsRun: true,
-    } } as unknown as HostFrame);
-    transport.emit({ type: "thread_caught_up", subId: sub.subId, threadId: card.id, machine: MACHINE, cursor: { epoch: "e1", seq: 1 } } as unknown as HostFrame);
-    await Promise.resolve();
-  });
+  const { host, transport, address, subscribes, catchUp } = await mountRemote(card);
+  await catchUp("2026-12-11T06:00:00Z", "land the train");
   expect(host.textContent).toContain("land the train");
 
   await act(async () => {
-    transport.emit({ type: "error", subId: sub.subId, code: "remote_unreachable", message: "macmini is offline or unreachable" } as unknown as HostFrame);
+    transport.emit({
+      type: "error", subId: address.subId, code: "remote_unreachable", message: "macmini is offline or unreachable",
+    });
     await Promise.resolve();
   });
   const alert = host.querySelector<HTMLElement>("[role='alert']");
@@ -440,7 +313,7 @@ it("an unreachable machine's notice sits in the chat lane above the lines the vi
   const retry = [...alert!.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim() === "Retry");
   expect(retry).toBeDefined();
   const before = subscribes().length;
-  await act(async () => { retry!.click(); await Promise.resolve(); });
+  await clickButton(retry!);
   expect(subscribes().length).toBe(before + 1);
   expect(subscribes().at(-1)).toMatchObject({ threadId: card.id, after: { epoch: "e1", seq: 1 } });
   expect(host.textContent).toContain("land the train");

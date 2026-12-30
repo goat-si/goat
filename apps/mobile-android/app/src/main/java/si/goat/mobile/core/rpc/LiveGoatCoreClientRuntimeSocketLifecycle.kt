@@ -14,16 +14,13 @@ import si.goat.mobile.core.ffi.RustHubHealth
 import si.goat.mobile.core.models.CoreConnectionState
 import si.goat.mobile.core.models.GoatCoreLog
 import si.goat.mobile.core.models.HostScopedThreadId
+import si.goat.mobile.core.transport.DialSlotDecision
 import si.goat.mobile.core.transport.LiveGoatCoreClientPairing
 import si.goat.mobile.core.transport.LiveGoatCoreClientReconnect
 import si.goat.mobile.core.transport.PersistedPairedHost
 import java.util.WeakHashMap
 
-/**
- * Cohesive Pen socket open, attachment, terminal-close cleanup, revocation / `4430` over-cap /
- * circuit-breaker / quiet-keepalive / 1-hop `MAX_ACTIVE_MOBILE_SOCKETS = 2` slot eviction,
- * Wave 17-D Hub failover handoff, and post-connect subscription replay backing [LiveGoatCoreClientRuntime].
- */
+/** Opens, attaches and closes the Pen sockets of [LiveGoatCoreClientRuntime], and subscribes again after a connect. */
 internal object LiveGoatCoreClientRuntimeSocketLifecycle {
     /** Pen's "not admitted": this phone was removed ("unlisted"), or GOAT on the host is not running right now. */
     private const val WS_CLOSE_NOT_ADMITTED: Int = 4401
@@ -36,6 +33,7 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
     private const val KEEPALIVE_TIMEOUT_REASON: String = "keepalive_timeout"
     private const val KEEPALIVE_SEND_FAILED_REASON: String = "keepalive_send_failed"
     private const val PENDING_DIAL_TIMEOUT_REASON: String = "pending_dial_timeout"
+    private const val BACKGROUND_CLOSE_REASON: String = "background"
     internal const val REPLACED_REASON: String = "replaced"
 
     private class RuntimeState {
@@ -87,8 +85,13 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
         rt.reconnect.bindClock(rt.clockMs)
         val nowMs = rt.clockMs()
         val requested = consumeExplicitDemand(rt, host.environmentId)
-        val explicitDemand = requested || (rt.activeEnvironmentId == host.environmentId && !rt.attachedSockets.containsKey(host.environmentId))
-        val decision = rt.reconnect.reserveSlotForDial(host.environmentId, explicitDemand, nowMs)
+        val explicitDemand = requested
+        val decision = if (requested && !rt.reconnect.isForeground() && !rt.isConnected(host.environmentId)) {
+            // For an answer from a notification, or for a new push token (BackgroundSocketClose). The supervisor dials nothing in the
+            // background, and what the person looks at stays as it is.
+            rt.reconnect.keepalive.forgetDroppedSocket(host.environmentId)
+            DialSlotDecision(permitted = !rt.reconnect.isDialBlocked(host.environmentId, nowMs))
+        } else rt.reconnect.reserveSlotForDial(host.environmentId, explicitDemand, nowMs)
         if (!decision.permitted) {
             rt.reconnect.ensureRecoveryArmed(host.environmentId, nowMs)
             return
@@ -105,6 +108,7 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
         if (!isSecond) rt.dialledKeysByEnv[host.environmentId] = keys
         val previousPending = rt.pendingSockets.put(host.environmentId, socketId)
         rt.pendingSocketOpenedAtMs[host.environmentId] = nowMs
+        rt.reconnect.legs.bind(host.environmentId, socketId)
         rt.closeCauseByEnv.remove(host.environmentId)
         if (previousPending != null && previousPending != socketId) runCatching { rt.bridge.closePenSocket(previousPending, 1000, "superseded_pending") }
         val fallbackRelays = try {
@@ -148,6 +152,7 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
                 rt.linkHealth.onSecondFailed(host.environmentId, null, "dial_failed")
                 throw error
             }
+            rt.reconnect.legs.release(host.environmentId)
             if (rt.activeEnvironmentId == host.environmentId) {
                 rt.workspaceFlow.update { it.copy(connectionState = CoreConnectionState.Disconnected, isOffline = true) }
             }
@@ -173,6 +178,7 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
     fun attachCurrent(rt: LiveGoatCoreClientRuntime, envId: String, socketId: String, incomingEpoch: Long) {
         if (envId.isBlank() || socketId.isBlank()) return
         if (rt.managedHosts.contains(envId) && rt.pendingSockets[envId] != socketId && rt.attachedSockets[envId]?.socketId != socketId) return
+        if (rt.linkHealth.refuses(envId, socketId)) return
         rt.reconnect.bindClock(rt.clockMs)
         val nowMs = rt.clockMs()
         val existing = rt.attachedSockets[envId]
@@ -251,16 +257,30 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
                 isSameSocketConnected = { rt.attachedSockets[envId] == attached },
                 lastInboundMsProvider = { maxOf(rt.lastInboundFrameMsByEnv[envId] ?: 0L, rt.lastAnswerMsByEnv[envId] ?: 0L) },
                 onSendKeepalivePing = { rt.fastRecovery.askQuietly(attached) },
-                onPongReceived = { rt.fastRecovery.endQuestion(envId, it) },
+                onPongReceived = rt.fastRecovery::endQuestion,
                 isAnswered = { rt.fastRecovery.isAnswered(it) },
-                onKeepaliveTimeout = { rt.fastRecovery.replace(attached, KEEPALIVE_TIMEOUT_REASON) },
-                onKeepaliveSendFailed = { rt.fastRecovery.replace(attached, KEEPALIVE_SEND_FAILED_REASON) },
+                // Launched: they take the dial lock, and whoever reports this can hold the one of another computer.
+                onKeepaliveTimeout = { rt.scope.launch { rt.fastRecovery.replace(attached, KEEPALIVE_TIMEOUT_REASON) } },
+                onKeepaliveSendFailed = { rt.scope.launch { rt.fastRecovery.replace(attached, KEEPALIVE_SEND_FAILED_REASON) } },
                 onDirectEvicted = { reason ->
                     GoatCoreLog.i("Evicting ephemeral direct socket env=$envId reason=$reason")
                     evictManagedSocket(rt, envId, reason.name.lowercase())
                 },
             ),
         )
+    }
+
+    /** The app rests and does not need this connection. For the phone it is one that the system closed, so opening the app dials again. */
+    internal fun closeInBackground(rt: LiveGoatCoreClientRuntime, envId: String) {
+        synchronized(rt.dialLock(envId)) {
+            val attached = rt.attachedSockets[envId] ?: return
+            if (rt.reconnect.isForeground()) return
+            GoatCoreLog.i("Closing the connection of env=$envId in the background: its alerts come by push")
+            runCatching { rt.bridge.closePenSocket(attached.socketId, 1000, BACKGROUND_CLOSE_REASON) }
+            handleTerminalSocketClose(rt, envId, attached.socketId, attached.attachmentEpoch, 1000, null)
+        }
+        // The app came to the front meanwhile and found this connection still open.
+        if (rt.reconnect.isForeground()) rt.retryOfflineHostsImmediately(reason = "foreground", supersedePending = false)
     }
 
     private fun evictManagedSocket(rt: LiveGoatCoreClientRuntime, envId: String, reason: String, keepsSecond: Boolean = false) {
@@ -336,7 +356,10 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
             rt.connectedSocketIdsByEnv.remove(envId, active.socketId)
             rt.linkHealth.onLost(envId)
         }
-        if (matchesPending && rt.pendingSockets.remove(envId, pendingId)) rt.pendingSocketOpenedAtMs.remove(envId)
+        if (matchesPending && rt.pendingSockets.remove(envId, pendingId)) {
+            rt.pendingSocketOpenedAtMs.remove(envId)
+            rt.reconnect.legs.release(envId)
+        }
         cleanupEnvironmentSessionState(rt, envId, closeCode)
 
         val nowMs = rt.clockMs()

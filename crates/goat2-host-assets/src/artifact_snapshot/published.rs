@@ -185,21 +185,6 @@ fn write_synced(path: &Path, bytes: &[u8]) -> Result<(), SnapshotError> {
     f.sync_all().map_err(io)
 }
 
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-fn unhex(text: &str) -> Option<Vec<u8>> {
-    let text = text.trim();
-    if !text.len().is_multiple_of(2) {
-        return None;
-    }
-    (0..text.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(text.get(i..i + 2)?, 16).ok())
-        .collect()
-}
-
 impl PublishedSnapshotStore {
     /// Opens (creating on first use) the store in `dir`. The revocation list is created only
     /// together with a new store; a store whose list later goes missing refuses to serve.
@@ -324,7 +309,10 @@ impl PublishedSnapshotStore {
         let written = (|| {
             write_synced(&staging.join(CONTENT), scan.published_text.as_bytes())?;
             write_synced(&staging.join(MANIFEST), &manifest)?;
-            write_synced(&staging.join(MANIFEST_MAC), hex(mac.as_ref()).as_bytes())?;
+            write_synced(
+                &staging.join(MANIFEST_MAC),
+                goat2_host_kit::primitives::hex_encode(mac.as_ref()).as_bytes(),
+            )?;
             std::fs::rename(&staging, &target).map_err(io)
         })();
         if written.is_err() {
@@ -366,7 +354,7 @@ impl PublishedSnapshotStore {
             .map_err(|_| refuse(Code::NotFound, "no such snapshot"))?;
         let mac = std::fs::read_to_string(folder.join(MANIFEST_MAC))
             .ok()
-            .and_then(|t| unhex(&t))
+            .and_then(|t| goat2_host_kit::primitives::hex_decode(t.trim()))
             .ok_or_else(|| {
                 refuse(
                     Code::IntegrityFailed,

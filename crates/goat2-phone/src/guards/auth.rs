@@ -2,9 +2,7 @@
 
 use super::*;
 
-// ---------------------------------------------------------------------------
-// Host-owned wait_auth challenge controller
-// ---------------------------------------------------------------------------
+// The host owns challenge expiry and token consumption.
 
 pub const DEFAULT_TOP_MASK_RATIO: f32 = 0.25;
 pub const DEFAULT_WAIT_AUTH_TIMEOUT_MS: u64 = 120_000;
@@ -165,8 +163,7 @@ impl WaitAuthController {
         Self::default()
     }
 
-    /// A challenge past its own `timeout_ms` no longer counts as pending, so a handoff whose host
-    /// never came back (a cancelled call that lost its token) cannot block the device forever.
+    /// Expire abandoned handoffs so a lost token cannot block the device forever.
     pub fn is_pending(&self) -> bool {
         self.pending_challenge().is_some()
     }
@@ -177,9 +174,8 @@ impl WaitAuthController {
         })
     }
 
-    /// Drops the pending challenge `challenge_id` without a resume (timed out or abandoned): its
-    /// token is recorded as used, so it can never resume a later challenge. Another challenge, or
-    /// none, is left alone and returns `false`.
+    /// Consume the abandoned challenge's token without resuming. Return `false` and leave state
+    /// unchanged if no pending challenge matches.
     pub fn withdraw(&mut self, challenge_id: &str) -> bool {
         if self
             .pending
@@ -295,9 +291,7 @@ impl WaitAuthController {
     }
 }
 
-// ---------------------------------------------------------------------------
-// PixelGuard configuration (forwarded to sidecar / kept for API compatibility)
-// ---------------------------------------------------------------------------
+// Preserve the PixelGuard configuration forwarded to the sidecar for API compatibility.
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

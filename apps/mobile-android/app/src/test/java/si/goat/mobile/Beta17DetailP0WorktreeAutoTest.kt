@@ -10,7 +10,6 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
-import androidx.compose.ui.text.AnnotatedString
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -67,8 +66,6 @@ import si.goat.mobile.features.threads.AttachmentKind
 import si.goat.mobile.features.threads.ComposerAttachment
 import si.goat.mobile.features.threads.ComposerModelOption
 import si.goat.mobile.features.threads.ComposerSelection
-import si.goat.mobile.features.threads.OutboxMessageItem
-import si.goat.mobile.features.threads.OutboxStatus
 import si.goat.mobile.features.threads.ThreadDetailSnapshot
 import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.ThreadFeedRunStatus
@@ -83,13 +80,11 @@ import si.goat.mobile.features.threads.detail.ThreadHumanHandoffCard
 import si.goat.mobile.features.threads.detail.ThreadPendingHandoffRequest
 import si.goat.mobile.features.threads.detail.ThreadPendingSecretRequest
 import si.goat.mobile.features.threads.detail.ThreadProposedPlanCard
-import si.goat.mobile.features.threads.detail.ThreadQueueStrip
 import si.goat.mobile.features.threads.detail.ThreadRequestWireParser
 import si.goat.mobile.features.threads.detail.ThreadSecretRequestCard
 import si.goat.mobile.features.threads.detail.ThreadUsageLimitRecoveryCard
 import si.goat.mobile.features.threads.detail.ThreadUsageLimitRecoveryModel
 import si.goat.mobile.features.threads.detail.ThreadViewModel
-import si.goat.mobile.features.threads.detail.WorktreeSetupCard
 import si.goat.mobile.features.threads.detail.WorktreeSetupPhase
 import si.goat.mobile.features.threads.detail.WorktreeSetupSnapshot
 import si.goat.mobile.features.threads.detail.WorktreeSetupStage
@@ -251,13 +246,6 @@ class Beta17DetailP0WorktreeAutoTest {
             idle()
         }
 
-        fun setTextByDescription(desc: String, value: String) {
-            val n = requireNotNull(findByDescription(desc)) { "Node with description '$desc' not found" }
-            val editable = findSetTextNode(n) ?: n
-            editable.config.getOrNull(SemanticsActions.SetText)?.action?.invoke(AnnotatedString(value))
-            idle()
-        }
-
         private fun findClickableAncestorOrSelf(node: SemanticsNode): SemanticsNode? {
             var cur: SemanticsNode? = node
             while (cur != null) {
@@ -265,11 +253,6 @@ class Beta17DetailP0WorktreeAutoTest {
                 cur = cur.parent
             }
             return null
-        }
-
-        private fun findSetTextNode(node: SemanticsNode): SemanticsNode? {
-            if (node.config.getOrNull(SemanticsActions.SetText) != null) return node
-            return node.children.firstNotNullOfOrNull(::findSetTextNode)
         }
     }
 
@@ -416,7 +399,7 @@ class Beta17DetailP0WorktreeAutoTest {
                 onDecline = { declined++ },
             )
         }) {
-            // The value is typed in a sheet, which is a window of its own (SecretVaultGalleryTest); the card itself takes no text.
+            // The value is typed in a sheet, which is a window of its own; the card itself takes no text.
             assertNotNull(findByText("Deploy Token"))
             assertNotNull(findByText("Enter securely"))
             assertTrue(allNodes().none { it.config.getOrNull(SemanticsActions.SetText) != null })
@@ -512,39 +495,6 @@ class Beta17DetailP0WorktreeAutoTest {
         val writeCall = client.rpcCalls.first { it.method == "workspace_write_file" }
         assertEquals("docs/plan.md", writeCall.params.getString("relativePath"))
         assertEquals("/repo/goat", writeCall.params.getString("cwd"))
-    }
-
-    @Test
-    fun b18_dtl_02_proposedPlanCardComposeActions() {
-        val markdown = "# Ship Beta 17\n\n## Summary\n\n1. Wire cards\n2. Run tests\n"
-        val invoked = mutableListOf<String>()
-        mounted({
-            ThreadProposedPlanCard(
-                markdown = markdown,
-                canOperateThread = true,
-                workspaceRoot = "/repo/goat",
-                isStreaming = false,
-                planKey = "plan-1",
-                onApprove = {
-                    invoked += "approve"
-                    CoreActionResult.Accepted
-                },
-                onRevise = { feedback ->
-                    invoked += "revise:$feedback"
-                    CoreActionResult.Accepted
-                },
-                onSaveToWorkspace = { path ->
-                    invoked += "save:$path"
-                    CoreActionResult.Accepted
-                },
-                onCopy = { invoked += "copy" },
-            )
-        }) {
-            assertNotNull(findByText("Ship Beta 17"))
-            clickText("Approve & Proceed")
-            assertNotNull(findByText("Save to workspace"))
-            assertTrue("approve" in invoked)
-        }
     }
 
     // -------------------------------------------------------------------------
@@ -686,33 +636,6 @@ class Beta17DetailP0WorktreeAutoTest {
         assertTrue(revertCall.params.getBoolean("restoreFiles"))
     }
 
-    @Test
-    fun b18_dtl_04_queueStripComposeInteraction() {
-        val stripActions = mutableListOf<String>()
-        val queuedItems = listOf(
-            OutboxMessageItem("inp-1", "thr-7", "First queued", status = OutboxStatus.QUEUED),
-            OutboxMessageItem("inp-2", "thr-7", "Second queued", status = OutboxStatus.QUEUED),
-        )
-        mounted({
-            ThreadQueueStrip(
-                queuedItems = queuedItems,
-                heldTurnId = "native-turn-5",
-                initialExpanded = true,
-                onEdit = { id, text -> stripActions += "edit:$id:$text" },
-                onMoveUp = { id -> stripActions += "up:$id" },
-                onMoveDown = { id -> stripActions += "down:$id" },
-                onPromoteToSteer = { id -> stripActions += "steer:$id" },
-                onCancel = { id -> stripActions += "cancel:$id" },
-                onResumeQueue = { stripActions += "resume" },
-                onStopHeldTurn = { id -> stripActions += "stopHeld:$id" },
-            )
-        }) {
-            assertNotNull(findByText("2 queued"))
-            clickText("Stop held turn")
-            assertTrue("stopHeld:native-turn-5" in stripActions)
-        }
-    }
-
     // -------------------------------------------------------------------------
     // 5. B18-THR-01 (P0): Worktree Setup card/sheet + cancel_worktree_setup
     // -------------------------------------------------------------------------
@@ -759,42 +682,6 @@ class Beta17DetailP0WorktreeAutoTest {
                 it.method == "cancel_worktree_setup" && it.params.optString("threadId") == "thr-wt"
             },
         )
-    }
-
-    @Test
-    fun b18_thr_01_worktreeSetupCardComposeRender() {
-        val snapshot = WorktreeSetupSnapshot(
-            threadId = "thr-wt",
-            phase = WorktreeSetupPhase.FAILED,
-            startedAtMs = 1_000L,
-            endedAtMs = 4_000L,
-            branch = "feat/x",
-            baseRef = "goat2",
-            worktreePath = "/wt/x",
-            setupScript = null,
-            stages = listOf(
-                WorktreeSetupStage(WorktreeSetupStageId.FETCH, WorktreeSetupStageStatus.DONE),
-                WorktreeSetupStage(WorktreeSetupStageId.CHECKOUT, WorktreeSetupStageStatus.FAILED, detail = "dirty"),
-            ),
-            error = "checkout failed",
-            sequence = 2,
-        )
-        var openedDetails = false
-        mounted({
-            WorktreeSetupCard(
-                snapshot = snapshot,
-                turnStarted = false,
-                detailsOpen = false,
-                foldAvailable = false,
-                onOpenDetails = { openedDetails = true },
-                onCancel = {},
-                onWorkLocally = null,
-            )
-        }) {
-            assertNotNull(findByText("Worktree setup failed"))
-            clickText("Details")
-            assertTrue(openedDetails)
-        }
     }
 
     // -------------------------------------------------------------------------

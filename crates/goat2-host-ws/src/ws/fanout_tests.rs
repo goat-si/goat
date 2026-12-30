@@ -405,3 +405,120 @@ fn fanout_bench() {
     });
     report("item_started", &old, &new);
 }
+
+#[test]
+fn dropped_sources_are_pruned_before_cap_and_free_kept_bytes() {
+    let wires = FanoutWires::default();
+    let id = ThreadId::from("t");
+    let (tx, mut rx) = subscriber(usize::MAX);
+    {
+        let ephemeral: Vec<_> = (0..16u64).map(|n| line(n + 1, 2048)).collect();
+        for l in &ephemeral {
+            send_line(&wires, &tx, &tx, "s", &id, l);
+        }
+        assert_eq!(wires.kept().0, 16);
+    }
+    // Every previous Arc<LogLine> is now dropped; the next live entry must prune all 16 dead entries.
+    let fresh = line(999, 64);
+    send_line(&wires, &tx, &tx, "s", &id, &fresh);
+    let (frames, bytes) = wires.kept();
+    assert_eq!(frames, 1, "dead Weak entries must be pruned on next build");
+    assert!(bytes < 1024, "dead frame bytes must be subtracted: {bytes}");
+    assert_eq!(written(&mut rx).len(), 17);
+}
+
+#[test]
+fn send_card_ref_matches_source_without_doubling_kept_bytes() {
+    let wires = FanoutWires::default();
+    let (_dir, cards) = cards(1);
+    let source = &cards[0];
+    let (tx, mut rx) = subscriber(8 << 20);
+    send_card_ref(&wires, &tx, "sub-1", source);
+    send_card_ref(&wires, &tx, "sub-2", source);
+    let out = written(&mut rx);
+    let expected = |sub: &str| {
+        serde_json::to_string(&HostFrame::CardChanged {
+            sub_id: sub.to_owned(),
+            card: Box::new((**source).clone()),
+        })
+        .unwrap()
+    };
+    assert_eq!(out, [expected("sub-1"), expected("sub-2")]);
+    assert_eq!(wires.built.load(Ordering::SeqCst), 1);
+    let (frames, bytes) = wires.kept();
+    assert_eq!(frames, 1);
+    // Stored as CachedCard::MatchesSource (no duplicate ThreadCard clone retained).
+    let base_len = serde_json::to_string(&HostFrame::CardChanged {
+        sub_id: String::new(),
+        card: Box::new((**source).clone()),
+    })
+    .unwrap()
+    .len();
+    assert_eq!(bytes, base_len);
+}
+
+#[test]
+fn bot_and_proactive_updates_serialize_once_byte_identically() {
+    let wires = FanoutWires::default();
+    let bot: Arc<goat2_contracts::BotProfile> = Arc::new(
+        serde_json::from_value(serde_json::json!({
+            "botId": "bot-1",
+            "name": "Scout",
+            "purpose": "watch",
+            "role": "member",
+            "sessionThreadId": "thr_bot",
+            "face": {"color": "#336699", "goat": false, "shape": "circle"},
+            "defaultModelSelection": {"instanceId": "codex", "model": "m"},
+        }))
+        .unwrap(),
+    );
+    let rows: Arc<Vec<goat2_contracts::BotWorkRow>> = Arc::new(vec![
+        serde_json::from_value(serde_json::json!({
+            "workKey": "audit",
+            "title": "Audit",
+            "state": "queued",
+            "since": "2026-12-29T00:00:00Z",
+        }))
+        .unwrap(),
+    ]);
+    let status: Arc<goat2_contracts::ProactiveStatusSnapshot> = Arc::new(
+        serde_json::from_value(serde_json::json!({
+            "enabled": true,
+            "paused": false,
+            "unreadBriefings": 2,
+            "pendingDrafts": 1,
+            "dailyTokensUsed": 100,
+            "dailyTokenBudget": 1000,
+            "discordTokenConfigured": false,
+        }))
+        .unwrap(),
+    );
+    let bot_id = goat2_contracts::BotId::from("bot-1");
+
+    for sub in ["s1", "s2", "s3"] {
+        let (tx, mut rx) = subscriber(8 << 20);
+        send_bot_changed(&wires, &tx, sub, &bot);
+        send_bot_work_changed(&wires, &tx, sub, &bot_id, &rows);
+        send_proactive_changed(&wires, &tx, sub, &status);
+        let expected = [
+            serde_json::to_string(&HostFrame::BotChanged {
+                sub_id: sub.to_owned(),
+                bot: Box::new((*bot).clone()),
+            })
+            .unwrap(),
+            serde_json::to_string(&HostFrame::BotWorkChanged {
+                sub_id: sub.to_owned(),
+                bot_id: bot_id.clone(),
+                rows: (*rows).clone(),
+            })
+            .unwrap(),
+            serde_json::to_string(&HostFrame::ProactiveChanged {
+                sub_id: sub.to_owned(),
+                status: Box::new((*status).clone()),
+            })
+            .unwrap(),
+        ];
+        assert_eq!(written(&mut rx), expected);
+    }
+    assert_eq!(wires.built.load(Ordering::SeqCst), 3);
+}

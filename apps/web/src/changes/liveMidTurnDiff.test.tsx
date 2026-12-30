@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, createElement } from "react";
+import { act, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EnvironmentId, RunId, ThreadId } from "@goat2/contracts";
@@ -60,6 +60,29 @@ function makeCard(id: string, overrides: Partial<ThreadCard> = {}): ThreadCard {
   } as unknown as ThreadCard;
 }
 
+const t0 = "2026-12-01T00:00:00.000Z";
+
+function runStarted(runId: string) {
+  return makeLine(1, t0, { type: "run.started", runId, inputIds: [], generation: 1, engineRef: null });
+}
+
+function completed(seq: number, threadId: string, runId: string, id: string, body: Parameters<typeof makeItem>[4]) {
+  return makeLine(seq, t0, {
+    type: "item.completed",
+    runId,
+    engineLocator: null,
+    item: makeItem(threadId, runId, id, t0, body),
+  });
+}
+
+function threadHost(card: ThreadCard, lines: LogLine[]) {
+  const world = demoWorld();
+  world.threads[card.id] = { card, lines };
+  const fake = new FakeHost(world, { connect: "open" });
+  const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: null });
+  return { client, fake };
+}
+
 describe("Live mid-turn diff refresh, Changes rollback strip & Codex inline patch", () => {
   let container: HTMLDivElement;
   let root: Root;
@@ -80,63 +103,80 @@ describe("Live mid-turn diff refresh, Changes rollback strip & Codex inline patc
     vi.restoreAllMocks();
   });
 
-  it("deriveWorkspaceMutationRevision advances on mid-turn file_change/command_execution and rollbackEpoch", () => {
-    const t0 = "2026-12-01T00:00:00.000Z";
-    const startLines: LogLine[] = [
-      makeLine(1, t0, { type: "run.started", runId: "r-live", inputIds: [], generation: 1, engineRef: null }),
-    ];
-    const r0 = deriveWorkspaceMutationRevision({
-      activeRunId: "r-live",
-      lastRunFinishedAt: null,
-      lines: startLines,
-      rollbackEpoch: 0,
+  async function mountChanges(client: HostClient, threadId: string) {
+    // Preload lazy DiffPanel chunk so Suspense resolves deterministically in jsdom.
+    await import("../components/DiffPanel.tsx");
+    // Wait for FakeHost initial open before mounting.
+    await vi.waitFor(() => expect(client.getSnapshot().connection).toBe("open"));
+
+    await act(async () => {
+      root.render(
+        <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
+          <V1I18n>
+            <V1ChangesSurface threadId={threadId} cwd="/repo" visible />
+          </V1I18n>
+        </HostProvider>,
+      );
     });
+    await settle(80);
+    await settle(80);
+  }
+
+  function renderInline(
+    client: HostClient,
+    threadRef: ComponentProps<typeof FileChangeInlineDiff>["threadRef"],
+    runId: string,
+    projectedItem: ComponentProps<typeof FileChangeInlineDiff>["projectedItem"],
+  ) {
+    return act(async () => {
+      root.render(
+        <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
+          <FileChangeInlineDiff
+            threadRef={threadRef}
+            projectedItem={projectedItem}
+            runId={RunId.make(runId)}
+            workspaceRoot="/repo"
+            resolvedTheme="light"
+            onOpenTurnDiff={vi.fn()}
+          />
+        </HostProvider>,
+      );
+      await Promise.resolve();
+    });
+  }
+
+  it("deriveWorkspaceMutationRevision advances on mid-turn file_change/command_execution and rollbackEpoch", () => {
+    const revision = (lines: LogLine[]) => deriveWorkspaceMutationRevision({
+      activeRunId: "r-live", lastRunFinishedAt: null, lines, rollbackEpoch: 0,
+    });
+    const startLines = [runStarted("r-live")];
+    const r0 = revision(startLines);
     expect(r0).toBe("r-live:m0:r0");
 
     // Mid-turn file_change arrives while activeRunId is STILL "r-live"
     const afterFileChange: LogLine[] = [
       ...startLines,
-      makeLine(2, t0, {
-        type: "item.completed",
-        runId: "r-live",
-        engineLocator: null,
-        item: makeItem("t-1", "r-live", "fc-1", t0, {
-          type: "file_change",
-          fileName: "src/app.ts",
-          additions: 4,
-          deletions: 1,
-        }),
+      completed(2, "t-1", "r-live", "fc-1", {
+        type: "file_change",
+        fileName: "src/app.ts",
+        additions: 4,
+        deletions: 1,
       }),
     ];
-    const r1 = deriveWorkspaceMutationRevision({
-      activeRunId: "r-live",
-      lastRunFinishedAt: null,
-      lines: afterFileChange,
-      rollbackEpoch: 0,
-    });
+    const r1 = revision(afterFileChange);
     expect(r1).toBe("r-live:m2:r0");
     expect(r1).not.toBe(r0);
 
     // Mid-turn command_execution arrives while activeRunId is STILL "r-live"
     const afterCmd: LogLine[] = [
       ...afterFileChange,
-      makeLine(3, t0, {
-        type: "item.completed",
-        runId: "r-live",
-        engineLocator: null,
-        item: makeItem("t-1", "r-live", "cmd-1", t0, {
-          type: "command_execution",
-          input: "npm test",
-          exitCode: 0,
-        }),
+      completed(3, "t-1", "r-live", "cmd-1", {
+        type: "command_execution",
+        input: "npm test",
+        exitCode: 0,
       }),
     ];
-    const r2 = deriveWorkspaceMutationRevision({
-      activeRunId: "r-live",
-      lastRunFinishedAt: null,
-      lines: afterCmd,
-      rollbackEpoch: 0,
-    });
+    const r2 = revision(afterCmd);
     expect(r2).toBe("r-live:m3:r0");
     expect(r2).not.toBe(r1);
 
@@ -151,15 +191,8 @@ describe("Live mid-turn diff refresh, Changes rollback strip & Codex inline patc
   });
 
   it("V1ChangesSurface bumps workspaceMutationId mid-turn on file_change and triggers fresh vcs_diff", async () => {
-    const t0 = "2026-12-01T00:00:00.000Z";
-    const world = demoWorld();
     const card = makeCard("t-live-diff", { status: "running", activeRunId: "r-live" });
-    const initialLines: LogLine[] = [
-      makeLine(1, t0, { type: "run.started", runId: "r-live", inputIds: [], generation: 1, engineRef: null }),
-    ];
-    world.threads[card.id] = { card, lines: initialLines };
-    const fake = new FakeHost(world, { connect: "open" });
-    const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: null });
+    const { client, fake } = threadHost(card, [runStarted("r-live")]);
 
     let callCount = 0;
     const vcsDiffSpy = vi.spyOn(client, "vcsDiff").mockImplementation(async (): Promise<DiffList> => {
@@ -177,27 +210,7 @@ describe("Live mid-turn diff refresh, Changes rollback strip & Codex inline patc
       };
     });
 
-    // Preload lazy DiffPanel chunk so Suspense resolves deterministically in jsdom.
-    await import("../components/DiffPanel.tsx");
-    // Wait for FakeHost initial open before mounting.
-    await new Promise((r) => setTimeout(r, 20));
-
-    await act(async () => {
-      root.render(
-        createElement(HostProvider, {
-          value: { client, now: () => new Date(), desktop: false, build: null },
-          children: createElement(V1I18n, {
-            children: createElement(V1ChangesSurface, {
-              threadId: card.id,
-              cwd: "/repo",
-              visible: true,
-            }),
-          }),
-        } as Parameters<typeof HostProvider>[0]),
-      );
-    });
-    await settle(80);
-    await settle(80);
+    await mountChanges(client, card.id);
 
     const surface = container.querySelector<HTMLElement>("[data-changes-mutation-revision]");
     expect(surface?.dataset.changesMutationRevision).toBe("r-live:m0:r0");
@@ -207,16 +220,11 @@ describe("Live mid-turn diff refresh, Changes rollback strip & Codex inline patc
     // Emit a mid-turn file_change line while activeRunId remains "r-live"
     const subId = client.getSnapshot().state.threads[card.id]!.subId!;
     await act(async () => {
-      const fileChangeLine = makeLine(2, t0, {
-        type: "item.completed",
-        runId: "r-live",
-        engineLocator: null,
-        item: makeItem(card.id, "r-live", "fc-live-1", t0, {
-          type: "file_change",
-          fileName: "src/app.ts",
-          additions: 3,
-          deletions: 0,
-        }),
+      const fileChangeLine = completed(2, card.id, "r-live", "fc-live-1", {
+        type: "file_change",
+        fileName: "src/app.ts",
+        additions: 3,
+        deletions: 0,
       });
       fake.world.threads[card.id]!.lines.push(fileChangeLine);
       (fake as unknown as { deliver: (f: unknown) => void }).deliver({
@@ -234,16 +242,11 @@ describe("Live mid-turn diff refresh, Changes rollback strip & Codex inline patc
   });
 
   it("V1ChangesSurface shows Roll back to Turn N when idle on a ready turn checkpoint and supports rollback + Undo", async () => {
-    const t0 = "2026-12-01T00:00:00.000Z";
-    const world = demoWorld();
     const card = makeCard("t-changes-rb");
-    const lines: LogLine[] = [
-      makeLine(1, t0, { type: "run.started", runId: "r-2", inputIds: [], generation: 1, engineRef: null }),
+    const { client } = threadHost(card, [
+      runStarted("r-2"),
       makeLine(2, t0, { type: "run.finished", runId: "r-2", outcome: "completed" }),
-    ];
-    world.threads[card.id] = { card, lines };
-    const fake = new FakeHost(world, { connect: "open" });
-    const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: null });
+    ]);
     const commandSpy = vi.spyOn(client, "command");
     vi.spyOn(toastManager, "add").mockReturnValue("toast-changes");
 
@@ -263,25 +266,7 @@ describe("Live mid-turn diff refresh, Changes rollback strip & Codex inline patc
       restoreSafety: { externalEditCount: 0, externalEditPaths: [], truncated: false },
     });
 
-    await import("../components/DiffPanel.tsx");
-    await new Promise((r) => setTimeout(r, 20));
-
-    await act(async () => {
-      root.render(
-        createElement(HostProvider, {
-          value: { client, now: () => new Date(), desktop: false, build: null },
-          children: createElement(V1I18n, {
-            children: createElement(V1ChangesSurface, {
-              threadId: card.id,
-              cwd: "/repo",
-              visible: true,
-            }),
-          }),
-        } as Parameters<typeof HostProvider>[0]),
-      );
-    });
-    await settle(80);
-    await settle(80);
+    await mountChanges(client, card.id);
 
     const rbBtn = container.querySelector<HTMLButtonElement>('[data-changes-rollback-turn="2"]');
     expect(rbBtn).not.toBeNull();
@@ -319,7 +304,6 @@ describe("Live mid-turn diff refresh, Changes rollback strip & Codex inline patc
   });
 
   it("FileChangeInlineDiff renders Codex inline wireItem.patch immediately mid-turn without get_turn_item or vcs_diff", async () => {
-    const t0 = "2026-12-01T00:00:00.000Z";
     const inlinePatch = [
       "diff --git a/src/codex.ts b/src/codex.ts",
       "--- a/src/codex.ts",
@@ -331,18 +315,13 @@ describe("Live mid-turn diff refresh, Changes rollback strip & Codex inline patc
 
     const lines: LogLine[] = [
       // Note: run.finished has NOT arrived (active turn mid-flight!)
-      makeLine(1, t0, { type: "run.started", runId: "r-codex", inputIds: [], generation: 1, engineRef: null }),
-      makeLine(2, t0, {
-        type: "item.completed",
-        runId: "r-codex",
-        engineLocator: null,
-        item: makeItem("t-codex", "r-codex", "fc-codex", t0, {
-          type: "file_change",
-          fileName: "src/codex.ts",
-          additions: 1,
-          deletions: 1,
-          patch: inlinePatch,
-        }),
+      runStarted("r-codex"),
+      completed(2, "t-codex", "r-codex", "fc-codex", {
+        type: "file_change",
+        fileName: "src/codex.ts",
+        additions: 1,
+        deletions: 1,
+        patch: inlinePatch,
       }),
     ];
     const projected = projectGoat2Lines("t-codex", lines);
@@ -353,22 +332,7 @@ describe("Live mid-turn diff refresh, Changes rollback strip & Codex inline patc
     const command = vi.fn();
     const fakeClient = { vcsDiff, command, setDocumentHidden: () => {} } as unknown as HostClient;
 
-    await act(async () => {
-      root.render(
-        createElement(HostProvider, {
-          value: { client: fakeClient, now: () => new Date(), desktop: false, build: null },
-          children: createElement(FileChangeInlineDiff, {
-            threadRef,
-            projectedItem,
-            runId: RunId.make("r-codex"),
-            workspaceRoot: "/repo",
-            resolvedTheme: "light",
-            onOpenTurnDiff: vi.fn(),
-          }),
-        } as Parameters<typeof HostProvider>[0]),
-      );
-      await Promise.resolve();
-    });
+    await renderInline(fakeClient, threadRef, "r-codex", projectedItem);
 
     expect(vcsDiff).not.toHaveBeenCalled();
     expect(command).not.toHaveBeenCalled();
@@ -378,7 +342,6 @@ describe("Live mid-turn diff refresh, Changes rollback strip & Codex inline patc
   });
 
   it("FileChangeInlineDiff fetches blob patch and diffStr via get_turn_item mid-turn when patchOmitted is true", async () => {
-    const t0 = "2026-12-01T00:00:00.000Z";
     const fetchedPatch = [
       "diff --git a/950_live.md b/950_live.md",
       "new file mode 100644",
@@ -397,31 +360,15 @@ describe("Live mid-turn diff refresh, Changes rollback strip & Codex inline patc
       "+const after = 2;",
     ].join("\n");
 
-    const lines: LogLine[] = [
-      makeLine(1, t0, { type: "run.started", runId: "r-blob", inputIds: [], generation: 1, engineRef: null }),
-      makeLine(2, t0, {
-        type: "item.completed",
-        runId: "r-blob",
-        engineLocator: null,
-        item: makeItem("t-blob", "r-blob", "fc-patch-blob", t0, {
-          type: "file_change",
-          fileName: "950_live.md",
-          additions: 2,
-          deletions: 0,
-          patchOmitted: true,
-        }),
+    const patchFile = { fileName: "950_live.md", additions: 2, deletions: 0 };
+    const legacyFile = { fileName: "src/legacy.ts", additions: 1, deletions: 1 };
+    const lines = [
+      runStarted("r-blob"),
+      completed(2, "t-blob", "r-blob", "fc-patch-blob", {
+        type: "file_change", ...patchFile, patchOmitted: true,
       }),
-      makeLine(3, t0, {
-        type: "item.completed",
-        runId: "r-blob",
-        engineLocator: null,
-        item: makeItem("t-blob", "r-blob", "fc-diffstr-blob", t0, {
-          type: "file_change",
-          fileName: "src/legacy.ts",
-          additions: 1,
-          deletions: 1,
-          patchOmitted: true,
-        }),
+      completed(3, "t-blob", "r-blob", "fc-diffstr-blob", {
+        type: "file_change", ...legacyFile, patchOmitted: true,
       }),
     ];
     const projected = projectGoat2Lines("t-blob", lines);
@@ -431,33 +378,20 @@ describe("Live mid-turn diff refresh, Changes rollback strip & Codex inline patc
 
     const vcsDiff = vi.fn();
     const command = vi.fn(async (frame: { type: string; itemId?: string }) => {
-      if (frame.type === "get_turn_item" && frame.itemId === "fc-patch-blob") {
-        return {
-          ok: true,
-          value: {
-            turnItem: makeItem("t-blob", "r-blob", "fc-patch-blob", t0, {
-              type: "file_change",
-              fileName: "950_live.md",
-              additions: 2,
-              deletions: 0,
-              patch: fetchedPatch,
-            }),
-          },
-        };
-      }
-      if (frame.type === "get_turn_item" && frame.itemId === "fc-diffstr-blob") {
-        return {
-          ok: true,
-          value: {
-            turnItem: makeItem("t-blob", "r-blob", "fc-diffstr-blob", t0, {
-              type: "file_change",
-              fileName: "src/legacy.ts",
-              additions: 1,
-              deletions: 1,
-              diffStr: fetchedDiff,
-            }),
-          },
-        };
+      if (frame.type === "get_turn_item") {
+        const { itemId } = frame;
+        if (itemId === "fc-patch-blob") {
+          const turnItem = makeItem("t-blob", "r-blob", itemId, t0, {
+            type: "file_change", ...patchFile, patch: fetchedPatch,
+          });
+          return { ok: true, value: { turnItem } };
+        }
+        if (itemId === "fc-diffstr-blob") {
+          const turnItem = makeItem("t-blob", "r-blob", itemId, t0, {
+            type: "file_change", ...legacyFile, diffStr: fetchedDiff,
+          });
+          return { ok: true, value: { turnItem } };
+        }
       }
       return { ok: true, value: {} };
     });
@@ -470,22 +404,7 @@ describe("Live mid-turn diff refresh, Changes rollback strip & Codex inline patc
     const uninstall = installTimelineHost(fakeClient);
     try {
       // 1. Blob-backed patch renders immediately mid-turn via get_turn_item without vcs_diff.
-      await act(async () => {
-        root.render(
-          createElement(HostProvider, {
-            value: { client: fakeClient, now: () => new Date(), desktop: false, build: null },
-            children: createElement(FileChangeInlineDiff, {
-              threadRef,
-              projectedItem: patchItem,
-              runId: RunId.make("r-blob"),
-              workspaceRoot: "/repo",
-              resolvedTheme: "light",
-              onOpenTurnDiff: vi.fn(),
-            }),
-          } as Parameters<typeof HostProvider>[0]),
-        );
-        await Promise.resolve();
-      });
+      await renderInline(fakeClient, threadRef, "r-blob", patchItem);
       await settle(60);
 
       expect(vcsDiff).not.toHaveBeenCalled();
@@ -495,22 +414,7 @@ describe("Live mid-turn diff refresh, Changes rollback strip & Codex inline patc
       expect(patchCard?.textContent).toContain("+Created by Antigravity");
 
       // 2. Fetched diffStr fallback also renders without vcs_diff (parity with mobile).
-      await act(async () => {
-        root.render(
-          createElement(HostProvider, {
-            value: { client: fakeClient, now: () => new Date(), desktop: false, build: null },
-            children: createElement(FileChangeInlineDiff, {
-              threadRef,
-              projectedItem: diffStrItem,
-              runId: RunId.make("r-blob"),
-              workspaceRoot: "/repo",
-              resolvedTheme: "light",
-              onOpenTurnDiff: vi.fn(),
-            }),
-          } as Parameters<typeof HostProvider>[0]),
-        );
-        await Promise.resolve();
-      });
+      await renderInline(fakeClient, threadRef, "r-blob", diffStrItem);
       await settle(60);
 
       expect(vcsDiff).not.toHaveBeenCalled();

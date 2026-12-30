@@ -1,9 +1,5 @@
-//! The control record's state machine: pure and deterministic, so every voter that applies the
-//! same entries holds the same state. Time comes only from the leader's stamp on each entry.
-//!
-//! Fencing (PRD home.md "임대와 순번"): the committed log index of the entry that grants a lease,
-//! creates a placement attempt or fires a schedule is its fencing token. Indexes only grow, so a
-//! receiver that remembers the highest token it saw refuses an older holder (Kleppmann).
+//! Voters derive time only from the leader's entry stamps. Lease grants, placements
+//! and firings use lineage-ordered log tokens so receivers can reject stale holders.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -13,20 +9,10 @@ use serde::{Deserialize, Serialize};
 /// A machine's id in the mesh: `MachineRef.nodeId` (goat2-contracts), the persisted device id.
 pub type MachineId = String;
 
-/// Entry format written by this build. A node applies entries up to this version; newer ones are
-/// answered `Unsupported` and change nothing, and their command is not even decoded (its fields
-/// may have changed). Updates go leader last (PRD part4/plan.md 4.5 "기기 사이 버전 차이"), so a
-/// follower is never older than the entries the leader writes.
-///
-/// Freeze rule: version 1's apply semantics are frozen from the first goat2-host build that runs
-/// the record (host wiring, Part 4 stage D). Until then no record exists anywhere, so apply rules
-/// may still change under version 1; after it, any change to how an entry is applied needs a new
-/// version, with the old version's rules kept for replay.
-///
-/// Version 2 adds the Pool commands ([`pool`]) and nothing else: every other command is still
-/// written and applied as version 1, so a version-1 build keeps reading them. Version 3 adds the
-/// brain commands ([`pool_brain`]); the version-2 commands are still written as version 2.
-/// Format 4 adds automatic Hub transitions. Manual commands keep their existing versions.
+/// Upgrade the leader last. Newer entries return `Unsupported` without decoding
+/// the command or changing state. Preserve old apply rules for replay and version
+/// any semantic change. Pool commands use v2, brain commands v3 and automatic Hub
+/// transitions v4. Existing commands keep their original formats.
 pub const ENTRY_VERSION: u16 = HUB_ENTRY_VERSION;
 
 mod hub;
@@ -251,9 +237,7 @@ pub struct ControlState {
     /// (the person confirmed the old Home is gone); the host shows it.
     #[serde(default)]
     pub recovered_from: Option<RecoveredFrom>,
-    /// The Pool's main bot, imported member bots ([`pool`]), primary computer and brain lease
-    /// ([`pool_brain`]). Absent while empty, so records
-    /// and snapshots written before it existed read as empty and empty ones encode as before.
+    /// Omit empty Pool state to preserve the encoding of older records and snapshots.
     #[serde(default, skip_serializing_if = "PoolBots::is_empty")]
     pub pool: PoolBots,
     /// Automatic fleets only. Older and manual records omit this field.
@@ -333,18 +317,10 @@ pub struct RecoveredFrom {
 pub const TOKEN_LINEAGE_SHIFT: u32 = 40;
 
 impl ControlState {
-    /// Prepares this state, applied up to log index `applied_index` of the old record, as the
-    /// first state of `lineage` (PRD home.md "이 기기를 새 Home으로 ... 새 계보 ID"). Leases,
-    /// placements and receipts carry over with their tokens; new tokens order above every token of
-    /// every earlier lineage, including ones this machine never saw.
-    ///
-    /// What the old record committed after `applied_index` (on voters that are gone) is lost: a
-    /// placement attempt created there is unknown here, so its late `PlacementStarted` is ignored
-    /// and the work may be placed again; a firing receipted there may fire again. A promotion is
-    /// person-confirmed for a record that cannot recover, so this is the accepted cost; the host
-    /// shows `recovered_from` (old lineage and the index it reached) with the new Home so a person
-    /// can check for duplicates, and every token issued here stays above the lost ones, so a stale
-    /// holder from the lost suffix is still refused.
+    /// Recover `lineage` from the old record through `applied_index`, retaining leases,
+    /// placements, receipts and their tokens. New tokens outrank even unseen old tokens.
+    /// Later commits are lost, so placements or firings can repeat and unknown late
+    /// starts are ignored. Expose `recovered_from` for duplicate checks after promotion.
     pub fn into_new_lineage(mut self, applied_index: u64, lineage: LineageId) -> Self {
         self.recovered_from = Some(RecoveredFrom {
             lineage: self.lineage.clone(),
@@ -600,10 +576,8 @@ impl ControlState {
         }
     }
 
-    /// Whether `fence` is the live token of lease `key` in this copy at `now_ms` (never earlier
-    /// than the record's clock). A replica's copy can be stale: a hard-to-undo action (push,
-    /// merge, send) checks through [`crate::ControlNode::check_fence`], which reads on the leader
-    /// after a linearizable barrier.
+    /// Local check at the later of `now_ms` and the record clock. Replicas can lag,
+    /// so use [`crate::ControlNode::check_fence`] before irreversible actions.
     pub fn lease_fence_ok(&self, key: &str, holder: &str, fence: u64, now_ms: u64) -> bool {
         self.lease_live(key, Some(holder), fence, now_ms)
     }
@@ -625,12 +599,9 @@ impl ControlState {
         })
     }
 
-    /// Leases still live when the record could last have had a working leader get a full ttl from
-    /// the new leader's first stamped entry (PRD home.md: "임대 유예는 새 리더의 첫 커밋부터
-    /// 센다"), so a failover never expires them all at once. That moment is the later of the last
-    /// committed stamp (the old leader was serving then) and `now - leaderless_ms` (the longest a
-    /// failover leaves the record without a leader). A lease already expired by then stays
-    /// expired: a holder could have renewed it, and the record may already have said it was gone.
+    /// Grant a full TTL from the new leader's first stamp only to leases live at
+    /// the later of the last commit and `now - leaderless_ms`. Reviving an older
+    /// lease could contradict a committed expiry check.
     fn start_term_grace(&mut self, last_stamp: u64, leaderless_ms: u64) {
         let now = self.clock_ms;
         let cutoff = last_stamp.max(now.saturating_sub(leaderless_ms));

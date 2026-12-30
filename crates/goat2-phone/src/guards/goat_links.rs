@@ -1,17 +1,13 @@
-//! GOAT's own app links in `phone.openUrl` (owner decision, #7409).
-//!
-//! A custom scheme belongs to nobody: any app can register it. So the list is short and fixed, a link
-//! has a strict shape, and it is sent only when no app but a GOAT app can take it.
+//! Any app can register a scheme. Require a listed GOAT link shape and exclusively GOAT handlers
+//! for `phone.openUrl` (#7409).
 
 use serde_json::{Value, json};
 
 use super::ValidatedOpenUrl;
 use crate::protocol::CommandReceipt;
 
-/// Every scheme the GOAT apps register, with the bundle or package IDs that register it
-/// (`apps/mobile-ios/Configs/*.xcconfig`, `apps/mobile-android/app/build.gradle.kts`; a test compares
-/// them). An iOS build may also register its bundle ID as a scheme. No GOAT link uses that one, so it
-/// is not listed.
+/// Match `apps/mobile-ios/Configs/*.xcconfig` and `apps/mobile-android/app/build.gradle.kts`. Omit
+/// iOS bundle-ID schemes unused by GOAT links.
 pub const GOAT_APP_LINKS: &[(&str, &[&str])] = &[
     ("goat2", &["si.goat.goat2.mobile", "si.goat.goat2.native"]),
     (
@@ -36,8 +32,7 @@ pub(crate) fn takes_goat_link(apps: &[&str], app: &str) -> bool {
     apps.contains(&app.trim())
 }
 
-/// Whether the part after `scheme:` is `//name...`, where the name is a plain word (GOAT links have
-/// no port and no user), and everything is written in the characters a URL may have.
+/// Require `//name` with a plain name, no port or user, and only URL characters.
 pub(crate) fn is_goat_link_rest(rest: &str) -> bool {
     let Some(link) = rest.strip_prefix("//") else {
         return false;
@@ -61,8 +56,7 @@ fn has_only_url_characters(text: &str) -> bool {
     })
 }
 
-/// The receipt of a sent GOAT link without a word of the driver's own. A pairing link lets a phone in,
-/// and drivers repeat the address, or a part of it, in answers and errors. Only codes stay.
+/// Retain codes only. Driver messages may echo all or part of a pairing link.
 pub(crate) fn goat_link_receipt(
     method: &str,
     link: &ValidatedOpenUrl,

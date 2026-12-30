@@ -1,7 +1,5 @@
-//! Push from the environment (`relaypush.go`): the relay's push service built from the `PEN_APNS_*`, `PEN_FCM_*` and
-//! `PEN_PUSH_STORE_PATH` variables (file paths for key material), read when the relay starts. With none set the relay
-//! serves no `/v1/push/*` routes. A half-configured provider or unreadable key material is an error, so a relay never
-//! runs believing it delivers when it cannot. Messages name variables, never values.
+//! Read `PEN_APNS_*`, `PEN_FCM_*` and `PEN_PUSH_STORE_PATH` at startup (`relaypush.go`). Unset disables push.
+//! Partial configuration or unreadable keys fail with variable names only.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -29,8 +27,7 @@ fn config(msg: String) -> Error {
     Error::Config(msg)
 }
 
-/// `pushFromEnv`: `None` when no push variable is set. Must run inside a tokio runtime (the service starts its
-/// workers there).
+/// Requires Tokio for workers. Return `None` when no push variable is set.
 pub fn push_from_env(
     getenv: &Getenv,
     log: Option<&LogSink>,
@@ -87,8 +84,7 @@ pub fn push_from_env(
     if providers.is_empty() && store.is_empty() {
         return Ok(None);
     }
-    // Device ownership and delete tombstones are what stop hijack and replay; a delivering relay must keep them
-    // across restarts and crashes.
+    // Persist ownership and tombstones across crashes to prevent takeover and replay.
     if !providers.is_empty() && store.is_empty() {
         return Err(config(format!(
             "push delivery needs {ENV_PUSH_STORE_PATH} (device ownership and replay state must survive a restart)"

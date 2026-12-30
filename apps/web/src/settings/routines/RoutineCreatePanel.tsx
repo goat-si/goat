@@ -75,7 +75,6 @@ const SCHEDULE_TYPES: readonly RoutineScheduleType[] = [...CREATABLE_SCHEDULE_TY
 /** What another computer can be given from here: a webhook's secret and an app connection stay on their own computer. */
 const REMOTE_SCHEDULE_TYPES: readonly RoutineScheduleType[] = ["interval", "fixed_time"];
 
-/** A computer the new routine can run on. */
 export interface RoutineFormComputer {
   readonly nodeId: string;
   readonly name: string;
@@ -91,7 +90,6 @@ function policyFor(policy: RoutineNotificationPolicy, boundThreadId: string | nu
 export interface RoutineCreatePanelProps {
   readonly locale: WebLocale;
   readonly copy: RoutinesCopy;
-  /** Bots the new routine can belong to. */
   readonly bots?: readonly RoutineBotOption[];
   /** The bot chat the form starts bound to (opened from that bot's Home); no bot when omitted. */
   readonly initialBotThreadId?: string | null;

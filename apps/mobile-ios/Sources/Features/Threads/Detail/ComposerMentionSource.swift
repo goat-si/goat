@@ -73,7 +73,7 @@ public enum ComposerMentionSource {
     ) -> [ComposerTriggerCandidate] {
         return apps.flatMap { app -> [ComposerTriggerCandidate] in
             let windows = windowCandidates(appName: app.name, bundleID: app.bundleID ?? app.id, windows: app.windows)
-            guard let ctxID = ComposerContextSerializer.appContextID(forAppID: app.id) else { return windows }
+            guard let ctxID = composerAppContextId(appId: app.id) else { return windows }
             let safeName = app.name
                 .replacingOccurrences(of: "[", with: "(")
                 .replacingOccurrences(of: "]", with: ")")
@@ -105,7 +105,7 @@ public enum ComposerMentionSource {
 
     /// Maps live thread summaries into `@thread:` mention candidates inserting `[Title](goat-thread://v1/<rawThreadID>)`
     /// with pure raw thread IDs (stripping `goat2-remote:<node>:`) and registering origin machine metadata in
-    /// `ComposerThreadMentionRegistry` so `ComposerContextSerializer` emits `kind: "thread"` with `machine` when remote.
+    /// `ComposerThreadMentionRegistry` so `ComposerContextWire` emits `kind: "thread"` with `machine` when remote.
     public static func threadCandidates(
         _ threads: [ThreadSummary],
         excludingThreadID: String? = nil

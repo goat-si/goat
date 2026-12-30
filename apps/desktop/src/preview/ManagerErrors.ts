@@ -1,8 +1,3 @@
-// GOAT v1 apps/desktop/src/preview/ManagerErrors.ts:3-37,64-127 @ 916b5ccc1b2 (and Manager.ts:219-224,348-362 for
-// the operation context and attempt / attemptPromise), adapted: plain Error subclasses (no Effect Schema) with
-// v1's _tag, fields and messages. Slice 2a adds the main-window-closed and artifact errors; slice 2b v1's recording
-// errors (ManagerErrors.ts:39-63). PreviewCaptureRedactionError and CapturePageTimeoutError are GOAT 2 (see each).
-
 export class PreviewTabNotFoundError extends Error {
   readonly _tag = "PreviewTabNotFoundError";
   readonly tabId: string;
@@ -132,12 +127,8 @@ export class PreviewArtifactImageLoadError extends Error {
   }
 }
 
-/**
- * Why a screenshot was refused, for the agent that asked. Every value comes from these fixed lists: no text, name,
- * address or value of the page may ever stand in it. crates/goat2-contracts/src/screen_relay.rs has the same lists.
- */
+// Keep diagnostics in sync with crates/goat2-contracts/src/screen_relay.rs. Never include page data.
 export interface CaptureRefusalDiagnostic {
-  /** The check that refused. */
   readonly rule:
     | "mask_moved" | "page_changed" | "change_beside_hidden" | "frame_navigated" | "frame_transform" | "page_unreadable"
     | "no_control_session" | "secret_fill_fence" | "image_masking";
@@ -153,10 +144,7 @@ export type PreviewCaptureRedactionSubreason =
   | "top-frame-navigated"
   | "mask-broken";
 
-/**
- * GOAT 2 (lane P3-B plan 2a, CaptureRedaction.ts): a screenshot was refused because the page could not be masked
- * and checked for secrets (no control session, a masking step failed, or a mask did not hold). Fail closed.
- */
+// Refuse screenshots whenever the masks cannot be verified.
 export class PreviewCaptureRedactionError extends Error {
   readonly _tag = "PreviewCaptureRedactionError";
   readonly tabId: string;
@@ -193,7 +181,6 @@ export class PreviewCaptureRedactionError extends Error {
   }
 }
 
-/** GOAT 2: stands in for Effect's TimeoutError, the cause v1 gave a capturePage attempt that ran out of time. */
 export class CapturePageTimeoutError extends Error {
   readonly _tag = "TimeoutError";
   constructor(timeoutMs: number) {
@@ -202,7 +189,6 @@ export class CapturePageTimeoutError extends Error {
   }
 }
 
-/** Whether a capture got no frame in time, also where the error is the cause of a PreviewOperationError. */
 export const isCapturePageTimeout = (error: unknown): boolean =>
   error instanceof CapturePageTimeoutError || (error instanceof PreviewOperationError && error.cause instanceof CapturePageTimeoutError);
 
@@ -244,7 +230,6 @@ export type PreviewManagerError =
   | PreviewAutomationDevToolsOpenError
   | PreviewAutomationDebuggerAttachedError;
 
-/** v1 Manager attempt: runs an Electron call, turning a throw into PreviewOperationError. */
 export const attempt = <A>(context: PreviewOperationContext, evaluate: () => A): A => {
   try {
     return evaluate();
@@ -253,7 +238,6 @@ export const attempt = <A>(context: PreviewOperationContext, evaluate: () => A):
   }
 };
 
-/** v1 Manager attemptPromise. */
 export const attemptPromise = async <A>(
   context: PreviewOperationContext,
   evaluate: () => PromiseLike<A>,

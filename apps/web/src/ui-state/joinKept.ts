@@ -4,12 +4,8 @@
 import { issueRepositoryKey } from "../forge/issueCreateGuard.ts";
 import { joinTyped } from "../host/ownerHandover.ts";
 
-/**
- * What a place holds: one text, one choice (the later one counts), a list of names (all count), or a form whose written fields are named by path
- * ("*" is any key). `later`: the later one of its choices counts too, as in the request dock (dock/keptDocks.ts).
- * `target`: the field that says where the text goes, and what makes two of them the same. Two texts for different targets
- * leave it null, and the person chooses.
- */
+/** An asterisk matches any field key. Keep earlier form choices unless later is set,
+ * and clear conflicting targets so the person chooses where to send. */
 type KeptRule = "text" | "choice" | "names" | { readonly written: readonly string[]; readonly later?: true; readonly target?: { readonly field: string; readonly key: (target: never) => string } };
 const EDIT: KeptRule = { written: ["text"] };
 
@@ -62,7 +58,6 @@ function joinText(earlier: string, typed: string, oneLine: boolean): string {
 
 const isGroup = (value: unknown): value is Readonly<Record<string, unknown>> => typeof value === "object" && value !== null;
 
-/** `written`: the paths of the written fields from here on. */
 function joinFields(earlier: unknown, typed: unknown, written: readonly (readonly string[])[], later: boolean, field: string): unknown {
   if (earlier === undefined) return typed;
   if (typed === undefined) return earlier;
@@ -110,10 +105,7 @@ function textsIn(value: unknown, written: readonly (readonly string[])[], at = "
     textsIn(item, written.filter(([head]) => head === "*" || head === key).map((path) => path.slice(1)), at + "/" + key));
 }
 
-/**
- * What stays of the `earlier` text once `sent`, which it was joined to, went out: nothing when all of it was in there, so
- * that it is not sent a second time.
- */
+/** Clear an earlier draft only if the same target already received all its text. */
 export function leftOfKept(place: string, earlier: unknown, sent: unknown): unknown {
   const rule = ruleOf(place);
   if (rule === "names") {

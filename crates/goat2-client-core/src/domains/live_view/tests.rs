@@ -16,6 +16,15 @@ fn clear_frame(seq: u64, captured_at_ms: u64) -> LiveViewFrameTelemetryInput {
     }
 }
 
+fn local_lease(id: &str, granted_at_ms: u64, expires_at_ms: u64) -> ControlLease {
+    ControlLease {
+        holder: ControlLeaseHolder::LocalOperator,
+        lease_id: Some(id.into()),
+        granted_at_ms,
+        expires_at_ms,
+    }
+}
+
 #[test]
 fn privacy_curtain_fails_closed_across_init_stale_frames_and_invalid_metadata() {
     let mut store = LiveViewStore::new("env-1");
@@ -42,15 +51,7 @@ fn privacy_curtain_fails_closed_across_init_stale_frames_and_invalid_metadata() 
         .expect("clear 1");
     assert!(!t1.frame_redacted);
     store
-        .apply_control_lease(
-            "lv-1",
-            ControlLease {
-                holder: ControlLeaseHolder::LocalOperator,
-                lease_id: Some("lease-1".into()),
-                granted_at_ms: 1_000,
-                expires_at_ms: 20_000,
-            },
-        )
+        .apply_control_lease("lv-1", local_lease("lease-1", 1_000, 20_000))
         .expect("lease");
 
     // P1-1 regression: curtained seq 3 followed by stale clear seq 2 MUST stay curtained!
@@ -119,15 +120,7 @@ fn malformed_restrictive_frame_advances_watermark_and_delayed_lease_replay_is_fe
         .ingest_frame_telemetry("lv-2", clear_frame(1, 1_000))
         .expect("clear 1");
     store
-        .apply_control_lease(
-            "lv-2",
-            ControlLease {
-                holder: ControlLeaseHolder::LocalOperator,
-                lease_id: Some("lease-pre-pause".into()),
-                granted_at_ms: 1_000,
-                expires_at_ms: 20_000,
-            },
-        )
+        .apply_control_lease("lv-2", local_lease("lease-pre-pause", 1_000, 20_000))
         .expect("lease");
 
     // R2-P1-1 regression: malformed zero-width curtained seq 4 advances privacy watermark;
@@ -160,30 +153,14 @@ fn malformed_restrictive_frame_advances_watermark_and_delayed_lease_replay_is_fe
         .set_session_status("lv-2", LiveViewSessionStatus::Paused)
         .expect("pause");
     assert!(matches!(
-        store.apply_control_lease(
-            "lv-2",
-            ControlLease {
-                holder: ControlLeaseHolder::LocalOperator,
-                lease_id: Some("lease-pre-pause".into()),
-                granted_at_ms: 1_000,
-                expires_at_ms: 20_000,
-            },
-        ),
+        store.apply_control_lease("lv-2", local_lease("lease-pre-pause", 1_000, 20_000),),
         Err(LiveViewDomainError::SessionInactive { .. })
     ));
     store
         .set_session_status("lv-2", LiveViewSessionStatus::Streaming)
         .expect("resume");
     assert!(matches!(
-        store.apply_control_lease(
-            "lv-2",
-            ControlLease {
-                holder: ControlLeaseHolder::LocalOperator,
-                lease_id: Some("lease-pre-pause".into()),
-                granted_at_ms: 1_000,
-                expires_at_ms: 20_000,
-            },
-        ),
+        store.apply_control_lease("lv-2", local_lease("lease-pre-pause", 1_000, 20_000),),
         Err(LiveViewDomainError::LeaseExpired { .. })
     ));
     assert!(matches!(
@@ -208,12 +185,7 @@ fn host_lease_transfer_and_65_revocations_never_permit_stale_lease_replay() {
         .expect("clear");
 
     // R3-P1 regression A: grant LocalOperator A -> host transfers to Agent B -> replaying A fails!
-    let lease_a = ControlLease {
-        holder: ControlLeaseHolder::LocalOperator,
-        lease_id: Some("lease-A".into()),
-        granted_at_ms: 1_000,
-        expires_at_ms: 50_000,
-    };
+    let lease_a = local_lease("lease-A", 1_000, 50_000);
     store
         .apply_control_lease("lv-3", lease_a.clone())
         .expect("grant A");
@@ -238,12 +210,7 @@ fn host_lease_transfer_and_65_revocations_never_permit_stale_lease_replay() {
     ));
 
     // R3-P1 regression B: grant LocalOperator C -> host transfers to None -> replaying C fails!
-    let lease_c = ControlLease {
-        holder: ControlLeaseHolder::LocalOperator,
-        lease_id: Some("lease-C".into()),
-        granted_at_ms: 3_000,
-        expires_at_ms: 50_000,
-    };
+    let lease_c = local_lease("lease-C", 3_000, 50_000);
     store
         .apply_control_lease("lv-3", lease_c.clone())
         .expect("grant C");
@@ -284,15 +251,7 @@ fn host_lease_transfer_and_65_revocations_never_permit_stale_lease_replay() {
     ));
     // A brand-new lease with a newer timestamp still succeeds cleanly.
     store
-        .apply_control_lease(
-            "lv-3",
-            ControlLease {
-                holder: ControlLeaseHolder::LocalOperator,
-                lease_id: Some("lease-fresh".into()),
-                granted_at_ms: 10_000,
-                expires_at_ms: 100_000,
-            },
-        )
+        .apply_control_lease("lv-3", local_lease("lease-fresh", 10_000, 100_000))
         .expect("fresh lease succeeds");
 }
 
@@ -366,15 +325,7 @@ fn lease_lifecycle_pause_invalidation_clamping_and_full_debug_redaction() {
     }
 
     store
-        .apply_control_lease(
-            "lv-b",
-            ControlLease {
-                holder: ControlLeaseHolder::LocalOperator,
-                lease_id: Some("lease-7".into()),
-                granted_at_ms: 1_100,
-                expires_at_ms: 5_000,
-            },
-        )
+        .apply_control_lease("lv-b", local_lease("lease-7", 1_100, 5_000))
         .expect("lease");
 
     // P1-3 regression: Debug formatting of KeyPress & ValidatedLiveViewInput NEVER leaks keystrokes or text!
@@ -417,15 +368,7 @@ fn lease_lifecycle_pause_invalidation_clamping_and_full_debug_redaction() {
 
     // Re-acquire lease and verify clamping + NaN rejection + expiry.
     store
-        .apply_control_lease(
-            "lv-b",
-            ControlLease {
-                holder: ControlLeaseHolder::LocalOperator,
-                lease_id: Some("lease-8".into()),
-                granted_at_ms: 2_200,
-                expires_at_ms: 5_000,
-            },
-        )
+        .apply_control_lease("lv-b", local_lease("lease-8", 2_200, 5_000))
         .expect("lease 2");
     let clamped = store
         .prepare_input_action(

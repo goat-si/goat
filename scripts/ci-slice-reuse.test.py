@@ -159,6 +159,10 @@ def mk_job(
 NOW_UTC = dt.datetime(2026, 12, 29, 6, 30, 0, tzinfo=dt.timezone.utc)
 
 
+FAST = dict(pr_rust_test=False, rust=True, rust_more=True, windows_rust=True, windows_rust_more=True,
+            rust_target_scope="all-targets", rust_parts=["other", "host-1", "host-2"], wire=True)
+
+
 class SliceReuseTests(unittest.TestCase):
     def _resolve(self, root: pathlib.Path, head_sha: str, api: FakeGitHubApi, **kwargs) -> dict[str, Any]:
         defaults = dict(
@@ -203,6 +207,70 @@ class SliceReuseTests(unittest.TestCase):
             base_tree=base_tree,
             **kwargs,
         )["fingerprint"]
+
+    def test_train_desktop_followup_reuses_proven_groups_and_web_units(self) -> None:
+        with tempfile.TemporaryDirectory() as td, tempfile.TemporaryDirectory() as prior:
+            root = pathlib.Path(td)
+            changes = {"crates/goat2-mesh/src/lib.rs": "pub fn m() {}", "apps/web/src/app.test.ts": "test()"}
+            first = make_pr_merge_repo(pathlib.Path(prior), p1_files=changes)
+            shas = make_pr_merge_repo(root, p1_files=changes, p2_files={"apps/desktop/src/mainReady.ts": "ready()"})
+            opts = dict(FAST, pr_web=True, pr_web_shards=["build-desktop", "unit-changed"],
+                        pr_rust_test=True, pr_rust_shards=["core"])
+            before = self._resolve(pathlib.Path(prior), first["p1"], FakeGitHubApi(), **opts)
+            jobs = []
+            for key, fp in before["slice_fingerprints"].items():
+                for part in (FAST["rust_parts"] if key.endswith("-more") else [""]):
+                    member = key + (":" + part if part else "")
+                    jobs.append(mk_job(reuse_mod.slice_job_name(member), "success",
+                                       proof_step=reuse_mod.proof_step_name(member, fp)))
+            api = FakeGitHubApi(runs=[mk_run(500, shas["p1"])], jobs_by_run={500: (jobs, True)})
+            after = self._resolve(root, shas["p2"], api, **opts)
+            self.assertEqual(after["pr_web_shards"], ["build-desktop"])
+            self.assertFalse(after["pr_rust_test"])
+            self.assertEqual(list(after["slice_fingerprints"]), ["pr-web:build-desktop"])
+            for key in ("fast_rust", "fast_rust_more", "fast_windows_rust", "fast_windows_rust_more", "wire_budget"):
+                self.assertTrue(before["fp_" + key])
+                self.assertTrue(after["reused_" + key])
+                self.assertEqual(after["fp_" + key], "")
+            api.runs = [mk_run(500, shas["p1"], include_pr=False)]
+            unbound = self._resolve(root, shas["p2"], api, **opts)
+            self.assertFalse(unbound["reused_fast_rust"] or unbound["reused_wire_budget"])
+
+    def test_matrix_requires_every_latest_proof_from_one_run(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            shas = make_pr_merge_repo(root)
+            fp = self._resolve(root, shas["p2"], FakeGitHubApi(), **FAST)["fp_fast_rust_more"]
+            jobs = [dict(mk_job(f"Fast Rust check ({part})", "success",
+                                proof_step=f"Slice proof [v1 fast-rust-more:{part} {fp}]"), run_attempt=1)
+                    for part in FAST["rust_parts"]]
+            def reused(rows, older=()):
+                api = FakeGitHubApi(runs=[mk_run(501, shas["p1"]), mk_run(500, shas["p1"])],
+                                    jobs_by_run={501: (rows, True), 500: (list(older), True)})
+                return self._resolve(root, shas["p2"], api, **FAST)["reused_fast_rust_more"]
+            self.assertFalse(reused(jobs[1:], jobs[:1]))
+            for bad in (dict(jobs[0], steps=[]), dict(jobs[0], steps=jobs[1]["steps"]),
+                        dict(jobs[0], status="queued"), dict(jobs[0], conclusion="cancelled")):
+                self.assertFalse(reused([bad, *jobs[1:]]))
+            self.assertFalse(reused([*jobs, jobs[0]]))
+            self.assertFalse(reused([dict(jobs[0], conclusion="cancelled"), *jobs[1:]], jobs))
+            self.assertFalse(reused([dict(jobs[0], run_attempt=2, conclusion="failure"), *jobs], jobs))
+            self.assertTrue(reused([dict(jobs[0], run_attempt=2), dict(jobs[0], conclusion="failure"), *jobs[1:]]))
+
+    def test_fast_inputs_and_wire_waivers(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            shas = make_pr_merge_repo(root, p2_files={"scripts/metrics/wire/budgets.json": '{"changed":true}'})
+            def resolve(**opts):
+                return self._resolve(root, shas["p2"], FakeGitHubApi(), **{**FAST, **opts})
+            initial = resolve()
+            self.assertEqual(initial["fp_wire_budget"], "")
+            for opts in (dict(rust_full=True), dict(rust_more=False, windows_rust_more=False,
+                                                    rust_target_scope="lib-bins")):
+                self.assertNotEqual(initial["fp_fast_rust"], resolve(**opts)["fp_fast_rust"])
+            self.assertFalse(resolve(rust_parts=[])["reuse_enabled"])
+            self.assertNotEqual(initial["fp_fast_windows_rust_more"],
+                                resolve(rust_parts=[*FAST["rust_parts"], "contracts"])["fp_fast_windows_rust_more"])
 
     def test_forward_partial_and_full_matrix_reuse(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -554,7 +622,11 @@ class SliceReuseTests(unittest.TestCase):
 
             for disabled in ("fork", "dependabot", "ci:no-reuse"):
                 api = FakeGitHubApi(raise_on_list=AssertionError("API must not be called when disabled"))
-                res = self._resolve(root, shas["p2"], api, pr_rust_shards=["core"], reuse_disabled_reason=disabled)
+                res = self._resolve(root, shas["p2"], api, pr_rust_shards=["core"], reuse_disabled_reason=disabled,
+                                    **{**FAST, "pr_rust_test": True})
+                self.assertFalse(res["reused_fast_rust"])
+                self.assertFalse(res["fp_wire_budget"])
+                self.assertEqual(res["slice_fingerprints"], {})
                 self.assertFalse(res["reuse_enabled"])
                 self.assertTrue(res["pr_rust_test"])
                 self.assertEqual(res["pr_rust_shards"], ["core"])

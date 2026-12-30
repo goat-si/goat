@@ -1,5 +1,4 @@
-//! Reading files other programs own: skills, manifests and settings of harnesses. Nothing here waits
-//! on a pipe or a device, follows a link in the last step, or reads without a limit.
+//! Bound reads of external files. Never block on pipes or follow final links when opening.
 
 use std::fs;
 use std::io::{self, Read};
@@ -7,18 +6,15 @@ use std::path::{Component, Path, PathBuf};
 
 use goat2_host_store::safe_files::open_regular;
 
-/// Largest manifest or settings file read. A larger one counts as absent: the part before a cut
-/// could say something else than the whole.
+/// Reject oversized configs in full because a prefix may change their meaning.
 pub(crate) const MAX_CONFIG_BYTES: usize = 1024 * 1024;
 
-/// The start of a file, and whether there was more.
 pub(crate) struct BoundedRead {
     pub(crate) bytes: Vec<u8>,
     pub(crate) truncated: bool,
 }
 
-/// Reads at most max_bytes of a regular file. Refuses a link, folder, pipe, socket or device, judged
-/// on the opened file, so what is at the path cannot be swapped between the check and the read.
+/// Check the opened handle for a regular file to prevent swaps before reading.
 pub(crate) fn read_bounded_regular_file(path: &Path, max_bytes: usize) -> io::Result<BoundedRead> {
     let file = open_regular(path)?;
     let mut bytes = Vec::new();
@@ -32,13 +28,11 @@ fn untrusted(path: &Path) -> bool {
     goat2_host_kit::workspace_policy::for_path(path).untrusted_project
 }
 
-/// A settings file that is there but could not be read whole or parsed. It may have switched something
-/// off, so a caller that takes switches from it switches nothing on.
+/// Unreadable or malformed settings may contain a deny rule, so enable nothing.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Unusable;
 
-/// Reads a settings file in the person's own folders, None when there is none. It may be a link
-/// (dotfile managers make them); what it leads to is held to the same rules.
+/// Allow dotfile links but check their targets. Missing settings return `None`.
 pub(crate) fn read_user_config<T>(
     path: &Path,
     parse: impl FnOnce(&str) -> Option<T>,
@@ -55,8 +49,7 @@ pub(crate) fn read_user_config<T>(
         .ok_or(Unusable)
 }
 
-/// Reads a manifest inside a workspace, plugin or marketplace, None when there is none. Neither it
-/// nor a folder on its way may lead out of boundary.
+/// Require the manifest and every parent below the boundary to stay inside it.
 pub(crate) fn read_confined_config<T>(
     path: &Path,
     boundary: &Path,
@@ -91,7 +84,6 @@ fn whole_text(path: &Path) -> Option<String> {
     String::from_utf8(read.bytes).ok()
 }
 
-/// The real path of path when it lies in the real boundary.
 pub(crate) fn real_within(path: &Path, boundary: &Path) -> Option<PathBuf> {
     let real = fs::canonicalize(path).ok()?;
     real.starts_with(fs::canonicalize(boundary).ok()?)
@@ -106,8 +98,7 @@ pub(crate) fn is_plain_component(name: &str) -> bool {
             .any(|c| matches!(c, '/' | '\\' | ':') || c.is_control())
 }
 
-/// A manifest's ./relative/path as a path below the manifest's folder. None for an absolute path, a
-/// path with .., and for the folder itself.
+/// Accept only paths below the manifest directory, without parent traversal.
 pub(crate) fn plain_relative(raw: &str) -> Option<PathBuf> {
     let raw = raw.trim();
     let raw = raw.strip_prefix("./").unwrap_or(raw).trim_end_matches('/');
@@ -123,8 +114,7 @@ pub(crate) fn plain_relative(raw: &str) -> Option<PathBuf> {
         .then_some(path)
 }
 
-/// A folder name of a skill GOAT only reads: ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$. GOAT's own skills
-/// keep [goat2_contracts::is_valid_skill_folder_name].
+/// External names allow mixed case, dots and underscores. GOAT's own names are stricter.
 pub(crate) fn is_external_skill_name(name: &str) -> bool {
     name.len() <= 64
         && name.starts_with(|c: char| c.is_ascii_alphanumeric())

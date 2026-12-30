@@ -1,6 +1,4 @@
-// App Connections' actions and shared state: which app is open, the connects this window started, and the link between
-// the sign-in status (settings/mcp/mcpOAuthClient.ts) and the connector list (settings/connectors/connectorsStore.ts).
-// Tokens and saved clients stay on the host; this module only sends what the person typed.
+// Keep sign-in state in sync with the connector list. Tokens and saved clients stay on the host.
 import { useSyncExternalStore } from "react";
 import {
   installCatalogConnector,
@@ -32,7 +30,6 @@ function setFlow(id: string, flow: AppFlow | null): void {
   setAppConnectionsState({ flows: flow === null ? rest : { ...rest, [id]: flow } });
 }
 
-/** How long a cancelled sign-in is mentioned before the app reads as it did. */
 export const CANCEL_NOTICE_MS = 5_000;
 let notice: { readonly id: string; readonly timer: ReturnType<typeof setTimeout> } | null = null;
 
@@ -92,7 +89,6 @@ function signInLink(oauth: McpOAuthStore): (listener: () => void) => () => void 
   return link;
 }
 
-/** This computer's connectors and sign-ins, kept in step while something shows them. */
 export function useAppConnectionsData(live: boolean): { readonly connectors: ConnectorsScopeSnapshot; readonly oauth: McpOAuthSnapshot } {
   const oauth = sharedMcpOAuthStore();
   useSyncExternalStore(signInLink(oauth), () => 0, () => 0);
@@ -123,7 +119,6 @@ async function rememberAgreement(entry: AppEntry, ai: AiTransfer): Promise<AppPr
   return null;
 }
 
-/** Agreeing again for an app that is already connected, after the AI changed. */
 export async function confirmAi(entry: AppEntry, ai: AiTransfer): Promise<void> {
   const problem = await rememberAgreement(entry, ai);
   setFlow(entry.id, problem === null ? null : { kind: "failed", code: problem });
@@ -136,7 +131,6 @@ function saveProblem(code: string | undefined): AppProblem {
   return isGoogleAiFailure(code) ? code : code === "network_error" || code === "host_offline" ? "network" : "install_failed";
 }
 
-/** What has to be in place on the host before the sign-in page opens. */
 async function prepareApp(entry: AppEntry, client: OwnClient | null, agreedTo: AiTransfer | null): Promise<AppProblem | null> {
   const refused = agreedTo === null ? null : await rememberAgreement(entry, agreedTo);
   if (refused !== null) return refused;
@@ -157,13 +151,9 @@ async function prepareApp(entry: AppEntry, client: OwnClient | null, agreedTo: A
   return null;
 }
 
-/**
- * Connects an app in one click: saves the person's client when given, adds the app to this computer when it is new, then
- * opens the app's own sign-in page. Must run inside the click, since a plain browser opens a page only then.
- *
- * A Google app opens nothing until the question about its content is settled: `agreedTo` is the AI the person just agreed
- * to, `ai` the one that answers now, which they may have agreed to before. Without either, their page asks.
- */
+// Start inside the click so browsers allow the sign-in popup. Google apps require consent
+// before opening it. `agreedTo` identifies the newly approved AI and `ai` the current one
+// to check against an earlier agreement.
 export async function connectApp(entry: AppEntry, { client = null, agreedTo = null, ai = agreedTo }: { readonly client?: OwnClient | null; readonly agreedTo?: AiTransfer | null; readonly ai?: AiTransfer | null } = {}): Promise<boolean> {
   if (entry.isGoogle && (ai === null || ai.blocked !== null || (agreedTo === null && asksBeforeSignIn(ai, agreedFingerprint(entry.id))))) {
     setAppConnectionsState({ appId: entry.id });

@@ -18,8 +18,10 @@ use goat2_host::cli::args::{CliCommand, parse};
 use goat2_host::cli::domains::auth_cmd::execute_with_env;
 use goat2_host::cli::{CliOutput, EXIT_OK};
 use goat2_host::config::{EngineChoice, HostConfig};
+use goat2_host::core::Host;
 use goat2_host::diagnostics::HostLogLevel;
 use goat2_host::engine::fake::{FakeCall, FakeEngine, FakeScript};
+use goat2_host::server::Running;
 use serde_json::{Value, json};
 
 const UI_TOKEN: &str = "ui-secret-token";
@@ -53,8 +55,17 @@ fn run_auth_cli(data_dir: &Path, args: &[&str]) -> CliOutput {
     execute_with_env(data_dir, &auth_cmd, parsed.json, no_env)
 }
 
-fn create_client_token_cli(data_dir: &Path, args: &[&str]) -> (String, String, Value) {
-    let out = run_auth_cli(data_dir, args);
+fn create_client_token_cli(
+    data_dir: &Path,
+    label: &str,
+    mode: Option<&str>,
+) -> (String, String, Value) {
+    let mut args = vec!["auth", "client", "create", "--label", label];
+    if let Some(mode) = mode {
+        args.extend(["--mode", mode]);
+    }
+    args.push("--json");
+    let out = run_auth_cli(data_dir, &args);
     assert_eq!(
         out.exit_code, EXIT_OK,
         "auth CLI create failed: stdout={} stderr={}",
@@ -83,116 +94,259 @@ fn initialize_params() -> Value {
     })
 }
 
-async fn mcp_post_raw(
-    client: &reqwest::Client,
-    mcp_url: &str,
-    token: Option<&str>,
-    method: &str,
-    params: Value,
-) -> (u16, String) {
-    let mut req = client
-        .post(mcp_url)
-        .header("accept", "application/json, text/event-stream")
-        .json(&json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": method,
-            "params": params,
-        }));
-    if let Some(tok) = token {
-        req = req.bearer_auth(tok);
+#[derive(Clone)]
+struct Mcp {
+    client: reqwest::Client,
+    url: String,
+}
+
+impl Mcp {
+    fn new(url: String) -> Self {
+        Self {
+            client: reqwest::Client::new(),
+            url,
+        }
     }
-    let resp = req.send().await.expect("HTTP POST /mcp");
-    let status = resp.status().as_u16();
-    let body = resp.text().await.expect("response text");
-    (status, body)
+
+    async fn assert_unauthorized(&self, token: Option<&str>) {
+        let (status, _) = self
+            .post_raw(token, "initialize", initialize_params())
+            .await;
+        assert_eq!(status, 401);
+        let (status, _) = self
+            .post_raw(
+                token,
+                "tools/call",
+                json!({ "name": "goat_call", "arguments": { "path": "thread.list", "args": {} } }),
+            )
+            .await;
+        assert_eq!(status, 401);
+    }
+
+    async fn post_raw(&self, token: Option<&str>, method: &str, params: Value) -> (u16, String) {
+        let mut req = self
+            .client
+            .post(self.url.as_str())
+            .header("accept", "application/json, text/event-stream")
+            .json(&json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": method,
+                "params": params,
+            }));
+        if let Some(tok) = token {
+            req = req.bearer_auth(tok);
+        }
+        let resp = req.send().await.expect("HTTP POST /mcp");
+        let status = resp.status().as_u16();
+        let body = resp.text().await.expect("response text");
+        (status, body)
+    }
+
+    async fn rpc(&self, token: &str, method: &str, params: Value) -> Value {
+        let (status, body) = self.post_raw(Some(token), method, params).await;
+        assert_eq!(status, 200, "MCP {method} failed with {status}: {body}");
+        serde_json::from_str(&body).expect("valid JSON-RPC response")
+    }
+
+    async fn tool_call_with_raw(
+        &self,
+        token: &str,
+        tool_name: &str,
+        arguments: Value,
+    ) -> (String, Value) {
+        let (status, raw_body) = self
+            .post_raw(
+                Some(token),
+                "tools/call",
+                json!({
+                    "name": tool_name,
+                    "arguments": arguments,
+                }),
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "MCP tools/call {tool_name} failed with {status}: {raw_body}"
+        );
+        let rpc_resp: Value = serde_json::from_str(&raw_body).expect("valid JSON-RPC body");
+        let result = &rpc_resp["result"];
+        let text = result["content"][0]["text"]
+            .as_str()
+            .expect("MCP content[0].text");
+        let envelope: Value =
+            serde_json::from_str(goat2_contracts::untrusted::untrusted_tool_json_text(text))
+                .expect("valid surface envelope JSON");
+        assert_eq!(
+            result["isError"],
+            envelope["status"] == "error",
+            "isError mismatch for {tool_name}: {rpc_resp}"
+        );
+        (raw_body, envelope)
+    }
+
+    async fn describe(&self, token: &str, arguments: Value) -> Value {
+        self.tool_call_with_raw(token, "goat_describe", arguments)
+            .await
+            .1
+    }
+
+    async fn call(&self, token: &str, path: &str, args: Value) -> Value {
+        self.tool_call_with_raw(token, "goat_call", json!({ "path": path, "args": args }))
+            .await
+            .1
+    }
+
+    async fn listen_replies(&self, token: &str, uris: &[String]) -> SseMessages {
+        let response = self
+            .client
+            .post(self.url.as_str())
+            .bearer_auth(token)
+            .header("accept", "application/json, text/event-stream")
+            .header("mcp-protocol-version", "2026-07-28")
+            .header("mcp-method", "subscriptions/listen")
+            .json(&json!({
+                "jsonrpc": "2.0",
+                "id": 7,
+                "method": "subscriptions/listen",
+                "params": {
+                    "_meta": {
+                        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                        "io.modelcontextprotocol/clientCapabilities": {}
+                    },
+                    "notifications": {"resourceSubscriptions": uris}
+                }
+            }))
+            .send()
+            .await
+            .expect("POST subscriptions/listen");
+        if response.status().as_u16() != 200 {
+            let status = response.status().as_u16();
+            panic!(
+                "listen refused with {status}: {}",
+                response.text().await.unwrap_or_default()
+            );
+        }
+        let content_type = response
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_owned();
+        assert!(
+            content_type.starts_with("text/event-stream"),
+            "{content_type}"
+        );
+        SseMessages {
+            response,
+            buffer: String::new(),
+        }
+    }
+
+    /// Polls `thread.replies_inbox` (from `after`) until it holds a delivery.
+    async fn inbox_until_delivered(&self, token: &str, after: Option<&Value>) -> Value {
+        let args = after.map_or(json!({}), |a| json!({"afterDeliveryId": a}));
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            let inbox = self
+                .call_ok(token, "thread.replies_inbox", args.clone())
+                .await;
+            if inbox["value"]["deliveries"]
+                .as_array()
+                .is_some_and(|d| !d.is_empty())
+            {
+                return inbox["value"].clone();
+            }
+            // discipline-allow: test-wall-clock bound the wait for the running host to file a delivery
+            assert!(Instant::now() < deadline, "no delivery filed: {inbox}");
+            // discipline-allow: test-fixed-sleep pace HTTP retries until a delivery arrives
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    async fn call_ok(&self, token: &str, path: &str, args: Value) -> Value {
+        let response = self.call(token, path, args).await;
+        assert_eq!(response["status"], "ok", "{path}: {response}");
+        response
+    }
+
+    async fn call_and_retry(&self, token: &str, path: &str, args: Value) -> (Value, Value) {
+        let first = self.call_ok(token, path, args.clone()).await;
+        let retry = self.call_ok(token, path, args).await;
+        (first, retry)
+    }
 }
 
-async fn mcp_rpc(
-    client: &reqwest::Client,
-    mcp_url: &str,
-    token: &str,
-    method: &str,
-    params: Value,
-) -> Value {
-    let (status, body) = mcp_post_raw(client, mcp_url, Some(token), method, params).await;
-    assert_eq!(status, 200, "MCP {method} failed with {status}: {body}");
-    serde_json::from_str(&body).expect("valid JSON-RPC response")
-}
-
-async fn mcp_tool_call_with_raw(
-    client: &reqwest::Client,
-    mcp_url: &str,
-    token: &str,
-    tool_name: &str,
-    arguments: Value,
-) -> (String, Value) {
-    let (status, raw_body) = mcp_post_raw(
-        client,
-        mcp_url,
-        Some(token),
-        "tools/call",
-        json!({
-            "name": tool_name,
-            "arguments": arguments,
-        }),
-    )
-    .await;
+#[track_caller]
+fn assert_origin_unavailable(desc: &Value) {
+    assert_eq!(desc["status"], "ok", "{desc}");
+    assert_eq!(desc["value"]["entry"]["available"]["now"], false);
     assert_eq!(
-        status, 200,
-        "MCP tools/call {tool_name} failed with {status}: {raw_body}"
+        desc["value"]["entry"]["available"]["reason"],
+        "Needs an agent running inside a GOAT thread."
     );
-    let rpc_resp: Value = serde_json::from_str(&raw_body).expect("valid JSON-RPC body");
-    let result = &rpc_resp["result"];
-    let text = result["content"][0]["text"]
-        .as_str()
-        .expect("MCP content[0].text");
-    let envelope: Value =
-        serde_json::from_str(goat2_contracts::untrusted::untrusted_tool_json_text(text))
-            .expect("valid surface envelope JSON");
-    assert_eq!(
-        result["isError"],
-        envelope["status"] == "error",
-        "isError mismatch for {tool_name}: {rpc_resp}"
-    );
-    (raw_body, envelope)
 }
 
-async fn mcp_describe(
-    client: &reqwest::Client,
-    mcp_url: &str,
-    token: &str,
-    arguments: Value,
-) -> Value {
-    mcp_tool_call_with_raw(client, mcp_url, token, "goat_describe", arguments)
+#[track_caller]
+fn assert_thread_listed(list: &Value, thread_id: &ThreadId, context: &str) {
+    assert!(
+        list["value"]["threads"]
+            .as_array()
+            .expect("threads array")
+            .iter()
+            .any(|t| t["threadId"] == thread_id.as_str()),
+        "{context}: {list}"
+    );
+}
+
+#[track_caller]
+fn assert_launched_mode(host: &Host, launch: &Value, mode: RuntimeMode, message: &str) {
+    let id = ThreadId::from(launch["value"]["threadId"].as_str().unwrap());
+    assert_eq!(
+        host.store().card(&id).expect(message).engine.runtime_mode,
+        mode
+    );
+}
+
+#[track_caller]
+fn assert_escalation_denied(response: &Value) {
+    assert_eq!(response["status"], "error", "{response}");
+    assert_eq!(response["error"]["code"], "permission_denied");
+    assert_eq!(
+        response["error"]["reason"],
+        "runtime_mode_escalation_denied"
+    );
+}
+
+fn workspace() -> (tempfile::TempDir, std::path::PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let work_dir = dir.path().join("workspace");
+    std::fs::create_dir_all(&work_dir).unwrap();
+    (dir, work_dir)
+}
+
+async fn start_with_active_engine(dir: &Path) -> (FakeEngine, Running) {
+    let fake = FakeEngine::new(FakeScript {
+        auto_finish: false,
+        ..FakeScript::default()
+    });
+    let running = goat2_host::server::start_with_engine(cfg(dir), Some(Arc::new(fake.clone())))
         .await
-        .1
+        .unwrap();
+    (fake, running)
 }
 
-async fn mcp_call(
-    client: &reqwest::Client,
-    mcp_url: &str,
-    token: &str,
-    path: &str,
-    args: Value,
-) -> Value {
-    mcp_tool_call_with_raw(
-        client,
-        mcp_url,
-        token,
-        "goat_call",
-        json!({ "path": path, "args": args }),
-    )
-    .await
-    .1
+async fn wait_for_turn(fake: &FakeEngine, thread: &ThreadId, message: &str) {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while fake.active_turn(thread).is_none() {
+        // discipline-allow: test-wall-clock bound the wait for the fake engine to start the turn
+        assert!(Instant::now() < deadline, "{message}");
+        // discipline-allow: test-fixed-sleep poll the engine's active turn
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
 }
 
-async fn create_project(
-    host: &goat2_host::core::Host,
-    key: &str,
-    title: &str,
-    root: &Path,
-) -> ProjectId {
+async fn create_project(host: &Host, key: &str, title: &str, root: &Path) -> ProjectId {
     std::fs::create_dir_all(root).expect("create project root");
     let created = host
         .command(ClientFrame::CreateProject {
@@ -242,12 +396,13 @@ async fn create_project(
 }
 
 async fn create_thread(
-    host: &goat2_host::core::Host,
+    host: &Host,
     key: &str,
     title: &str,
     project_id: Option<ProjectId>,
     cwd: &Path,
     runtime_mode: Option<RuntimeMode>,
+    text: Option<&str>,
 ) -> ThreadId {
     host.command(ClientFrame::StartThread {
         additional_workspace_roots: None,
@@ -269,7 +424,7 @@ async fn create_thread(
         }),
         runtime_mode,
         cwd: Some(cwd.display().to_string()),
-        text: None,
+        text: text.map(str::to_owned),
         mode: None,
         workspace_strategy: None,
         project_id,
@@ -280,42 +435,50 @@ async fn create_thread(
     .expect("thread_id present")
 }
 
+async fn approval_thread(host: &Host, key: &str, title: &str, cwd: &Path) -> ThreadId {
+    create_thread(
+        host,
+        key,
+        title,
+        None,
+        cwd,
+        Some(RuntimeMode::ApprovalRequired),
+        None,
+    )
+    .await
+}
+
+async fn project_threads(
+    host: &Host,
+    project: &ProjectId,
+    cwd: &Path,
+    approval: (&str, &str),
+    full: (&str, &str),
+) -> (ThreadId, ThreadId) {
+    let create = async |(key, title): (&str, &str), mode| {
+        create_thread(
+            host,
+            key,
+            title,
+            Some(project.clone()),
+            cwd,
+            Some(mode),
+            None,
+        )
+        .await
+    };
+    let approval_id = create(approval, RuntimeMode::ApprovalRequired).await;
+    let full_id = create(full, RuntimeMode::FullAccess).await;
+    (approval_id, full_id)
+}
+
 async fn start_thread_and_get_mcp_token(
-    host: &goat2_host::core::Host,
+    host: &Host,
     fake: &FakeEngine,
     key: &str,
     cwd: &Path,
 ) -> (ThreadId, String) {
-    let thread_id = host
-        .command(ClientFrame::StartThread {
-            additional_workspace_roots: None,
-            context_records: None,
-            interaction_mode: None,
-            attachments: None,
-            machine: None,
-            req_id: format!("req-{key}"),
-            client_request_id: format!("cid-{key}"),
-            kind: ThreadKind::User,
-            title: Some(key.into()),
-            bot_id: None,
-            parent: None,
-            side_chat_of: None,
-            model_selection: Some(ModelSelection {
-                instance_id: "codex".into(),
-                model: "test-model".into(),
-                options: None,
-            }),
-            runtime_mode: None,
-            cwd: Some(cwd.display().to_string()),
-            text: Some("go".into()),
-            mode: None,
-            workspace_strategy: None,
-            project_id: None,
-        })
-        .await
-        .expect("StartThread succeeded")
-        .thread_id
-        .expect("thread_id present");
+    let thread_id = create_thread(host, key, key, None, cwd, None, Some("go")).await;
 
     let deadline = Instant::now() + Duration::from_secs(15);
     let token = loop {
@@ -343,8 +506,7 @@ async fn start_thread_and_get_mcp_token(
 async fn client_token_http_401_without_or_invalid_and_200_with_valid_token() {
     let dir = tempfile::tempdir().unwrap();
     let running = goat2_host::server::start(cfg(dir.path())).await.unwrap();
-    let mcp_url = running.ready.mcp_url.clone();
-    let client = reqwest::Client::new();
+    let mcp = Mcp::new(running.ready.mcp_url.clone());
 
     let project_root = dir.path().join("project-alpha");
     let project_id = create_project(&running.host, "alpha", "Project Alpha", &project_root).await;
@@ -356,65 +518,28 @@ async fn client_token_http_401_without_or_invalid_and_200_with_valid_token() {
         Some(project_id.clone()),
         &project_root,
         Some(RuntimeMode::ApprovalRequired),
+        None,
     )
     .await;
 
     // 1. Unauthenticated POST /mcp returns HTTP 401 for both initialize and tools/call.
-    let (status, _) =
-        mcp_post_raw(&client, &mcp_url, None, "initialize", initialize_params()).await;
-    assert_eq!(status, 401);
-    let (status, _) = mcp_post_raw(
-        &client,
-        &mcp_url,
-        None,
-        "tools/call",
-        json!({ "name": "goat_call", "arguments": { "path": "thread.list", "args": {} } }),
-    )
-    .await;
-    assert_eq!(status, 401);
+    mcp.assert_unauthorized(None).await;
 
     // 2. Bogus Bearer token returns HTTP 401.
     let bogus = "goat_mcp_invalid00000000000000000000000000000000000";
-    let (status, _) = mcp_post_raw(
-        &client,
-        &mcp_url,
-        Some(bogus),
-        "initialize",
-        initialize_params(),
-    )
-    .await;
-    assert_eq!(status, 401);
-    let (status, _) = mcp_post_raw(
-        &client,
-        &mcp_url,
-        Some(bogus),
-        "tools/call",
-        json!({ "name": "goat_call", "arguments": { "path": "thread.list", "args": {} } }),
-    )
-    .await;
-    assert_eq!(status, 401);
+    mcp.assert_unauthorized(Some(bogus)).await;
 
     // 3. Create client token via real CLI handler -> disk -> live host reload.
-    let (token_id, raw_token, created_json) = create_client_token_cli(
-        dir.path(),
-        &["auth", "client", "create", "--label", "Aside", "--json"],
-    );
+    let (token_id, raw_token, created_json) = create_client_token_cli(dir.path(), "Aside", None);
     assert_eq!(created_json["label"], "Aside");
     assert!(created_json["lastUsedAt"].is_null());
 
     // 4. initialize succeeds with HTTP 200.
-    let init = mcp_rpc(
-        &client,
-        &mcp_url,
-        &raw_token,
-        "initialize",
-        initialize_params(),
-    )
-    .await;
+    let init = mcp.rpc(&raw_token, "initialize", initialize_params()).await;
     assert!(init.get("result").is_some(), "expected init result: {init}");
 
     // 5. tools/list returns goat_describe and goat_call ONLY (no goat_screen_run, no goat_run).
-    let listed = mcp_rpc(&client, &mcp_url, &raw_token, "tools/list", json!({})).await;
+    let listed = mcp.rpc(&raw_token, "tools/list", json!({})).await;
     let tool_names: Vec<&str> = listed["result"]["tools"]
         .as_array()
         .expect("tools array")
@@ -426,74 +551,47 @@ async fn client_token_http_401_without_or_invalid_and_200_with_valid_token() {
     assert!(!tool_names.contains(&"goat_run"));
 
     // 6. goat_describe reports thread-only unavailability and allowed availability accurately.
-    let desc_origin = mcp_describe(
-        &client,
-        &mcp_url,
-        &raw_token,
-        json!({ "path": "origin.report" }),
-    )
-    .await;
-    assert_eq!(desc_origin["status"], "ok", "{desc_origin}");
-    assert_eq!(desc_origin["value"]["entry"]["available"]["now"], false);
-    assert_eq!(
-        desc_origin["value"]["entry"]["available"]["reason"],
-        "Needs an agent running inside a GOAT thread."
-    );
+    let desc_origin = mcp
+        .describe(&raw_token, json!({ "path": "origin.report" }))
+        .await;
+    assert_origin_unavailable(&desc_origin);
 
-    let desc_list = mcp_describe(
-        &client,
-        &mcp_url,
-        &raw_token,
-        json!({ "path": "thread.list" }),
-    )
-    .await;
+    let desc_list = mcp
+        .describe(&raw_token, json!({ "path": "thread.list" }))
+        .await;
     assert_eq!(desc_list["status"], "ok", "{desc_list}");
     assert_eq!(desc_list["value"]["entry"]["available"]["now"], true);
 
     // 7. All core read tools succeed with expected data.
-    let thread_list = mcp_call(&client, &mcp_url, &raw_token, "thread.list", json!({})).await;
-    assert_eq!(thread_list["status"], "ok", "{thread_list}");
-    assert!(
-        thread_list["value"]["threads"]
-            .as_array()
-            .expect("threads array")
-            .iter()
-            .any(|t| t["threadId"] == thread_id.as_str()),
-        "thread.list did not include created thread: {thread_list}"
+    let thread_list = mcp.call_ok(&raw_token, "thread.list", json!({})).await;
+    assert_thread_listed(
+        &thread_list,
+        &thread_id,
+        "thread.list did not include created thread",
     );
 
-    let thread_read = mcp_call(
-        &client,
-        &mcp_url,
-        &raw_token,
-        "thread.read",
-        json!({ "threadId": thread_id }),
-    )
-    .await;
-    assert_eq!(thread_read["status"], "ok", "{thread_read}");
+    let thread_read = mcp
+        .call_ok(&raw_token, "thread.read", json!({ "threadId": thread_id }))
+        .await;
     assert_eq!(thread_read["value"]["card"]["threadId"], thread_id.as_str());
 
-    let thread_status = mcp_call(
-        &client,
-        &mcp_url,
-        &raw_token,
-        "thread.status",
-        json!({ "threadId": thread_id }),
-    )
-    .await;
-    assert_eq!(thread_status["status"], "ok", "{thread_status}");
+    let thread_status = mcp
+        .call_ok(
+            &raw_token,
+            "thread.status",
+            json!({ "threadId": thread_id }),
+        )
+        .await;
     assert_eq!(thread_status["value"]["threadId"], thread_id.as_str());
     assert_eq!(thread_status["value"]["title"], thread_title);
 
-    let thread_search = mcp_call(
-        &client,
-        &mcp_url,
-        &raw_token,
-        "thread.search",
-        json!({ "query": thread_title }),
-    )
-    .await;
-    assert_eq!(thread_search["status"], "ok", "{thread_search}");
+    let thread_search = mcp
+        .call_ok(
+            &raw_token,
+            "thread.search",
+            json!({ "query": thread_title }),
+        )
+        .await;
     assert!(
         thread_search["value"]["hits"]
             .as_array()
@@ -503,8 +601,7 @@ async fn client_token_http_401_without_or_invalid_and_200_with_valid_token() {
         "thread.search did not find created thread: {thread_search}"
     );
 
-    let project_list = mcp_call(&client, &mcp_url, &raw_token, "project.list", json!({})).await;
-    assert_eq!(project_list["status"], "ok", "{project_list}");
+    let project_list = mcp.call_ok(&raw_token, "project.list", json!({})).await;
     assert!(
         project_list["value"]["projects"]
             .as_array()
@@ -514,20 +611,17 @@ async fn client_token_http_401_without_or_invalid_and_200_with_valid_token() {
         "project.list did not include created project: {project_list}"
     );
 
-    let project_read = mcp_call(
-        &client,
-        &mcp_url,
-        &raw_token,
-        "project.read",
-        json!({ "projectId": project_id }),
-    )
-    .await;
-    assert_eq!(project_read["status"], "ok", "{project_read}");
+    let project_read = mcp
+        .call_ok(
+            &raw_token,
+            "project.read",
+            json!({ "projectId": project_id }),
+        )
+        .await;
     assert_eq!(project_read["value"]["id"], project_id.as_str());
     assert_eq!(project_read["value"]["title"], "Project Alpha");
 
-    let host_status = mcp_call(&client, &mcp_url, &raw_token, "host.status", json!({})).await;
-    assert_eq!(host_status["status"], "ok", "{host_status}");
+    let host_status = mcp.call_ok(&raw_token, "host.status", json!({})).await;
     assert!(
         !host_status["value"]["hosts"]
             .as_array()
@@ -536,8 +630,7 @@ async fn client_token_http_401_without_or_invalid_and_200_with_valid_token() {
         "host.status returned empty hosts: {host_status}"
     );
 
-    let machine_status = mcp_call(&client, &mcp_url, &raw_token, "machine.status", json!({})).await;
-    assert_eq!(machine_status["status"], "ok", "{machine_status}");
+    let machine_status = mcp.call_ok(&raw_token, "machine.status", json!({})).await;
     assert!(machine_status["value"]["machines"].is_array());
     assert!(machine_status["value"]["alerts"].is_array());
 
@@ -566,17 +659,12 @@ async fn client_token_http_401_without_or_invalid_and_200_with_valid_token() {
 async fn revoked_client_token_immediately_returns_401_on_running_host() {
     let dir = tempfile::tempdir().unwrap();
     let running = goat2_host::server::start(cfg(dir.path())).await.unwrap();
-    let mcp_url = running.ready.mcp_url.clone();
-    let client = reqwest::Client::new();
+    let mcp = Mcp::new(running.ready.mcp_url.clone());
 
-    let (token_id, raw_token, _) = create_client_token_cli(
-        dir.path(),
-        &["auth", "client", "create", "--label", "RevokeMe", "--json"],
-    );
+    let (token_id, raw_token, _) = create_client_token_cli(dir.path(), "RevokeMe", None);
 
     // Token works before revocation.
-    let ok = mcp_call(&client, &mcp_url, &raw_token, "thread.list", json!({})).await;
-    assert_eq!(ok["status"], "ok", "{ok}");
+    mcp.call_ok(&raw_token, "thread.list", json!({})).await;
 
     // Revoke via CLI while host is still running.
     let revoke_out = run_auth_cli(
@@ -590,25 +678,7 @@ async fn revoked_client_token_immediately_returns_401_on_running_host() {
     assert_eq!(revoke_json["revoked"], true);
 
     // Immediately returns HTTP 401 on the running host (no restart, no sleep).
-    let (init_status, _) = mcp_post_raw(
-        &client,
-        &mcp_url,
-        Some(&raw_token),
-        "initialize",
-        initialize_params(),
-    )
-    .await;
-    assert_eq!(init_status, 401);
-
-    let (call_status, _) = mcp_post_raw(
-        &client,
-        &mcp_url,
-        Some(&raw_token),
-        "tools/call",
-        json!({ "name": "goat_call", "arguments": { "path": "thread.list", "args": {} } }),
-    )
-    .await;
-    assert_eq!(call_status, 401);
+    mcp.assert_unauthorized(Some(&raw_token)).await;
 
     // CLI list no longer lists the revoked token.
     let list_out = run_auth_cli(dir.path(), &["auth", "client", "list", "--json"]);
@@ -621,43 +691,27 @@ async fn revoked_client_token_immediately_returns_401_on_running_host() {
 
 #[tokio::test]
 async fn client_token_survives_host_restart_while_thread_grant_does_not() {
-    let dir = tempfile::tempdir().unwrap();
-    let work_dir = dir.path().join("workspace");
-    std::fs::create_dir_all(&work_dir).unwrap();
+    let (dir, work_dir) = workspace();
     let client = reqwest::Client::new();
 
     // Host #1 with FakeEngine kept in an active turn so we can capture a real thread MCP token.
-    let fake1 = FakeEngine::new(FakeScript {
-        auto_finish: false,
-        ..FakeScript::default()
-    });
-    let running1 =
-        goat2_host::server::start_with_engine(cfg(dir.path()), Some(Arc::new(fake1.clone())))
-            .await
-            .unwrap();
+    let (fake1, running1) = start_with_active_engine(dir.path()).await;
     let gen1 = running1.ready.generation;
-    let mcp_url1 = running1.ready.mcp_url.clone();
+    let mcp = Mcp {
+        client,
+        url: running1.ready.mcp_url.clone(),
+    };
 
-    let (_client_id, client_token, _) = create_client_token_cli(
-        dir.path(),
-        &[
-            "auth",
-            "client",
-            "create",
-            "--label",
-            "SurvivesRestart",
-            "--json",
-        ],
-    );
+    let (_client_id, client_token, _) =
+        create_client_token_cli(dir.path(), "SurvivesRestart", None);
 
     let (thread_id, thread_token) =
         start_thread_and_get_mcp_token(&running1.host, &fake1, "gen1-thread", &work_dir).await;
 
     // Both tokens authenticate on host #1.
-    let client_res1 = mcp_call(&client, &mcp_url1, &client_token, "thread.list", json!({})).await;
-    assert_eq!(client_res1["status"], "ok", "{client_res1}");
+    mcp.call_ok(&client_token, "thread.list", json!({})).await;
 
-    let thread_res1 = mcp_rpc(&client, &mcp_url1, &thread_token, "tools/list", json!({})).await;
+    let thread_res1 = mcp.rpc(&thread_token, "tools/list", json!({})).await;
     assert!(thread_res1["result"]["tools"].is_array());
 
     // Shut down host #1 cleanly.
@@ -670,29 +724,23 @@ async fn client_token_survives_host_restart_while_thread_grant_does_not() {
         "expected new host generation: gen1={gen1}, gen2={}",
         running2.ready.generation
     );
-    let mcp_url2 = running2.ready.mcp_url.clone();
+    let mcp = Mcp {
+        url: running2.ready.mcp_url.clone(),
+        ..mcp
+    };
 
     // Persistent client token STILL succeeds on host #2 and sees the persisted thread.
-    let client_res2 = mcp_call(&client, &mcp_url2, &client_token, "thread.list", json!({})).await;
-    assert_eq!(client_res2["status"], "ok", "{client_res2}");
-    assert!(
-        client_res2["value"]["threads"]
-            .as_array()
-            .expect("threads array")
-            .iter()
-            .any(|t| t["threadId"] == thread_id.as_str()),
-        "persisted thread missing after restart: {client_res2}"
+    let client_res2 = mcp.call_ok(&client_token, "thread.list", json!({})).await;
+    assert_thread_listed(
+        &client_res2,
+        &thread_id,
+        "persisted thread missing after restart",
     );
 
     // Ephemeral thread grant from host #1 is rejected with HTTP 401 on host #2.
-    let (stale_status, _) = mcp_post_raw(
-        &client,
-        &mcp_url2,
-        Some(&thread_token),
-        "tools/list",
-        json!({}),
-    )
-    .await;
+    let (stale_status, _) = mcp
+        .post_raw(Some(&thread_token), "tools/list", json!({}))
+        .await;
     assert_eq!(stale_status, 401);
 
     running2.shutdown().await;
@@ -702,93 +750,46 @@ async fn client_token_survives_host_restart_while_thread_grant_does_not() {
 async fn outside_client_refuses_thread_only_tools_and_enforces_permission_modes() {
     let dir = tempfile::tempdir().unwrap();
     let running = goat2_host::server::start(cfg(dir.path())).await.unwrap();
-    let mcp_url = running.ready.mcp_url.clone();
-    let client = reqwest::Client::new();
+    let mcp = Mcp::new(running.ready.mcp_url.clone());
 
     let project_root = dir.path().join("project-modes");
     let project_id = create_project(&running.host, "modes", "Modes Project", &project_root).await;
 
-    let approval_thread_id = create_thread(
+    let (approval_thread_id, full_access_thread_id) = project_threads(
         &running.host,
-        "thr-approval",
-        "Approval Thread",
-        Some(project_id.clone()),
+        &project_id,
         &project_root,
-        Some(RuntimeMode::ApprovalRequired),
-    )
-    .await;
-    let full_access_thread_id = create_thread(
-        &running.host,
-        "thr-full",
-        "Full Access Thread",
-        Some(project_id.clone()),
-        &project_root,
-        Some(RuntimeMode::FullAccess),
+        ("thr-approval", "Approval Thread"),
+        ("thr-full", "Full Access Thread"),
     )
     .await;
 
-    assert_eq!(
-        running
-            .host
-            .store()
-            .card(&approval_thread_id)
-            .unwrap()
-            .engine
-            .runtime_mode,
-        RuntimeMode::ApprovalRequired
-    );
-    assert_eq!(
-        running
-            .host
-            .store()
-            .card(&full_access_thread_id)
-            .unwrap()
-            .engine
-            .runtime_mode,
-        RuntimeMode::FullAccess
-    );
+    for (thread, expected) in [
+        (&approval_thread_id, RuntimeMode::ApprovalRequired),
+        (&full_access_thread_id, RuntimeMode::FullAccess),
+    ] {
+        assert_eq!(
+            running
+                .host
+                .store()
+                .card(thread)
+                .unwrap()
+                .engine
+                .runtime_mode,
+            expected
+        );
+    }
 
-    let (_, ro_token, ro_json) = create_client_token_cli(
-        dir.path(),
-        &[
-            "auth",
-            "client",
-            "create",
-            "--label",
-            "RO Client",
-            "--mode",
-            "read-only",
-            "--json",
-        ],
-    );
+    let (_, ro_token, ro_json) =
+        create_client_token_cli(dir.path(), "RO Client", Some("read-only"));
     assert_eq!(ro_json["mode"], "read-only");
 
-    let (_, default_token, default_json) = create_client_token_cli(
-        dir.path(),
-        &[
-            "auth",
-            "client",
-            "create",
-            "--label",
-            "Default Client",
-            "--json",
-        ],
-    );
+    let (_, default_token, default_json) =
+        create_client_token_cli(dir.path(), "Default Client", None);
     assert_eq!(default_json["mode"], "approval-required");
 
-    let (_, full_token, full_json) = create_client_token_cli(
-        dir.path(),
-        &[
-            "auth",
-            "client",
-            "create",
-            "--label",
-            "Full Access Client",
-            "--mode",
-            "full-access",
-            "--json",
-        ],
-    );
+    let (_, full_token, full_json) =
+        create_client_token_cli(dir.path(), "Full Access Client", Some("full-access"));
     assert_eq!(full_json["mode"], "full-access");
 
     // 1. Thread-only tools are refused for ALL three client tokens.
@@ -812,7 +813,7 @@ async fn outside_client_refuses_thread_only_tools_and_enforces_permission_modes(
         ("full-access", full_token.as_str()),
     ] {
         for (path, args) in &thread_only_calls {
-            let res = mcp_call(&client, &mcp_url, token, path, args.clone()).await;
+            let res = mcp.call(token, path, args.clone()).await;
             assert_eq!(
                 res["status"], "error",
                 "mode={mode_name} path={path} must fail: {res}"
@@ -835,7 +836,7 @@ async fn outside_client_refuses_thread_only_tools_and_enforces_permission_modes(
         ("project.list", json!({})),
         ("host.status", json!({})),
     ] {
-        let res = mcp_call(&client, &mcp_url, &ro_token, path, args).await;
+        let res = mcp.call(&ro_token, path, args).await;
         assert_eq!(res["status"], "ok", "read-only {path} failed: {res}");
     }
 
@@ -850,7 +851,7 @@ async fn outside_client_refuses_thread_only_tools_and_enforces_permission_modes(
         ),
         ("ssh.host_list", json!({})),
     ] {
-        let res = mcp_call(&client, &mcp_url, &ro_token, path, args).await;
+        let res = mcp.call(&ro_token, path, args).await;
         assert_eq!(res["status"], "error", "read-only {path}: {res}");
         assert_eq!(
             res["error"]["code"], "permission_denied",
@@ -862,13 +863,9 @@ async fn outside_client_refuses_thread_only_tools_and_enforces_permission_modes(
         );
     }
 
-    let ro_desc_send = mcp_describe(
-        &client,
-        &mcp_url,
-        &ro_token,
-        json!({ "path": "thread.send" }),
-    )
-    .await;
+    let ro_desc_send = mcp
+        .describe(&ro_token, json!({ "path": "thread.send" }))
+        .await;
     assert_eq!(ro_desc_send["status"], "ok", "{ro_desc_send}");
     assert_eq!(ro_desc_send["value"]["entry"]["available"]["now"], false);
     let ro_reason = ro_desc_send["value"]["entry"]["available"]["reason"]
@@ -883,117 +880,84 @@ async fn outside_client_refuses_thread_only_tools_and_enforces_permission_modes(
 
     // 3. Default (approval-required) token: can operate within ceiling, blocked from escalation
     //    and targetless launch.
-    let send_approval = mcp_call(
-        &client,
-        &mcp_url,
+    mcp.call_ok(
         &default_token,
         "thread.send",
         json!({ "threadId": approval_thread_id, "text": "hello approval thread" }),
     )
     .await;
-    assert_eq!(send_approval["status"], "ok", "{send_approval}");
 
-    let send_full_denied = mcp_call(
-        &client,
-        &mcp_url,
-        &default_token,
-        "thread.send",
-        json!({ "threadId": full_access_thread_id, "text": "should not escalate" }),
-    )
-    .await;
-    assert_eq!(send_full_denied["status"], "error", "{send_full_denied}");
-    assert_eq!(send_full_denied["error"]["code"], "permission_denied");
-    assert_eq!(
-        send_full_denied["error"]["reason"],
-        "runtime_mode_escalation_denied"
+    let send_full_denied = mcp
+        .call(
+            &default_token,
+            "thread.send",
+            json!({ "threadId": full_access_thread_id, "text": "should not escalate" }),
+        )
+        .await;
+    assert_escalation_denied(&send_full_denied);
+
+    let launch_default = mcp
+        .call_ok(
+            &default_token,
+            "thread.launch",
+            json!({ "title": "Default Mode Launch", "projectId": project_id }),
+        )
+        .await;
+    assert_launched_mode(
+        &running.host,
+        &launch_default,
+        RuntimeMode::ApprovalRequired,
+        "launched thread card",
     );
 
-    let launch_default = mcp_call(
-        &client,
-        &mcp_url,
-        &default_token,
-        "thread.launch",
-        json!({ "title": "Default Mode Launch", "projectId": project_id }),
-    )
-    .await;
-    assert_eq!(launch_default["status"], "ok", "{launch_default}");
-    let launched_default_id = ThreadId::from(launch_default["value"]["threadId"].as_str().unwrap());
-    assert_eq!(
-        running
-            .host
-            .store()
-            .card(&launched_default_id)
-            .expect("launched thread card")
-            .engine
-            .runtime_mode,
-        RuntimeMode::ApprovalRequired
-    );
+    let launch_escalated = mcp
+        .call(
+            &default_token,
+            "thread.launch",
+            json!({
+                "title": "Escalated Launch",
+                "projectId": project_id,
+                "runtimeMode": "full-access"
+            }),
+        )
+        .await;
+    assert_escalation_denied(&launch_escalated);
 
-    let launch_escalated = mcp_call(
-        &client,
-        &mcp_url,
-        &default_token,
-        "thread.launch",
-        json!({
-            "title": "Escalated Launch",
-            "projectId": project_id,
-            "runtimeMode": "full-access"
-        }),
-    )
-    .await;
-    assert_eq!(launch_escalated["status"], "error", "{launch_escalated}");
-    assert_eq!(launch_escalated["error"]["code"], "permission_denied");
-    assert_eq!(
-        launch_escalated["error"]["reason"],
-        "runtime_mode_escalation_denied"
-    );
-
-    let launch_targetless = mcp_call(
-        &client,
-        &mcp_url,
-        &default_token,
-        "thread.launch",
-        json!({ "title": "Targetless Launch" }),
-    )
-    .await;
+    let launch_targetless = mcp
+        .call(
+            &default_token,
+            "thread.launch",
+            json!({ "title": "Targetless Launch" }),
+        )
+        .await;
     assert_eq!(launch_targetless["status"], "error", "{launch_targetless}");
     assert_eq!(launch_targetless["error"]["code"], "invalid_request");
     assert_eq!(launch_targetless["error"]["reason"], "target_required");
 
     // 4. full-access token: can send to full-access thread and launch full-access threads.
-    let send_full_ok = mcp_call(
-        &client,
-        &mcp_url,
+    mcp.call_ok(
         &full_token,
         "thread.send",
         json!({ "threadId": full_access_thread_id, "text": "hello full access" }),
     )
     .await;
-    assert_eq!(send_full_ok["status"], "ok", "{send_full_ok}");
 
-    let launch_full_ok = mcp_call(
-        &client,
-        &mcp_url,
-        &full_token,
-        "thread.launch",
-        json!({
-            "title": "Full Access Launch",
-            "projectId": project_id,
-            "runtimeMode": "full-access"
-        }),
-    )
-    .await;
-    assert_eq!(launch_full_ok["status"], "ok", "{launch_full_ok}");
-    let launched_full_id = ThreadId::from(launch_full_ok["value"]["threadId"].as_str().unwrap());
-    assert_eq!(
-        running
-            .host
-            .store()
-            .card(&launched_full_id)
-            .expect("launched full-access thread card")
-            .engine
-            .runtime_mode,
-        RuntimeMode::FullAccess
+    let launch_full_ok = mcp
+        .call_ok(
+            &full_token,
+            "thread.launch",
+            json!({
+                "title": "Full Access Launch",
+                "projectId": project_id,
+                "runtimeMode": "full-access"
+            }),
+        )
+        .await;
+    assert_launched_mode(
+        &running.host,
+        &launch_full_ok,
+        RuntimeMode::FullAccess,
+        "launched full-access thread card",
     );
 
     running.shutdown().await;
@@ -1004,38 +968,21 @@ async fn client_token_redacted_everywhere_in_logs_diagnostics_store_and_errors()
     let dir = tempfile::tempdir().unwrap();
     let running = goat2_host::server::start(cfg(dir.path())).await.unwrap();
     let port = running.ready.port;
-    let mcp_url = running.ready.mcp_url.clone();
-    let client = reqwest::Client::new();
+    let mcp = Mcp::new(running.ready.mcp_url.clone());
 
-    let (token_id, raw_token, _) = create_client_token_cli(
-        dir.path(),
-        &[
-            "auth",
-            "client",
-            "create",
-            "--label",
-            "RedactionAudit",
-            "--json",
-        ],
-    );
+    let (token_id, raw_token, _) = create_client_token_cli(dir.path(), "RedactionAudit", None);
 
     // Valid MCP call succeeds.
-    let ok = mcp_call(&client, &mcp_url, &raw_token, "thread.list", json!({})).await;
-    assert_eq!(ok["status"], "ok", "{ok}");
+    mcp.call_ok(&raw_token, "thread.list", json!({})).await;
 
     // Invalid MCP calls (echoing the raw token inside bogus tool arguments and auth failures)
     // must NEVER leak the raw token in any HTTP error response body.
     let mut error_bodies = Vec::new();
 
     let bad_token = "goat_mcp_bad_token_for_redaction_check_00000000000000";
-    let (bad_auth_status, bad_auth_body) = mcp_post_raw(
-        &client,
-        &mcp_url,
-        Some(bad_token),
-        "initialize",
-        initialize_params(),
-    )
-    .await;
+    let (bad_auth_status, bad_auth_body) = mcp
+        .post_raw(Some(bad_token), "initialize", initialize_params())
+        .await;
     assert_eq!(bad_auth_status, 401);
     assert!(
         !bad_auth_body.contains(bad_token),
@@ -1043,43 +990,40 @@ async fn client_token_redacted_everywhere_in_logs_diagnostics_store_and_errors()
     );
     error_bodies.push(bad_auth_body);
 
-    let (read_err_raw, read_err_env) = mcp_tool_call_with_raw(
-        &client,
-        &mcp_url,
-        &raw_token,
-        "goat_call",
-        json!({
-            "path": "thread.read",
-            "args": { "threadId": format!("missing-{raw_token}") }
-        }),
-    )
-    .await;
+    let (read_err_raw, read_err_env) = mcp
+        .tool_call_with_raw(
+            &raw_token,
+            "goat_call",
+            json!({
+                "path": "thread.read",
+                "args": { "threadId": format!("missing-{raw_token}") }
+            }),
+        )
+        .await;
     assert_eq!(read_err_env["status"], "error");
     error_bodies.push(read_err_raw);
 
-    let (desc_err_raw, desc_err_env) = mcp_tool_call_with_raw(
-        &client,
-        &mcp_url,
-        &raw_token,
-        "goat_describe",
-        json!({ "path": format!("nonexistent.{raw_token}") }),
-    )
-    .await;
+    let (desc_err_raw, desc_err_env) = mcp
+        .tool_call_with_raw(
+            &raw_token,
+            "goat_describe",
+            json!({ "path": format!("nonexistent.{raw_token}") }),
+        )
+        .await;
     // An unknown name is searched (MCP-T3 S4); the answer echoes the query and must stay redacted.
     assert_eq!(desc_err_env["status"], "ok", "{desc_err_env}");
     error_bodies.push(desc_err_raw);
 
-    let (bad_arg_raw, bad_arg_env) = mcp_tool_call_with_raw(
-        &client,
-        &mcp_url,
-        &raw_token,
-        "goat_call",
-        json!({
-            "path": "thread.list",
-            format!("bogus_{raw_token}"): "x"
-        }),
-    )
-    .await;
+    let (bad_arg_raw, bad_arg_env) = mcp
+        .tool_call_with_raw(
+            &raw_token,
+            "goat_call",
+            json!({
+                "path": "thread.list",
+                format!("bogus_{raw_token}"): "x"
+            }),
+        )
+        .await;
     assert_eq!(bad_arg_env["status"], "error");
     error_bodies.push(bad_arg_raw);
 
@@ -1088,8 +1032,9 @@ async fn client_token_redacted_everywhere_in_logs_diagnostics_store_and_errors()
         json!({ "path": format!("thread.{raw_token}") }),
         json!({ "query": format!("thread {raw_token}") }),
     ] {
-        let (raw, envelope) =
-            mcp_tool_call_with_raw(&client, &mcp_url, &raw_token, "goat_describe", arguments).await;
+        let (raw, envelope) = mcp
+            .tool_call_with_raw(&raw_token, "goat_describe", arguments)
+            .await;
         assert_eq!(envelope["value"]["depth"], "search", "{envelope}");
         assert!(envelope["value"]["total"].as_u64() > Some(0), "{envelope}");
         error_bodies.push(raw);
@@ -1137,7 +1082,8 @@ async fn client_token_redacted_everywhere_in_logs_diagnostics_store_and_errors()
     }
 
     // 2. GET /diagnostics with UI token never contains the raw token (while containing our log).
-    let diag_resp = client
+    let diag_resp = mcp
+        .client
         .get(format!("http://127.0.0.1:{port}/diagnostics"))
         .bearer_auth(UI_TOKEN)
         .send()
@@ -1169,71 +1115,36 @@ async fn client_token_redacted_everywhere_in_logs_diagnostics_store_and_errors()
     );
 
     // 4. CLI auth client list (human & JSON) and auth client revoke (human & JSON) never leak.
-    let list_human = run_auth_cli(dir.path(), &["auth", "client", "list"]);
-    assert_eq!(list_human.exit_code, EXIT_OK);
-    assert!(!list_human.stdout.contains(&raw_token));
-    assert!(!list_human.stderr.contains(&raw_token));
-
-    let list_json = run_auth_cli(dir.path(), &["auth", "client", "list", "--json"]);
-    assert_eq!(list_json.exit_code, EXIT_OK);
-    assert!(!list_json.stdout.contains(&raw_token));
-    assert!(!list_json.stderr.contains(&raw_token));
+    let check_cli = |args: &[&str]| {
+        let output = run_auth_cli(dir.path(), args);
+        assert_eq!(output.exit_code, EXIT_OK);
+        assert!(!output.stdout.contains(&raw_token));
+        assert!(!output.stderr.contains(&raw_token));
+    };
+    check_cli(&["auth", "client", "list"]);
+    check_cli(&["auth", "client", "list", "--json"]);
 
     // Even if someone accidentally passes the raw token as the revoke ID, output is redacted.
-    let revoke_bad_human = run_auth_cli(dir.path(), &["auth", "client", "revoke", &raw_token]);
-    assert_eq!(revoke_bad_human.exit_code, EXIT_OK);
-    assert!(!revoke_bad_human.stdout.contains(&raw_token));
-    assert!(!revoke_bad_human.stderr.contains(&raw_token));
-
-    let revoke_bad_json = run_auth_cli(
-        dir.path(),
-        &["auth", "client", "revoke", &raw_token, "--json"],
-    );
-    assert_eq!(revoke_bad_json.exit_code, EXIT_OK);
-    assert!(!revoke_bad_json.stdout.contains(&raw_token));
-    assert!(!revoke_bad_json.stderr.contains(&raw_token));
-
-    let revoke_real_human = run_auth_cli(dir.path(), &["auth", "client", "revoke", &token_id]);
-    assert_eq!(revoke_real_human.exit_code, EXIT_OK);
-    assert!(!revoke_real_human.stdout.contains(&raw_token));
-    assert!(!revoke_real_human.stderr.contains(&raw_token));
+    check_cli(&["auth", "client", "revoke", &raw_token]);
+    check_cli(&["auth", "client", "revoke", &raw_token, "--json"]);
+    check_cli(&["auth", "client", "revoke", &token_id]);
 
     running.shutdown().await;
 }
 
 #[tokio::test]
 async fn thread_grant_still_works_unchanged_alongside_client_tokens() {
-    let dir = tempfile::tempdir().unwrap();
-    let work_dir = dir.path().join("workspace");
-    std::fs::create_dir_all(&work_dir).unwrap();
+    let (dir, work_dir) = workspace();
 
-    let fake = FakeEngine::new(FakeScript {
-        auto_finish: false,
-        ..FakeScript::default()
-    });
-    let running =
-        goat2_host::server::start_with_engine(cfg(dir.path()), Some(Arc::new(fake.clone())))
-            .await
-            .unwrap();
-    let mcp_url = running.ready.mcp_url.clone();
-    let client = reqwest::Client::new();
+    let (fake, running) = start_with_active_engine(dir.path()).await;
+    let mcp = Mcp::new(running.ready.mcp_url.clone());
 
     // Active thread with its normal per-thread MCP grant.
     let (thread_id, thread_token) =
         start_thread_and_get_mcp_token(&running.host, &fake, "coexist-thread", &work_dir).await;
 
     // Persistent external MCP client token on the exact same running server.
-    let (_, client_token, _) = create_client_token_cli(
-        dir.path(),
-        &[
-            "auth",
-            "client",
-            "create",
-            "--label",
-            "CoexistingClient",
-            "--json",
-        ],
-    );
+    let (_, client_token, _) = create_client_token_cli(dir.path(), "CoexistingClient", None);
 
     // Run thread-grant calls and client-token calls concurrently against the same /mcp endpoint.
     let (
@@ -1244,40 +1155,12 @@ async fn thread_grant_still_works_unchanged_alongside_client_tokens() {
         thread_list_via_thread,
         thread_list_via_client,
     ) = tokio::join!(
-        mcp_rpc(
-            &client,
-            &mcp_url,
-            &thread_token,
-            "initialize",
-            initialize_params()
-        ),
-        mcp_rpc(
-            &client,
-            &mcp_url,
-            &client_token,
-            "initialize",
-            initialize_params()
-        ),
-        mcp_describe(
-            &client,
-            &mcp_url,
-            &thread_token,
-            json!({ "path": "origin.report" })
-        ),
-        mcp_describe(
-            &client,
-            &mcp_url,
-            &client_token,
-            json!({ "path": "origin.report" })
-        ),
-        mcp_call(
-            &client,
-            &mcp_url,
-            &thread_token,
-            "thread.list",
-            json!({ "allProjects": true })
-        ),
-        mcp_call(&client, &mcp_url, &client_token, "thread.list", json!({})),
+        mcp.rpc(&thread_token, "initialize", initialize_params()),
+        mcp.rpc(&client_token, "initialize", initialize_params()),
+        mcp.describe(&thread_token, json!({ "path": "origin.report" })),
+        mcp.describe(&client_token, json!({ "path": "origin.report" })),
+        mcp.call(&thread_token, "thread.list", json!({ "allProjects": true })),
+        mcp.call(&client_token, "thread.list", json!({})),
     );
 
     assert!(thread_init.get("result").is_some(), "{thread_init}");
@@ -1290,42 +1173,13 @@ async fn thread_grant_still_works_unchanged_alongside_client_tokens() {
         true
     );
 
-    assert_eq!(client_desc_origin["status"], "ok", "{client_desc_origin}");
-    assert_eq!(
-        client_desc_origin["value"]["entry"]["available"]["now"],
-        false
-    );
-    assert_eq!(
-        client_desc_origin["value"]["entry"]["available"]["reason"],
-        "Needs an agent running inside a GOAT thread."
-    );
+    assert_origin_unavailable(&client_desc_origin);
 
     // Both thread.list calls succeed and observe the active thread.
-    assert_eq!(
-        thread_list_via_thread["status"], "ok",
-        "{thread_list_via_thread}"
-    );
-    assert!(
-        thread_list_via_thread["value"]["threads"]
-            .as_array()
-            .expect("threads array")
-            .iter()
-            .any(|t| t["threadId"] == thread_id.as_str()),
-        "{thread_list_via_thread}"
-    );
-
-    assert_eq!(
-        thread_list_via_client["status"], "ok",
-        "{thread_list_via_client}"
-    );
-    assert!(
-        thread_list_via_client["value"]["threads"]
-            .as_array()
-            .expect("threads array")
-            .iter()
-            .any(|t| t["threadId"] == thread_id.as_str()),
-        "{thread_list_via_client}"
-    );
+    for list in [&thread_list_via_thread, &thread_list_via_client] {
+        assert_eq!(list["status"], "ok", "{list}");
+        assert_thread_listed(list, &thread_id, "active thread missing");
+    }
 
     running.shutdown().await;
 }
@@ -1336,146 +1190,74 @@ async fn keyed_outside_client_calls_preserve_grant_mode_caps_and_deduplicate() {
     let running = goat2_host::server::start(cfg(dir.path()))
         .await
         .expect("start host");
-    let mcp_url = format!("http://127.0.0.1:{}/mcp", running.ready.port);
-    let client = reqwest::Client::new();
+    let mcp = Mcp::new(format!("http://127.0.0.1:{}/mcp", running.ready.port));
 
     let project_root = dir.path().join("keyed-proj");
     let project_id = create_project(&running.host, "keyed", "Keyed Project", &project_root).await;
 
-    let approval_thread = create_thread(
+    let (approval_thread, full_thread) = project_threads(
         &running.host,
-        "keyed-approval",
-        "Keyed Approval Thread",
-        Some(project_id.clone()),
+        &project_id,
         &project_root,
-        Some(RuntimeMode::ApprovalRequired),
-    )
-    .await;
-    let full_thread = create_thread(
-        &running.host,
-        "keyed-full",
-        "Keyed Full Thread",
-        Some(project_id.clone()),
-        &project_root,
-        Some(RuntimeMode::FullAccess),
+        ("keyed-approval", "Keyed Approval Thread"),
+        ("keyed-full", "Keyed Full Thread"),
     )
     .await;
 
-    let (_, default_token, _) = create_client_token_cli(
-        dir.path(),
-        &[
-            "auth",
-            "client",
-            "create",
-            "--label",
-            "KeyedDefault",
-            "--json",
-        ],
-    );
-    let (_, full_token, _) = create_client_token_cli(
-        dir.path(),
-        &[
-            "auth",
-            "client",
-            "create",
-            "--label",
-            "KeyedFull",
-            "--mode",
-            "full-access",
-            "--json",
-        ],
-    );
+    let (_, default_token, _) = create_client_token_cli(dir.path(), "KeyedDefault", None);
+    let (_, full_token, _) = create_client_token_cli(dir.path(), "KeyedFull", Some("full-access"));
 
     // 1. Keyed thread.send succeeds with clientRequestId and deduplicates on retry.
-    let send_1 = mcp_call(
-        &client,
-        &mcp_url,
-        &default_token,
-        "thread.send",
-        json!({
-            "threadId": approval_thread,
-            "text": "keyed outside message",
-            "clientRequestId": "keyed-send-1",
-        }),
-    )
-    .await;
-    assert_eq!(send_1["status"], "ok", "{send_1}");
-    let send_1_retry = mcp_call(
-        &client,
-        &mcp_url,
-        &default_token,
-        "thread.send",
-        json!({
-            "threadId": approval_thread,
-            "text": "keyed outside message",
-            "clientRequestId": "keyed-send-1",
-        }),
-    )
-    .await;
-    assert_eq!(send_1_retry["status"], "ok", "{send_1_retry}");
+    let (send_1, send_1_retry) = mcp
+        .call_and_retry(
+            &default_token,
+            "thread.send",
+            json!({
+                "threadId": approval_thread,
+                "text": "keyed outside message",
+                "clientRequestId": "keyed-send-1",
+            }),
+        )
+        .await;
     assert_eq!(
         send_1_retry["value"]["inputId"], send_1["value"]["inputId"],
         "keyed retry must replay the original outcome"
     );
 
     // 2. Keyed thread.send to a higher-mode thread is refused with runtime_mode_escalation_denied.
-    let send_escalate = mcp_call(
-        &client,
-        &mcp_url,
-        &default_token,
-        "thread.send",
-        json!({
-            "threadId": full_thread,
-            "text": "should not escalate",
-            "clientRequestId": "keyed-send-escalate-1",
-        }),
-    )
-    .await;
-    assert_eq!(send_escalate["status"], "error", "{send_escalate}");
-    assert_eq!(send_escalate["error"]["code"], "permission_denied");
-    assert_eq!(
-        send_escalate["error"]["reason"],
-        "runtime_mode_escalation_denied"
-    );
+    let send_escalate = mcp
+        .call(
+            &default_token,
+            "thread.send",
+            json!({
+                "threadId": full_thread,
+                "text": "should not escalate",
+                "clientRequestId": "keyed-send-escalate-1",
+            }),
+        )
+        .await;
+    assert_escalation_denied(&send_escalate);
 
     // 3. Keyed thread.launch succeeds and deduplicates on retry.
-    let launch_1 = mcp_call(
-        &client,
-        &mcp_url,
-        &full_token,
-        "thread.launch",
-        json!({
-            "title": "Keyed Launched Thread",
-            "projectId": project_id,
-            "runtimeMode": "full-access",
-            "clientRequestId": "keyed-launch-1",
-        }),
-    )
-    .await;
-    assert_eq!(launch_1["status"], "ok", "{launch_1}");
-    let launch_1_retry = mcp_call(
-        &client,
-        &mcp_url,
-        &full_token,
-        "thread.launch",
-        json!({
-            "title": "Keyed Launched Thread",
-            "projectId": project_id,
-            "runtimeMode": "full-access",
-            "clientRequestId": "keyed-launch-1",
-        }),
-    )
-    .await;
-    assert_eq!(launch_1_retry["status"], "ok", "{launch_1_retry}");
+    let (launch_1, launch_1_retry) = mcp
+        .call_and_retry(
+            &full_token,
+            "thread.launch",
+            json!({
+                "title": "Keyed Launched Thread",
+                "projectId": project_id,
+                "runtimeMode": "full-access",
+                "clientRequestId": "keyed-launch-1",
+            }),
+        )
+        .await;
     assert_eq!(
         launch_1_retry["value"]["threadId"], launch_1["value"]["threadId"],
         "keyed launch retry must return the same threadId"
     );
 
     // 4. Keyed thread.organize succeeds on an allowed thread and refuses mode escalation.
-    let org_ok = mcp_call(
-        &client,
-        &mcp_url,
+    mcp.call_ok(
         &default_token,
         "thread.organize",
         json!({
@@ -1485,26 +1267,19 @@ async fn keyed_outside_client_calls_preserve_grant_mode_caps_and_deduplicate() {
         }),
     )
     .await;
-    assert_eq!(org_ok["status"], "ok", "{org_ok}");
 
-    let org_escalate = mcp_call(
-        &client,
-        &mcp_url,
-        &default_token,
-        "thread.organize",
-        json!({
-            "action": "pin",
-            "threadId": full_thread,
-            "clientRequestId": "keyed-org-escalate-1",
-        }),
-    )
-    .await;
-    assert_eq!(org_escalate["status"], "error", "{org_escalate}");
-    assert_eq!(org_escalate["error"]["code"], "permission_denied");
-    assert_eq!(
-        org_escalate["error"]["reason"],
-        "runtime_mode_escalation_denied"
-    );
+    let org_escalate = mcp
+        .call(
+            &default_token,
+            "thread.organize",
+            json!({
+                "action": "pin",
+                "threadId": full_thread,
+                "clientRequestId": "keyed-org-escalate-1",
+            }),
+        )
+        .await;
+    assert_escalation_denied(&org_escalate);
 
     // An agent's send never reaches an archived thread (docs/lanes/MCP-T3.md section 1): the
     // target's actor refuses it under the card lock, with no check before it on this path.
@@ -1519,14 +1294,13 @@ async fn keyed_outside_client_calls_preserve_grant_mode_caps_and_deduplicate() {
         })
         .await
         .expect("archive");
-    let to_archived = mcp_call(
-        &client,
-        &mcp_url,
-        &default_token,
-        "thread.send",
-        json!({ "threadId": approval_thread, "text": "anyone there" }),
-    )
-    .await;
+    let to_archived = mcp
+        .call(
+            &default_token,
+            "thread.send",
+            json!({ "threadId": approval_thread, "text": "anyone there" }),
+        )
+        .await;
     assert_eq!(to_archived["status"], "error", "{to_archived}");
     assert_eq!(
         to_archived["error"]["reason"], "thread_not_sendable",
@@ -1542,30 +1316,13 @@ async fn describe_shows_nested_argument_shapes_and_errors_name_the_misfit() {
     let running = goat2_host::server::start(cfg(dir.path()))
         .await
         .expect("start host");
-    let mcp_url = format!("http://127.0.0.1:{}/mcp", running.ready.port);
-    let client = reqwest::Client::new();
-    let (_, token, _) = create_client_token_cli(
-        dir.path(),
-        &[
-            "auth",
-            "client",
-            "create",
-            "--label",
-            "Shapes",
-            "--mode",
-            "full-access",
-            "--json",
-        ],
-    );
+    let mcp = Mcp::new(format!("http://127.0.0.1:{}/mcp", running.ready.port));
+    let (_, token, _) = create_client_token_cli(dir.path(), "Shapes", Some("full-access"));
 
     // Path detail spells the nested model choice (docs/lanes/MCP-T3.md S3).
-    let launch = mcp_describe(
-        &client,
-        &mcp_url,
-        &token,
-        json!({ "path": "thread.launch" }),
-    )
-    .await;
+    let launch = mcp
+        .describe(&token, json!({ "path": "thread.launch" }))
+        .await;
     let selection = launch["value"]["entry"]["argumentShapes"]["modelSelection"]
         .as_str()
         .unwrap_or_default()
@@ -1573,17 +1330,16 @@ async fn describe_shows_nested_argument_shapes_and_errors_name_the_misfit() {
     assert!(selection.contains("options?: [{id, value}]"), "{launch}");
 
     // A wrong nested shape names the argument and the shape it needs.
-    let wrong = mcp_call(
-        &client,
-        &mcp_url,
-        &token,
-        "thread.launch",
-        json!({
-            "title": "shape",
-            "modelSelection": {"instanceId": "codex", "model": "m", "options": "xhigh"},
-        }),
-    )
-    .await;
+    let wrong = mcp
+        .call(
+            &token,
+            "thread.launch",
+            json!({
+                "title": "shape",
+                "modelSelection": {"instanceId": "codex", "model": "m", "options": "xhigh"},
+            }),
+        )
+        .await;
     assert_eq!(wrong["error"]["reason"], "invalid_params", "{wrong}");
     assert_eq!(
         wrong["error"]["details"]["argument"], "modelSelection.options",
@@ -1595,27 +1351,19 @@ async fn describe_shows_nested_argument_shapes_and_errors_name_the_misfit() {
     );
 
     // An unknown detail says which ones exist.
-    let detail = mcp_describe(
-        &client,
-        &mcp_url,
-        &token,
-        json!({ "path": "thread.read", "detail": "deep" }),
-    )
-    .await;
+    let detail = mcp
+        .describe(&token, json!({ "path": "thread.read", "detail": "deep" }))
+        .await;
     let message = detail["error"]["message"].as_str().unwrap_or_default();
     assert!(message.contains("names, summary or full"), "{detail}");
 
     // MCP-T3 S4: an outside client gets full path detail by default (GOAT 1 describe.ts:264).
-    let full = mcp_describe(&client, &mcp_url, &token, json!({ "path": "thread.read" })).await;
+    let full = mcp.describe(&token, json!({ "path": "thread.read" })).await;
     assert!(full["value"]["entry"]["inputSchema"].is_object(), "{full}");
     // A name that is no path or resource is searched.
-    let searched = mcp_describe(
-        &client,
-        &mcp_url,
-        &token,
-        json!({ "path": "launch thread", "detail": "full" }),
-    )
-    .await;
+    let searched = mcp
+        .describe(&token, json!({ "path": "launch thread", "detail": "full" }))
+        .await;
     assert_eq!(searched["value"]["depth"], "search", "{searched}");
     // detail full describes paths, so the search it becomes uses summary (no input schemas).
     assert!(
@@ -1633,7 +1381,7 @@ async fn describe_shows_nested_argument_shapes_and_errors_name_the_misfit() {
         "{searched}"
     );
     // goat_call on an unknown path names it and points at search (GOAT 1 handlers.ts:39-49).
-    let unknown = mcp_call(&client, &mcp_url, &token, "thread.lunch", json!({})).await;
+    let unknown = mcp.call(&token, "thread.lunch", json!({})).await;
     assert_eq!(unknown["error"]["code"], "not_found", "{unknown}");
     assert_eq!(unknown["error"]["reason"], "unknown_path", "{unknown}");
     let message = unknown["error"]["message"].as_str().unwrap_or_default();
@@ -1651,77 +1399,33 @@ async fn describe_shows_nested_argument_shapes_and_errors_name_the_misfit() {
 /// thread-only, and a wait above 60 s is refused at the edge.
 #[tokio::test]
 async fn outside_client_gets_the_reply_to_its_own_send_without_polling() {
-    let dir = tempfile::tempdir().unwrap();
-    let work_dir = dir.path().join("workspace");
-    std::fs::create_dir_all(&work_dir).unwrap();
-    let fake = FakeEngine::new(FakeScript {
-        auto_finish: false,
-        ..FakeScript::default()
-    });
-    let running =
-        goat2_host::server::start_with_engine(cfg(dir.path()), Some(Arc::new(fake.clone())))
-            .await
-            .unwrap();
-    let mcp_url = running.ready.mcp_url.clone();
-    let client = reqwest::Client::new();
-    let target = create_thread(
-        &running.host,
-        "reply-target",
-        "Reply Target",
-        None,
-        &work_dir,
-        Some(RuntimeMode::ApprovalRequired),
-    )
-    .await;
-    let (_, full_token, _) = create_client_token_cli(
-        dir.path(),
-        &[
-            "auth",
-            "client",
-            "create",
-            "--label",
-            "Reply Client",
-            "--mode",
-            "full-access",
-            "--json",
-        ],
-    );
-    let (_, ro_token, _) = create_client_token_cli(
-        dir.path(),
-        &[
-            "auth",
-            "client",
-            "create",
-            "--label",
-            "Reply Reader",
-            "--mode",
-            "read-only",
-            "--json",
-        ],
-    );
+    let (dir, work_dir) = workspace();
+    let (fake, running) = start_with_active_engine(dir.path()).await;
+    let mcp = Mcp::new(running.ready.mcp_url.clone());
+    let target = approval_thread(&running.host, "reply-target", "Reply Target", &work_dir).await;
+    let (_, full_token, _) =
+        create_client_token_cli(dir.path(), "Reply Client", Some("full-access"));
+    let (_, ro_token, _) = create_client_token_cli(dir.path(), "Reply Reader", Some("read-only"));
 
-    let too_long = mcp_call(
-        &client,
-        &mcp_url,
-        &full_token,
-        "thread.send",
-        json!({"threadId": target, "text": "never", "waitForReply": true, "waitTimeoutMs": 60001}),
-    )
-    .await;
+    let too_long = mcp
+        .call(
+            &full_token,
+            "thread.send",
+            json!({
+                "threadId": target,
+                "text": "never",
+                "waitForReply": true,
+                "waitTimeoutMs": 60001
+            }),
+        )
+        .await;
     assert_eq!(too_long["status"], "error", "{too_long}");
     assert_eq!(too_long["error"]["reason"], "invalid_params", "{too_long}");
 
     let sending = {
-        let (client, url, token, target) = (
-            client.clone(),
-            mcp_url.clone(),
-            full_token.clone(),
-            target.clone(),
-        );
+        let (mcp, token, target) = (mcp.clone(), full_token.clone(), target.clone());
         tokio::spawn(async move {
-            mcp_call(
-                &client,
-                &url,
+            mcp.call(
                 &token,
                 "thread.send",
                 json!({"threadId": target, "text": "outside question", "waitForReply": true,
@@ -1730,14 +1434,7 @@ async fn outside_client_gets_the_reply_to_its_own_send_without_polling() {
             .await
         })
     };
-    let deadline = Instant::now() + Duration::from_secs(15);
-    while fake.active_turn(&target).is_none() {
-        assert!(
-            Instant::now() < deadline,
-            "the sent message never started a run"
-        );
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    wait_for_turn(&fake, &target, "the sent message never started a run").await;
     assert!(fake.finish_turn(&target, "outside answer"));
     let sent = sending.await.unwrap();
     assert_eq!(sent["status"], "ok", "{sent}");
@@ -1748,27 +1445,24 @@ async fn outside_client_gets_the_reply_to_its_own_send_without_polling() {
     let baseline = value["baselineSeq"].as_u64().expect("baselineSeq");
 
     // A read-only client waits for that reply the way thread.read lets it read it.
-    let waited = mcp_call(
-        &client,
-        &mcp_url,
-        &ro_token,
-        "thread.wait",
-        json!({"threadId": target, "afterSeq": baseline, "inputId": value["inputId"],
+    let waited = mcp
+        .call_ok(
+            &ro_token,
+            "thread.wait",
+            json!({"threadId": target, "afterSeq": baseline, "inputId": value["inputId"],
             "returnReply": true, "timeoutMs": 1000}),
-    )
-    .await;
-    assert_eq!(waited["status"], "ok", "{waited}");
+        )
+        .await;
     assert_eq!(waited["value"]["outcome"], "replied", "{waited}");
     assert_eq!(waited["value"]["replyText"], "outside answer", "{waited}");
 
-    let plain = mcp_call(
-        &client,
-        &mcp_url,
-        &ro_token,
-        "thread.wait",
-        json!({"threadId": target, "timeoutMs": 10}),
-    )
-    .await;
+    let plain = mcp
+        .call(
+            &ro_token,
+            "thread.wait",
+            json!({"threadId": target, "timeoutMs": 10}),
+        )
+        .await;
     assert_eq!(plain["status"], "error", "{plain}");
     assert_eq!(
         plain["error"]["reason"], "thread_credential_required",
@@ -1819,141 +1513,39 @@ impl SseMessages {
     }
 }
 
-async fn listen_replies(
-    client: &reqwest::Client,
-    mcp_url: &str,
-    token: &str,
-    uris: &[String],
-) -> SseMessages {
-    let response = client
-        .post(mcp_url)
-        .bearer_auth(token)
-        .header("accept", "application/json, text/event-stream")
-        .header("mcp-protocol-version", "2026-07-28")
-        .header("mcp-method", "subscriptions/listen")
-        .json(&json!({
-            "jsonrpc": "2.0",
-            "id": 7,
-            "method": "subscriptions/listen",
-            "params": {
-                "_meta": {
-                    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-                    "io.modelcontextprotocol/clientCapabilities": {}
-                },
-                "notifications": {"resourceSubscriptions": uris}
-            }
-        }))
-        .send()
-        .await
-        .expect("POST subscriptions/listen");
-    if response.status().as_u16() != 200 {
-        let status = response.status().as_u16();
-        panic!(
-            "listen refused with {status}: {}",
-            response.text().await.unwrap_or_default()
-        );
-    }
-    let content_type = response
-        .headers()
-        .get("content-type")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("")
-        .to_owned();
-    assert!(
-        content_type.starts_with("text/event-stream"),
-        "{content_type}"
-    );
-    SseMessages {
-        response,
-        buffer: String::new(),
-    }
-}
-
 /// Lane goat2_mcp_reply_delivery S2: a thread's replies are an MCP resource,
 /// `goat://threads/<threadId>/replies`, on the stateless `/mcp`: `resources/read` gives where they
 /// stand, and an MCP 2026-07-28 `subscriptions/listen` streams `notifications/resources/updated`
 /// when a run ends, under `thread.read`'s authorization (a read-only client token may listen).
 #[tokio::test]
 async fn outside_client_listens_to_a_threads_replies_resource() {
-    let dir = tempfile::tempdir().unwrap();
-    let work_dir = dir.path().join("workspace");
-    std::fs::create_dir_all(&work_dir).unwrap();
-    let fake = FakeEngine::new(FakeScript {
-        auto_finish: false,
-        ..FakeScript::default()
-    });
-    let running =
-        goat2_host::server::start_with_engine(cfg(dir.path()), Some(Arc::new(fake.clone())))
-            .await
-            .unwrap();
-    let mcp_url = running.ready.mcp_url.clone();
-    let client = reqwest::Client::new();
-    let target = create_thread(
-        &running.host,
-        "replies-target",
-        "Replies Target",
-        None,
-        &work_dir,
-        Some(RuntimeMode::ApprovalRequired),
-    )
-    .await;
+    let (dir, work_dir) = workspace();
+    let (fake, running) = start_with_active_engine(dir.path()).await;
+    let mcp = Mcp::new(running.ready.mcp_url.clone());
+    let target =
+        approval_thread(&running.host, "replies-target", "Replies Target", &work_dir).await;
     let uri = format!("goat://threads/{target}/replies");
-    let (_, full_token, _) = create_client_token_cli(
-        dir.path(),
-        &[
-            "auth",
-            "client",
-            "create",
-            "--label",
-            "Replies Writer",
-            "--mode",
-            "full-access",
-            "--json",
-        ],
-    );
-    let (_, ro_token, _) = create_client_token_cli(
-        dir.path(),
-        &[
-            "auth",
-            "client",
-            "create",
-            "--label",
-            "Replies Reader",
-            "--mode",
-            "read-only",
-            "--json",
-        ],
-    );
+    let (_, full_token, _) =
+        create_client_token_cli(dir.path(), "Replies Writer", Some("full-access"));
+    let (_, ro_token, _) = create_client_token_cli(dir.path(), "Replies Reader", Some("read-only"));
 
-    let init = mcp_rpc(
-        &client,
-        &mcp_url,
-        &ro_token,
-        "initialize",
-        initialize_params(),
-    )
-    .await;
+    let init = mcp.rpc(&ro_token, "initialize", initialize_params()).await;
     assert_eq!(
         init["result"]["capabilities"]["resources"]["subscribe"], true,
         "{init}"
     );
-    let templates = mcp_rpc(
-        &client,
-        &mcp_url,
-        &ro_token,
-        "resources/templates/list",
-        json!({}),
-    )
-    .await;
+    let templates = mcp
+        .rpc(&ro_token, "resources/templates/list", json!({}))
+        .await;
     assert_eq!(
         templates["result"]["resourceTemplates"][0]["uriTemplate"],
         "goat://threads/{threadId}/replies",
         "{templates}"
     );
     let read = |token: String| {
-        let (client, url, uri) = (client.clone(), mcp_url.clone(), uri.clone());
+        let (mcp, uri) = (mcp.clone(), uri.clone());
         async move {
-            let res = mcp_rpc(&client, &url, &token, "resources/read", json!({"uri": uri})).await;
+            let res = mcp.rpc(&token, "resources/read", json!({"uri": uri})).await;
             let text = res["result"]["contents"][0]["text"]
                 .as_str()
                 .expect("text contents")
@@ -1966,13 +1558,9 @@ async fn outside_client_listens_to_a_threads_replies_resource() {
     assert_eq!(before["running"], false);
     assert!(before.get("lastReply").is_none(), "{before}");
 
-    let mut stream = listen_replies(
-        &client,
-        &mcp_url,
-        &ro_token,
-        &[uri.clone(), "file:///etc/passwd".into()],
-    )
-    .await;
+    let mut stream = mcp
+        .listen_replies(&ro_token, &[uri.clone(), "file:///etc/passwd".into()])
+        .await;
     let ack = stream.next().await;
     assert_eq!(
         ack["method"], "notifications/subscriptions/acknowledged",
@@ -1993,20 +1581,13 @@ async fn outside_client_listens_to_a_threads_replies_resource() {
     );
     assert_eq!(initial["params"]["uri"], uri.as_str(), "{initial}");
 
-    let sent = mcp_call(
-        &client,
-        &mcp_url,
+    mcp.call_ok(
         &full_token,
         "thread.send",
         json!({"threadId": target, "text": "hello"}),
     )
     .await;
-    assert_eq!(sent["status"], "ok", "{sent}");
-    let deadline = Instant::now() + Duration::from_secs(15);
-    while fake.active_turn(&target).is_none() {
-        assert!(Instant::now() < deadline, "the message never started a run");
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    wait_for_turn(&fake, &target, "the message never started a run").await;
     // The run's start changed "running": that is an update too (review round 1 P2).
     let started = stream.next().await;
     assert_eq!(
@@ -2030,13 +1611,9 @@ async fn outside_client_listens_to_a_threads_replies_resource() {
     drop(stream);
 
     // A thread this machine does not have ends the listen with an error.
-    let mut missing = listen_replies(
-        &client,
-        &mcp_url,
-        &ro_token,
-        &["goat://threads/thr_missing/replies".into()],
-    )
-    .await;
+    let mut missing = mcp
+        .listen_replies(&ro_token, &["goat://threads/thr_missing/replies".into()])
+        .await;
     let first = missing.next().await;
     let end = if first.get("error").is_some() {
         first
@@ -2052,75 +1629,28 @@ async fn outside_client_listens_to_a_threads_replies_resource() {
 /// never sees it, reading by cursor changes nothing, and a thread (which gets wakes) is refused.
 #[tokio::test]
 async fn outside_client_fetches_missed_replies_from_its_inbox() {
-    let dir = tempfile::tempdir().unwrap();
-    let work_dir = dir.path().join("workspace");
-    std::fs::create_dir_all(&work_dir).unwrap();
-    let fake = FakeEngine::new(FakeScript {
-        auto_finish: false,
-        ..FakeScript::default()
-    });
-    let running =
-        goat2_host::server::start_with_engine(cfg(dir.path()), Some(Arc::new(fake.clone())))
-            .await
-            .unwrap();
-    let mcp_url = running.ready.mcp_url.clone();
-    let client = reqwest::Client::new();
-    let target = create_thread(
-        &running.host,
-        "inbox-target",
-        "Inbox Target",
-        None,
-        &work_dir,
-        Some(RuntimeMode::ApprovalRequired),
-    )
-    .await;
-    let token = |label: &str, mode: &str| {
-        create_client_token_cli(
-            dir.path(),
-            &[
-                "auth", "client", "create", "--label", label, "--mode", mode, "--json",
-            ],
-        )
-        .1
-    };
-    let (a, b, ro) = (
-        token("Inbox A", "full-access"),
-        token("Inbox B", "full-access"),
-        token("Inbox Reader", "read-only"),
-    );
+    let (dir, work_dir) = workspace();
+    let (fake, running) = start_with_active_engine(dir.path()).await;
+    let mcp = Mcp::new(running.ready.mcp_url.clone());
+    let target = approval_thread(&running.host, "inbox-target", "Inbox Target", &work_dir).await;
+    let a = create_client_token_cli(dir.path(), "Inbox A", Some("full-access")).1;
+    let b = create_client_token_cli(dir.path(), "Inbox B", Some("full-access")).1;
+    let ro = create_client_token_cli(dir.path(), "Inbox Reader", Some("read-only")).1;
 
-    let sent = mcp_call(
-        &client,
-        &mcp_url,
-        &a,
-        "thread.send",
-        json!({"threadId": target, "text": "while you were away"}),
-    )
-    .await;
-    assert_eq!(sent["status"], "ok", "{sent}");
+    let sent = mcp
+        .call_ok(
+            &a,
+            "thread.send",
+            json!({"threadId": target, "text": "while you were away"}),
+        )
+        .await;
     assert_eq!(sent["value"]["inbox"], "watching", "{sent}");
     let input = sent["value"]["inputId"].as_str().unwrap().to_owned();
-    let deadline = Instant::now() + Duration::from_secs(15);
-    while fake.active_turn(&target).is_none() {
-        assert!(Instant::now() < deadline, "the message never started a run");
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    wait_for_turn(&fake, &target, "the message never started a run").await;
     assert!(fake.finish_turn(&target, "the answer you missed"));
 
     // A comes back later and reads its inbox from the start.
-    let deadline = Instant::now() + Duration::from_secs(15);
-    let inbox = loop {
-        let inbox = mcp_call(&client, &mcp_url, &a, "thread.replies_inbox", json!({})).await;
-        assert_eq!(inbox["status"], "ok", "{inbox}");
-        if inbox["value"]["deliveries"]
-            .as_array()
-            .is_some_and(|d| !d.is_empty())
-        {
-            break inbox["value"].clone();
-        }
-        assert!(Instant::now() < deadline, "no delivery filed: {inbox}");
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    };
+    let inbox = mcp.inbox_until_delivered(&a, None).await;
     let delivery = &inbox["deliveries"][0];
     assert_eq!(delivery["inReplyToInputId"], input.as_str(), "{inbox}");
     assert_eq!(delivery["threadId"], target.as_str(), "{inbox}");
@@ -2134,16 +1664,15 @@ async fn outside_client_fetches_missed_replies_from_its_inbox() {
     assert_eq!(inbox["pending"], 0, "{inbox}");
 
     // After the cursor nothing is new, and the read removed nothing.
-    let after = mcp_call(
-        &client,
-        &mcp_url,
-        &a,
-        "thread.replies_inbox",
-        json!({"afterDeliveryId": inbox["nextAfterDeliveryId"]}),
-    )
-    .await;
+    let after = mcp
+        .call(
+            &a,
+            "thread.replies_inbox",
+            json!({"afterDeliveryId": inbox["nextAfterDeliveryId"]}),
+        )
+        .await;
     assert_eq!(after["value"]["deliveries"], json!([]), "{after}");
-    let again = mcp_call(&client, &mcp_url, &a, "thread.replies_inbox", json!({})).await;
+    let again = mcp.call(&a, "thread.replies_inbox", json!({})).await;
     assert_eq!(
         again["value"]["deliveries"].as_array().map(Vec::len),
         Some(1),
@@ -2152,47 +1681,18 @@ async fn outside_client_fetches_missed_replies_from_its_inbox() {
 
     // Other clients' inboxes do not hold A's reply.
     for other in [&b, &ro] {
-        let theirs = mcp_call(&client, &mcp_url, other, "thread.replies_inbox", json!({})).await;
-        assert_eq!(theirs["status"], "ok", "{theirs}");
+        let theirs = mcp.call_ok(other, "thread.replies_inbox", json!({})).await;
         assert_eq!(theirs["value"]["deliveries"], json!([]), "{theirs}");
     }
 
     // A thread gets its children's results as wakes: the inbox is for outside clients.
     let (_, thread_token) =
         start_thread_and_get_mcp_token(&running.host, &fake, "inbox-agent", &work_dir).await;
-    let refused = mcp_call(
-        &client,
-        &mcp_url,
-        &thread_token,
-        "thread.replies_inbox",
-        json!({}),
-    )
-    .await;
+    let refused = mcp
+        .call(&thread_token, "thread.replies_inbox", json!({}))
+        .await;
     assert_eq!(refused["status"], "error", "{refused}");
     assert_eq!(refused["error"]["reason"], "not_allowed", "{refused}");
-}
-
-/// Polls `thread.replies_inbox` (from `after`) until it holds a delivery.
-async fn inbox_until_delivered(
-    client: &reqwest::Client,
-    mcp_url: &str,
-    token: &str,
-    after: Option<&Value>,
-) -> Value {
-    let args = after.map_or(json!({}), |a| json!({"afterDeliveryId": a}));
-    let deadline = Instant::now() + Duration::from_secs(15);
-    loop {
-        let inbox = mcp_call(client, mcp_url, token, "thread.replies_inbox", args.clone()).await;
-        assert_eq!(inbox["status"], "ok", "{inbox}");
-        if inbox["value"]["deliveries"]
-            .as_array()
-            .is_some_and(|d| !d.is_empty())
-        {
-            return inbox["value"].clone();
-        }
-        assert!(Instant::now() < deadline, "no delivery filed: {inbox}");
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
 }
 
 /// S3 round 1: a host restart drops the inbox. A cursor from before it is not compared with the new
@@ -2201,73 +1701,30 @@ async fn inbox_until_delivered(
 /// deleted before it answered files a failed delivery instead of leaving the watch to expire.
 #[tokio::test]
 async fn outside_client_inbox_recovers_after_a_host_restart() {
-    let dir = tempfile::tempdir().unwrap();
-    let work_dir = dir.path().join("workspace");
-    std::fs::create_dir_all(&work_dir).unwrap();
+    let (dir, work_dir) = workspace();
     let client = reqwest::Client::new();
-    let fake1 = FakeEngine::new(FakeScript {
-        auto_finish: false,
-        ..FakeScript::default()
-    });
-    let running1 =
-        goat2_host::server::start_with_engine(cfg(dir.path()), Some(Arc::new(fake1.clone())))
-            .await
-            .unwrap();
-    let target = create_thread(
-        &running1.host,
-        "inbox-restart",
-        "Inbox Restart",
-        None,
-        &work_dir,
-        Some(RuntimeMode::ApprovalRequired),
-    )
-    .await;
-    let (_, a, _) = create_client_token_cli(
-        dir.path(),
-        &[
-            "auth",
-            "client",
-            "create",
-            "--label",
-            "Inbox Restart",
-            "--mode",
-            "full-access",
-            "--json",
-        ],
-    );
+    let (fake1, running1) = start_with_active_engine(dir.path()).await;
+    let target = approval_thread(&running1.host, "inbox-restart", "Inbox Restart", &work_dir).await;
+    let (_, a, _) = create_client_token_cli(dir.path(), "Inbox Restart", Some("full-access"));
+    let mcp = Mcp {
+        client,
+        url: running1.ready.mcp_url.clone(),
+    };
     let keyed =
         json!({"threadId": target, "text": "answer me", "clientRequestId": "inbox-restart"});
-    let sent = mcp_call(
-        &client,
-        &running1.ready.mcp_url,
-        &a,
-        "thread.send",
-        keyed.clone(),
-    )
-    .await;
+    let sent = mcp.call(&a, "thread.send", keyed.clone()).await;
     assert_eq!(sent["value"]["inbox"], "watching", "{sent}");
     let input = sent["value"]["inputId"].clone();
     // A retry while the reply is pending (the edge replays the keyed answer) watches nothing twice.
-    let retry = mcp_call(
-        &client,
-        &running1.ready.mcp_url,
-        &a,
-        "thread.send",
-        keyed.clone(),
-    )
-    .await;
+    let retry = mcp.call(&a, "thread.send", keyed.clone()).await;
     assert_eq!(
         (&retry["value"]["inputId"], &retry["value"]["inbox"]),
         (&input, &json!("watching")),
         "{retry}"
     );
-    let deadline = Instant::now() + Duration::from_secs(15);
-    while fake1.active_turn(&target).is_none() {
-        assert!(Instant::now() < deadline, "the message never started a run");
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    wait_for_turn(&fake1, &target, "the message never started a run").await;
     assert!(fake1.finish_turn(&target, "answered before the restart"));
-    let before = inbox_until_delivered(&client, &running1.ready.mcp_url, &a, None).await;
+    let before = mcp.inbox_until_delivered(&a, None).await;
     assert_eq!(
         before["deliveries"].as_array().map(Vec::len),
         Some(1),
@@ -2276,24 +1733,18 @@ async fn outside_client_inbox_recovers_after_a_host_restart() {
     let old_cursor = before["nextAfterDeliveryId"].clone();
     running1.shutdown().await;
 
-    let fake2 = FakeEngine::new(FakeScript {
-        auto_finish: false,
-        ..FakeScript::default()
-    });
-    let running2 =
-        goat2_host::server::start_with_engine(cfg(dir.path()), Some(Arc::new(fake2.clone())))
-            .await
-            .unwrap();
-    let mcp_url = running2.ready.mcp_url.clone();
-    let after_restart = mcp_call(
-        &client,
-        &mcp_url,
-        &a,
-        "thread.replies_inbox",
-        json!({"afterDeliveryId": old_cursor}),
-    )
-    .await;
-    assert_eq!(after_restart["status"], "ok", "{after_restart}");
+    let (fake2, running2) = start_with_active_engine(dir.path()).await;
+    let mcp = Mcp {
+        url: running2.ready.mcp_url.clone(),
+        ..mcp
+    };
+    let after_restart = mcp
+        .call_ok(
+            &a,
+            "thread.replies_inbox",
+            json!({"afterDeliveryId": old_cursor}),
+        )
+        .await;
     assert_eq!(
         after_restart["value"]["deliveries"],
         json!([]),
@@ -2307,10 +1758,10 @@ async fn outside_client_inbox_recovers_after_a_host_restart() {
 
     // The keyed retry (replayed from the durable key store) watches its message again and files
     // the reply it already got.
-    let retry = mcp_call(&client, &mcp_url, &a, "thread.send", keyed.clone()).await;
+    let retry = mcp.call(&a, "thread.send", keyed.clone()).await;
     assert_eq!(retry["value"]["inputId"], input, "{retry}");
     assert_eq!(retry["value"]["inbox"], "watching", "{retry}");
-    let refiled = inbox_until_delivered(&client, &mcp_url, &a, None).await;
+    let refiled = mcp.inbox_until_delivered(&a, None).await;
     let delivery = &refiled["deliveries"][0];
     assert_eq!(delivery["inReplyToInputId"], input, "{refiled}");
     assert_eq!(delivery["outcome"], "replied", "{refiled}");
@@ -2319,72 +1770,52 @@ async fn outside_client_inbox_recovers_after_a_host_restart() {
         "{refiled}"
     );
     let cursor = refiled["nextAfterDeliveryId"].clone();
-    let again = mcp_call(&client, &mcp_url, &a, "thread.send", keyed).await;
+    let again = mcp.call(&a, "thread.send", keyed).await;
     assert_eq!(again["value"]["inbox"], "delivered", "{again}");
-    let all = mcp_call(&client, &mcp_url, &a, "thread.replies_inbox", json!({})).await;
+    let all = mcp.call(&a, "thread.replies_inbox", json!({})).await;
     assert_eq!(
         all["value"]["deliveries"].as_array().map(Vec::len),
         Some(1),
         "{all}"
     );
 
-    let bad = mcp_call(
-        &client,
-        &mcp_url,
-        &a,
-        "thread.replies_inbox",
-        json!({"afterDeliveryId": "12"}),
-    )
-    .await;
+    let bad = mcp
+        .call(&a, "thread.replies_inbox", json!({"afterDeliveryId": "12"}))
+        .await;
     assert_eq!(bad["status"], "error", "{bad}");
     assert_eq!(bad["error"]["reason"], "invalid_params", "{bad}");
 
     // A thread deleted before it answered: each watch ends with a failed delivery saying so, the
     // running message's with the run deletion ended, and the message queued behind it (no run
     // ever takes it; its watch only sees the thread's feed close) without one.
-    let doomed = create_thread(
-        &running2.host,
-        "inbox-deleted",
-        "Inbox Deleted",
-        None,
-        &work_dir,
-        Some(RuntimeMode::ApprovalRequired),
-    )
-    .await;
-    let sent = mcp_call(
-        &client,
-        &mcp_url,
-        &a,
-        "thread.send",
-        json!({"threadId": doomed, "text": "you will be deleted"}),
-    )
-    .await;
+    let doomed = approval_thread(&running2.host, "inbox-deleted", "Inbox Deleted", &work_dir).await;
+    let sent = mcp
+        .call(
+            &a,
+            "thread.send",
+            json!({"threadId": doomed, "text": "you will be deleted"}),
+        )
+        .await;
     assert_eq!(sent["value"]["inbox"], "watching", "{sent}");
-    let deadline = Instant::now() + Duration::from_secs(15);
-    while fake2.active_turn(&doomed).is_none() {
-        assert!(Instant::now() < deadline, "the message never started a run");
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    let queued = mcp_call(
-        &client,
-        &mcp_url,
-        &a,
-        "thread.send",
-        json!({"threadId": doomed, "text": "after that", "mode": "followup"}),
-    )
-    .await;
+    wait_for_turn(&fake2, &doomed, "the message never started a run").await;
+    let queued = mcp
+        .call(
+            &a,
+            "thread.send",
+            json!({"threadId": doomed, "text": "after that", "mode": "followup"}),
+        )
+        .await;
     assert_eq!(queued["value"]["inbox"], "watching", "{queued}");
     running2.host.delete_thread(&doomed).await.unwrap();
     let deadline = Instant::now() + Duration::from_secs(15);
     let failed = loop {
-        let inbox = mcp_call(
-            &client,
-            &mcp_url,
-            &a,
-            "thread.replies_inbox",
-            json!({"afterDeliveryId": cursor}),
-        )
-        .await;
+        let inbox = mcp
+            .call(
+                &a,
+                "thread.replies_inbox",
+                json!({"afterDeliveryId": cursor}),
+            )
+            .await;
         if inbox["value"]["deliveries"]
             .as_array()
             .is_some_and(|d| d.len() == 2)
@@ -2424,61 +1855,23 @@ async fn outside_client_inbox_recovers_after_a_host_restart() {
 #[tokio::test]
 async fn display_parent_http_replay_is_caller_scoped_and_rechecks_the_destination() {
     let dir = tempfile::tempdir().unwrap();
-    let fake = FakeEngine::new(FakeScript {
-        auto_finish: false,
-        ..Default::default()
-    });
-    let running =
-        goat2_host::server::start_with_engine(cfg(dir.path()), Some(Arc::new(fake.clone())))
-            .await
-            .unwrap();
-    let client = reqwest::Client::new();
+    let (fake, running) = start_with_active_engine(dir.path()).await;
+    let mcp = Mcp::new(running.ready.mcp_url.clone());
     let (id, thread_token) =
         start_thread_and_get_mcp_token(&running.host, &fake, "owner", dir.path()).await;
-    let (_, token, _) = create_client_token_cli(
-        dir.path(),
-        &["auth", "client", "create", "--label", "Organizer", "--json"],
-    );
-    let low = RuntimeMode::ApprovalRequired;
-    let child = create_thread(
-        &running.host,
-        "child",
-        "Child",
-        None,
-        dir.path(),
-        Some(low.clone()),
-    )
-    .await;
-    let parent = create_thread(
-        &running.host,
-        "parent",
-        "Parent",
-        None,
-        dir.path(),
-        Some(low.clone()),
-    )
-    .await;
-    let other = create_thread(&running.host, "other", "Other", None, dir.path(), Some(low)).await;
-    let call = async |grant: &str, args: Value| {
-        mcp_call(
-            &client,
-            &running.ready.mcp_url,
-            grant,
-            "thread.organize",
-            args,
-        )
-        .await
-    };
+    let (_, token, _) = create_client_token_cli(dir.path(), "Organizer", None);
+    let child = approval_thread(&running.host, "child", "Child", dir.path()).await;
+    let parent = approval_thread(&running.host, "parent", "Parent", dir.path()).await;
+    let other = approval_thread(&running.host, "other", "Other", dir.path()).await;
+    let call = async |grant: &str, args: Value| mcp.call(grant, "thread.organize", args).await;
     let read_parent = async |grant: &str, source: &ThreadId| {
-        let read = mcp_call(
-            &client,
-            &running.ready.mcp_url,
-            grant,
-            "thread.read",
-            json!({"threadId":source,"view":"summary"}),
-        )
-        .await;
-        assert_eq!(read["status"], "ok", "{read}");
+        let read = mcp
+            .call_ok(
+                grant,
+                "thread.read",
+                json!({"threadId":source,"view":"summary"}),
+            )
+            .await;
         read["value"]["card"]
             .get("organizedParentThreadId")
             .cloned()

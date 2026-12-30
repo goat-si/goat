@@ -256,10 +256,7 @@ function serializeAnchor(anchor: Element, inTableCell: boolean): string {
   return markdownAnchor(label, href, inTableCell);
 }
 
-/**
- * GFM splits a table row at every unescaped pipe, but its math-aware parsing
- * keeps a formula's pipes in the cell, so formula source is copied unescaped.
- */
+/** The math parser keeps formula pipes inside GFM cells, so escaping them would alter the copied source. */
 function escapeTablePipes(text: string, inTableCell: boolean): string {
   return inTableCell ? text.replaceAll("|", "\\|") : text;
 }
@@ -287,7 +284,6 @@ function serializeNode(node: Node, inTableCell = false): string {
   }
   const markdownCopy = element.getAttribute("data-markdown-copy");
   if (markdownCopy !== null) {
-    // A diagram copies as its fenced source, which is code too.
     if (element.hasAttribute("data-markdown-mermaid")) {
       return verbatimBlock(escapeTablePipes(markdownCopy.trimEnd(), inTableCell));
     }
@@ -439,7 +435,6 @@ export function mathWrapperOf(element: Element | null): Element | null {
   return element?.closest(MATH_SELECTOR) ?? null;
 }
 
-/** A cell's text on one line, with each formula as its TeX. */
 function csvCellText(cell: Element): string {
   const parts: string[] = [];
   collectHtmlCellText(cell, parts, false);
@@ -465,7 +460,6 @@ export function serializeTableElementToCsv(table: Element): string {
 }
 
 const TABLE_SECTION_TAGS = new Set(["THEAD", "TBODY", "TFOOT"]);
-// Elements that start a new line inside a copied cell.
 const HTML_CELL_BLOCK_TAGS = new Set([
   "ARTICLE",
   "BLOCKQUOTE",
@@ -509,7 +503,6 @@ const CELL_LINE_BREAK = "\u0002";
 // HTML's collapsible whitespace; a nonbreaking space is content.
 const COLLAPSIBLE_WHITESPACE = /[ \t\n\r\f]+/g;
 
-/** Preformatted text keeps its lines and spacing as breaks and nonbreaking spaces. */
 function preformattedCellText(text: string): string {
   return text
     .replace(/\r\n?|\n/g, CELL_LINE_BREAK)
@@ -517,7 +510,6 @@ function preformattedCellText(text: string): string {
     .replaceAll(" ", "\u00a0");
 }
 
-/** Collects a cell's text with block edges and breaks marked, and each formula as its TeX. */
 function collectHtmlCellText(node: Node, parts: string[], preformatted: boolean): void {
   for (const child of node.childNodes) {
     if (child.nodeType === Node.TEXT_NODE) {
@@ -552,10 +544,7 @@ function collectHtmlCellText(node: Node, parts: string[], preformatted: boolean)
   }
 }
 
-/**
- * Every explicit break stays a <br>, including repeated and edge ones. Block edges
- * become one break between content, and none where a break already ends the line.
- */
+/** Preserve explicit breaks even at edges. Add one break between blocks only where none exists. */
 function htmlCellContent(cell: Element): string {
   const parts: string[] = [];
   collectHtmlCellText(cell, parts, false);
@@ -657,11 +646,8 @@ function htmlTableSection(tag: string, rows: ReadonlyArray<Element>, rtl: boolea
   return hasCells ? [`  <${tag}>`, ...lines, `  </${tag}>`] : [];
 }
 
-/**
- * Inline-styled `<table>` markup without app chrome, so rich paste targets get a table.
- * Sections, header cells, spans, line breaks, direction, and alignment follow the source.
- * Cell content is text: inline formatting and link targets are not copied.
- */
+/** Rich paste needs an inline-styled table with the original structure and alignment.
+ * Keep cell text and breaks, dropping link targets and inline formatting. */
 export function serializeTableElementToHtml(table: Element): string {
   const direction = table.getAttribute("dir");
   const rtl =
@@ -772,7 +758,6 @@ function emptyListBoundary(
   return boundary;
 }
 
-/** Clones the selection and restores the markers shown for its copied list items. */
 function cloneWithListMarkers(range: Range, container: Element): void {
   const originalAncestor = range.commonAncestorContainer;
   const start = emptyListBoundary(

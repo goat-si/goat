@@ -1,5 +1,3 @@
-// The person's (or an agent's) arrangement of a two-line thread row: `layout.sidebarRowSlots`, ordered items per line.
-// Pure: the row draws it (components/sidebar/SidebarRowSlotLines.tsx) and the Theme Studio edits it.
 
 export const ROW_SLOT_LINES = ["top", "middle", "bottom"] as const;
 
@@ -38,7 +36,6 @@ export interface RowSlots {
   readonly keep: ReadonlyArray<"middle" | "bottom">;
 }
 
-/** What GOAT draws without an arrangement, as one: where the editor starts. */
 export const DEFAULT_ROW_SLOTS: RowSlots = {
   top: items("agents", "title", "terminals"),
   middle: items("projectName", "spacer", "pullRequest", "environment:compact"),
@@ -60,10 +57,7 @@ function readItem(raw: unknown): RowSlotItem | null {
   return { id, option: options.find((known) => known === option) ?? options[0] ?? null };
 }
 
-/**
- * An arrangement of any shape as a complete one, or null when there is none. Unknown and repeated items are left out, and
- * the title always shows.
- */
+/** Only spacers may repeat, and a saved layout cannot hide the title. */
 export function readRowSlots(raw: unknown): RowSlots | null {
   if (typeof raw !== "object" || raw === null) return null;
   const source = raw as Readonly<Record<string, unknown>>;

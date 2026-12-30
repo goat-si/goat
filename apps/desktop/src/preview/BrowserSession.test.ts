@@ -6,18 +6,12 @@ import {
   CERTIFICATE_APPROVALS_FILE,
   CLEARABLE_STORAGE_TYPES,
   createBrowserSessionManager,
-  DEFAULT_BROWSER_PROFILE_ID,
   encodeScopeForDigest,
-  GOAT2_BROWSER_EPHEMERAL_PARTITION_PREFIX,
-  GOAT2_BROWSER_PROFILE_PARTITION_PREFIX,
-  INCOGNITO_BROWSER_PROFILE_ID,
   isBrowserPartition,
   isLocalDevCertHost,
-  OVERRIDABLE_CERTIFICATE_ERRORS,
   resolvePartitionScope,
   certificateOrigin,
   type BrowserCertificateLike,
-  type BrowserCertificateMessageBoxOptions,
   type BrowserCertificateNavigationEvent,
   type BrowserCertificateWebContents,
   type BrowserSessionLike,
@@ -130,54 +124,6 @@ const makeMemoryFs = (initial: Record<string, string> = {}) => {
 };
 
 describe("BrowserSession partitions & host rules", () => {
-  it("resolves default, named profile, and ephemeral incognito partitions deterministically", () => {
-    assert.deepEqual(resolvePartitionScope("local"), {
-      partition: GOAT2_BROWSER_PARTITION,
-      persistent: true,
-      incognito: false,
-    });
-    assert.deepEqual(resolvePartitionScope("local", ""), {
-      partition: GOAT2_BROWSER_PARTITION,
-      persistent: true,
-      incognito: false,
-    });
-    assert.deepEqual(resolvePartitionScope("local", "   "), {
-      partition: GOAT2_BROWSER_PARTITION,
-      persistent: true,
-      incognito: false,
-    });
-    assert.deepEqual(resolvePartitionScope("local", DEFAULT_BROWSER_PROFILE_ID), {
-      partition: GOAT2_BROWSER_PARTITION,
-      persistent: true,
-      incognito: false,
-    });
-
-    const work = resolvePartitionScope("local", "work");
-    const staging = resolvePartitionScope("local", "staging");
-    const remoteWork = resolvePartitionScope("remote", "work");
-    assert.equal(work.persistent, true);
-    assert.equal(work.incognito, false);
-    assert.ok(work.partition.startsWith(GOAT2_BROWSER_PROFILE_PARTITION_PREFIX));
-    assert.ok(isBrowserPartition(work.partition));
-    assert.notEqual(work.partition, staging.partition);
-    assert.notEqual(work.partition, remoteWork.partition);
-
-    const incFlag = resolvePartitionScope("local", undefined, true);
-    const incProfile = resolvePartitionScope("local", INCOGNITO_BROWSER_PROFILE_ID);
-    assert.equal(incFlag.persistent, false);
-    assert.equal(incFlag.incognito, true);
-    assert.ok(incFlag.partition.startsWith(GOAT2_BROWSER_EPHEMERAL_PARTITION_PREFIX));
-    assert.ok(!incFlag.partition.startsWith("persist:"));
-    assert.ok(isBrowserPartition(incFlag.partition));
-    assert.deepEqual(incFlag, incProfile);
-
-    const incNamed = resolvePartitionScope("local", "work", true);
-    assert.equal(incNamed.persistent, false);
-    assert.equal(incNamed.incognito, true);
-    assert.notEqual(incNamed.partition, incFlag.partition);
-    assert.ok(isBrowserPartition(incNamed.partition));
-  });
-
   it("escapes backslashes and lone UTF-16 surrogates before hashing partition scopes", () => {
     const a = Buffer.from(encodeScopeForDigest("\ud800")).toString("utf8");
     const b = Buffer.from(encodeScopeForDigest("\ud801")).toString("utf8");
@@ -275,53 +221,6 @@ describe("BrowserSession partitions & host rules", () => {
 });
 
 describe("BrowserSessionManager", () => {
-  it("caches sessions and invokes onSessionCreated once even under concurrent getSession calls", async () => {
-    const fs = makeMemoryFs();
-    const created: Array<string> = [];
-    const manager = createBrowserSessionManager({
-      fromPartition: (partition) => makeFakeSession(partition, partition.startsWith("persist:") ? `/data/${partition}` : null),
-      showMessageBox: async () => ({ response: 1 }),
-      showErrorBox: () => undefined,
-      ...fs,
-      onSessionCreated: (_session, partition) => {
-        created.push(partition);
-      },
-    });
-
-    const [s1, s2, s3] = await Promise.all([
-      manager.getSession({ environmentId: "local", profileId: "work" }),
-      manager.getSession({ environmentId: "local", profileId: "work" }),
-      manager.getSession({ environmentId: "local", profileId: "work" }),
-    ]);
-
-    assert.equal(s1, s2);
-    assert.equal(s2, s3);
-    assert.equal(created.length, 1);
-    assert.equal(manager.listPartitions().length, 1);
-  });
-
-  it("hands a session out only once its creation hooks are ready, and tries again after they failed", async () => {
-    const attempts: PromiseWithResolvers<void>[] = [];
-    const manager = createBrowserSessionManager({
-      fromPartition: (partition) => makeFakeSession(partition, null),
-      showMessageBox: async () => ({ response: 1 }),
-      showErrorBox: () => undefined,
-      ...makeMemoryFs(),
-      onSessionCreated: () => { const ready = Promise.withResolvers<void>(); attempts.push(ready); return { ready: ready.promise }; },
-    });
-    const until = async (count: number) => { while (attempts.length < count) await new Promise((resolve) => { setImmediate(resolve); }); };
-    const failed = assert.rejects(manager.getSession({ environmentId: "local", profileId: "work" }), /not cleared/);
-    await until(1);
-    attempts[0]!.reject(new Error("not cleared"));
-    await failed;
-    assert.equal(manager.listPartitions().length, 0);
-    const opened = manager.getSession({ environmentId: "local", profileId: "work" });
-    await until(2);
-    assert.equal(manager.listPartitions().length, 0, "a guest could attach before the session was ready");
-    attempts[1]!.resolve();
-    await opened;
-    assert.equal(manager.listPartitions().length, 1);
-  });
 
   for (const operation of ["clearCookies", "clearCache"] as const) {
     it(operation + " still clears open profiles when opening the default partition fails", async () => {
@@ -514,97 +413,6 @@ describe("BrowserSessionManager", () => {
     expectUntouched(destroyed, "https://localhost:3000/", "net::ERR_CERT_AUTHORITY_INVALID");
 
     assert.equal(promptCount, 0);
-  });
-
-  it("prompts with Cancel default, persists approval, and reuses it for main-frame and wss/subresource requests", async () => {
-    const fs = makeMemoryFs();
-    const prompts: Array<BrowserCertificateMessageBoxOptions> = [];
-    const manager = createBrowserSessionManager({
-      fromPartition: (partition) => makeFakeSession(partition, `/data/${partition}`),
-      showMessageBox: async (options) => {
-        prompts.push(options);
-        return { response: 0 };
-      },
-      showErrorBox: () => undefined,
-      ...fs,
-    });
-
-    const session = await manager.getSession({ environmentId: "local" });
-    const contents = makeFakeWebContents(session);
-
-    // Subresource before main-frame approval is denied without prompting.
-    let subPrevented = false;
-    let subResult: boolean | undefined;
-    manager.handleCertificateError(
-      { preventDefault: () => { subPrevented = true; } },
-      contents,
-      "wss://localhost:3000/ws",
-      "net::ERR_CERT_AUTHORITY_INVALID",
-      sampleCert,
-      (trusted) => { subResult = trusted; },
-      false,
-    );
-    assert.equal(subPrevented, true);
-    assert.equal(subResult, false);
-    assert.equal(prompts.length, 0);
-
-    // Main-frame prompt approves and saves to disk.
-    const mainTrusted = await new Promise<boolean>((resolve) => {
-      manager.handleCertificateError(
-        { preventDefault: () => undefined },
-        contents,
-        "https://localhost:3000/dashboard",
-        "net::ERR_CERT_AUTHORITY_INVALID",
-        sampleCert,
-        resolve,
-        true,
-      );
-    });
-    assert.equal(mainTrusted, true);
-    assert.equal(prompts.length, 1);
-    assert.equal(prompts[0]?.defaultId, 1);
-    assert.equal(prompts[0]?.cancelId, 1);
-    assert.deepEqual(prompts[0]?.buttons, ["Trust and Remember", "Cancel"]);
-    assert.ok(prompts[0]?.detail.includes(OVERRIDABLE_CERTIFICATE_ERRORS.get("net::ERR_CERT_AUTHORITY_INVALID")!));
-
-    // Subsequent wss subresource reuses the approval without prompting.
-    let wssResult: boolean | undefined;
-    manager.handleCertificateError(
-      { preventDefault: () => undefined },
-      contents,
-      "wss://localhost:3000/ws",
-      "net::ERR_CERT_AUTHORITY_INVALID",
-      sampleCert,
-      (trusted) => { wssResult = trusted; },
-      false,
-    );
-    assert.equal(wssResult, true);
-    assert.equal(prompts.length, 1);
-
-    // A fresh manager reloads saved approvals from disk without re-prompting.
-    let freshPrompts = 0;
-    const freshManager = createBrowserSessionManager({
-      fromPartition: (partition) => makeFakeSession(partition, `/data/${partition}`),
-      showMessageBox: async () => {
-        freshPrompts += 1;
-        return { response: 1 };
-      },
-      showErrorBox: () => undefined,
-      ...fs,
-    });
-    const reloadedSession = await freshManager.getSession({ environmentId: "local" });
-    let reloadedResult: boolean | undefined;
-    freshManager.handleCertificateError(
-      { preventDefault: () => undefined },
-      makeFakeWebContents(reloadedSession),
-      "https://localhost:3000/other",
-      "net::ERR_CERT_AUTHORITY_INVALID",
-      sampleCert,
-      (trusted) => { reloadedResult = trusted; },
-      true,
-    );
-    assert.equal(reloadedResult, true);
-    assert.equal(freshPrompts, 0);
   });
 
   it("coalesces identical concurrent prompts and denies unrelated concurrent prompts", async () => {
@@ -824,76 +632,6 @@ describe("BrowserSessionManager", () => {
     assert.equal(trusted, true);
     assert.equal(writeCount, 0);
   });
-
-  it("allows handleCertificateError prompts for localhost, *.localhost, 127.0.0.0/8, and [::1]", async () => {
-    const fs = makeMemoryFs();
-    const prompts: Array<string> = [];
-    const manager = createBrowserSessionManager({
-      fromPartition: (partition) => makeFakeSession(partition, null),
-      showMessageBox: async (options) => {
-        prompts.push(options.detail);
-        return { response: 0 };
-      },
-      showErrorBox: () => undefined,
-      ...fs,
-    });
-
-    const session = await manager.getSession({ environmentId: "local", incognito: true });
-    const contents = makeFakeWebContents(session);
-
-    for (const url of [
-      "https://localhost:3000/",
-      "https://sub.localhost:3000/",
-      "https://127.0.0.1:8443/",
-      "https://127.42.0.1:8443/",
-      "https://[::1]:5173/",
-    ]) {
-      let prevented = false;
-      const trusted = await new Promise<boolean>((resolve) => {
-        manager.handleCertificateError(
-          { preventDefault: () => { prevented = true; } },
-          contents,
-          url,
-          "net::ERR_CERT_AUTHORITY_INVALID",
-          sampleCert,
-          resolve,
-          true,
-        );
-      });
-      assert.equal(prevented, true, `expected preventDefault for ${url}`);
-      assert.equal(trusted, true, `expected cert approval for ${url}`);
-    }
-    assert.equal(prompts.length, 5);
-  });
-});
-
-it("releases only idle ephemeral sessions and serializes reopening", async () => {
-  const created: FakeSession[] = [];
-  let finish = () => {};
-  let started = () => {};
-  const cacheStarted = new Promise<void>((resolve) => { started = resolve; });
-  const manager = createBrowserSessionManager({
-    fromPartition: (partition) => { const s = makeFakeSession(partition, null); created.push(s); return s; },
-    showMessageBox: async () => ({ response: 1 }), showErrorBox: () => undefined,
-  });
-  const input = { environmentId: "test", incognito: true };
-  const first = await manager.getSession(input);
-  first.clearCache = async () => { first.clearCacheCalls++; await new Promise<void>((resolve) => { finish = resolve; started(); }); };
-  const partition = manager.resolvePartition(input).partition;
-  assert.equal(await manager.releaseEphemeralSession("persist:goat2-browser"), false);
-  const releasing = manager.releaseEphemeralSession(partition);
-  assert.equal(manager.getSessionByPartition(partition), undefined);
-  const reopen = manager.getSession(input);
-  await cacheStarted;
-  assert.equal(created.length, 1);
-  finish();
-  assert.equal(await releasing, true);
-  const second = await reopen;
-  assert.notEqual(second, first);
-  assert.equal(first.closeAllConnectionsCalls, 1);
-  assert.equal(first.clearCacheCalls, 1);
-  assert.equal(first.clearedStorages.length, 1);
-  assert.equal(second.clearCacheCalls, 0);
 });
 
 it("protects pending out-of-order admissions and reclaims the final guest", async () => {

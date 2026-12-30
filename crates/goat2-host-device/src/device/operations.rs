@@ -32,41 +32,42 @@ const ERASE_TIMEOUT: Duration = Duration::from_secs(60);
 const PNG_SIGNATURE: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10];
 const AVDMANAGER_LIST_FAILED: &str = "[android-utils] Failed to run `avdmanager list avd`";
 
-fn simulator_list_failed_re() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
+fn simulator_list_failed_re() -> Option<&'static Regex> {
+    static RE: OnceLock<Option<Regex>> = OnceLock::new();
     RE.get_or_init(|| {
         Regex::new(
             r"^\[apple-utils\] (?:Failed to (?:run `xcrun simctl list devices|parse JSON output:|list devices:)|`xcrun simctl list devices --json` did not respond within )",
         )
-        .expect("valid simulator list failure regex")
+        .ok()
     })
+    .as_ref()
 }
 
-fn core_sim_plist_re() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| {
-        Regex::new(r"/CoreSimulator/Devices/[^/]+/device\.plist:$").expect("valid plist regex")
-    })
+fn core_sim_plist_re() -> Option<&'static Regex> {
+    static RE: OnceLock<Option<Regex>> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"/CoreSimulator/Devices/[^/]+/device\.plist:$").ok())
+        .as_ref()
 }
 
-fn enoent_re() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| {
-        Regex::new(r#"(?:^Error:\s*ENOENT:|\bcode:\s*['"]ENOENT['"])"#).expect("valid enoent regex")
-    })
+fn enoent_re() -> Option<&'static Regex> {
+    static RE: OnceLock<Option<Regex>> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r#"(?:^Error:\s*ENOENT:|\bcode:\s*['"]ENOENT['"])"#).ok())
+        .as_ref()
 }
 
-fn disk_space_re() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
+fn disk_space_re() -> Option<&'static Regex> {
+    static RE: OnceLock<Option<Regex>> = OnceLock::new();
     RE.get_or_init(|| {
         Regex::new(r"(?i)insufficient.*(?:disk|space)|not enough.*(?:disk|space)|no space left")
-            .expect("valid disk space regex")
+            .ok()
     })
+    .as_ref()
 }
 
-fn timeout_re() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"(?i)timed? out|timeout").expect("valid timeout regex"))
+fn timeout_re() -> Option<&'static Regex> {
+    static RE: OnceLock<Option<Regex>> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?i)timed? out|timeout").ok())
+        .as_ref()
 }
 
 #[derive(Debug, Deserialize)]
@@ -230,8 +231,8 @@ pub async fn list_devices_with_avds(
         if entry
             .message
             .starts_with("[apple-utils] Failed to read CoreSimulator plist at ")
-            && core_sim_plist_re().is_match(&entry.message)
-            && enoent_re().is_match(entry.error.as_deref().unwrap_or(""))
+            && core_sim_plist_re().is_some_and(|re| re.is_match(&entry.message))
+            && enoent_re().is_some_and(|re| re.is_match(entry.error.as_deref().unwrap_or("")))
         {
             continue;
         }
@@ -358,7 +359,7 @@ pub async fn list_devices_with_avds(
         && hub_list
             .errors
             .iter()
-            .any(|e| simulator_list_failed_re().is_match(&e.message));
+            .any(|e| simulator_list_failed_re().is_some_and(|re| re.is_match(&e.message)));
     let incomplete_platforms = [
         (simulators_unlisted, DevicePlatform::Ios),
         (android_unlisted, DevicePlatform::Android),
@@ -542,9 +543,9 @@ pub async fn boot_device(
             }
         }
         let diagnostics = bound_diagnostics(&parts.join("\n\n"));
-        let reason = if disk_space_re().is_match(&diagnostics) {
+        let reason = if disk_space_re().is_some_and(|re| re.is_match(&diagnostics)) {
             "disk_space"
-        } else if timeout_re().is_match(&diagnostics) {
+        } else if timeout_re().is_some_and(|re| re.is_match(&diagnostics)) {
             "timeout"
         } else {
             "launch_failed"

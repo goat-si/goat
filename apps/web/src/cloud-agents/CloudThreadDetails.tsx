@@ -23,7 +23,6 @@ const STEP_LABEL: Readonly<Record<Exclude<CloudStep, "raiseBudgetAndResume">, We
 
 const STEP_ICON = { sleep: MoonIcon, wake: SunIcon, keepAwake: SunIcon, cancelKeepAwake: MoonIcon, stop: CircleStopIcon } as const;
 
-/** A session that asks or works has the list's own mark. Any other state has a quiet icon, as every other row. */
 function StateIcon({ lifecycle }: { readonly lifecycle: string }) {
   const { tone } = cloudState(lifecycle);
   if (tone === "needs" || tone === "working") return <CloudStateMark lifecycle={lifecycle} />;

@@ -106,13 +106,15 @@ export function hostClient(fleet: FleetSnapshot | null = null, status: HostStatu
     return () => {};
   });
   const fleetWatchers = new Set<(feed: { snapshot: FleetSnapshot | null; unavailable: null }) => void>();
-  vi.spyOn(client, "watchFleet").mockImplementation((cb) => {
+  const watchFleetStub = (cb: (feed: { snapshot: FleetSnapshot | null; unavailable: null }) => void) => {
     fleetWatchers.add(cb);
     cb({ snapshot: fleet, unavailable: null });
     return () => {
       fleetWatchers.delete(cb);
     };
-  });
+  };
+  vi.spyOn(client, "watchFleet").mockImplementation(watchFleetStub);
+  vi.spyOn(client, "watchFleetSummary").mockImplementation(watchFleetStub);
   // What a test says about the Hub lies over the in-page host's own status.
   const statusWatchers = new Set<() => void>();
   const watchHostStatus = client.watchHostStatus.bind(client);

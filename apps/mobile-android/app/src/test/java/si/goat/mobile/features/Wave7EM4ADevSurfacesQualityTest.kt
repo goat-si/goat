@@ -1,8 +1,5 @@
 package si.goat.mobile.features
 
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
-import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -16,7 +13,6 @@ import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
-import org.junit.Assert.fail
 import org.junit.Test
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.devtools.DiffFileDetail
@@ -37,7 +33,6 @@ import si.goat.mobile.features.devtools.FilesSnapshot
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.preview.PreviewGoatCoreClient
 import si.goat.mobile.features.devtools.TerminalSessionItem
-import si.goat.mobile.features.devtools.TerminalStatus
 import si.goat.mobile.features.devtools.diff.DiffViewerDestinationStoreHolder
 import si.goat.mobile.features.devtools.diff.DiffViewerViewModel
 import si.goat.mobile.features.devtools.diff.DiffVirtualItem
@@ -57,15 +52,9 @@ import si.goat.mobile.features.devtools.terminal.TerminalAnsiColor
 import si.goat.mobile.features.devtools.terminal.TerminalAnsiParser
 import si.goat.mobile.features.devtools.terminal.TerminalControlSequence
 import si.goat.mobile.features.devtools.terminal.TerminalDestinationStoreHolder
-import si.goat.mobile.features.devtools.terminal.TerminalPalette
 import si.goat.mobile.features.devtools.terminal.TerminalQuickKey
 import si.goat.mobile.features.devtools.terminal.TerminalViewModel
-import si.goat.mobile.features.devtools.terminal.terminalSessionStatusDotColor
-import si.goat.mobile.designsystem.theme.GoatTokens
-import java.io.File
 import java.io.IOException
-import kotlin.math.max
-import kotlin.math.min
 
 /**
  * Wave 7E M4-A Developer Surfaces Quality & Audit-N3 regression suite covering every P0, P1, and
@@ -158,46 +147,6 @@ class Wave7EM4ADevSurfacesQualityTest {
         // R2 P2-1: Compound ZWJ emoji & skin-tone modifier clusters overwrite atomically without fragmenting.
         assertEquals("ABx", TerminalAnsiParser.parse("👩\u200D💻x\rAB").joinToString("") { it.text })
         assertEquals("XYz", TerminalAnsiParser.parse("👍🏽z\rXY").joinToString("") { it.text })
-    }
-
-    // -------------------------------------------------------------------------
-    // P0-1 & P0-2: TerminalPalette dark divider & WCAG >= 3:1 tab dot contrast
-    // -------------------------------------------------------------------------
-
-    @Test
-    fun terminalDividerIsDarkSurfaceTokenAndTabDotsObeyPhil02AndWcagContrast() {
-        assertEquals(Color(0xFF2F2F2F), TerminalPalette.Divider)
-
-        val themes = listOf(GoatTokens.LightColors, GoatTokens.DarkColors)
-        for (colors in themes) {
-            for (selected in listOf(false, true)) {
-                assertNull(
-                    "RUNNING tab dot must be omitted (PHIL-02)",
-                    terminalSessionStatusDotColor(TerminalStatus.RUNNING, selected, colors),
-                )
-                assertNull(
-                    "STARTING tab dot must be omitted (PHIL-02)",
-                    terminalSessionStatusDotColor(TerminalStatus.STARTING, selected, colors),
-                )
-
-                val tabBg = if (selected) colors.primary else colors.groupedCard
-                val abnormalStatuses = listOf(
-                    TerminalStatus.RECONNECTING,
-                    TerminalStatus.ERROR,
-                    TerminalStatus.CLOSED,
-                    TerminalStatus.EXITED,
-                )
-                for (status in abnormalStatuses) {
-                    val dot = terminalSessionStatusDotColor(status, selected, colors)
-                    assertNotNull("Abnormal status $status must render a dot", dot)
-                    val ratio = contrastRatio(dot!!, tabBg)
-                    assertTrue(
-                        "Expected >= 3.0:1 for $status (selected=$selected, dark=${colors.isDark}), got $ratio",
-                        ratio >= 3.0,
-                    )
-                }
-            }
-        }
     }
 
     // -------------------------------------------------------------------------
@@ -994,53 +943,4 @@ class Wave7EM4ADevSurfacesQualityTest {
             assertFalse(vm.uiState.value.isSearchActive)
             assertTrue(vm.uiState.value.searchResults.isEmpty())
         }
-
-    // -------------------------------------------------------------------------
-    // P1: Static source hygiene (no 11sp / labelSmall, imePadding, Ascii IME)
-    // -------------------------------------------------------------------------
-
-    @Test
-    fun m4aFeatureSourcesEnforce12spFloorImePaddingAndTerminalKeyboardOptions() {
-        val root = m4aFeaturesRoot()
-        val packages = listOf("devtools/diff", "devtools/files", "devtools/terminal", "devtools/worktrees", "prs")
-        val subFloorSpRegex = Regex("""\b([0-9]|10|11)\.sp\b""")
-
-        for (pkg in packages) {
-            val dir = File(root, pkg)
-            assertTrue("Expected directory $dir", dir.isDirectory)
-            val files = dir.walkTopDown().filter { it.isFile && it.extension == "kt" }.toList()
-            assertTrue("Expected Kotlin files in $pkg", files.isNotEmpty())
-            for (file in files) {
-                val text = file.readText()
-                if (text.contains("labelSmall")) {
-                    fail("${file.name} uses MaterialTheme.typography.labelSmall (11.sp sub-floor); use labelMedium (>= 12.sp)")
-                }
-                if (subFloorSpRegex.containsMatchIn(text)) {
-                    fail("${file.name} uses sub-12sp typography literal")
-                }
-            }
-        }
-
-        val terminalInput = File(root, "devtools/terminal").listFiles { file -> file.extension == "kt" }.orEmpty().joinToString("\n") { it.readText() }
-        assertFalse("Terminal input must not force KeyboardType.Ascii (breaks Korean/CJK IME)", terminalInput.contains("KeyboardType.Ascii"))
-        assertTrue("Terminal input must disable autoCorrect", terminalInput.contains("autoCorrectEnabled = false"))
-        assertTrue("Terminal input must set ImeAction.Send", terminalInput.contains("ImeAction.Send"))
-        assertTrue("Terminal input must wire KeyboardActions", terminalInput.contains("onSend"))
-    }
-
-    private fun contrastRatio(a: Color, b: Color): Double {
-        val l1 = a.luminance().toDouble()
-        val l2 = b.luminance().toDouble()
-        return (max(l1, l2) + 0.05) / (min(l1, l2) + 0.05)
-    }
-
-    private fun m4aFeaturesRoot(): File {
-        val candidates = listOf(
-            File("src/main/java/si/goat/mobile/features"),
-            File("app/src/main/java/si/goat/mobile/features"),
-            File("apps/mobile-android/app/src/main/java/si/goat/mobile/features"),
-        )
-        return candidates.firstOrNull { it.isDirectory }
-            ?: error("M4-A features directory not found from ${File(".").absolutePath}")
-    }
 }

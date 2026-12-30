@@ -32,6 +32,7 @@ import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.WifiOff
@@ -305,7 +306,7 @@ fun TerminalScreenHeader(
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.Close,
+                            imageVector = Icons.Rounded.PowerSettingsNew,
                             contentDescription = null,
                             tint = colors.icon,
                             modifier = Modifier.size(GoatLayout.HeaderIconSize),
@@ -505,7 +506,7 @@ fun TerminalViewportCard(
             verticalArrangement = Arrangement.spacedBy(3.dp),
             modifier = listModifier,
         ) {
-            items(session.outputLines, key = { it.id }) { line ->
+            items(session.outputLines, key = { "line:${it.id}" }) { line ->
                 val annotated = remember(
                     line.id,
                     line.text,

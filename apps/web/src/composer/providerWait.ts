@@ -1,8 +1,5 @@
 import { webT, type WebLocale, type WebTranslationKey } from "../i18n/index.ts";
 import { uiDateTimeFormat } from "../uiDateTime.ts";
-// P0 "A turn waits forever when the model never answers": the thread card's providerWait as one
-// composer banner (cause, attempt, next try; Retry and Change model once the host gave up). The
-// phone shows the same words (apps/mobile/src/features/threads/providerWait.ts).
 import type { LogLine, ProviderWait } from "@goat2/contracts-rs";
 
 export interface ProviderWaitPresentation {
@@ -33,12 +30,7 @@ export function formatWaitTime(iso: string, locale?: WebLocale): string {
     : uiDateTimeFormat({ hour: "2-digit", minute: "2-digit", second: "2-digit" }, locale).format(at);
 }
 
-/**
- * What this client sees of the thread, to check a silence notice against: the host ends
- * silence with any event, so a running tool item or a thread change after `since` means the
- * notice it holds is stale (owner report 2026-12-05: "No response from the model" while the
- * agent was working).
- */
+/** A running item or newer activity can invalidate a host silence notice before the client sees it clear. */
 export interface ThreadActivity {
   /** A tool or other item of the run is running (provider retry rows do not count). */
   readonly itemRunning?: boolean;
@@ -46,10 +38,7 @@ export interface ThreadActivity {
   readonly lastActivityAt?: string | number | null;
 }
 
-/**
- * The host stamps `since` when it sees an event, a few milliseconds before that event's line is
- * written: only a change later than this after it is new activity.
- */
+/** Allow for the delay between the host stamping `since` and writing that same event to the log. */
 export const SILENCE_ACTIVITY_MARGIN_MS = 5_000;
 
 function epochMs(at: string | number | null | undefined): number | null {
@@ -58,7 +47,6 @@ function epochMs(at: string | number | null | undefined): number | null {
   return Number.isNaN(ms) ? null : ms;
 }
 
-/** A silence notice the client's own view of the thread contradicts. */
 export function silenceContradicted(
   wait: ProviderWait | null | undefined,
   activity: ThreadActivity | undefined,

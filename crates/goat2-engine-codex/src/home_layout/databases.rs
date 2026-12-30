@@ -1,9 +1,5 @@
-//! Codex's SQLite databases in an instance home on Windows.
-//!
-//! SQLite keeps the log of a database beside the name it was opened by. On Unix it follows a symlink
-//! to the real file first, on Windows it does not, so a database open under two names gets two logs
-//! and loses writes. An instance home there holds no link to a shared database: Codex opens the shared
-//! ones in the shared home, or goes on with those the account already has of its own
+//! Windows SQLite journals follow the opened path, unlike Unix symlinks. Opening a shared database
+//! through two names risks lost writes. Use the shared home or an existing private database
 //! ([super::HomeLayout::database_home]).
 
 use std::io;
@@ -29,14 +25,9 @@ fn is_main_file(name: &str) -> bool {
     name.to_ascii_lowercase().ends_with(".sqlite")
 }
 
-/// Removes the links to the shared databases that older setups made. A database the instance made
-/// itself stays, and so does a copy: the log beside it may hold what only this account wrote.
-///
-/// A Codex that an older setup started for this account may still run (one in a terminal outlives the
-/// host) and use a link with a log of its own. Nothing else may open that database until it ends, so
-/// the setup stops with [HomeLayoutError::DatabaseInUse]. Windows tells the two accounts apart: it
-/// removes a hard link while its file is open by another name, the first account's, and refuses only
-/// while it is open by this one.
+/// Remove only old links. Preserve copies and private databases whose journals may contain account
+/// writes. Windows refuses removal while this name is in use, even if a terminal outlived the host.
+/// Stop with [HomeLayoutError::DatabaseInUse] to avoid concurrent journals.
 pub(super) fn release_links(
     shared: &Path,
     effective: &Path,

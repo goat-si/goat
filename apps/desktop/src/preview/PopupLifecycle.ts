@@ -1,5 +1,3 @@
-// Lifted from GOAT v1 apps/desktop/src/preview/PopupLifecycle.ts:1-198 @ 916b5ccc1b2,
-// extended for BD-210 with createWindow managed popup adoption and window-open classification.
 /**
  * Popup adoption and window-open navigation policy for embedded preview tabs.
  *
@@ -77,7 +75,6 @@ export const popupWebOrigin = (url: string): string | undefined => {
       return parsed.origin;
     }
   } catch {
-    // Page-controlled invalid URLs cannot create native windows.
   }
   return undefined;
 };
@@ -144,10 +141,6 @@ export type BrowserWindowOpenDecision =
   | { readonly kind: "popup" }
   | { readonly kind: "workspace-tab"; readonly url: string };
 
-/**
- * Window-open classifier: distinguishes real script/POST popups that
- * require `window.opener`/`postMessage`/POST preservation from ordinary new tabs.
- */
 export function decideBrowserWindowOpenRequest(input: {
   readonly url: string;
   readonly disposition: Electron.HandlerDetails["disposition"];
@@ -192,9 +185,7 @@ export interface ManagedPopupTabRecord {
   readonly url: string;
   readonly openerOrigin: string | undefined;
   readonly hidden: boolean;
-  /** Hidden from the start: the agent, not a person at the window, opened it. */
   readonly openedHidden?: boolean;
-  /** The page that opened it. */
   readonly sourceWebContentsId?: number;
   readonly adopted: boolean;
   readonly reveal: () => void;
@@ -209,7 +200,6 @@ export interface ManagedPopupRegistry {
   updatePopup?(tabId: string, patch: Partial<Pick<ManagedPopupTabRecord, "hidden" | "adopted" | "url">>): void;
 }
 
-/** Lightweight in-memory popup tab registry exposing child popups with openerTabId to listTabs()/tab(). */
 export function createManagedPopupRegistry(options?: {
   readonly onRegister?: (record: ManagedPopupTabRecord) => void;
   readonly onUnregister?: (tabId: string) => void;
@@ -244,31 +234,18 @@ export type ManagedPopupWindowOptions = Electron.BrowserWindowConstructorOptions
 };
 
 export interface PreviewPopupLifecycleOptions {
-  /** Owning tab identifier recorded as openerTabId on child popups. */
   readonly openerTabId?: string;
-  /** Returns true when the opener tab is agent-owned or backgrounded (never steal OS focus). */
   readonly isAgentOrBackground?: () => boolean;
-  /** Returns true when the opener tab is agent-owned (enforces full egress guard on popup open/nav/subresources), and the popup is not the person's own. */
   readonly isAgent?: (popupOrSourceTabId: string) => boolean;
-  /** Authorized canonical loopback origin for same-origin loopback gating on agent popups. */
   readonly getAllowedLoopbackOrigin?: () => string | null;
   readonly egress?: Pick<AgentEgressOptions, "lookup" | "failClosedOnDnsError">;
   readonly onEgressBlocked?: (url: string, reason: string) => void;
-  /**
-   * Whether the agent, and no person, drives this tab or popup now. The agent's clicks reach window.open() after an await
-   * without Chromium's gesture flag, so its opens need none; the limits, the egress check and show:false still hold.
-   */
+  /** Agent clicks reach window.open() after an await without Chromium's gesture flag, so gesture checks are waived while limits/egress/show:false still hold. */
   readonly isAgentDriven?: (tabId: string) => boolean;
-  /** An agent-driven page was refused a popup because of a limit. */
   readonly onLimitRefused?: (sourceTabId: string, limit: string) => void;
-  /** The preload of popups: window.prompt() only. Without one popups load no preload and prompt() throws. */
+  /** Prompt-only preload for popups; without it popups load no preload and window.prompt() throws. */
   readonly popupPreload?: string | undefined;
-  /** Registry exposing managed child popups to listTabs()/tab(). */
   readonly registry?: ManagedPopupRegistry;
-  /**
-   * Managed `createWindow` host factory: receives Electron's BrowserWindowConstructorOptions
-   * (including runtime options.webContents preserving window.opener/postMessage/POST) and returns the host.
-   */
   readonly createManagedHost?: (
     options: ManagedPopupWindowOptions,
     meta: {
@@ -279,7 +256,6 @@ export interface PreviewPopupLifecycleOptions {
     },
   ) => ManagedPopupHost;
   readonly nextPopupTabId?: () => string;
-  /** Optional lifecycle hook invoked when a managed popup WebContents attaches (e.g. jsDialogs.install). */
   readonly onAttachWebContents?: (
     contents: Electron.WebContents,
     meta: { readonly tabId: string; readonly openerTabId: string },
@@ -301,12 +277,6 @@ interface LivePopupEntry {
   readonly record: () => ManagedPopupTabRecord;
 }
 
-/**
- * Owns one preview guest's managed popup family. Returning allow (with optional createWindow)
- * lets Electron keep the original child, opener, POST body and profile session while keeping
- * agent/background popups hidden (`show: false`), registered with `openerTabId`, and automatically
- * cleaned up on cross-origin opener navigation or tab dispose.
- */
 export const createPreviewPopupLifecycle = (
   owner: Electron.WebContents,
   beforeInput: (contents: Electron.WebContents, input: Electron.Input) => void,
@@ -348,17 +318,14 @@ export const createPreviewPopupLifecycle = (
     try {
       options?.registry?.unregisterPopup(entry.tabId);
     } catch {
-      // Ignore registry cleanup errors during teardown.
     }
     try {
       entry.detach();
     } catch {
-      // Ignore listener detach errors on destroyed popup WebContents/BrowserWindow.
     }
     try {
       if (!entry.host.isDestroyed()) entry.host.destroy();
     } catch {
-      // Ignore destroy errors if popup window already closed.
     }
   };
 
@@ -378,7 +345,6 @@ export const createPreviewPopupLifecycle = (
       if (guardManagedWindows) (owner as NodeJS.EventEmitter).removeListener("-add-new-contents", guardOwnerActivation);
       if (!owner.isDestroyed()) owner.setWindowOpenHandler(() => ({ action: "deny" }));
     } catch {
-      // Ignore teardown errors when owner WebContents is already destroyed.
     } finally {
       pending.clear();
       // Destroy bypasses page beforeunload handlers when the owning tab is gone.
@@ -419,7 +385,6 @@ export const createPreviewPopupLifecycle = (
       try {
         if (!host.isDestroyed()) host.destroy();
       } catch {
-        // Ignore destroy errors on already-closed popup.
       }
       return null;
     }
@@ -458,7 +423,6 @@ export const createPreviewPopupLifecycle = (
       try {
         options?.registry?.updatePopup?.(tabId, { url: nextUrl });
       } catch {
-        // Ignore registry update errors during teardown.
       }
     };
     const closed = () => {
@@ -469,24 +433,20 @@ export const createPreviewPopupLifecycle = (
       try {
         options?.registry?.unregisterPopup(tabId);
       } catch {
-        // Ignore registry errors on close.
       }
       try {
         current.detach();
       } catch {
-        // Ignore detach errors on already-destroyed contents.
       }
     };
     const detach = () => {
       try {
         disposeAttached?.();
       } catch {
-        // Ignore attached hook teardown errors on destroyed popup WebContents.
       }
       try {
         disposeEgress();
       } catch {
-        // Ignore egress detach errors on destroyed popup WebContents.
       }
       try {
         contents.off("will-navigate", blockUnsafeNavigation);
@@ -498,12 +458,10 @@ export const createPreviewPopupLifecycle = (
         contents.off("destroyed", closed);
         if (guardManagedWindows) (contents as NodeJS.EventEmitter).removeListener("-add-new-contents", guardActivation);
       } catch {
-        // Ignore teardown errors when popup WebContents is already destroyed.
       }
       try {
         host.off?.("closed", closed);
       } catch {
-        // Ignore teardown errors when popup BrowserWindow is already destroyed.
       }
     };
 
@@ -599,19 +557,12 @@ export const createPreviewPopupLifecycle = (
     const overrideBrowserWindowOptions: Electron.BrowserWindowConstructorOptions = {
       autoHideMenuBar: true,
       ...(hidden ? { show: false, focusable: false, paintWhenInitiallyHidden: true } : {}),
-      // Electron accepts undefined to clear a preload; its exact optional
-      // TypeScript field only admits strings when present.
       // @ts-expect-error: Electron clears an inherited opener preload when preload is explicitly undefined (no popupPreload).
       webPreferences: {
-        // Browser-created children (e.g. noopener POSTs) may have no inherited
-        // WebContents. Pin their cookies and profile to the source session.
+        // Pin cookies/profile to the source session and strip guest bridges; popups get only their prompt preload.
         session: source.session,
-        // Popups are provider pages, not preview guests. Electron applies
-        // these overrides before creating even an opener-retaining blank
-        // child, whose initial realm can still share the opener's world.
-        // Never carry the guest's pick/annotation/passkey bridge in: their own
-        // preload restores window.prompt() and nothing else.
         preload: options?.popupPreload,
+        backgroundThrottling: true,
         additionalArguments: [],
         contextIsolation: true,
         nodeIntegration: false,
@@ -701,7 +652,6 @@ export const createPreviewPopupLifecycle = (
   };
 };
 
-/** Native/managed children retain the opener, POST body and profile for sign-in and postcode flows. */
 export const previewWindowOpenAction = (details: {
   readonly url: string;
   readonly disposition: Electron.HandlerDetails["disposition"];

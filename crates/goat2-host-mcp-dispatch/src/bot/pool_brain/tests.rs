@@ -34,19 +34,8 @@ async fn wait_promotion_succeeds_even_when_pool_brain_permit_expired_and_subsequ
     use crate::core::commands::{NewThread, create_thread};
     use goat2_contracts::{InputMode, ThreadKind};
     let dir = tempfile::tempdir().unwrap();
-    let host = open_host_with(
-        dir.path(),
-        crate::engine::fake::FakeScript {
-            auto_finish: false,
-            ..Default::default()
-        },
-    )
-    .await;
-    let main = host
-        .bots_snapshot()
-        .into_iter()
-        .find(|bot| bot.role == BotRole::Main)
-        .unwrap();
+    let host = open_host_with_kept_turns(dir.path()).await;
+    let main = pool_main_bot(&host);
     let thread = main.session_thread_id.clone();
     let send_input = |key: &str| ClientFrame::SendInput {
         machine: None,
@@ -111,29 +100,9 @@ async fn wait_promotion_succeeds_even_when_pool_brain_permit_expired_and_subsequ
     };
     let mut wait = Box::pin(host.mcp().thread_wait(&caller, args));
     assert!(futures_util::poll!(&mut wait).is_pending());
-    write_journal(
-        dir.path(),
-        &JoinJournal {
-            machine: Some("m-a".into()),
-            main: Some(MainRef {
-                bot_id: main.bot_id.to_string(),
-                machine: "m-a".into(),
-            }),
-            local_main: LocalMain::Kept,
-            ..Default::default()
-        },
-    )
-    .unwrap();
+    record_local_main(dir.path(), &main.bot_id);
     host.bot_services().pool_on.store(true, Ordering::Relaxed);
-    set_permit(
-        &host,
-        &thread,
-        Some(Some(BrainPermit {
-            until: Instant::now() + Duration::from_secs(60),
-            until_wall_ms: now_ms() - 1,
-            fence: 1,
-        })),
-    );
+    set_expired_permit(&host, &thread, 1);
     assert_eq!(
         output_still_valid(&host, &thread),
         Err(BrainRefusal::Expired)
@@ -152,15 +121,7 @@ async fn wait_promotion_succeeds_even_when_pool_brain_permit_expired_and_subsequ
         matches!(before, SurfaceResult::Error { ref error } if error.reason == "brain_fenced"),
         "{before:?}"
     );
-    set_permit(
-        &host,
-        &thread,
-        Some(Some(BrainPermit {
-            until: Instant::now() + Duration::from_secs(60),
-            until_wall_ms: now_ms() - 1,
-            fence: 1,
-        })),
-    );
+    set_expired_permit(&host, &thread, 1);
     host.command(send_input("followup-promotion"))
         .await
         .unwrap();
@@ -205,12 +166,7 @@ async fn unconfirmed_brain_refuses_promise_notice_and_child_fallback() {
     .unwrap();
     host.set_mcp_url("http://127.0.0.1:1/mcp".into());
     host.start(&[]).await.unwrap();
-    let thread = host
-        .bots_snapshot()
-        .into_iter()
-        .find(|b| b.role == BotRole::Main)
-        .unwrap()
-        .session_thread_id;
+    let thread = pool_main_bot(&host).session_thread_id;
     goat2_host_bot::bot::guards::watch(
         &host,
         &thread,
@@ -271,15 +227,7 @@ async fn unconfirmed_brain_refuses_promise_notice_and_child_fallback() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     }).await.unwrap();
-    write_journal(
-        dir.path(),
-        &JoinJournal {
-            machine: Some("m-a".into()),
-            enrolled: true,
-            ..Default::default()
-        },
-    )
-    .unwrap();
+    enroll(dir.path());
     host.bot_services().pool_on.store(true, Ordering::Relaxed);
     goat2_host_bot::bot::guards::check_promise(&host, &thread, &run, "I'll check later.").await;
     let outcome = crate::core::ChildOutcome {
@@ -435,6 +383,52 @@ async fn tick(
 
 async fn open_host(dir: &std::path::Path) -> Host {
     open_host_with(dir, Default::default()).await
+}
+
+async fn open_host_with_kept_turns(dir: &std::path::Path) -> Host {
+    open_host_with(
+        dir,
+        crate::engine::fake::FakeScript {
+            auto_finish: false,
+            ..Default::default()
+        },
+    )
+    .await
+}
+
+fn pool_main_bot(host: &Host) -> goat2_contracts::BotProfile {
+    host.bots_snapshot()
+        .into_iter()
+        .find(|b| b.role == BotRole::Main)
+        .unwrap()
+}
+
+fn record_local_main(dir: &std::path::Path, bot_id: &goat2_contracts::BotId) {
+    write_journal(
+        dir,
+        &JoinJournal {
+            machine: Some("m-a".into()),
+            main: Some(MainRef {
+                bot_id: bot_id.to_string(),
+                machine: "m-a".into(),
+            }),
+            local_main: LocalMain::Kept,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+}
+
+fn set_expired_permit(host: &Host, thread: &ThreadId, fence: u64) {
+    set_permit(
+        host,
+        thread,
+        Some(Some(BrainPermit {
+            until: Instant::now() + Duration::from_secs(60),
+            until_wall_ms: now_ms() - 1,
+            fence,
+        })),
+    );
 }
 
 /// This machine's join journal says it enrolled in a Pool (written before its first claim).
@@ -674,25 +668,9 @@ async fn a_worker_never_asks_for_the_brain() {
 async fn the_switch_off_gates_nothing_and_on_it_fails_closed_without_a_record() {
     let dir = tempfile::tempdir().unwrap();
     let host = open_host(dir.path()).await;
-    let main = host
-        .bots_snapshot()
-        .into_iter()
-        .find(|b| b.role == BotRole::Main)
-        .unwrap();
+    let main = pool_main_bot(&host);
     let thread = main.session_thread_id.clone();
-    write_journal(
-        dir.path(),
-        &JoinJournal {
-            machine: Some("m-a".into()),
-            main: Some(MainRef {
-                bot_id: main.bot_id.to_string(),
-                machine: "m-a".into(),
-            }),
-            local_main: LocalMain::Kept,
-            ..Default::default()
-        },
-    )
-    .unwrap();
+    record_local_main(dir.path(), &main.bot_id);
     assert!(!host.bot_services().pool_on.load(Ordering::Relaxed));
     assert_eq!(output_allowed(&host, &thread).await, Ok(()));
     assert_eq!(crate::bot::output_allowed(&host, &thread).await, Ok(()));
@@ -735,15 +713,7 @@ async fn the_switch_off_gates_nothing_and_on_it_fails_closed_without_a_record() 
         Ok(())
     );
     // Enrolled before the claim's answer was saved (a run cut off there): in a Pool, refused.
-    write_journal(
-        dir.path(),
-        &JoinJournal {
-            machine: Some("m-a".into()),
-            enrolled: true,
-            ..Default::default()
-        },
-    )
-    .unwrap();
+    enroll(dir.path());
     assert!(matches!(
         output_allowed(&host, &thread).await,
         Err(BrainRefusal::Unconfirmed(_))
@@ -840,11 +810,7 @@ async fn a_write_after_its_permit_ran_out_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let host = open_host(dir.path()).await;
     host.bot_services().pool_on.store(true, Ordering::Relaxed);
-    let main = host
-        .bots_snapshot()
-        .into_iter()
-        .find(|b| b.role == BotRole::Main)
-        .unwrap();
+    let main = pool_main_bot(&host);
     let thread = main.session_thread_id.clone();
     set_permit(
         &host,
@@ -856,15 +822,7 @@ async fn a_write_after_its_permit_ran_out_is_refused() {
         })),
     );
     assert_eq!(output_still_valid(&host, &thread), Ok(()));
-    set_permit(
-        &host,
-        &thread,
-        Some(Some(BrainPermit {
-            until: Instant::now() + Duration::from_secs(60),
-            until_wall_ms: now_ms() - 1,
-            fence: 1,
-        })),
-    );
+    set_expired_permit(&host, &thread, 1);
     assert_eq!(
         output_still_valid(&host, &thread),
         Err(BrainRefusal::Expired)
@@ -1021,31 +979,23 @@ async fn eventually(what: &str, f: impl AsyncFn() -> bool) {
     }
 }
 
-/// The live path on a real control node: the join claims the main bot, the keeper takes the
-/// brain, and the main bot's MCP writes (`user.send`) go out only under its confirmed fence: a
-/// fence the record no longer has refuses the write and nothing reaches the thread.
-#[tokio::test]
-async fn the_main_bot_replies_only_under_the_fence_the_record_confirms() {
-    use crate::api::McpHost;
-    let dir = tempfile::tempdir().unwrap();
-    let host = open_host_with(
-        dir.path(),
-        crate::engine::fake::FakeScript {
-            auto_finish: false,
-            ..Default::default()
-        },
-    )
-    .await;
+async fn start_solo_control(
+    host: &Host,
+    dir: &std::path::Path,
+) -> Arc<crate::control_plane::ControlPlaneHandle> {
     let cp = crate::control_plane::ControlPlaneHandle::start(
-        crate::control_plane::ControlPlaneConfig::standalone(
-            dir.path().to_path_buf(),
-            "m-solo".into(),
-        ),
+        crate::control_plane::ControlPlaneConfig::standalone(dir.to_path_buf(), "m-solo".into()),
     )
     .await
     .unwrap();
     assert!(host.mesh_state().control_plane().set(cp.clone()).is_ok());
-    // The Pool on, the join run here (no background keeper races the test's own ticks).
+    cp
+}
+
+async fn join_solo_pool(
+    host: &Host,
+    cp: &crate::control_plane::ControlPlaneHandle,
+) -> Arc<goat2_control::ControlNode> {
     host.bot_services().pool_on.store(true, Ordering::Relaxed);
     let node = cp.node().unwrap();
     let join = pool::JoinCtx {
@@ -1055,11 +1005,25 @@ async fn the_main_bot_replies_only_under_the_fence_the_record_confirms() {
         pooled: false,
     };
     eventually("the join kept the main bot", async || {
-        pool::reconcile(&host, &pool::NodeRecord(node.clone()), &join)
+        pool::reconcile(host, &pool::NodeRecord(node.clone()), &join)
             .await
             .is_ok_and(|r| r.local_main == LocalMain::Kept)
     })
     .await;
+    node
+}
+
+/// The live path on a real control node: the join claims the main bot, the keeper takes the
+/// brain, and the main bot's MCP writes (`user.send`) go out only under its confirmed fence: a
+/// fence the record no longer has refuses the write and nothing reaches the thread.
+#[tokio::test]
+async fn the_main_bot_replies_only_under_the_fence_the_record_confirms() {
+    use crate::api::McpHost;
+    let dir = tempfile::tempdir().unwrap();
+    let host = open_host_with_kept_turns(dir.path()).await;
+    let cp = start_solo_control(&host, dir.path()).await;
+    // The Pool on, the join run here (no background keeper races the test's own ticks).
+    let node = join_solo_pool(&host, &cp).await;
     let me = BrainCtx {
         machine: "m-solo".into(),
         node: node.id(),
@@ -1084,38 +1048,9 @@ async fn the_main_bot_replies_only_under_the_fence_the_record_confirms() {
     );
 
     // A run of the main bot, kept open.
-    let main = host
-        .bots_snapshot()
-        .into_iter()
-        .find(|b| b.role == BotRole::Main)
-        .unwrap();
+    let main = pool_main_bot(&host);
     let thread = main.session_thread_id.clone();
-    host.command(ClientFrame::SendInput {
-        machine: None,
-        context_records: None,
-        req_id: "r".into(),
-        client_request_id: "hello".into(),
-        thread_id: thread.clone(),
-        text: "hello".into(),
-        mode: goat2_contracts::InputMode::Followup,
-        attachments: None,
-        workspace_strategy: None,
-        expected_pool_owner: None,
-        model_override: None,
-        quoted_message: None,
-    })
-    .await
-    .unwrap();
-    let run = {
-        let start = Instant::now();
-        loop {
-            if let Some(run) = host.runtime_of(&thread).and_then(|rt| rt.active_run) {
-                break run;
-            }
-            assert!(start.elapsed() < Duration::from_secs(10), "no run");
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    };
+    let run = running_main_bot(&host, &thread, "hello".into()).await;
     let caller = crate::api::Caller {
         thread_id: thread.clone(),
         kind: ThreadKind::Bot,
@@ -1240,26 +1175,13 @@ async fn a_lost_journal_with_a_record_that_is_not_running_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let host = open_host(dir.path()).await;
     host.bot_services().pool_on.store(true, Ordering::Relaxed);
-    let thread = host
-        .bots_snapshot()
-        .into_iter()
-        .find(|b| b.role == BotRole::Main)
-        .unwrap()
-        .session_thread_id;
+    let thread = pool_main_bot(&host).session_thread_id;
     assert_eq!(
         output_allowed(&host, &thread).await,
         Ok(()),
         "no record: standalone"
     );
-    let cp = crate::control_plane::ControlPlaneHandle::start(
-        crate::control_plane::ControlPlaneConfig::standalone(
-            dir.path().to_path_buf(),
-            "m-solo".into(),
-        ),
-    )
-    .await
-    .unwrap();
-    assert!(host.mesh_state().control_plane().set(cp.clone()).is_ok());
+    let cp = start_solo_control(&host, dir.path()).await;
     cp.shutdown().await;
     assert!(!cp.is_active());
     assert!(!pool::journal_path(dir.path()).exists());
@@ -1332,11 +1254,7 @@ async fn an_override_reply_of_the_main_bot_waits_for_the_brain_fence() {
     .unwrap();
     host.set_mcp_url("http://127.0.0.1:1/mcp".into());
     host.start(&[]).await.unwrap();
-    let main = host
-        .bots_snapshot()
-        .into_iter()
-        .find(|b| b.role == BotRole::Main)
-        .unwrap();
+    let main = pool_main_bot(&host);
     let thread = main.session_thread_id.clone();
     let own = host.store().card(&thread).unwrap().engine.model_selection;
     let models: Vec<goat2_contracts::ServerProviderModel> = [own.model.as_str(), "gpt-override"]
@@ -1373,29 +1291,8 @@ async fn an_override_reply_of_the_main_bot_waits_for_the_brain_fence() {
     .await;
     crate::bot::model_policy::set_enabled(&host, true);
 
-    let cp = crate::control_plane::ControlPlaneHandle::start(
-        crate::control_plane::ControlPlaneConfig::standalone(
-            dir.path().to_path_buf(),
-            "m-solo".into(),
-        ),
-    )
-    .await
-    .unwrap();
-    assert!(host.mesh_state().control_plane().set(cp.clone()).is_ok());
-    host.bot_services().pool_on.store(true, Ordering::Relaxed);
-    let node = cp.node().unwrap();
-    let join = pool::JoinCtx {
-        machine: "m-solo".into(),
-        node: node.id(),
-        label: "solo".into(),
-        pooled: false,
-    };
-    eventually("the join kept the main bot", async || {
-        pool::reconcile(&host, &pool::NodeRecord(node.clone()), &join)
-            .await
-            .is_ok_and(|r| r.local_main == LocalMain::Kept)
-    })
-    .await;
+    let cp = start_solo_control(&host, dir.path()).await;
+    let node = join_solo_pool(&host, &cp).await;
     assert!(held(&host).is_none(), "no brain yet");
 
     let model_override = goat2_contracts::ReplyModelOverride {
@@ -1406,22 +1303,13 @@ async fn an_override_reply_of_the_main_bot_waits_for_the_brain_fence() {
         },
         consent: None,
     };
-    host.command(ClientFrame::SendInput {
-        machine: None,
-        context_records: None,
-        req_id: "r".into(),
-        client_request_id: "fenced-override".into(),
-        thread_id: thread.clone(),
-        text: "hello".into(),
-        mode: goat2_contracts::InputMode::Followup,
-        attachments: None,
-        workspace_strategy: None,
-        expected_pool_owner: None,
-        model_override: Some(Box::new(model_override)),
-        quoted_message: None,
-    })
-    .await
-    .unwrap();
+    send_main_input(
+        &host,
+        &thread,
+        "fenced-override".into(),
+        Some(Box::new(model_override)),
+    )
+    .await;
     let finished = || {
         host.store()
             .read_after(&thread, 0)
@@ -1490,21 +1378,9 @@ async fn the_main_bots_channel_conversations_are_gated_like_its_session_thread()
     use goat2_contracts::{BotId, ItemId, ParentRef, RunId};
     let dir = tempfile::tempdir().unwrap();
     let host = open_host(dir.path()).await;
-    let main = host
-        .bots_snapshot()
-        .into_iter()
-        .find(|b| b.role == BotRole::Main)
-        .unwrap();
+    let main = pool_main_bot(&host);
     // Enrolled with no record running: a gated write is refused.
-    write_journal(
-        dir.path(),
-        &JoinJournal {
-            machine: Some("m-a".into()),
-            enrolled: true,
-            ..Default::default()
-        },
-    )
-    .unwrap();
+    enroll(dir.path());
     let conversation = |id: &str, bot_id: BotId| {
         crate::core::commands::create_thread(
             &host,
@@ -1600,11 +1476,7 @@ async fn the_main_bots_channel_conversations_are_gated_like_its_session_thread()
 async fn a_dispatch_carries_the_held_fence_only_while_its_permit_is_good() {
     let dir = tempfile::tempdir().unwrap();
     let host = open_host(dir.path()).await;
-    let main = host
-        .bots_snapshot()
-        .into_iter()
-        .find(|b| b.role == BotRole::Main)
-        .unwrap();
+    let main = pool_main_bot(&host);
     let thread = main.session_thread_id.clone();
     let good = |fence| {
         Some(Some(BrainPermit {
@@ -1644,15 +1516,7 @@ async fn a_dispatch_carries_the_held_fence_only_while_its_permit_is_good() {
     set_permit(&host, &thread, Some(None));
     assert_eq!(dispatch_fence(&host, &thread), Ok(None));
     // The permit ran out.
-    set_permit(
-        &host,
-        &thread,
-        Some(Some(BrainPermit {
-            until: Instant::now() + Duration::from_secs(60),
-            until_wall_ms: now_ms() - 1,
-            fence: 7,
-        })),
-    );
+    set_expired_permit(&host, &thread, 7);
     assert_eq!(dispatch_fence(&host, &thread), Err(BrainRefusal::Expired));
     assert_eq!(reusable_permit(&host, &thread, "m-a"), None);
     // The permit is for a fence this machine no longer holds (another grant since).
@@ -1826,11 +1690,7 @@ async fn a_live_answer_that_arrives_after_its_permit_confirms_nothing() {
 async fn a_gated_write_gets_the_permit_its_gate_confirmed_as_its_deadline() {
     let dir = tempfile::tempdir().unwrap();
     let host = open_host(dir.path()).await;
-    let main = host
-        .bots_snapshot()
-        .into_iter()
-        .find(|b| b.role == BotRole::Main)
-        .unwrap();
+    let main = pool_main_bot(&host);
     let thread = main.session_thread_id.clone();
     let permit = BrainPermit {
         until: Instant::now() + Duration::from_secs(4),
@@ -1898,11 +1758,7 @@ async fn a_thread_takes_a_fenced_write_only_before_its_deadline() {
     use goat2_host_ports::brain_deadline::{BrainDeadline, CALL_BRAIN_DEADLINE};
     let dir = tempfile::tempdir().unwrap();
     let host = open_host(dir.path()).await;
-    let main = host
-        .bots_snapshot()
-        .into_iter()
-        .find(|b| b.role == BotRole::Main)
-        .unwrap();
+    let main = pool_main_bot(&host);
     let thread = main.session_thread_id.clone();
     let stop = || {
         crate::core::commands::ask(&host, &thread, |tx| Msg::Stop {
@@ -1931,34 +1787,41 @@ async fn a_thread_takes_a_fenced_write_only_before_its_deadline() {
     host.shutdown().await;
 }
 
-/// Starts a run of the main bot (kept open) and returns its thread and run.
-async fn running_main_bot(host: &Host) -> (ThreadId, goat2_contracts::RunId) {
-    let main = host
-        .bots_snapshot()
-        .into_iter()
-        .find(|b| b.role == BotRole::Main)
-        .unwrap();
-    let thread = main.session_thread_id.clone();
+async fn send_main_input(
+    host: &Host,
+    thread: &ThreadId,
+    client_request_id: String,
+    model_override: Option<Box<goat2_contracts::ReplyModelOverride>>,
+) {
     host.command(ClientFrame::SendInput {
         machine: None,
         context_records: None,
         req_id: "r".into(),
-        client_request_id: format!("run-{}", thread),
+        client_request_id,
         thread_id: thread.clone(),
         text: "hello".into(),
         mode: goat2_contracts::InputMode::Followup,
         attachments: None,
         workspace_strategy: None,
         expected_pool_owner: None,
-        model_override: None,
+        model_override,
         quoted_message: None,
     })
     .await
     .unwrap();
+}
+
+/// Starts a run of the main bot (kept open) and returns its run.
+async fn running_main_bot(
+    host: &Host,
+    thread: &ThreadId,
+    client_request_id: String,
+) -> goat2_contracts::RunId {
+    send_main_input(host, thread, client_request_id, None).await;
     let start = Instant::now();
     loop {
-        if let Some(run) = host.runtime_of(&thread).and_then(|rt| rt.active_run) {
-            return (thread, run);
+        if let Some(run) = host.runtime_of(thread).and_then(|rt| rt.active_run) {
+            return run;
         }
         assert!(start.elapsed() < Duration::from_secs(10), "no run");
         tokio::time::sleep(Duration::from_millis(10)).await;
@@ -1974,15 +1837,10 @@ async fn a_fenced_stop_that_waits_past_its_deadline_on_the_thread_fence_does_not
     use crate::core::actor::Msg;
     use goat2_host_ports::brain_deadline::{BrainDeadline, CALL_BRAIN_DEADLINE};
     let dir = tempfile::tempdir().unwrap();
-    let host = open_host_with(
-        dir.path(),
-        crate::engine::fake::FakeScript {
-            auto_finish: false,
-            ..Default::default()
-        },
-    )
-    .await;
-    let (thread, run) = running_main_bot(&host).await;
+    let host = open_host_with_kept_turns(dir.path()).await;
+    let main = pool_main_bot(&host);
+    let thread = main.session_thread_id.clone();
+    let run = running_main_bot(&host, &thread, format!("run-{}", thread)).await;
     for op in ["stop", "interrupt", "cancel"] {
         // The thread fence is held (a write committing) until after the deadline.
         let guard = host.fence_lock(&thread).lock_owned().await;
@@ -2052,11 +1910,7 @@ async fn a_cleanup_session_stop_past_its_brain_deadline_is_refused() {
     use goat2_host_ports::brain_deadline::{BrainDeadline, CALL_BRAIN_DEADLINE};
     let dir = tempfile::tempdir().unwrap();
     let host = open_host(dir.path()).await;
-    let main = host
-        .bots_snapshot()
-        .into_iter()
-        .find(|b| b.role == BotRole::Main)
-        .unwrap();
+    let main = pool_main_bot(&host);
     let thread = main.session_thread_id.clone();
     assert!(host.actor(&thread).is_some(), "the thread's actor runs");
     let passed = BrainDeadline {

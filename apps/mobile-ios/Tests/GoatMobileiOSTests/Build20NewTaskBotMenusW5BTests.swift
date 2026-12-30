@@ -115,72 +115,21 @@ final class Build20NewTaskBotMenusW5BTests: XCTestCase {
         XCTAssertTrue(source.contains("composerFloatingMenus"), "NewTaskDraftComposer must mount floating trigger menus")
     }
 
-    func testNewTaskContextWireSerializesCanonicalRecordsAndCapabilityEnvelope() throws {
-        let raw = """
-        Check [Fix parser](goat-thread://v1/thr-1) and [Safari](goat-context://v1/app/com.apple.Safari) with [Phone](goat-context://v1/capability/capability_phone) and `[Ignored](goat-thread://v1/thr-ignored)`
-        ```
-        [Browser](goat-context://v1/capability/capability_browser)
-        ```
-        """
-        let prepared = ComposerContextWireSerializer.prepareForSend(
-            text: raw,
-            remoteMachineForThread: { threadID in
-                threadID == "thr-1" ? ComposerContextWireMachine(nodeID: "mac-studio-1", name: "Mac Studio") : nil
-            }
-        )
-
-        // Zero goat-context:// URIs leak into wire text outside code
-        XCTAssertFalse(prepared.text.contains("goat-context://v1/app/"))
-        XCTAssertFalse(prepared.text.contains("goat-context://v1/capability/capability_phone"))
-        XCTAssertTrue(prepared.text.contains("[Capability: Phone; ref=capability_phone]"))
-        XCTAssertTrue(prepared.text.contains("<goat_context version=\"1\">"))
-        XCTAssertTrue(prepared.text.contains("id=\"capability_phone\""))
-        // Code spans and fences stay untouched
-        XCTAssertTrue(prepared.text.contains("`[Ignored](goat-thread://v1/thr-ignored)`"))
-        XCTAssertTrue(prepared.text.contains("[Browser](goat-context://v1/capability/capability_browser)"))
-
-        // Canonical contextRecords (thread + app, excluding code-span thread)
-        XCTAssertEqual(prepared.contextRecords.count, 2)
-        let threadRec = try XCTUnwrap(prepared.contextRecords.first { ($0["kind"] as? String) == "thread" })
-        XCTAssertEqual(threadRec["threadId"] as? String, "thr-1")
-        XCTAssertEqual(threadRec["title"] as? String, "Fix parser")
-        let machine = try XCTUnwrap(threadRec["machine"] as? [String: Any])
-        XCTAssertEqual(machine["nodeId"] as? String, "mac-studio-1")
-        XCTAssertEqual(machine["name"] as? String, "Mac Studio")
-
-        let appRec = try XCTUnwrap(prepared.contextRecords.first { ($0["kind"] as? String) == "app" })
-        XCTAssertEqual(appRec["appBundleId"] as? String, "com.apple.Safari")
-        XCTAssertEqual(appRec["name"] as? String, "Safari")
-
-        // All mentionIds satisfy Rust ASCII [A-Za-z0-9_-] <= 128 contract
-        for rec in prepared.contextRecords {
-            let mentionID = try XCTUnwrap(rec["mentionId"] as? String)
-            XCTAssertFalse(mentionID.isEmpty)
-            XCTAssertLessThanOrEqual(mentionID.count, 128)
-            XCTAssertTrue(mentionID.unicodeScalars.allSatisfy {
-                ("a"..."z").contains($0) || ("A"..."Z").contains($0) || ("0"..."9").contains($0) || $0 == "_" || $0 == "-"
-            })
-        }
-    }
-
-    func testNewTaskContextWireCapsAt32AndOmitsMachineForLocalThreads() throws {
-        let links = (0..<40).map { "[T\($0)](goat-thread://v1/thr-\($0))" }.joined(separator: " ")
-        let prepared = ComposerContextWireSerializer.prepareForSend(text: links)
-        XCTAssertEqual(prepared.contextRecords.count, 32)
-        XCTAssertNil(prepared.contextRecords.first?["machine"])
-    }
-
     func testLiveStartThreadWireHelperAttachesContextRecords() throws {
+        try requireSharedCore()
         var params: [String: Any] = ["kind": "user", "text": "Look at [Main](goat-thread://v1/thr-99)"]
-        LiveGoatCoreClient.applyStartThreadContextWire(
+        try LiveGoatCoreClient.applyStartThreadContextWire(
             to: &params,
             text: "Look at [Main](goat-thread://v1/thr-99) [Computer](goat-context://v1/capability/capability_computer-use)",
-            remoteMachineForThread: { _ in nil }
+            target: "env",
+            machineOfThread: { ComposerContextWire.machine($0 == "thr-99" ? "studio-1" : "env", name: "Mac Studio", target: "env") }
         )
         let records = try XCTUnwrap(params["contextRecords"] as? [[String: Any]])
         XCTAssertEqual(records.count, 1)
         XCTAssertEqual(records[0]["kind"] as? String, "thread")
         XCTAssertEqual(records[0]["threadId"] as? String, "thr-99")
+        XCTAssertEqual(records[0]["machine"] as? [String: String], ["nodeId": "studio-1", "name": "Mac Studio"])
+        XCTAssertNil(ComposerContextWire.machine("env", name: "Here", target: "env"), "A thread of the target computer names no machine")
         let wireText = try XCTUnwrap(params["text"] as? String)
         XCTAssertTrue(wireText.contains("<goat_context version=\"1\">"))
         XCTAssertFalse(wireText.contains("goat-context://"))
@@ -235,23 +184,8 @@ final class Build20NewTaskBotMenusW5BTests: XCTestCase {
     }
 
     func testBotPickingBotSetsToChipAndUnknownTypedHandleRefusesSend() async throws {
-        let shuffle = GoatBotFullBot(
-            id: "env-1::bot-shuffle",
-            name: "셔플",
-            machineName: "Studio",
-            machineID: "env-1",
-            isConnected: true,
-            chats: [GoatBotChat(id: "chat-shuffle", title: "셔플")],
-            isMain: false
-        )
-        let main = GoatBotFullBot(
-            id: "env-1::bot-main",
-            name: "GOAT Bot",
-            machineName: "Studio",
-            machineID: "env-1",
-            isConnected: true,
-            chats: [GoatBotChat(id: "chat-main", title: "GOAT Bot")],
-            isMain: true,
+        let shuffle = W5BBots.shuffle
+        let main = W5BBots.main(
             modelState: GoatBotModelState(
                 providerID: "claude",
                 configuration: ComposerConfiguration(modelID: "claude-4", modelLabel: "Claude 4"),
@@ -313,7 +247,8 @@ final class Build20NewTaskBotMenusW5BTests: XCTestCase {
     }
 
     func testLiveGoatBotSendPayloadEmitsBotAndThreadContextRecords() throws {
-        let payload = LiveGoatCoreClient.buildGoatBotSendPayload(
+        try requireSharedCore()
+        let payload = try LiveGoatCoreClient.buildGoatBotSendPayload(
             chatID: "chat-main",
             text: "Summarize [Deploy PR](goat-thread://v1/thr-42)",
             remoteMachine: nil,
@@ -479,28 +414,6 @@ final class Build20NewTaskBotMenusW5BTests: XCTestCase {
 
     // MARK: - 6. C-Gate Round 1 Regression Proofs (P0-1..P2-3)
 
-    func testCGateP01RemoteTargetLocalThreadOmitsMachine() {
-        // Thread living on remote machine M relayed via paired host P must omit `machine` when targeting M
-        XCTAssertNil(
-            ComposerContextWireSerializer.resolveRemoteMachine(
-                remoteMachineNodeID: "mac-remote",
-                remoteMachineName: "Mac Remote",
-                transportEnvironmentID: "mac-paired",
-                transportLabel: "Mac Paired",
-                targetEnvironmentID: "mac-remote"
-            )
-        )
-        // Thread living on paired host P when targeting M DOES emit machine P
-        let resolved = ComposerContextWireSerializer.resolveRemoteMachine(
-            remoteMachineNodeID: nil,
-            remoteMachineName: nil,
-            transportEnvironmentID: "mac-paired",
-            transportLabel: "Mac Paired",
-            targetEnvironmentID: "mac-remote"
-        )
-        XCTAssertEqual(resolved, ComposerContextWireMachine(nodeID: "mac-paired", name: "Mac Paired"))
-    }
-
     func testCGateP02BotTargetBridgeRetainsAcrossRetryAndClearsSourceBubbleOnSuccess() async throws {
         let target = GoatBotComposerTarget(botID: "env-1::bot-shuffle", name: "셔플")
         let key = "test-retry-\(UUID().uuidString)"
@@ -512,15 +425,7 @@ final class Build20NewTaskBotMenusW5BTests: XCTestCase {
         XCTAssertNil(GoatBotPendingSendTargetBridge.shared.peek(clientKey: key))
 
         // Cross-bot send removes temporary optimistic bubble from source chat upon success
-        let main = GoatBotFullBot(
-            id: "env-1::bot-main", name: "GOAT Bot", machineName: "Studio", machineID: "env-1",
-            isConnected: true, chats: [GoatBotChat(id: "chat-main", title: "GOAT Bot")], isMain: true
-        )
-        let shuffle = GoatBotFullBot(
-            id: "env-1::bot-shuffle", name: "셔플", machineName: "Studio", machineID: "env-1",
-            isConnected: true, chats: [GoatBotChat(id: "chat-shuffle", title: "셔플")], isMain: false
-        )
-        let service = ScriptedGoatBotService(bots: [main, shuffle])
+        let service = ScriptedGoatBotService(bots: [W5BBots.main(), W5BBots.shuffle])
         let vm = await GoatBotFullTestHarness.loaded(service)
         let initialRowIDs = vm.rows.map(\.id)
         vm.composerText = "@셔플 요약해줘"
@@ -530,40 +435,8 @@ final class Build20NewTaskBotMenusW5BTests: XCTestCase {
         XCTAssertEqual(sentCount, 1)
     }
 
-    func testCGateP11SerializerDisambiguatesMentionIDsValidatesMachineRefAndStripsUnknownContext() throws {
-        // Colliding bundle IDs: com.foo.bar vs com_foo_bar must get distinct mentionIds
-        let text = "[App1](goat-context://v1/app/com.foo.bar) [App2](goat-context://v1/app/com_foo_bar) [Secret](goat-context://v1/unknown/xyz)"
-        let prepared = ComposerContextWireSerializer.prepareForSend(text: text)
-        XCTAssertEqual(prepared.typedRecords.count, 2)
-        XCTAssertNotEqual(prepared.typedRecords[0].mentionID, prepared.typedRecords[1].mentionID)
-        XCTAssertFalse(prepared.text.contains("goat-context://"))
-        XCTAssertTrue(prepared.text.contains("[@App1](app:com.foo.bar)"))
-        XCTAssertTrue(prepared.text.contains("[@App2](app:com_foo_bar)"))
-        XCTAssertTrue(prepared.text.contains("Secret"))
-
-        // MachineRef rejects non-alphanumeric leading char and strips U+2028/U+2029
-        XCTAssertNil(ComposerContextWireMachine(nodeID: "-bad-leading", name: "Bad").wireObject)
-        XCTAssertNil(ComposerContextWireMachine(nodeID: ".bad-dot", name: "Bad").wireObject)
-        let cleanMachine = try XCTUnwrap(ComposerContextWireMachine(nodeID: "mac-1", name: "Studio\u{2028}Pro").wireObject)
-        XCTAssertEqual(cleanMachine["name"] as? String, "StudioPro")
-
-        // Title seed strips raw goat-context:// app link to plain label
-        XCTAssertEqual(
-            ComposerContextWireSerializer.plainTextForTitleSeed("Check [Safari](goat-context://v1/app/com.apple.Safari)"),
-            "Check Safari"
-        )
-
-        // App candidate escapes parentheses in bundle ID
-        let parenApp = NewTaskComposerTriggerLogic.appCandidates([NewTaskMentionApp(bundleID: "App(1)", name: "MyApp")])
-        XCTAssertEqual(parenApp.first?.action, .insert("[MyApp](goat-context://v1/app/App%281%29)"))
-    }
-
     func testCGateP12SingleBotUnknownHandleAndSlashSkillPrefix() async throws {
-        let singleMain = GoatBotFullBot(
-            id: "env-1::bot-main", name: "GOAT Bot", machineName: "Studio", machineID: "env-1",
-            isConnected: true, chats: [GoatBotChat(id: "chat-main", title: "GOAT Bot")], isMain: true
-        )
-        let service = ScriptedGoatBotService(bots: [singleMain])
+        let service = ScriptedGoatBotService(bots: [W5BBots.main()])
         let vm = await GoatBotFullTestHarness.loaded(service)
         vm.composerText = "@ghost hello"
         vm.sendWithComposerTriggers()
@@ -624,15 +497,7 @@ final class Build20NewTaskBotMenusW5BTests: XCTestCase {
         }
 
         // Failed cross-bot send: Edit restores "To <bot>" chip & removes bridge entry; Discard clears bridge entry
-        let main = GoatBotFullBot(
-            id: "env-1::bot-main", name: "GOAT Bot", machineName: "Studio", machineID: "env-1",
-            isConnected: true, chats: [GoatBotChat(id: "chat-main", title: "GOAT Bot")], isMain: true
-        )
-        let shuffle = GoatBotFullBot(
-            id: "env-1::bot-shuffle", name: "셔플", machineName: "Studio", machineID: "env-1",
-            isConnected: true, chats: [GoatBotChat(id: "chat-shuffle", title: "셔플")], isMain: false
-        )
-        let service = ScriptedGoatBotService(bots: [main, shuffle])
+        let service = ScriptedGoatBotService(bots: [W5BBots.main(), W5BBots.shuffle])
         await service.setError("send", GoatCoreError.rpcFailure(message: "temporary error"))
         let vm = await GoatBotFullTestHarness.loaded(service)
         vm.composerText = "@셔플 다시 보내기"
@@ -665,7 +530,7 @@ final class Build20NewTaskBotMenusW5BTests: XCTestCase {
         XCTAssertNil(GoatBotPendingSendTargetBridge.shared.peek(clientKey: failedForRetry.id))
 
         // Discard clears pending bridge entry
-        await service.setError("send", GoatCoreError.rpcFailure(message: "offline"))
+        await service.setError("send", GoatCoreError.rpcFailure(message: "temporary error"))
         vm.composerText = "@셔플 버리기"
         vm.sendWithComposerTriggers()
         try await waitUntil { hasFailedLocalBotRow() }
@@ -690,7 +555,34 @@ final class Build20NewTaskBotMenusW5BTests: XCTestCase {
     }
 }
 
-private final class W5BHeaderActionSpyClient: GoatCoreClientForwarding, GoatSecondarySettingsClientProtocol, GoatBotClientCalls, @unchecked Sendable {
+private enum W5BBots {
+    static func main(modelState: GoatBotModelState? = nil) -> GoatBotFullBot {
+        GoatBotFullBot(
+            id: "env-1::bot-main",
+            name: "GOAT Bot",
+            machineName: "Studio",
+            machineID: "env-1",
+            isConnected: true,
+            chats: [GoatBotChat(id: "chat-main", title: "GOAT Bot")],
+            isMain: true,
+            modelState: modelState
+        )
+    }
+
+    static var shuffle: GoatBotFullBot {
+        GoatBotFullBot(
+            id: "env-1::bot-shuffle",
+            name: "셔플",
+            machineName: "Studio",
+            machineID: "env-1",
+            isConnected: true,
+            chats: [GoatBotChat(id: "chat-shuffle", title: "셔플")],
+            isMain: false
+        )
+    }
+}
+
+private final class W5BHeaderActionSpyClient: GoatCoreClientForwarding, W5BSettingsSpy, GoatBotClientCalls, @unchecked Sendable {
     private let base = PreviewGoatCoreClient()
     private let spyLock = NSLock()
     private var _sentBotMessages: [(botID: String, chatID: String, text: String)] = []
@@ -702,55 +594,12 @@ private final class W5BHeaderActionSpyClient: GoatCoreClientForwarding, GoatSeco
         spyLock.withLock { _sentBotMessages }
     }
 
-    func rotateWebhookToken(environmentID: String, scheduledTaskID: String) async throws -> GoatScheduledTaskWebhookRotationResult {
-        throw GoatCoreError.coreBindingNotAttached(operation: "rotateWebhookToken")
-    }
-    func listWebhookDeliveries(environmentID: String, scheduledTaskID: String, deliveryID: String?) async throws -> [WebhookDeliveryRecord] { [] }
-    func replayWebhookDelivery(environmentID: String, scheduledTaskID: String, deliveryID: String) async throws -> WebhookDeliveryActionResult {
-        WebhookDeliveryActionResult(deliveryID: deliveryID)
-    }
-    func testWebhookTask(environmentID: String, scheduledTaskID: String, body: String?) async throws -> WebhookDeliveryActionResult {
-        WebhookDeliveryActionResult(deliveryID: "d1")
-    }
-    func listAppEventCatalog(environmentID: String) async throws -> [AppEventCatalogRecord] { [] }
-    func listAppEventAttempts(environmentID: String, scheduledTaskID: String) async throws -> [AppEventAttemptRecord] { [] }
-    func testAppEventTask(environmentID: String, scheduledTaskID: String, text: String?) async throws -> AppEventAttemptRecord {
-        AppEventAttemptRecord(id: "a1", taskID: scheduledTaskID, provider: "test", eventType: "test", receivedAt: "", outcome: "ok", summary: text)
-    }
     func listComputerUseApps(threadID: String) async throws -> ComputerUseAppsSnapshot {
         ComputerUseAppsSnapshot(threadID: threadID, apps: ["Safari"])
     }
-    func resumeComputerUse(environmentID: String) async throws -> ComputerUseControlSnapshot {
-        ComputerUseControlSnapshot(emergencyStopped: false, reason: nil, stoppedAtMs: nil)
-    }
-    func revokeComputerUseApp(threadID: String, app: String) async throws -> ComputerUseAppsSnapshot {
-        ComputerUseAppsSnapshot(threadID: threadID, apps: [])
-    }
-    func rescanGlobalSkills(environmentID: String, threadID: String?, cwd: String?, includeBuiltIn: Bool?) async throws -> GlobalSkillsInventorySnapshot {
-        GlobalSkillsInventorySnapshot(globalSkillsDir: "/skills", skills: [])
-    }
-    func listBotNotes(environmentID: String, botID: String) async throws -> BotNotesSnapshot {
-        BotNotesSnapshot(revision: "1", notes: [], truncated: false)
-    }
-    func writeBotNotes(environmentID: String, botID: String, text: String, expectedRevision: String?) async throws -> BotNotesSnapshot {
-        BotNotesSnapshot(revision: "2", notes: [], truncated: false)
-    }
-    func fleetUpdateCheck(environmentID: String, includeRuntimes: Bool?, force: Bool?, hosts: [String]?) async throws -> FleetUpdateCheckSnapshot {
-        FleetUpdateCheckSnapshot(checkedAt: "", checkingMore: false, timedOutHosts: [], hostErrorCount: 0, serverUpdateCount: 0, runtimeUpdateCount: 0)
-    }
 
     func goatBotList() async throws -> [GoatBotFullBot] {
-        [
-            GoatBotFullBot(
-                id: "env-1::bot-main",
-                name: "GOAT Bot",
-                machineName: "Studio",
-                machineID: "env-1",
-                isConnected: true,
-                chats: [GoatBotChat(id: "chat-main", title: "GOAT Bot")],
-                isMain: true
-            ),
-        ]
+        [W5BBots.main()]
     }
 
     func goatBotSend(botID: String, chatID: String, text: String, attachments: [ComposerAttachmentItem], clientKey: String) async throws {
@@ -760,7 +609,15 @@ private final class W5BHeaderActionSpyClient: GoatCoreClientForwarding, GoatSeco
     }
 }
 
-private final class W5BSectionErrorSpyClient: GoatSecondarySettingsClientProtocol, Sendable {
+private final class W5BSectionErrorSpyClient: W5BSettingsSpy {
+    func listComputerUseApps(threadID: String) async throws -> ComputerUseAppsSnapshot {
+        throw GoatCoreError.rpcFailure(message: "Computer Use unavailable")
+    }
+}
+
+private protocol W5BSettingsSpy: GoatSecondarySettingsClientProtocol {}
+
+private extension W5BSettingsSpy {
     func rotateWebhookToken(environmentID: String, scheduledTaskID: String) async throws -> GoatScheduledTaskWebhookRotationResult {
         throw GoatCoreError.coreBindingNotAttached(operation: "rotateWebhookToken")
     }
@@ -775,9 +632,6 @@ private final class W5BSectionErrorSpyClient: GoatSecondarySettingsClientProtoco
     func listAppEventAttempts(environmentID: String, scheduledTaskID: String) async throws -> [AppEventAttemptRecord] { [] }
     func testAppEventTask(environmentID: String, scheduledTaskID: String, text: String?) async throws -> AppEventAttemptRecord {
         AppEventAttemptRecord(id: "a1", taskID: scheduledTaskID, provider: "test", eventType: "test", receivedAt: "", outcome: "ok", summary: text)
-    }
-    func listComputerUseApps(threadID: String) async throws -> ComputerUseAppsSnapshot {
-        throw GoatCoreError.rpcFailure(message: "Computer Use unavailable")
     }
     func resumeComputerUse(environmentID: String) async throws -> ComputerUseControlSnapshot {
         ComputerUseControlSnapshot(emergencyStopped: false, reason: nil, stoppedAtMs: nil)

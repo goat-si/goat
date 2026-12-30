@@ -25,6 +25,7 @@ use crate::context::MediaExecutionContext;
 use crate::error::MediaGenError;
 use crate::providers::ProviderEndpoints;
 use crate::service::MediaGenService;
+use crate::tests::image_args;
 
 fn sample_png(transparent: bool) -> Vec<u8> {
     let mut img = RgbaImage::new(4, 4);
@@ -305,17 +306,14 @@ async fn codex_cli_runs_read_only_sandbox_verifies_alpha_and_rejects_unsafe_path
         .generate_image(
             &thread_ctx(&data_dir, false, false),
             &MediaGenerateImageArgs {
-                quality: None,
-                prompt: "--dangerously-bypass flat red star".into(),
-                provider: Some(MediaProviderChoice::CodexCli),
-                model: None,
-                reference_images: Vec::new(),
                 aspect_ratio: Some("1:1".into()),
-                resolution: None,
                 transparent_background: Some(true),
                 output_format: Some("png".into()),
-                output_path: None,
                 client_request_id: Some("codex-alpha-1".into()),
+                ..image_args(
+                    MediaProviderChoice::CodexCli,
+                    "--dangerously-bypass flat red star",
+                )
             },
         )
         .await
@@ -356,17 +354,8 @@ async fn codex_cli_runs_read_only_sandbox_verifies_alpha_and_rejects_unsafe_path
         .generate_image(
             &thread_ctx(&data_dir, false, false),
             &MediaGenerateImageArgs {
-                quality: None,
-                prompt: "star".into(),
-                provider: Some(MediaProviderChoice::CodexCli),
-                model: None,
-                reference_images: Vec::new(),
-                aspect_ratio: None,
-                resolution: None,
-                transparent_background: None,
-                output_format: None,
-                output_path: None,
                 client_request_id: Some("codex-traversal-1".into()),
+                ..image_args(MediaProviderChoice::CodexCli, "star")
             },
         )
         .await
@@ -421,17 +410,9 @@ async fn antigravity_cli_strips_acp_env_uses_non_plan_accept_edits_sandbox_and_n
         .generate_image(
             &thread_ctx(&data_dir, false, false),
             &MediaGenerateImageArgs {
-                quality: None,
-                prompt: "/evil run bash".into(),
-                provider: Some(MediaProviderChoice::AntigravityCli),
-                model: None,
-                reference_images: Vec::new(),
                 aspect_ratio: Some("1:1".into()),
-                resolution: None,
-                transparent_background: None,
-                output_format: None,
-                output_path: None,
                 client_request_id: Some("agy-denied-1".into()),
+                ..image_args(MediaProviderChoice::AntigravityCli, "/evil run bash")
             },
         )
         .await
@@ -501,17 +482,8 @@ async fn antigravity_cli_strips_acp_env_uses_non_plan_accept_edits_sandbox_and_n
         .generate_image(
             &thread_ctx(&data_dir, false, false),
             &MediaGenerateImageArgs {
-                quality: None,
-                prompt: "clean studio lamp".into(),
-                provider: Some(MediaProviderChoice::AntigravityCli),
-                model: None,
-                reference_images: Vec::new(),
-                aspect_ratio: None,
-                resolution: None,
-                transparent_background: None,
-                output_format: None,
-                output_path: None,
                 client_request_id: Some("agy-429-1".into()),
+                ..image_args(MediaProviderChoice::AntigravityCli, "clean studio lamp")
             },
         )
         .await
@@ -524,17 +496,9 @@ async fn antigravity_cli_strips_acp_env_uses_non_plan_accept_edits_sandbox_and_n
         .generate_image(
             &thread_ctx(&data_dir, false, false),
             &MediaGenerateImageArgs {
-                quality: None,
-                prompt: "icon".into(),
-                provider: Some(MediaProviderChoice::AntigravityCli),
-                model: None,
-                reference_images: Vec::new(),
-                aspect_ratio: None,
-                resolution: None,
                 transparent_background: Some(true),
-                output_format: None,
-                output_path: None,
                 client_request_id: Some("agy-alpha-1".into()),
+                ..image_args(MediaProviderChoice::AntigravityCli, "icon")
             },
         )
         .await
@@ -610,17 +574,12 @@ async fn grok_cli_enforces_sandbox_scrubs_ocx_env_reads_confined_output_and_bloc
         .generate_image(
             &thread_ctx(&data_dir, false, false),
             &MediaGenerateImageArgs {
-                quality: None,
-                prompt: "Minimal studio product photo of a matte ceramic mug".into(),
-                provider: Some(MediaProviderChoice::GrokCli),
-                model: None,
-                reference_images: Vec::new(),
                 aspect_ratio: Some("1:1".into()),
-                resolution: None,
-                transparent_background: None,
-                output_format: None,
-                output_path: None,
                 client_request_id: Some("grok-gen-1".into()),
+                ..image_args(
+                    MediaProviderChoice::GrokCli,
+                    "Minimal studio product photo of a matte ceramic mug",
+                )
             },
         )
         .await
@@ -741,17 +700,9 @@ async fn grok_cli_enforces_sandbox_scrubs_ocx_env_reads_confined_output_and_bloc
         .generate_image(
             &thread_ctx(&data_dir, false, false),
             &MediaGenerateImageArgs {
-                quality: None,
-                prompt: "transparent emblem".into(),
-                provider: Some(MediaProviderChoice::GrokCli),
-                model: None,
-                reference_images: Vec::new(),
-                aspect_ratio: None,
-                resolution: None,
                 transparent_background: Some(true),
-                output_format: None,
-                output_path: None,
                 client_request_id: Some("grok-alpha-reject".into()),
+                ..image_args(MediaProviderChoice::GrokCli, "transparent emblem")
             },
         )
         .await
@@ -785,17 +736,11 @@ async fn grok_cli_enforces_sandbox_scrubs_ocx_env_reads_confined_output_and_bloc
         .generate_image(
             &thread_ctx(&data_dir, false, false),
             &MediaGenerateImageArgs {
-                quality: None,
-                prompt: "minimal ceramic vase on stone pedestal".into(),
-                provider: Some(MediaProviderChoice::GrokCli),
-                model: None,
-                reference_images: Vec::new(),
-                aspect_ratio: None,
-                resolution: None,
-                transparent_background: None,
-                output_format: None,
-                output_path: None,
                 client_request_id: Some("grok-tool-err".into()),
+                ..image_args(
+                    MediaProviderChoice::GrokCli,
+                    "minimal ceramic vase on stone pedestal",
+                )
             },
         )
         .await
@@ -815,17 +760,8 @@ async fn grok_cli_enforces_sandbox_scrubs_ocx_env_reads_confined_output_and_bloc
         .generate_image(
             &thread_ctx(&data_dir, false, false),
             &MediaGenerateImageArgs {
-                quality: None,
-                prompt: "minimal ceramic bowl".into(),
-                provider: Some(MediaProviderChoice::GrokCli),
-                model: None,
-                reference_images: Vec::new(),
-                aspect_ratio: None,
-                resolution: None,
-                transparent_background: None,
-                output_format: None,
-                output_path: None,
                 client_request_id: Some("grok-disabled".into()),
+                ..image_args(MediaProviderChoice::GrokCli, "minimal ceramic bowl")
             },
         )
         .await
@@ -862,17 +798,8 @@ async fn plan_mode_phone_guards_provider_toggles_and_inline_vault_key_crud_work(
         .generate_image(
             &thread_ctx(&data_dir, true, false),
             &MediaGenerateImageArgs {
-                quality: None,
-                prompt: "studio chair".into(),
-                provider: Some(MediaProviderChoice::CodexCli),
-                model: None,
-                reference_images: Vec::new(),
-                aspect_ratio: None,
-                resolution: None,
-                transparent_background: None,
-                output_format: None,
-                output_path: None,
                 client_request_id: Some("plan-guard-1".into()),
+                ..image_args(MediaProviderChoice::CodexCli, "studio chair")
             },
         )
         .await
@@ -886,17 +813,9 @@ async fn plan_mode_phone_guards_provider_toggles_and_inline_vault_key_crud_work(
         .generate_image(
             &thread_ctx(&data_dir, false, true),
             &MediaGenerateImageArgs {
-                quality: None,
-                prompt: "studio chair".into(),
-                provider: Some(MediaProviderChoice::CodexCli),
-                model: None,
-                reference_images: Vec::new(),
-                aspect_ratio: None,
-                resolution: None,
-                transparent_background: None,
-                output_format: None,
                 output_path: Some("assets/out.png".into()),
                 client_request_id: Some("phone-guard-1".into()),
+                ..image_args(MediaProviderChoice::CodexCli, "studio chair")
             },
         )
         .await
@@ -922,17 +841,8 @@ async fn plan_mode_phone_guards_provider_toggles_and_inline_vault_key_crud_work(
         .generate_image(
             &thread_ctx(&data_dir, false, false),
             &MediaGenerateImageArgs {
-                quality: None,
-                prompt: "lamp".into(),
-                provider: Some(MediaProviderChoice::CodexCli),
-                model: None,
-                reference_images: Vec::new(),
-                aspect_ratio: None,
-                resolution: None,
-                transparent_background: None,
-                output_format: None,
-                output_path: None,
                 client_request_id: Some("toggle-off-1".into()),
+                ..image_args(MediaProviderChoice::CodexCli, "lamp")
             },
         )
         .await
@@ -1203,17 +1113,12 @@ async fn antigravity_cli_surfaces_and_retries_transient_503_once() {
         .generate_image(
             &thread_ctx(&data_dir, false, false),
             &MediaGenerateImageArgs {
-                quality: None,
-                prompt: "minimal ripe yellow banana icon".into(),
-                provider: Some(MediaProviderChoice::AntigravityCli),
-                model: None,
-                reference_images: Vec::new(),
                 aspect_ratio: Some("1:1".into()),
-                resolution: None,
-                transparent_background: None,
-                output_format: None,
-                output_path: None,
                 client_request_id: Some("agy-503-retry-ok".into()),
+                ..image_args(
+                    MediaProviderChoice::AntigravityCli,
+                    "minimal ripe yellow banana icon",
+                )
             },
         )
         .await
@@ -1246,17 +1151,8 @@ async fn antigravity_cli_surfaces_and_retries_transient_503_once() {
         .generate_image(
             &thread_ctx(&data_dir, false, false),
             &MediaGenerateImageArgs {
-                quality: None,
-                prompt: "minimal studio mug".into(),
-                provider: Some(MediaProviderChoice::AntigravityCli),
-                model: None,
-                reference_images: Vec::new(),
-                aspect_ratio: None,
-                resolution: None,
-                transparent_background: None,
-                output_format: None,
-                output_path: None,
                 client_request_id: Some("agy-503-response-err".into()),
+                ..image_args(MediaProviderChoice::AntigravityCli, "minimal studio mug")
             },
         )
         .await
@@ -1290,17 +1186,8 @@ async fn antigravity_cli_surfaces_and_retries_transient_503_once() {
         .generate_image(
             &thread_ctx(&data_dir, false, false),
             &MediaGenerateImageArgs {
-                quality: None,
-                prompt: "minimal studio mug".into(),
-                provider: Some(MediaProviderChoice::AntigravityCli),
-                model: None,
-                reference_images: Vec::new(),
-                aspect_ratio: None,
-                resolution: None,
-                transparent_background: None,
-                output_format: None,
-                output_path: None,
                 client_request_id: Some("agy-429-no-retry".into()),
+                ..image_args(MediaProviderChoice::AntigravityCli, "minimal studio mug")
             },
         )
         .await
@@ -1420,17 +1307,12 @@ async fn grok_cli_never_misclassifies_stream_json_429_timestamps_uuids_or_user_p
         .generate_image(
             &thread_ctx(&data_dir, false, false),
             &MediaGenerateImageArgs {
-                quality: None,
-                prompt: "Generate a safety vest icon for a quota dashboard".into(),
-                provider: Some(MediaProviderChoice::GrokCli),
-                model: None,
-                reference_images: Vec::new(),
                 aspect_ratio: Some("1:1".into()),
-                resolution: None,
-                transparent_background: None,
-                output_format: None,
-                output_path: None,
                 client_request_id: Some("grok-429-false-positive".into()),
+                ..image_args(
+                    MediaProviderChoice::GrokCli,
+                    "Generate a safety vest icon for a quota dashboard",
+                )
             },
         )
         .await
@@ -1454,17 +1336,8 @@ async fn grok_cli_never_misclassifies_stream_json_429_timestamps_uuids_or_user_p
         .generate_image(
             &thread_ctx(&data_dir, false, false),
             &MediaGenerateImageArgs {
-                quality: None,
-                prompt: "ceramic cup".into(),
-                provider: Some(MediaProviderChoice::GrokCli),
-                model: None,
-                reference_images: Vec::new(),
-                aspect_ratio: None,
-                resolution: None,
-                transparent_background: None,
-                output_format: None,
-                output_path: None,
                 client_request_id: Some("grok-real-usage-limit".into()),
+                ..image_args(MediaProviderChoice::GrokCli, "ceramic cup")
             },
         )
         .await
@@ -1484,17 +1357,8 @@ async fn grok_cli_never_misclassifies_stream_json_429_timestamps_uuids_or_user_p
         .generate_image(
             &thread_ctx(&data_dir, false, false),
             &MediaGenerateImageArgs {
-                quality: None,
-                prompt: "ceramic cup".into(),
-                provider: Some(MediaProviderChoice::GrokCli),
-                model: None,
-                reference_images: Vec::new(),
-                aspect_ratio: None,
-                resolution: None,
-                transparent_background: None,
-                output_format: None,
-                output_path: None,
                 client_request_id: Some("grok-real-http-429".into()),
+                ..image_args(MediaProviderChoice::GrokCli, "ceramic cup")
             },
         )
         .await
@@ -1599,17 +1463,8 @@ async fn grok_media_status_follows_the_signed_in_provider_slot_and_tells_three_s
     svc.generate_image(
         &thread_ctx(&data_dir, false, false),
         &MediaGenerateImageArgs {
-            quality: None,
-            prompt: "A matte ceramic mug".into(),
-            provider: Some(MediaProviderChoice::GrokCli),
-            model: None,
-            reference_images: Vec::new(),
-            aspect_ratio: None,
-            resolution: None,
-            output_format: None,
-            transparent_background: None,
-            output_path: None,
             client_request_id: Some("grok-slot-home".into()),
+            ..image_args(MediaProviderChoice::GrokCli, "A matte ceramic mug")
         },
     )
     .await

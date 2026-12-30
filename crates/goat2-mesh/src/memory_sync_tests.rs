@@ -52,6 +52,42 @@ fn extract_frames(actions: Vec<SyncAction>) -> Vec<MemorySyncFrame> {
         .collect()
 }
 
+fn hello(
+    session: &mut MemorySyncSession,
+    vector: MemoryVersionVector,
+    floor: MemoryVersionVector,
+    snapshot_needed: bool,
+) -> MemorySyncFrame {
+    extract_frames(session.start(vector, floor, snapshot_needed))
+        .pop()
+        .unwrap()
+}
+
+fn empty_chunk(id: &str, seq: u32, total_chunks: u32) -> MemorySyncFrame {
+    MemorySyncFrame::SnapshotChunk {
+        snapshot_id: id.into(),
+        seq,
+        total_chunks,
+        files: Vec::new(),
+        forgotten_lines: Vec::new(),
+        vector: MemoryVersionVector::default(),
+    }
+}
+
+#[track_caller]
+fn assert_refused(actions: &[SyncAction], expected: &str) {
+    assert!(
+        matches!(
+            actions,
+            [
+                SyncAction::SendFrame(MemorySyncFrame::SyncError { code: c1, .. }),
+                SyncAction::Fail { code: c2, .. }
+            ] if c1 == expected && c2 == expected
+        ),
+        "expected {expected}, got {actions:?}"
+    );
+}
+
 fn handshake_streaming(
     a_vec: MemoryVersionVector,
     b_vec: MemoryVersionVector,
@@ -252,13 +288,7 @@ fn responder_can_receive_hello_before_local_start() {
     let mut initiator = MemorySyncSession::new("dev-a", SyncRole::Initiator);
     let mut responder = MemorySyncSession::new("dev-b", SyncRole::Responder);
 
-    let init_hello = extract_frames(initiator.start(
-        vec_of(&[("dev-a", 3)]),
-        MemoryVersionVector::default(),
-        false,
-    ))
-    .pop()
-    .unwrap();
+    let init_hello = hello(&mut initiator, vec_of(&[("dev-a", 3)]), vec_of(&[]), false);
 
     // Responder receives peer Hello before calling start().
     let pre_start_actions = responder.on_frame(init_hello);
@@ -406,17 +436,13 @@ fn snapshot_negotiation_when_peer_behind_floor_vector() {
 
     // A has compacted ops 1..=50 (floor = {dev-a: 50}, vector = {dev-a: 100}).
     // B is behind at {dev-a: 10}.
-    let a_hello =
-        extract_frames(a.start(vec_of(&[("dev-a", 100)]), vec_of(&[("dev-a", 50)]), false))
-            .pop()
-            .unwrap();
-    let b_hello = extract_frames(b.start(
-        vec_of(&[("dev-a", 10)]),
-        MemoryVersionVector::default(),
+    let a_hello = hello(
+        &mut a,
+        vec_of(&[("dev-a", 100)]),
+        vec_of(&[("dev-a", 50)]),
         false,
-    ))
-    .pop()
-    .unwrap();
+    );
+    let b_hello = hello(&mut b, vec_of(&[("dev-a", 10)]), vec_of(&[]), false);
 
     // A sees B is behind A's floor -> Snapshot + NeedSnapshot.
     let a_actions = a.on_frame(b_hello);
@@ -526,20 +552,8 @@ fn snapshot_negotiation_when_snapshot_needed_flag_is_set() {
     let mut b = MemorySyncSession::new("dev-b", SyncRole::Responder);
 
     // Both vectors are empty and floors are empty, but A explicitly sets snapshot_needed = true.
-    let a_hello = extract_frames(a.start(
-        MemoryVersionVector::default(),
-        MemoryVersionVector::default(),
-        true,
-    ))
-    .pop()
-    .unwrap();
-    let b_hello = extract_frames(b.start(
-        vec_of(&[("dev-b", 5)]),
-        MemoryVersionVector::default(),
-        false,
-    ))
-    .pop()
-    .unwrap();
+    let a_hello = hello(&mut a, vec_of(&[]), vec_of(&[]), true);
+    let b_hello = hello(&mut b, vec_of(&[("dev-b", 5)]), vec_of(&[]), false);
 
     let a_actions = a.on_frame(b_hello);
     let b_actions = b.on_frame(a_hello);
@@ -593,12 +607,18 @@ fn mutual_snapshot_negotiation_waits_for_both_directions() {
     let mut a = MemorySyncSession::new("dev-a", SyncRole::Initiator);
     let mut b = MemorySyncSession::new("dev-b", SyncRole::Responder);
 
-    let a_hello = extract_frames(a.start(vec_of(&[("dev-a", 10)]), vec_of(&[("dev-a", 5)]), true))
-        .pop()
-        .unwrap();
-    let b_hello = extract_frames(b.start(vec_of(&[("dev-b", 10)]), vec_of(&[("dev-b", 5)]), true))
-        .pop()
-        .unwrap();
+    let a_hello = hello(
+        &mut a,
+        vec_of(&[("dev-a", 10)]),
+        vec_of(&[("dev-a", 5)]),
+        true,
+    );
+    let b_hello = hello(
+        &mut b,
+        vec_of(&[("dev-b", 10)]),
+        vec_of(&[("dev-b", 5)]),
+        true,
+    );
 
     let a_actions = a.on_frame(b_hello);
     assert_eq!(a.phase(), SyncPhase::Snapshot);
@@ -754,13 +774,7 @@ fn mismatched_or_unexpected_ack_refused() {
         batch_id: "b-0".into(),
         vector: MemoryVersionVector::default(),
     });
-    assert!(matches!(
-        stray.as_slice(),
-        [
-            SyncAction::SendFrame(MemorySyncFrame::SyncError { code: c1, .. }),
-            SyncAction::Fail { code: c2, .. }
-        ] if c1 == "unexpected_ack" && c2 == "unexpected_ack"
-    ));
+    assert_refused(&stray, "unexpected_ack");
 
     // Send a batch -> AwaitAck, then deliver mismatched batch_id.
     let _ = a.send_ops_batch(
@@ -774,131 +788,44 @@ fn mismatched_or_unexpected_ack_refused() {
         batch_id: "batch-wrong".into(),
         vector: vec_of(&[("dev-a", 1)]),
     });
-    assert!(matches!(
-        wrong.as_slice(),
-        [
-            SyncAction::SendFrame(MemorySyncFrame::SyncError { code: c1, .. }),
-            SyncAction::Fail { code: c2, .. }
-        ] if c1 == "unexpected_ack" && c2 == "unexpected_ack"
-    ));
+    assert_refused(&wrong, "unexpected_ack");
 }
 
 #[test]
 fn out_of_order_and_invalid_snapshot_chunks_refused() {
     // 1. Non-zero initial seq rejected.
-    let (mut a, _b) = handshake_streaming(
-        MemoryVersionVector::default(),
-        MemoryVersionVector::default(),
-    );
-    let out_of_order = a.on_frame(MemorySyncFrame::SnapshotChunk {
-        snapshot_id: "snap-1".into(),
-        seq: 1,
-        total_chunks: 2,
-        files: Vec::new(),
-        forgotten_lines: Vec::new(),
-        vector: MemoryVersionVector::default(),
-    });
-    assert!(matches!(
-        out_of_order.as_slice(),
-        [
-            SyncAction::SendFrame(MemorySyncFrame::SyncError { code: c1, .. }),
-            SyncAction::Fail { code: c2, .. }
-        ] if c1 == "out_of_order_snapshot" && c2 == "out_of_order_snapshot"
-    ));
+    let (mut a, _b) = handshake_streaming(vec_of(&[]), vec_of(&[]));
+    let out_of_order = a.on_frame(empty_chunk("snap-1", 1, 2));
+    assert_refused(&out_of_order, "out_of_order_snapshot");
 
     // 2. total_chunks == 0, total_chunks > MAX_SNAPSHOT_CHUNKS, seq >= total_chunks rejected.
     for (seq, total_chunks) in [(0, 0), (0, MAX_SNAPSHOT_CHUNKS + 1), (2, 2), (5, 2)] {
-        let (mut s, _) = handshake_streaming(
-            MemoryVersionVector::default(),
-            MemoryVersionVector::default(),
-        );
-        let res = s.on_frame(MemorySyncFrame::SnapshotChunk {
-            snapshot_id: "snap-bad".into(),
-            seq,
-            total_chunks,
-            files: Vec::new(),
-            forgotten_lines: Vec::new(),
-            vector: MemoryVersionVector::default(),
-        });
-        assert!(matches!(
-            res.as_slice(),
-            [
-                SyncAction::SendFrame(MemorySyncFrame::SyncError { code: c1, .. }),
-                SyncAction::Fail { code: c2, .. }
-            ] if c1 == "invalid_snapshot" && c2 == "invalid_snapshot"
-        ));
+        let (mut s, _) = handshake_streaming(vec_of(&[]), vec_of(&[]));
+        let res = s.on_frame(empty_chunk("snap-bad", seq, total_chunks));
+        assert_refused(&res, "invalid_snapshot");
     }
 
     // 3. Duplicate / skipped seq after chunk 0 rejected.
-    let (mut s, _) = handshake_streaming(
-        MemoryVersionVector::default(),
-        MemoryVersionVector::default(),
-    );
-    let ok0 = s.on_frame(MemorySyncFrame::SnapshotChunk {
-        snapshot_id: "snap-2".into(),
-        seq: 0,
-        total_chunks: 3,
-        files: Vec::new(),
-        forgotten_lines: Vec::new(),
-        vector: MemoryVersionVector::default(),
-    });
+    let (mut s, _) = handshake_streaming(vec_of(&[]), vec_of(&[]));
+    let ok0 = s.on_frame(empty_chunk("snap-2", 0, 3));
     assert!(matches!(
         ok0.as_slice(),
         [SyncAction::ApplySnapshotChunk { seq: 0, .. }]
     ));
 
-    let skipped = s.on_frame(MemorySyncFrame::SnapshotChunk {
-        snapshot_id: "snap-2".into(),
-        seq: 2,
-        total_chunks: 3,
-        files: Vec::new(),
-        forgotten_lines: Vec::new(),
-        vector: MemoryVersionVector::default(),
-    });
-    assert!(matches!(
-        skipped.as_slice(),
-        [
-            SyncAction::SendFrame(MemorySyncFrame::SyncError { code: c1, .. }),
-            SyncAction::Fail { code: c2, .. }
-        ] if c1 == "out_of_order_snapshot" && c2 == "out_of_order_snapshot"
-    ));
+    let skipped = s.on_frame(empty_chunk("snap-2", 2, 3));
+    assert_refused(&skipped, "out_of_order_snapshot");
 
     // 4. Mismatched snapshot_id mid-transfer rejected.
-    let (mut s2, _) = handshake_streaming(
-        MemoryVersionVector::default(),
-        MemoryVersionVector::default(),
-    );
-    let _ = s2.on_frame(MemorySyncFrame::SnapshotChunk {
-        snapshot_id: "snap-a".into(),
-        seq: 0,
-        total_chunks: 2,
-        files: Vec::new(),
-        forgotten_lines: Vec::new(),
-        vector: MemoryVersionVector::default(),
-    });
-    let mismatched = s2.on_frame(MemorySyncFrame::SnapshotChunk {
-        snapshot_id: "snap-b".into(),
-        seq: 1,
-        total_chunks: 2,
-        files: Vec::new(),
-        forgotten_lines: Vec::new(),
-        vector: MemoryVersionVector::default(),
-    });
-    assert!(matches!(
-        mismatched.as_slice(),
-        [
-            SyncAction::SendFrame(MemorySyncFrame::SyncError { code: c1, .. }),
-            SyncAction::Fail { code: c2, .. }
-        ] if c1 == "invalid_snapshot" && c2 == "invalid_snapshot"
-    ));
+    let (mut s2, _) = handshake_streaming(vec_of(&[]), vec_of(&[]));
+    let _ = s2.on_frame(empty_chunk("snap-a", 0, 2));
+    let mismatched = s2.on_frame(empty_chunk("snap-b", 1, 2));
+    assert_refused(&mismatched, "invalid_snapshot");
 }
 
 #[test]
 fn oversized_ops_batch_refused_by_count_and_bytes() {
-    let (mut a, _) = handshake_streaming(
-        MemoryVersionVector::default(),
-        MemoryVersionVector::default(),
-    );
+    let (mut a, _) = handshake_streaming(vec_of(&[]), vec_of(&[]));
 
     // Too many ops (MAX_OPS_PER_BATCH + 1).
     let too_many: Vec<MemorySyncOp> = (0..=MAX_OPS_PER_BATCH)
@@ -909,13 +836,7 @@ fn oversized_ops_batch_refused_by_count_and_bytes() {
         ops: too_many,
         has_more: false,
     });
-    assert!(matches!(
-        res_count.as_slice(),
-        [
-            SyncAction::SendFrame(MemorySyncFrame::SyncError { code: c1, .. }),
-            SyncAction::Fail { code: c2, .. }
-        ] if c1 == "batch_too_large" && c2 == "batch_too_large"
-    ));
+    assert_refused(&res_count, "batch_too_large");
 
     // Exact MAX_BATCH_BYTES body is accepted.
     let exact_body = "x".repeat(MAX_BATCH_BYTES);
@@ -936,13 +857,7 @@ fn oversized_ops_batch_refused_by_count_and_bytes() {
         ops: vec![make_op("dev-b", 2, Some(&over_body))],
         has_more: false,
     });
-    assert!(matches!(
-        res_over.as_slice(),
-        [
-            SyncAction::SendFrame(MemorySyncFrame::SyncError { code: c1, .. }),
-            SyncAction::Fail { code: c2, .. }
-        ] if c1 == "batch_too_large" && c2 == "batch_too_large"
-    ));
+    assert_refused(&res_over, "batch_too_large");
 
     // Empty batch_id is rejected.
     let res_empty_id = a.on_frame(MemorySyncFrame::Ops {
@@ -950,13 +865,7 @@ fn oversized_ops_batch_refused_by_count_and_bytes() {
         ops: vec![make_op("dev-b", 3, Some("ok"))],
         has_more: false,
     });
-    assert!(matches!(
-        res_empty_id.as_slice(),
-        [
-            SyncAction::SendFrame(MemorySyncFrame::SyncError { code: c1, .. }),
-            SyncAction::Fail { code: c2, .. }
-        ] if c1 == "invalid_batch" && c2 == "invalid_batch"
-    ));
+    assert_refused(&res_empty_id, "invalid_batch");
 }
 
 #[test]
@@ -999,20 +908,8 @@ fn reset_returns_cleanly_to_idle_and_allows_rehandshake() {
     assert_eq!(b.phase(), SyncPhase::Idle);
 
     // Clean re-handshake succeeds.
-    let a_hello = extract_frames(a.start(
-        vec_of(&[("dev-a", 6)]),
-        MemoryVersionVector::default(),
-        false,
-    ))
-    .pop()
-    .unwrap();
-    let b_hello = extract_frames(b.start(
-        vec_of(&[("dev-b", 4)]),
-        MemoryVersionVector::default(),
-        false,
-    ))
-    .pop()
-    .unwrap();
+    let a_hello = hello(&mut a, vec_of(&[("dev-a", 6)]), vec_of(&[]), false);
+    let b_hello = hello(&mut b, vec_of(&[("dev-b", 4)]), vec_of(&[]), false);
 
     let a_actions = a.on_frame(b_hello);
     let b_actions = b.on_frame(a_hello);
@@ -1037,16 +934,13 @@ fn snapshot_request_after_hello_planned_snapshot_is_deduplicated() {
     let mut a = MemorySyncSession::new("dev-a", SyncRole::Responder);
     let mut b = MemorySyncSession::new("dev-b", SyncRole::Initiator);
 
-    let a_hello = extract_frames(a.start(vec_of(&[("dev-a", 10)]), vec_of(&[("dev-a", 5)]), false))
-        .pop()
-        .unwrap();
-    let b_hello = extract_frames(b.start(
-        vec_of(&[("dev-a", 1)]),
-        MemoryVersionVector::default(),
+    let a_hello = hello(
+        &mut a,
+        vec_of(&[("dev-a", 10)]),
+        vec_of(&[("dev-a", 5)]),
         false,
-    ))
-    .pop()
-    .unwrap();
+    );
+    let b_hello = hello(&mut b, vec_of(&[("dev-a", 1)]), vec_of(&[]), false);
 
     // Both sides process Hello: A plans NeedSnapshot, B emits SnapshotRequest.
     let a_actions = a.on_frame(b_hello);

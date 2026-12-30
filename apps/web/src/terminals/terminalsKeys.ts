@@ -1,8 +1,5 @@
-// The Terminals workspace's chords (lane T2), the same keys as the Threads multiplexer (mux/muxShortcuts.ts) so muscle
-// memory carries over: Cmd+Option+T new terminal, Cmd+D / Cmd+Shift+D split right / down, Cmd+Shift+Enter zoom,
-// Cmd+W close. Matched on KeyboardEvent.code; Cmd is Ctrl off macOS. Kept here (not imported from mux) so the lazy
-// Terminals chunk does not pull the multiplexer's helpers out of the Threads chunk; the pane chords both share (focus,
-// swap, equalize) are split/paneChords.ts, matched by matchPaneChord. Pure.
+// Match Threads shortcuts by physical key, using Ctrl off macOS.
+// Keep mux helpers out of this lazy chunk and share pane chords through split/paneChords.ts.
 export type TerminalsChord = "newTerminal" | "splitRight" | "splitDown" | "zoom" | "closePane";
 
 export interface ChordEventLike {

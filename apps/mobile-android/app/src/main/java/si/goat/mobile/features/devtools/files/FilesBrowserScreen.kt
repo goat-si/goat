@@ -320,7 +320,7 @@ fun FilesBrowserScreen(
                             verticalArrangement = Arrangement.spacedBy(2.dp),
                             modifier = Modifier.fillMaxSize(),
                         ) {
-                            items(state.searchResults, key = { "match:${it.path}" }) { match ->
+                            items(state.searchResults, key = { "match:${it.kind}:${it.path}" }) { match ->
                                 val isDir = match.kind == FileEntryKind.DIRECTORY
                                 Row(
                                     modifier = Modifier

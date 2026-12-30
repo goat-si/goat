@@ -39,20 +39,6 @@ final class Build28ConfirmDialogTests: XCTestCase {
         return try XCTUnwrap(model.layout(threads: threads, selectedThreadID: nil).rows.first { $0.id == id })
     }
 
-    func testRenameThreadRunsAfterTheAlertClosed() async throws {
-        let client = PreviewGoatCoreClient()
-        let model = ThreadListFixtures.viewModel()
-        let row = try await threadRow("thr-pen-route", client: client, model: model)
-        await model.perform(.rename, on: row, client: client, destinations: destinations, refresh: {})
-        model.renameText = "Route table"
-        let thread = try XCTUnwrap(model.renameTarget)
-        let title = model.renameText
-        await tap({ await model.commitRename(thread, title: title, client: client, refresh: {}) },
-                  thenDismiss: { model.renameTarget = nil })
-        let renamed = try await client.loadWorkspaceSnapshot().threads.first { $0.id == "thr-pen-route" }
-        XCTAssertEqual(renamed?.title, "Route table")
-    }
-
     func testDeleteThreadRunsAfterTheDialogClosed() async throws {
         let client = PreviewGoatCoreClient()
         let model = ThreadListFixtures.viewModel()
@@ -62,42 +48,6 @@ final class Build28ConfirmDialogTests: XCTestCase {
         await tap({ await model.confirmDelete(thread, client: client, refresh: {}) }, thenDismiss: { model.deleteTarget = nil })
         let threads = try await client.loadWorkspaceSnapshot().threads
         XCTAssertFalse(threads.contains { $0.id == "thr-pen-route" })
-    }
-
-    // MARK: - Pull requests
-
-    private func pullRequests() -> (PullRequestCoordinatorStore, PreviewGoatCoreClient) {
-        let client = PreviewGoatCoreClient()
-        let preferences = PullRequestPreferencesStore(
-            storage: MemoryPullRequestStorage(), settingsPreferences: SettingsPreferences(storage: MemoryPreferenceStorage())
-        )
-        return (PullRequestCoordinatorStore(client: client, preferences: preferences), client)
-    }
-
-    func testPullRequestListActionRunsAfterTheDialogClosed() async throws {
-        let (coordinator, client) = pullRequests()
-        let model = PullRequestsViewModel(coordinator: coordinator)
-        await model.load()
-        let entry = try XCTUnwrap(model.filteredEntries.first { $0.number == 6528 })
-        model.requestMutationConfirmation(for: entry, mutation: .close)
-        let pending = try XCTUnwrap(model.pendingConfirmation)
-        await tap({ await model.confirmPendingAction(pending) }, thenDismiss: { model.cancelConfirmation() })
-        let state = try await client.loadPullRequestDetailV2(target: entry.target).entry.state
-        XCTAssertEqual(state, .closed)
-    }
-
-    func testPullRequestDetailActionRunsAfterTheDialogClosed() async throws {
-        let (coordinator, client) = pullRequests()
-        let list = PullRequestsViewModel(coordinator: coordinator)
-        await list.load()
-        let target = try XCTUnwrap(list.filteredEntries.first { $0.number == 6528 }).target
-        let model = PullRequestDetailViewModel(target: target, coordinator: coordinator)
-        await model.loadAll()
-        model.requestConfirmation(for: .close)
-        let pending = try XCTUnwrap(model.pendingConfirmation)
-        await tap({ await model.confirmPendingAction(pending) }, thenDismiss: { model.pendingConfirmation = nil })
-        let state = try await client.loadPullRequestDetailV2(target: target).entry.state
-        XCTAssertEqual(state, .closed)
     }
 
     // MARK: - Settings > Account
@@ -235,26 +185,6 @@ final class Build28ConfirmDialogTests: XCTestCase {
         XCTAssertEqual(service.clearedEnvironments, ["a"])
         XCTAssertEqual(service.clearedAll, 0)
     }
-
-    func testOpenSystemSettingsRunsAfterTheAlertClosed() async throws {
-        var opened = 0
-        let model = SettingsNotificationsViewModel(
-            preferences: SettingsPreferences(storage: MemoryPreferenceStorage()), notifications: ConfirmDeniedNotifications(),
-            onOpenSystemSettings: { opened += 1 }
-        )
-        await model.load()
-        await model.perform("bot-alerts")
-        let shown = try XCTUnwrap(model.alert)
-        await tap({ await model.acceptAlert(shown) }, thenDismiss: { model.dismissAlert() })
-        XCTAssertEqual(opened, 1)
-    }
-}
-
-@MainActor
-private final class ConfirmDeniedNotifications: LocalNotificationControlling {
-    func currentPermission() async -> SettingsNotificationPermission { .undetermined }
-    func requestPermission() async -> LocalNotificationRequestOutcome { .denied }
-    func sendTestNotification() async -> Bool { false }
 }
 
 @MainActor

@@ -1,9 +1,6 @@
-//! Port of v1 apps/server/src/screenCode/DesktopObserveLatency.ts @ 916b5ccc1b2 (runDesktopObserve,
-//! observePage, observeWithin) with the sheet reads of DesktopInputPlan.ts (beginObservedSheet,
-//! sheetReturnTarget, resolveObservedSheet, commitObservedSheet) and DesktopEvidence.ts
-//! settleCaptureIfNeeded: a desktop read with its host time. The driver is behind ObserveDriver so
-//! the engine owns the process and tests drive a fake. A Go to Folder input's sheet trigger comes
-//! with the input slice; until then no read starts from one.
+//! Desktop reads from v1 apps/server/src/screenCode/DesktopObserveLatency.ts @ 916b5ccc1b2, with
+//! DesktopInputPlan.ts sheet tracking and DesktopEvidence.ts settleCaptureIfNeeded. The engine
+//! owns the driver behind ObserveDriver.
 
 use std::collections::HashSet;
 
@@ -30,6 +27,7 @@ use super::observe_read::{
     frames_omission, listed_of, observe_scope, place_in_window, query_omission, render_failure,
     render_page_observation, screen_placement,
 };
+use super::secure_fields::SecureFields;
 use super::sheets::normalize_sheet_state;
 use super::target_points::{
     ImagePart, PointsStale, ScreenshotInput, build_screenshot_capture, tree_window_basis,
@@ -70,8 +68,7 @@ pub(crate) const SETTLE_MS: i64 = 60;
 /// Quiet shown by the window's own events that stands in for that wait.
 const EVENT_QUIET_MS: u64 = 80;
 
-/// The driver as a read uses it. read and list_windows answer as v1's request did: a driver
-/// failure comes back classified (cua::desktop::driver_replies::driver_error), with its safety.
+/// Read and listing failures retain their driver error and safety classification.
 #[async_trait]
 pub trait ObserveDriver: Send + Sync {
     /// get_window_state on the bound window (v1 boundRequest(bound, "nothing", ...)).
@@ -89,9 +86,7 @@ pub trait ObserveDriver: Send + Sync {
     ) -> Result<EnvelopeReply, Box<ScreenRunError>>;
     fn now_ms(&self) -> i64;
     async fn sleep_ms(&self, ms: i64);
-    /// #5973. Whether the OS itself proves the window closed (on Windows its handle no longer
-    /// names a window). None where the host cannot tell: a failed read then keeps the driver's
-    /// own answer.
+    /// OS proof of closure (invalid Windows handle). Keep the driver error if unknown.
     fn window_gone(&self, _window_id: u64) -> Option<bool> {
         None
     }
@@ -101,7 +96,6 @@ pub trait ObserveDriver: Send + Sync {
     }
 }
 
-/// What the call brings to a read.
 #[derive(Debug, Clone)]
 pub struct ObserveCall {
     pub capture: bool,
@@ -113,20 +107,19 @@ pub struct ObserveCall {
     /// The macOS driver's JPEG is under half the PNG's bytes and takes a pixel click all the same.
     pub jpeg: bool,
     pub model_fit: bool,
-    /// Whether a delta read may be answered without reading the window. False after a person used
-    /// it: only a real read shows what they did.
+    /// Human input forces a fresh window read even if notifications permit a delta.
     pub notifications_ok: bool,
     /// How many inputs by a person this host had seen when the call began.
     pub person_inputs: u64,
 }
 
-/// What a read keeps besides the bound window.
 pub struct ObserveDeps<'a> {
     pub observations: &'a mut ScreenObservations,
     /// The bound process's windows as this cell last listed them.
     pub known_windows: Option<&'a [WindowEntry]>,
     /// The host's latest target generation; a followed sheet raises it.
     pub epoch: &'a mut u64,
+    pub secure_fields: &'a mut SecureFields,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -163,8 +156,7 @@ fn string(value: Option<&Value>) -> Option<&str> {
     value.and_then(Value::as_str).filter(|s| !s.is_empty())
 }
 
-/// v1 observationReplyBudget: room left for an observation once the reply envelope and the
-/// reserve are paid for, measured against GOAT 2's reply frame.
+/// v1 observationReplyBudget after the GOAT 2 reply envelope and reserve.
 pub fn observation_reply_budget(call: &ObserveCall, reserve: usize) -> usize {
     let envelope = json!({"t": "reply", "cellId": call.cell_id, "callId": call.call_id, "result": {"v": null}});
     let envelope = serde_json::to_vec(&envelope).map_or(0, |b| b.len());
@@ -194,16 +186,14 @@ fn retire(bound: &mut BoundWindow, observations: &mut ScreenObservations) {
     bound.delta_base = None;
 }
 
-/// Forget every read the bound window keeps (observation, pages, kept tree, element tokens),
-/// for a read the host refused: nothing it produced may be paged, searched or acted on later.
+/// Discard all refused read state so it cannot be paged, searched or used for input.
 pub fn forget_reads(bound: &mut BoundWindow, observations: &mut ScreenObservations) {
     retire(bound, observations);
     bound.shown_tree = None;
     bound.within_pages = None;
 }
 
-/// A settle after the last input watched the window's events for observed_quiet_ms without a
-/// change, so the next read need not wait for the input to land.
+/// A quiet event interval after input replaces the next read's settle delay.
 pub fn note_event_quiet(bound: &mut BoundWindow, observed_quiet_ms: u64) {
     if observed_quiet_ms >= EVENT_QUIET_MS {
         bound.needs_settle_before_capture = false;
@@ -257,8 +247,7 @@ async fn listed_windows(
     }
 }
 
-/// v1 sheetReturnTarget: the window a followed sheet came from, when a fresh window list shows
-/// the sheet gone and that window on screen.
+/// v1 sheetReturnTarget requires a fresh list showing the sheet gone and its parent visible.
 async fn sheet_return_target(
     driver: &dyn ObserveDriver,
     bound: &BoundWindow,
@@ -318,7 +307,7 @@ fn timing(
     build_observe_timing(started_at, driver.now_ms(), driver_ms, parse_ms, render_ms)
 }
 
-fn entries_of(state: &Map<String, Value>) -> Vec<Map<String, Value>> {
+pub(super) fn entries_of(state: &Map<String, Value>) -> Vec<Map<String, Value>> {
     state
         .get("elements")
         .and_then(Value::as_array)
@@ -418,8 +407,8 @@ impl Reader<'_> {
             .driver
             .read(bound, args.clone(), self.call.deadline_ms)
             .await?;
-        // #5972. Never retry a transport failure, a different refusal, or a possibly
-        // delivered action. The downgrade lasts for this observe call only.
+        // Downgrade only for this read. Never retry transport errors, other refusals or possible
+        // delivery.
         if cfg!(any(windows, target_os = "linux"))
             && self.call.capture
             && !self.legacy_capture
@@ -465,8 +454,7 @@ fn oversized(reply: &EnvelopeReply) -> bool {
         == Some(PRIMITIVE_RESULT_TOO_LARGE)
 }
 
-/// #5973. The driver may echo the target IDs even when a tree read failed.
-/// Keep typed causes (including ones lifted out of a background refusal) intact.
+/// Failed reads can echo target IDs. Preserve typed causes even in background refusals.
 fn tree_refusal(envelope: &Value, window_id: u64) -> Option<ScreenRunError> {
     use crate::cua::refusal_routing::RecoveryAction;
 
@@ -558,7 +546,7 @@ fn verify(
         Err(checked) => {
             reader.retired = true;
             retire(bound, observations);
-            // #5789. Preserve the driver's refusal when no window was returned.
+            // Keep the driver refusal when no window was returned.
             let error = match driver_error(
                 &reply.envelope,
                 Some("get_window_state"),
@@ -578,11 +566,8 @@ fn verify(
     }
 }
 
-/// #5973. A failed read of a window the OS proves closed. The pinned Windows driver answers it
-/// with a manifest denial (the window's process exited) or an untyped tool failure (the window
-/// closed while its process stayed), which would send the agent to admission or to another
-/// control. The closed window is the cause: say so and drop the binding. A lock, a person's stop
-/// or an input that may have started keeps its own answer.
+/// On Windows a closed window can look like manifest denial after process exit or an untyped
+/// failure otherwise. Evict only on OS proof. Preserve lock, stop and possible input effects.
 fn closed_window(
     reader: &Reader<'_>,
     reply: &EnvelopeReply,
@@ -613,8 +598,8 @@ fn closed_window(
     })
 }
 
-/// Hint surfaced when a Chromium/Electron `AXWebArea` window appears occluded or produces an
-/// identical screenshot after input due to background compositor paint throttling (`thr_2f1197e5`).
+/// Chromium may throttle background paint and leave an occluded screenshot unchanged after
+/// input.
 pub const CHROMIUM_BACKGROUND_PAINT_FREEZE_HINT: &str = "Chromium/Electron AXWebArea may pause background repainting while occluded; screenshots can look frozen until the window is uncovered or brought to front with app.bringToFront() (after foreground approval). Verify state with app.observe().";
 
 fn tree_not_ready(state: &Map<String, Value>) -> bool {

@@ -35,6 +35,22 @@ fn card(
     .expect("no receipt is live, so a card is registered")
 }
 
+fn approve(
+    svc: &ConnectorService,
+    id: &str,
+    hash: &str,
+    scope: ApprovalDecisionScope,
+) -> Result<crate::provenance::ApprovalOutcome, ProvenanceApprovalError> {
+    svc.decide_approval_with_scope(
+        ApprovalActor::AuthenticatedHuman,
+        id,
+        hash,
+        true,
+        NOW,
+        scope,
+    )
+}
+
 fn parts(
     p: &ConnectorApprovalPreview,
 ) -> (
@@ -121,16 +137,7 @@ fn unoffered_scope_is_refused_before_the_card_is_touched() {
         ApprovalDecisionScope::AlwaysForThisBotReadOnly,
         ApprovalDecisionScope::StandingGrantExact,
     ] {
-        let err = svc
-            .decide_approval_with_scope(
-                ApprovalActor::AuthenticatedHuman,
-                &id,
-                &hash,
-                true,
-                NOW,
-                scope,
-            )
-            .unwrap_err();
+        let err = approve(&svc, &id, &hash, scope).unwrap_err();
         assert!(
             matches!(err, ProvenanceApprovalError::ScopeNotOffered),
             "{scope:?}"
@@ -191,15 +198,7 @@ fn approve_once_issues_a_receipt_bound_to_the_request() {
     let svc = ConnectorService::open(dir.path()).unwrap();
     let (id, hash, request_id, _, _) =
         parts(&card(&svc, "notion", "create_page", Some("bot_1"), None));
-    svc.decide_approval_with_scope(
-        ApprovalActor::AuthenticatedHuman,
-        &id,
-        &hash,
-        true,
-        NOW,
-        ApprovalDecisionScope::Once,
-    )
-    .unwrap();
+    approve(&svc, &id, &hash, ApprovalDecisionScope::Once).unwrap();
     let receipt = svc
         .standing_grants
         .find_request_bound_receipt(
@@ -255,12 +254,10 @@ fn approve_always_scopes_store_exact_records() {
     let svc = ConnectorService::open(dir.path()).unwrap();
     let (id, hash, request_id, _, _) =
         parts(&card(&svc, "notion", "list_pages", Some("bot_1"), None));
-    svc.decide_approval_with_scope(
-        ApprovalActor::AuthenticatedHuman,
+    approve(
+        &svc,
         &id,
         &hash,
-        true,
-        NOW,
         ApprovalDecisionScope::AlwaysForThisBotReadOnly,
     )
     .unwrap();
@@ -294,15 +291,7 @@ fn approve_always_scopes_store_exact_records() {
         Some("bot_1"),
         Some("#eng"),
     ));
-    svc.decide_approval_with_scope(
-        ApprovalActor::AuthenticatedHuman,
-        &id,
-        &hash,
-        true,
-        NOW,
-        ApprovalDecisionScope::StandingGrantExact,
-    )
-    .unwrap();
+    approve(&svc, &id, &hash, ApprovalDecisionScope::StandingGrantExact).unwrap();
     let grants = svc.standing_grants.list_grants();
     assert_eq!(grants.len(), 1);
     assert_eq!(
@@ -509,16 +498,13 @@ fn a_failed_allow_write_leaves_no_receipt_and_the_card_pending() {
     let (id, hash, request_id, _, _) =
         parts(&card(&svc, "notion", "list_pages", Some("bot_1"), None));
     break_store_file(dir.path(), "connector-bot-readonly-allows.json");
-    let err = svc
-        .decide_approval_with_scope(
-            ApprovalActor::AuthenticatedHuman,
-            &id,
-            &hash,
-            true,
-            NOW,
-            ApprovalDecisionScope::AlwaysForThisBotReadOnly,
-        )
-        .unwrap_err();
+    let err = approve(
+        &svc,
+        &id,
+        &hash,
+        ApprovalDecisionScope::AlwaysForThisBotReadOnly,
+    )
+    .unwrap_err();
     assert!(
         matches!(err, ProvenanceApprovalError::PersistenceFailed(_)),
         "{err:?}"
@@ -547,12 +533,10 @@ fn a_failed_allow_write_leaves_no_receipt_and_the_card_pending() {
     );
     // Once the file can be written again the same card is approved whole.
     heal_store_file(dir.path(), "connector-bot-readonly-allows.json");
-    svc.decide_approval_with_scope(
-        ApprovalActor::AuthenticatedHuman,
+    approve(
+        &svc,
         &id,
         &hash,
-        true,
-        NOW,
         ApprovalDecisionScope::AlwaysForThisBotReadOnly,
     )
     .unwrap();
@@ -584,16 +568,7 @@ fn a_failed_grant_write_leaves_neither_grant_nor_receipt() {
         Some("#eng"),
     ));
     break_store_file(dir.path(), "connector-standing-grants.json");
-    let err = svc
-        .decide_approval_with_scope(
-            ApprovalActor::AuthenticatedHuman,
-            &id,
-            &hash,
-            true,
-            NOW,
-            ApprovalDecisionScope::StandingGrantExact,
-        )
-        .unwrap_err();
+    let err = approve(&svc, &id, &hash, ApprovalDecisionScope::StandingGrantExact).unwrap_err();
     assert!(
         matches!(err, ProvenanceApprovalError::PersistenceFailed(_)),
         "{err:?}"
@@ -622,27 +597,10 @@ fn a_failed_grant_write_leaves_neither_grant_nor_receipt() {
             .any(|p| parts(p).0 == id)
     );
     // A failed once approval changes nothing either.
-    let err = svc
-        .decide_approval_with_scope(
-            ApprovalActor::AuthenticatedHuman,
-            &id,
-            &hash,
-            true,
-            NOW,
-            ApprovalDecisionScope::Once,
-        )
-        .unwrap_err();
+    let err = approve(&svc, &id, &hash, ApprovalDecisionScope::Once).unwrap_err();
     assert!(matches!(err, ProvenanceApprovalError::PersistenceFailed(_)));
     heal_store_file(dir.path(), "connector-standing-grants.json");
-    svc.decide_approval_with_scope(
-        ApprovalActor::AuthenticatedHuman,
-        &id,
-        &hash,
-        true,
-        NOW,
-        ApprovalDecisionScope::StandingGrantExact,
-    )
-    .unwrap();
+    approve(&svc, &id, &hash, ApprovalDecisionScope::StandingGrantExact).unwrap();
     assert_eq!(svc.standing_grants.list_grants().len(), 1);
     assert!(
         svc.standing_grants
@@ -767,15 +725,7 @@ fn a_hold_racing_the_approval_of_its_identical_card_publishes_no_second_card() {
     // A retry before the decision gets the same card back.
     assert_eq!(hold(&svc), Some(first.clone()));
     let (id, hash, request_id, _, _) = parts(&first);
-    svc.decide_approval_with_scope(
-        ApprovalActor::AuthenticatedHuman,
-        &id,
-        &hash,
-        true,
-        NOW,
-        ApprovalDecisionScope::Once,
-    )
-    .unwrap();
+    approve(&svc, &id, &hash, ApprovalDecisionScope::Once).unwrap();
     assert!(live(), "the approval left one unspent receipt");
     // The retry's delayed registration: no card while that receipt is live.
     assert_eq!(hold(&svc), None);

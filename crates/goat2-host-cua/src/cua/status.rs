@@ -1,14 +1,7 @@
-//! The answer to `computer_use_permissions` (C5-38): Settings > Permissions asks the host
-//! whether computer use can run, and the host asks the driver every time (a read, never cached:
-//! a grant turned on in System Settings shows on the next check).
-//!
-//! The host starts a short-lived driver whose capability manifest allows `check_permissions` and
-//! nothing else, in its own private state dir (the computer use engine's driver keeps its own),
-//! asks it, and stops it. The answer is the same judgement computer use itself makes
-//! ([PermissionStatus::not_ready]): grants count only when the driver runs inside a verified
-//! GOAT app's responsibility chain ([HostTcc]); otherwise the state is `identity_unverified` and
-//! both grants read `unknown` (what the driver saw belongs to another process). Pane URLs and
-//! titles target the macOS Privacy & Security System Settings panes.
+//! Settings checks `computer_use_permissions` with a short-lived driver restricted to
+//! `check_permissions` in a private state directory. Apply [PermissionStatus::not_ready] as for
+//! live actions. On macOS, unverified [HostTcc] attribution yields `identity_unverified` and
+//! unknown grants because another process may own them.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -21,7 +14,7 @@ use goat2_contracts::{
 };
 use serde_json::json;
 
-use super::driver::HelperApp;
+use super::driver::{DriverCallbacks, HelperApp};
 use super::permissions::{
     ExeIdentity, exe_identity_matches, grant_steps_for_os, read_path_dev_ino,
 };
@@ -32,12 +25,7 @@ mod answer;
 pub use answer::*;
 
 mod bounded;
-#[cfg(all(test, windows))]
-mod restart_tests;
 use bounded::{Bounded, Deadlines, ProbeSlot};
-
-#[cfg(test)]
-mod tests;
 
 /// The whole check (driver start, `check_permissions`, stop) gives up after this and answers
 /// `driver_unavailable`; the driver is killed when its future is dropped.
@@ -395,38 +383,6 @@ impl From<LaunchProbe> for Probe {
 /// The check slots by driver launch (executable, state dir).
 type LaunchSlots = HashMap<(PathBuf, PathBuf), ProbeSlot<LaunchProbe>>;
 
-/// Test seam: occupies `launch`'s check slot with a check that has started (proved before this
-/// returns, with no clock advanced) and answers only when the returned sender fires. Keep the
-/// sender to hold the check stuck.
-#[cfg(all(test, target_os = "macos"))]
-pub(crate) async fn hold_driver_check(launch: &DriverLaunch) -> tokio::sync::oneshot::Sender<()> {
-    let slot = launch_slot(launch);
-    let (started_tx, started_rx) = tokio::sync::oneshot::channel();
-    let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
-    let first = bounded_driver_probe(
-        &slot,
-        PROBE_DEADLINES,
-        Duration::ZERO,
-        launch.helper.is_some(),
-        move || async move {
-            let _ = started_tx.send(());
-            let _ = release_rx.await;
-            Probe::Failed
-        },
-    )
-    .await;
-    assert!(matches!(first, Probe::Pending { .. }), "{first:?}");
-    started_rx.await.expect("the held check started");
-    release_tx
-}
-
-/// Test seam: returns once `launch`'s running check (if any) has returned and recorded its
-/// answer, without moving the clock.
-#[cfg(all(test, target_os = "macos"))]
-pub(crate) async fn settle_driver_check(launch: &DriverLaunch) {
-    launch_slot(launch).settled().await;
-}
-
 /// The one check slot per driver launch (its executable and state dir): checks on the same
 /// launch share one driver, and a check never starts a driver on a state dir another check's
 /// driver still uses.
@@ -464,39 +420,7 @@ where
     typed_probe(answer, PROBE_DEADLINES, through_helper)
 }
 
-/// Runs (or joins) the check in `slot` with an explicit wait (tests and the hold seam; the host
-/// goes through [driver_check]) and turns a check that has not answered into a typed [Probe]:
-/// [Probe::Pending] before the hard deadline, a failed check past it. Neither reads as a grant.
-#[cfg(test)]
-async fn bounded_driver_probe<F, Fut>(
-    slot: &ProbeSlot<LaunchProbe>,
-    deadlines: Deadlines,
-    wait: Duration,
-    through_helper: bool,
-    start: F,
-) -> Probe
-where
-    F: FnOnce() -> Fut,
-    Fut: std::future::Future<Output = Probe> + Send + 'static,
-{
-    #[cfg(target_os = "linux")]
-    let start = move || {
-        let work = start();
-        async move {
-            LaunchProbe {
-                answer: work.await,
-                desktop: None,
-            }
-        }
-    };
-    typed_probe(
-        slot.run(deadlines, wait, start).await,
-        deadlines,
-        through_helper,
-    )
-}
-
-/// A slot answer as a [Probe] (see [bounded_driver_probe]).
+/// A slot answer as a [Probe].
 fn typed_probe(
     answer: Bounded<impl Into<Probe>>,
     deadlines: Deadlines,
@@ -525,11 +449,9 @@ fn typed_probe(
     }
 }
 
-/// The Input Monitoring permission a probe proves for the process that would catch a physical
-/// Esc. Through a helper that is the helper's own hello (a `CGPreflightListenEventAccess`
-/// preflight); otherwise the driver's answer, when it is attributed to this host. A permission is
-/// no running tap: through a helper only its overlay channel's `escapeTap` frame says the tap runs
-/// (`CuaAppEngine::helper_escape_tap_reporter`), and the engine takes this value as permission.
+/// Read Input Monitoring from the helper's `CGPreflightListenEventAccess` greeting or the
+/// host-attributed driver. Permission alone cannot prove a live Esc tap. Only the helper's
+/// `escapeTap` frame confirms that.
 fn probed_input_monitoring(probe: &Probe, host: &HostTcc) -> Option<bool> {
     if let Probe::Answered(status) = probe
         && let Some(said) = status.helper.as_ref().and_then(|h| h.input_monitoring)
@@ -552,11 +474,9 @@ struct CachedHostTcc {
     exe_identity: Option<ExeIdentity>,
 }
 
-/// Non-sticky cache for [HostTcc]: caches only verified positive `HostTcc::Responsible { bundle_id: Some(_), .. }`
-/// (or `HostTcc::NotApplicable`) and cheaply re-checks `symlink_metadata` `(dev, ino)` on the cached executable
-/// path so BOTH bundle unlinking (`ENOENT`) and atomic in-place bundle replacement (`renameatx_np` at the same
-/// pathname with a new inode) invalidate the cache immediately instead of staying stale.
-/// `HostTcc::UnlinkedBundle` and `HostTcc::Unknown` are NEVER permanently cached.
+/// Cache only verified `Responsible` bundles and `NotApplicable`. Recheck executable device and
+/// inode via `symlink_metadata` to catch unlink or atomic replacement. Retry `Unknown` and
+/// `UnlinkedBundle`.
 #[derive(Default)]
 pub(crate) struct HostTccCache {
     slot: tokio::sync::RwLock<Option<CachedHostTcc>>,
@@ -647,13 +567,9 @@ async fn finalize_probe_status(
     .await
 }
 
-/// Reconciles child `cua-driver` `check_permissions` false negatives on macOS with the
-/// disclaimed helper bundle's own preflight reported in its `hello` greeting (`#5637`).
-///
-/// Only applies when the driver's `source` proves it ran as an embedded child of this exact
-/// accepted GOAT helper bundle (`responsible_pid == helper.pid`, `responsible_pid != pid`,
-/// `responsible_bundle_id` agrees when present). Host attribution (`host_attributed`) is still
-/// enforced independently before any grant is treated as valid.
+/// Correct macOS driver false negatives from the helper's own preflight only for its embedded
+/// child. Require the exact helper PID distinct from the driver and a matching bundle when
+/// reported. Independently enforce `host_attributed` before accepting grants.
 fn reconcile_helper_grants(status: &mut PermissionStatus) {
     let Some(helper) = status.helper.as_ref() else {
         return;
@@ -757,8 +673,7 @@ async fn finalize_probe_status_in(
             }
         });
     }
-    // DF-704: Never spawn a redundant 2nd `probe_grants` helper process here; when running
-    // without a helper on macOS, read Input Monitoring in-process with zero spawns.
+    // Without a macOS helper, probe Input Monitoring in-process to avoid a second spawn.
     if status.input_monitoring.is_none() && !has_helper && os == "macos" {
         status.input_monitoring = Some(super::permissions::input_monitoring_granted());
     }
@@ -783,7 +698,11 @@ async fn probe(launch: &DriverLaunch) -> Probe {
             PROBE_TIMEOUT.as_secs()
         ))
     };
-    let driver = match tokio::time::timeout_at(deadline, CuaDriver::start(launch, &text)).await {
+    // The transport real sessions use, so the check proves the start they depend on.
+    let transport = launch.default_transport();
+    let start =
+        CuaDriver::start_with_transport(launch, transport, &text, DriverCallbacks::default(), &[]);
+    let driver = match tokio::time::timeout_at(deadline, start).await {
         Ok(Ok(driver)) => driver,
         Ok(Err(error)) => {
             tracing::warn!(target: "goat2_host::cua::status", "permissions check: {error}");
@@ -948,11 +867,3 @@ fn now_ms() -> u64 {
         .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
         .unwrap_or(0)
 }
-
-#[cfg(test)]
-#[path = "status_driver_tests.rs"]
-mod driver_tests;
-
-#[cfg(test)]
-#[path = "status/linux_unavailability_tests.rs"]
-mod linux_unavailability_tests;

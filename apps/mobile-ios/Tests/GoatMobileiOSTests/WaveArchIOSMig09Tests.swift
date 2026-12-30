@@ -140,8 +140,8 @@ final class WaveArchIOSMig09Tests: XCTestCase {
         XCTAssertEqual(jwk1.kty, "EC")
         XCTAssertEqual(jwk1.crv, "P-256")
 
-        let xData = try XCTUnwrap(PairingLinkParser.decodeBase64URL(jwk1.x))
-        let yData = try XCTUnwrap(PairingLinkParser.decodeBase64URL(jwk1.y))
+        let xData = try XCTUnwrap(QrApprovalCrypto.decodeBase64URL(jwk1.x))
+        let yData = try XCTUnwrap(QrApprovalCrypto.decodeBase64URL(jwk1.y))
         XCTAssertEqual(xData.count, 32, "P-256 x coordinate must be 32 raw bytes")
         XCTAssertEqual(yData.count, 32, "P-256 y coordinate must be 32 raw bytes")
         XCTAssertFalse(jwk1.x.contains("="), "JWK x must be unpadded base64url")

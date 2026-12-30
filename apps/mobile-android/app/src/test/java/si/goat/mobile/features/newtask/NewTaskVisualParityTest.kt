@@ -1,11 +1,5 @@
 package si.goat.mobile.features.newtask
 
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Folder
-import androidx.compose.material.icons.outlined.Photo
-import androidx.compose.material.icons.outlined.PhotoCamera
-import androidx.compose.material.icons.outlined.PhotoLibrary
-import androidx.compose.material.icons.rounded.Repeat
 import kotlinx.coroutines.test.TestScope
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -13,14 +7,12 @@ import org.junit.Test
 import si.goat.mobile.features.threads.AttachmentKind
 import si.goat.mobile.features.threads.ComposerAttachment
 import si.goat.mobile.preview.PreviewGoatCoreClient
-import si.goat.mobile.features.threads.attach.ComposerAttachmentMenuActionId
-import si.goat.mobile.features.threads.attach.menuIconFor
 import si.goat.mobile.features.threads.newtask.NEW_TASK_MAX_ATTACHMENTS
 import si.goat.mobile.features.threads.newtask.NewTaskDraftController
 import si.goat.mobile.features.threads.newtask.NewTaskFlowStore
 import si.goat.mobile.features.threads.newtask.ellipsizeMiddleToWidth
 
-/** Focused unit tests for A9 RN 1:1 visual/control parity helpers and composer plus menu icons. */
+/** Focused unit tests for New Task middle-ellipsis and attachment overflow normalization. */
 class NewTaskVisualParityTest {
     @Test
     fun ellipsizeMiddleToWidthKeepsTextThatFits() {
@@ -63,14 +55,5 @@ class NewTaskVisualParityTest {
         assertEquals(120 - (NEW_TASK_MAX_ATTACHMENTS - 3), controller.addAttachments("draft-1", overflow))
         assertEquals(NEW_TASK_MAX_ATTACHMENTS, store.get("draft-1").attachments.size)
         assertEquals(1, controller.addAttachments("draft-1", listOf(ComposerAttachment("extra", "x.txt", AttachmentKind.FILE, "1 KB"))))
-    }
-
-    @Test
-    fun composerPlusMenuIconsMatchRnMapping() {
-        assertEquals(Icons.Outlined.Photo, menuIconFor(ComposerAttachmentMenuActionId.PHOTOS))
-        assertEquals(Icons.Outlined.PhotoCamera, menuIconFor(ComposerAttachmentMenuActionId.CAMERA))
-        assertEquals(Icons.Outlined.Folder, menuIconFor(ComposerAttachmentMenuActionId.FILES))
-        assertEquals(Icons.Outlined.PhotoLibrary, menuIconFor(ComposerAttachmentMenuActionId.MEDIA_STUDIO))
-        assertEquals(Icons.Rounded.Repeat, menuIconFor(ComposerAttachmentMenuActionId.PERSISTENCE))
     }
 }

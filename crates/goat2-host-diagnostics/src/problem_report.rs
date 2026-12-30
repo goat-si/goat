@@ -1,16 +1,12 @@
-//! Privacy-first, host-assembled Problem Report bundle and multi-pass redactor.
-//!
-//! Builds a copyable/downloadable diagnostics + optional thread outline + optional redacted
-//! transcript bundle strictly on the host (never trusting client-supplied transcripts or
-//! diagnostics blobs). Performs two-pass scrubbing across both JSON string values and object
-//! keys using exact host private literals, `goat2-secret-redaction` diagnostic rules, and
-//! linear-time (ReDoS-free) scanners for OS home paths, emails, and `http(s)` URL query/fragment
-//! parameters. Device, network, chat and person ids become numbered markers ("[DEVICE_1]").
+//! The host supplies diagnostics, optional outlines and transcripts. Scrub JSON keys and
+//! values twice using private literals, `goat2-secret-redaction` and linear scans for home
+//! paths, emails and HTTP(S) parameters. Number device, network, chat and person IDs.
 
 use std::collections::BTreeMap;
 
 use chrono::Utc;
 use goat2_contracts::{LogEvent, LogLine, TurnItemBody, TurnItemStatus};
+use goat2_host_kit::primitives::{truncate_chars_checked, truncate_utf8_bytes};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
@@ -57,8 +53,7 @@ fn default_true() -> bool {
     true
 }
 
-/// Strict HTTP request payload for `POST /diagnostics/problem-report`.
-/// Rejects unknown fields (including any client-supplied transcript or diagnostics blob).
+/// `POST /diagnostics/problem-report` rejects unknown fields, including client transcripts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProblemReportRequest {
@@ -130,7 +125,7 @@ pub struct ThreadOutline {
     pub assistant_message_count: usize,
     pub tool_outcomes: Vec<ToolOutcomeSummary>,
     pub recent_stop_reasons: Vec<String>,
-    /// Classes of abnormal exits named by [recent_stop_reasons].
+    /// Abnormal exits identified in [`Self::recent_stop_reasons`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub crash_classes: Vec<crate::crash_class::CrashClass>,
 }
@@ -218,29 +213,8 @@ pub struct ProblemReportBundle {
     pub markdown_summary: String,
 }
 
-fn truncate_chars(text: &str, max_chars: usize) -> (String, bool) {
-    for (count, (idx, _)) in text.char_indices().enumerate() {
-        if count == max_chars {
-            return (format!("{}…", &text[..idx]), true);
-        }
-    }
-    (text.to_owned(), false)
-}
-
-fn truncate_bytes_char_boundary(text: &str, max_bytes: usize) -> (String, bool) {
-    if text.len() <= max_bytes {
-        return (text.to_owned(), false);
-    }
-    let mut cut = max_bytes;
-    while cut > 0 && !text.is_char_boundary(cut) {
-        cut -= 1;
-    }
-    (text[..cut].to_owned(), true)
-}
-
-/// Extracts a privacy-safe structural [ThreadOutline] (zero prose) and bounded raw transcript
-/// turns (capped at [MAX_RAW_TRANSCRIPT_BYTES] before any regex runs) from a single bounded page
-/// of thread log lines.
+/// Extract a prose-free [ThreadOutline] and raw turns from one bounded log page.
+/// Limit turns to [MAX_RAW_TRANSCRIPT_BYTES] before running any regex.
 pub fn extract_thread_report_data(
     thread_kind: &str,
     lines: &[LogLine],
@@ -347,7 +321,7 @@ pub fn extract_thread_report_data(
         if remaining == 0 {
             break;
         }
-        let (bounded_text, _) = truncate_bytes_char_boundary(&turn.text, remaining);
+        let bounded_text = truncate_utf8_bytes(&turn.text, remaining).to_owned();
         raw_bytes += bounded_text.len();
         kept_rev.push(RawTranscriptTurn {
             role: turn.role,
@@ -476,16 +450,17 @@ fn build_redacted_transcript(
     for raw in raw_turns.iter().rev() {
         let scrubbed_pass1 = scrubber.scrub_text(&raw.text, counts);
         let (char_capped, turn_clipped) =
-            truncate_chars(&scrubbed_pass1, MAX_TRANSCRIPT_TURN_CHARS);
+            truncate_chars_checked(&scrubbed_pass1, MAX_TRANSCRIPT_TURN_CHARS);
         let remaining = MAX_TRANSCRIPT_BYTES.saturating_sub(used_bytes);
         if remaining < 64 && !kept_rev.is_empty() {
             omitted_older_turns += 1;
             any_truncated = true;
             continue;
         }
-        let (byte_capped, byte_clipped) = truncate_bytes_char_boundary(&char_capped, remaining);
+        let byte_capped = truncate_utf8_bytes(&char_capped, remaining);
+        let byte_clipped = byte_capped.len() < char_capped.len();
         // Pass 2: scrub again after truncation so no partial token/literal survives a cut.
-        let final_text = scrubber.scrub_text(&byte_capped, counts);
+        let final_text = scrubber.scrub_text(byte_capped, counts);
         let clipped = turn_clipped || byte_clipped;
         if clipped {
             any_truncated = true;

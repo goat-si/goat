@@ -544,3 +544,20 @@ fn cutting_an_observation_equals_finalizing_it_with_those_limits() {
         assert_eq!(was_cut, expected_cut);
     }
 }
+
+#[test]
+fn the_shared_label_cases_hold_for_the_host() {
+    let cases: std::collections::HashMap<String, Vec<String>> = serde_json::from_str(include_str!(
+        "../../../../packages/secret-redaction/test/fieldLabelCases.json"
+    ))
+    .unwrap();
+    for (kind, expected) in [("secret", true), ("namePart", true), ("plain", false)] {
+        for label in &cases[kind] {
+            let field = FieldDescriptor {
+                label_texts: vec![label.clone()],
+                ..Default::default()
+            };
+            assert_eq!(is_sensitive_field(&field), expected, "{label}");
+        }
+    }
+}

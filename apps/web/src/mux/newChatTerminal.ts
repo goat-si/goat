@@ -18,7 +18,6 @@ export function newChatStarter(): NewChatStarter | null {
   return starter;
 }
 
-// The multiplexer's case-1 runner (start the chat, then show only the terminal), for the ghost button.
 let runner: (() => void) | null = null;
 const listeners = new Set<() => void>();
 
@@ -51,7 +50,6 @@ export function hasNewChatTerminalRunner(): boolean {
   return runner !== null;
 }
 
-/** A New chat composer is open and the multiplexer can start it with a standalone terminal (subscribe to follow it). */
 export function newChatTerminalReady(): boolean {
   return runner !== null && starter !== null;
 }

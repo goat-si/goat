@@ -1,22 +1,8 @@
-//! JSON-RPC over the child's stdio: a writer task, a reader task, pending calls keyed by id, and
-//! a channel of inbound notifications and server requests.
-//!
-//! Request deadlines and liveness are ported from GOAT v1 (`apps/server/src/orchestration-v2/
-//! Adapters/CodexRequestDeadline.ts:10-55` and `packages/provider-core/src/server/
-//! finiteProviderRequest.ts:7-120` at goat origin/dev 0916b5cc):
-//! - per-method deadlines (see [deadline_for]); a call past its deadline fails with
-//!   [CallError::Deadline], but its slot is kept so a late answer still arrives as
-//!   [Inbound::LateResponse] (at most [MAX_LATE_SLOTS] kept slots);
-//! - `initialize` past its deadline retires the connection at once;
-//! - any other deadline with no frame heard since the call was sent starts a `config/read`
-//!   probe; if neither the probe nor any frame answers within the liveness window, the
-//!   connection is retired ([Inbound::Retired]); the owner then ends the process.
-//!
-//! P0-01.8 (GOAT 1 #3973): a request that carries GOAT memory goes out through a [SendGate]
-//! ([Connection::request_value_gated]). The writer task acquires the permit right before it
-//! writes that frame, holds it across the write and its flush only, and drops it before it
-//! takes the next frame (never across a reply). A refused frame is never written: its call
-//! ends with [CallError::SendRefused].
+//! JSON-RPC over child stdio. Calls time out per [deadline_for] but retain up to [MAX_LATE_SLOTS]
+//! for [Inbound::LateResponse]. Retire immediately on initialize timeout. Otherwise, if no frame
+//! arrived since send, probe with config/read and retire on continued silence. The owner ends the
+//! process. For requests carrying GOAT memory, acquire [SendGate] immediately before writing and
+//! hold through flush only. Refusal returns [CallError::SendRefused] without writing.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
@@ -326,11 +312,9 @@ pub struct Connection {
     config: TransportConfig,
 }
 
-/// What the writer task writes.
 enum Out {
     Frame(Value),
-    /// A request written only under a permit of its gate (P0-01.8). The tap sees it once
-    /// permitted, so a refused frame is never recorded as sent.
+    /// Record a request as sent only after the gate grants a permit.
     Gated {
         id: RpcId,
         frame: Value,
@@ -569,9 +553,8 @@ impl Connection {
         self.call(method, params, deadline, None).await
     }
 
-    /// [Self::request_value] for a request that carries GOAT memory: written only under a permit
-    /// of `gate` (taken by the writer right before the write, P0-01.8). A refusal ends the call
-    /// with [CallError::SendRefused] and nothing written. `None` is [Self::request_value].
+    /// Gate [Self::request_value] immediately before writing memory. Refusal returns
+    /// [CallError::SendRefused] without writing. `None` leaves the request ungated.
     pub async fn request_value_gated<P: Serialize>(
         &self,
         method: &str,
@@ -734,7 +717,6 @@ impl Connection {
         });
     }
 
-    /// Send a notification.
     pub fn notify<P: Serialize>(&self, method: &str, params: &P) -> Result<(), CallError> {
         let params =
             serde_json::to_value(params).map_err(|error| CallError::Decode(error.to_string()))?;
@@ -749,7 +731,6 @@ impl Connection {
         }
     }
 
-    /// Answer a server request.
     pub fn respond(&self, id: &RpcId, result: Value) -> Result<(), CallError> {
         if send_frame(&self.writer, self.tap.as_ref(), response_frame(id, result)) {
             Ok(())
@@ -758,7 +739,6 @@ impl Connection {
         }
     }
 
-    /// Answer a server request with an error.
     pub fn respond_error(&self, id: &RpcId, error: &RpcError) -> Result<(), CallError> {
         if send_frame(&self.writer, self.tap.as_ref(), error_frame(id, error)) {
             Ok(())
@@ -781,7 +761,7 @@ fn send_frame(writer: &mpsc::UnboundedSender<Out>, tap: Option<&Tap>, frame: Val
     writer.send(Out::Frame(frame)).is_ok()
 }
 
-/// A gated request waiting for its permit (P0-01.8).
+/// A request awaiting its send permit.
 struct GatedFrame {
     id: RpcId,
     frame: Value,
@@ -796,29 +776,13 @@ type Acquiring = std::pin::Pin<
     >,
 >;
 
-/// The writer task. Ungated frames are written in order as they come. Gated requests (P0-01.8)
-/// wait for their permit one at a time, in their own order, without holding up the ungated
-/// frames behind them (an interrupt or an approval answer never waits for a memory pause). Once
-/// permitted, a gated request is written only if its caller still waits for it (a call that
-/// reached its deadline while it waited already answered Unknown: writing it now would start a
-/// turn nobody waits for), under the permit, which is dropped after the flush.
-///
-/// Order: an ungated frame queued after a gated request can now be written before it. That is
-/// safe because no ungated frame targets a turn whose `turn/start` has not been answered yet: an
-/// interrupt and an ordinary steer name the turn id, which comes only from that answer (or from
-/// a `turn/started` notification Codex sends after it read the request), and approval answers
-/// reply to server requests that a turn Codex already runs sent. Keep it so: a new ungated frame
-/// that refers to a gated request's turn must wait for that request's answer.
-///
-/// Deadline race: the call's deadline can fire after [still_waiting] said yes and before
-/// [write_line] finishes. The frame is then written, and the call has already answered
-/// [CallError::Deadline] (Unknown), exactly as for any request written just before its deadline:
-/// [Connection::past_deadline] turned the slot `Late`, so the answer arrives as
-/// [Inbound::LateResponse], and the engine stops a `turn/start` it does not own
-/// (`Actor::on_late_turn_start`, engine.rs, v1 CodexAdapterV2.ts:6611-6640). A late
-/// adopting `turn/steer` gets no such stop (its input lands in a turn the engine does not own),
-/// and with [MAX_LATE_SLOTS] kept slots already in use the answer is only a diagnostic. The permit
-/// was held across that write, so a memory pause still waited for it.
+/// Serialize gated requests in arrival order. Ungated interrupts, steers and approvals may pass them
+/// because they target turns already acknowledged or observed running. Any new dependent frame must
+/// likewise wait for its turn. After acquiring a permit, skip callers that timed out to avoid
+/// starting orphan turns. Hold the permit through flush even if the deadline races [write_line]. The
+/// caller then sees [CallError::Deadline] and [Inbound::LateResponse] lets the actor stop a late
+/// start. Adopting steers target foreign turns and do not trigger Stop. Beyond [MAX_LATE_SLOTS],
+/// late replies are diagnostic only.
 async fn write_frames<W: AsyncWrite + Unpin>(
     mut stdin: W,
     mut outbox: mpsc::UnboundedReceiver<Out>,
@@ -985,6 +949,3 @@ fn resolve(shared: &Shared, id: RpcId, answer: Result<Value, RpcError>) {
         }
     }
 }
-
-#[cfg(test)]
-mod optional_read_tests;

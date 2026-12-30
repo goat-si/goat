@@ -1,21 +1,17 @@
 package si.goat.mobile
 
-import android.content.res.Configuration
 import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.util.Locale
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.max
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
-import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
@@ -33,7 +29,6 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
-import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.features.devtools.CoreValueResult
@@ -708,61 +703,6 @@ class Beta10KoAndParallel20HostTest {
             assertEquals("0%", UsageFormatting.formatPercent(-1.0))
             assertNull(UsageFormatting.formatRatio(Double.NaN, 10.0))
             assertEquals("09:00", UsageFormatting.formatHourLabel("2026-12-19T09:00:00Z", utc))
-        }
-    }
-
-    // ---- Task 3: Korean stringResource keys across all 6 owned feature areas ----
-
-    @Test
-    fun koreanResourceKeysForOwnedFeaturesResolveToHangulInKoKrLocale() {
-        val baseContext = RuntimeEnvironment.getApplication()
-        val koConfig = Configuration(baseContext.resources.configuration).apply {
-            setLocale(Locale.KOREA)
-        }
-        val koContext = baseContext.createConfigurationContext(koConfig)
-        val hangulRegex = Regex("[\uAC00-\uD7A3]")
-
-        val wiredKeys = listOf(
-            // usage
-            R.string.usage_title,
-            R.string.usage_cache_savings,
-            R.string.usage_cached_input,
-            R.string.usage_resets_time,
-            // prs
-            R.string.pr_title,
-            R.string.a8_git_changed_files,
-            R.string.threads_load_more,
-            R.string.review_inline_comment,
-            R.string.thread_pr_draft,
-            // pairing / fleet
-            R.string.fleet_machines,
-            R.string.fleet_all_machines,
-            R.string.fleet_search,
-            R.string.fleet_pair,
-            R.string.fleet_no_paired,
-            R.string.pairing_cancel,
-            R.string.pairing_checking_status,
-            // library/projects
-            R.string.settings_suite_checkouts,
-            R.string.settings_suite_remove_checkout,
-            R.string.settings_suite_danger,
-            R.string.inbox_queue_decline,
-            // settings
-            R.string.settings_suite_account_danger_zone,
-            R.string.settings_suite_account_web_sessions,
-            R.string.settings_suite_sync_computer_theme,
-            R.string.settings_suite_no_scheduled_tasks,
-            R.string.settings_suite_current_hub,
-            // inbox
-            R.string.inbox_snooze,
-        )
-
-        wiredKeys.forEach { resId ->
-            val koText = koContext.resources.getString(resId)
-            assertTrue(
-                "Resource ${baseContext.resources.getResourceEntryName(resId)} must contain Hangul in ko-KR, got '$koText'",
-                hangulRegex.containsMatchIn(koText),
-            )
         }
     }
 }

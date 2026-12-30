@@ -1,12 +1,5 @@
-//! `down`: stop this node. A node under an installed service (os_service) is stopped through it, with the `down` marker
-//! written first so no supervisor starts it again; the task turn comes first, as Go's. With no daemon answering, the `down`
-//! marker keeps a supervisor (GOAT's host) from starting it again (`pen is not running`). Otherwise the daemon writes
-//! `down` and answers, and `down` waits up to 10 s for its process to end. A Go service or daemon of an earlier GOAT version
-//! is stopped the same way (the next `up` replaces it); every other verb refuses it. `goat2-pen-rust yield` stops a node
-//! without a marker.
-//!
-//! Owner: lane P2-A (runtime + control). Ports: `pen/internal/cli/down.go`, `proc_unix.go` / `proc_windows.go`
-//! (`waitExit`).
+//! `down` stops either daemon and records an explicit stop even if none answers.
+//! Supervisors may restart a node stopped with `yield` instead.
 
 use std::time::Duration;
 
@@ -19,7 +12,6 @@ use super::common::{
 };
 use super::os_service as svc;
 
-/// `downWait`.
 const DOWN_WAIT: Duration = Duration::from_secs(10);
 
 pub(super) fn run(inv: &Invocation<'_>) -> i32 {

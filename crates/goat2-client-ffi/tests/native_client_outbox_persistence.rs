@@ -21,6 +21,25 @@ fn open_native_client(dir: &tempfile::TempDir) -> std::sync::Arc<NativeClientHan
     NativeClientHandle::new(cfg).expect("construct NativeClientHandle")
 }
 
+fn thread_message(
+    entry: &str,
+    request: &str,
+    scope: &str,
+    payload: &str,
+    attachment_paths: Vec<String>,
+) -> FfiOutboxEnqueueRequest {
+    FfiOutboxEnqueueRequest {
+        entry_id: entry.into(),
+        client_request_id: request.into(),
+        environment_id: "env-1".into(),
+        scope_id: scope.into(),
+        kind: FfiOutboxEntryKind::ThreadMessage,
+        payload_json: payload.into(),
+        attachment_paths,
+        tombstone_epoch: None,
+    }
+}
+
 #[test]
 fn native_client_persists_queued_and_failed_outbox_entries_across_restart() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -40,18 +59,13 @@ fn native_client_persists_queued_and_failed_outbox_entries_across_restart() {
 
         let enqueued = outbox
             .enqueue_outbox_entry(
-                FfiOutboxEnqueueRequest {
-                    entry_id: "entry-start-1".into(),
-                    client_request_id: "req-start-1".into(),
-                    environment_id: "env-1".into(),
-                    scope_id: "pending-thread-1".into(),
-                    kind: FfiOutboxEntryKind::ThreadMessage,
-                    payload_json: r#"{"text":"Create thread with photo"}"#.into(),
-                    attachment_paths: vec![
-                        "file:///documents/t3-composer-attachments/photo-1.png".into(),
-                    ],
-                    tombstone_epoch: None,
-                },
+                thread_message(
+                    "entry-start-1",
+                    "req-start-1",
+                    "pending-thread-1",
+                    r#"{"text":"Create thread with photo"}"#,
+                    vec!["file:///documents/t3-composer-attachments/photo-1.png".into()],
+                ),
                 1_000,
             )
             .expect("enqueue");
@@ -128,16 +142,13 @@ fn failed_attachment_upload_persists_wait_reason_and_partial_receipts_across_res
                 .expect("open persistent");
         handle
             .enqueue_outbox_entry(
-                FfiOutboxEnqueueRequest {
-                    entry_id: "entry-media".into(),
-                    client_request_id: "req-media".into(),
-                    environment_id: "env-1".into(),
-                    scope_id: "pending-thr-9".into(),
-                    kind: FfiOutboxEntryKind::ThreadMessage,
-                    payload_json: r#"{"text":"start thread with 2 files"}"#.into(),
-                    attachment_paths: vec![photo_a.clone(), doc_b.clone()],
-                    tombstone_epoch: None,
-                },
+                thread_message(
+                    "entry-media",
+                    "req-media",
+                    "pending-thr-9",
+                    r#"{"text":"start thread with 2 files"}"#,
+                    vec![photo_a.clone(), doc_b.clone()],
+                ),
                 10_000,
             )
             .expect("enqueue");
@@ -249,16 +260,13 @@ fn failed_attachment_upload_persists_wait_reason_and_partial_receipts_across_res
     );
     let dup = final_handle
         .enqueue_outbox_entry(
-            FfiOutboxEnqueueRequest {
-                entry_id: "entry-media-dup".into(),
-                client_request_id: "req-media".into(),
-                environment_id: "env-1".into(),
-                scope_id: "pending-thr-9".into(),
-                kind: FfiOutboxEntryKind::ThreadMessage,
-                payload_json: r#"{"text":"dup"}"#.into(),
-                attachment_paths: vec![],
-                tombstone_epoch: None,
-            },
+            thread_message(
+                "entry-media-dup",
+                "req-media",
+                "pending-thr-9",
+                r#"{"text":"dup"}"#,
+                vec![],
+            ),
             30_000,
         )
         .expect("dup enqueue");
@@ -285,16 +293,7 @@ fn restart_reconciles_in_flight_entries_and_persists_cancel_and_tombstone_fences
         // Entry 1: InFlight when process crashes on socket generation 3.
         outbox
             .enqueue_outbox_entry(
-                FfiOutboxEnqueueRequest {
-                    entry_id: "e-1".into(),
-                    client_request_id: "req-1".into(),
-                    environment_id: "env-1".into(),
-                    scope_id: "thr-1".into(),
-                    kind: FfiOutboxEntryKind::ThreadMessage,
-                    payload_json: r#"{"text":"first"}"#.into(),
-                    attachment_paths: vec![],
-                    tombstone_epoch: None,
-                },
+                thread_message("e-1", "req-1", "thr-1", r#"{"text":"first"}"#, vec![]),
                 1_000,
             )
             .expect("enqueue 1");
@@ -305,16 +304,7 @@ fn restart_reconciles_in_flight_entries_and_persists_cancel_and_tombstone_fences
         // Entry 2: Queued behind e-1 in FIFO order with explicit PlanUnavailable wait reason.
         outbox
             .enqueue_outbox_entry(
-                FfiOutboxEnqueueRequest {
-                    entry_id: "e-2".into(),
-                    client_request_id: "req-2".into(),
-                    environment_id: "env-1".into(),
-                    scope_id: "thr-1".into(),
-                    kind: FfiOutboxEntryKind::ThreadMessage,
-                    payload_json: r#"{"text":"second"}"#.into(),
-                    attachment_paths: vec![],
-                    tombstone_epoch: None,
-                },
+                thread_message("e-2", "req-2", "thr-1", r#"{"text":"second"}"#, vec![]),
                 1_200,
             )
             .expect("enqueue 2");
@@ -331,16 +321,7 @@ fn restart_reconciles_in_flight_entries_and_persists_cancel_and_tombstone_fences
         // Entry 3: Attempted, failed, then cancelled/deleted by user -> must NOT resurrect and req-3 stays fenced!
         outbox
             .enqueue_outbox_entry(
-                FfiOutboxEnqueueRequest {
-                    entry_id: "e-3".into(),
-                    client_request_id: "req-3".into(),
-                    environment_id: "env-1".into(),
-                    scope_id: "thr-2".into(),
-                    kind: FfiOutboxEntryKind::ThreadMessage,
-                    payload_json: r#"{"text":"delete me"}"#.into(),
-                    attachment_paths: vec![],
-                    tombstone_epoch: None,
-                },
+                thread_message("e-3", "req-3", "thr-2", r#"{"text":"delete me"}"#, vec![]),
                 1_300,
             )
             .expect("enqueue 3");
@@ -389,16 +370,7 @@ fn restart_reconciles_in_flight_entries_and_persists_cancel_and_tombstone_fences
     // Retired req-3 from cancelled attempted entry stays fenced across restart.
     assert!(matches!(
         outbox.enqueue_outbox_entry(
-            FfiOutboxEnqueueRequest {
-                entry_id: "e-3-new".into(),
-                client_request_id: "req-3".into(),
-                environment_id: "env-1".into(),
-                scope_id: "thr-2".into(),
-                kind: FfiOutboxEntryKind::ThreadMessage,
-                payload_json: r#"{"text":"reused"}"#.into(),
-                attachment_paths: vec![],
-                tombstone_epoch: None,
-            },
+            thread_message("e-3-new", "req-3", "thr-2", r#"{"text":"reused"}"#, vec![]),
             2_100,
         ),
         Err(FfiOutboxError::Conflict { .. })

@@ -1,5 +1,4 @@
-//! The harnesses whose skills GOAT reads: how a driver names one, and where its folders are on this
-//! machine.
+//! Map drivers to harnesses and their local skill folders.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -10,17 +9,15 @@ use super::roots::DiscoveredSkillRoot;
 use super::scan::SkillLayout;
 use super::{aside, default_home_dir, workspace};
 
-/// The harness a thread runs on: the source its skills travel as, and its own identifier when it has
-/// one. Several harnesses share [SkillSource::Agents].
+/// Several harnesses share [SkillSource::Agents] and need a separate identifier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ActiveHarness {
     pub source: SkillSource,
     pub harness_id: Option<&'static str>,
 }
 
-/// Every harness with folders of its own, in the order their skills are searched after the thread's
-/// own harness and the shared ~/.agents/skills. The first three come before the shared folder when no
-/// harness is active.
+/// Search after the active harness and shared skills. Without an active harness, search the first
+/// three before shared skills.
 pub(super) const HARNESS_ORDER: &[&str] = &[
     "antigravity",
     "codex",
@@ -38,8 +35,7 @@ pub(super) const HARNESS_ORDER: &[&str] = &[
     "cursor",
 ];
 
-/// The source a harness' skills travel as. One without its own [SkillSource] is sent as agents with
-/// its identifier beside it, which older clients still read.
+/// Older clients see harnesses without a dedicated source as agents.
 pub(crate) fn source_of(harness_id: &str) -> SkillSource {
     match harness_id {
         "antigravity" => SkillSource::Antigravity,
@@ -49,8 +45,7 @@ pub(crate) fn source_of(harness_id: &str) -> SkillSource {
     }
 }
 
-/// The harness identifier of a driver, or of one ACP registry agent as acpRegistry:<agentId>. None
-/// when the driver names no single harness.
+/// Accept driver names and `acpRegistry:<agentId>`. Ambiguous drivers have no harness.
 pub fn harness_id_for_driver(driver: &str) -> Option<&'static str> {
     if let Some((registry, agent)) = driver.split_once(':') {
         if !matches!(registry, "acpRegistry" | "acp-registry" | "acp_registry") {
@@ -111,13 +106,11 @@ const MOVES: &[&str] = &[
     "XDG_CONFIG_HOME",
 ];
 
-/// Whether a variable of this name moves a harness' folder.
 pub fn moves_home(name: &str) -> bool {
     let mut names = MOVES.iter();
     names.any(|moves| goat2_engine_api::process::env_name_matches(name, moves))
 }
 
-/// Where harnesses keep their files for one home folder.
 pub(crate) struct Places {
     pub(crate) home: PathBuf,
     moved: BTreeMap<&'static str, PathBuf>,
@@ -128,8 +121,7 @@ pub(crate) struct Places {
 }
 
 impl Places {
-    /// This process' variables and the machine-wide folders belong to its own home only, so another
-    /// home (a test's) sees its own files and nothing else.
+    /// Use process settings and machine-wide folders only for the process's own home.
     pub(crate) fn of(home: &Path) -> Self {
         if default_home_dir().as_deref() != Some(home) {
             return Self::with(home, |_| None, None);
@@ -232,7 +224,6 @@ impl Places {
         dirs
     }
 
-    /// The folder an administrator puts Codex skills in.
     fn codex_admin(&self) -> Option<PathBuf> {
         Some(match self.system? {
             "windows" => self
@@ -244,7 +235,6 @@ impl Places {
         })
     }
 
-    /// The folder an administrator puts Claude Code skills in.
     fn claude_managed(&self) -> Option<PathBuf> {
         let base = match self.system? {
             "windows" => self.moved("ProgramFiles")?.join("ClaudeCode"),

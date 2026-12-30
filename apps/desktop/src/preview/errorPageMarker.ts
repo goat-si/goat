@@ -17,10 +17,6 @@ export interface MarkerClearWebContentsLike {
   executeJavaScriptInIsolatedWorld?(worldId: number, scripts: ReadonlyArray<{ readonly code: string }>): Promise<unknown>;
 }
 
-/**
- * Clears the error-page script marker when a guest tab hits `did-fail-load`, preventing stale
- * error-page scripts or injected witness markers from sticking across failed loads.
- */
 export function clearErrorPageScriptMarker(wc: MarkerClearWebContentsLike): void {
   if (wc.isDestroyed()) return;
   if (typeof wc.executeJavaScriptInIsolatedWorld === "function") {
@@ -39,11 +35,6 @@ export interface GuestSchemeGuardWebContentsLike {
   off(event: string, listener: (...args: never[]) => void): unknown;
 }
 
-/**
- * Installs a universal `will-navigate` and `will-redirect` scheme guard on every guest `<webview>`
- * tab (person-owned and agent-owned alike), restricting navigations to `http:`, `https:`,
- * `about:blank`, and verified `goat2-local-preview:` URLs.
- */
 export function installGuestNavigationSchemeGuard(
   wc: GuestSchemeGuardWebContentsLike,
   options: {

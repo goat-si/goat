@@ -1,10 +1,8 @@
 use super::*;
 
-/// Rejects dangerous host/window/DevTools AND desktop OS app-switcher / launcher / screenshot
-/// shortcuts before sending anything to `cua-driver` (Rule 2: prevents escaping an admitted app).
-/// Checks normalized `key`, `code`, and `key_code` so whitespace padding, embedded `+` driver
-/// combos, keysym aliases, or macOS Alt-composed glyphs cannot bypass the guard.
-/// Modifier bits match GOAT 1 `serverBrowserStream.ts:206-209`: Alt=1, Ctrl=2, Meta=4, Shift=8.
+/// Block host, window, DevTools, app switching, launch and screenshot shortcuts before dispatch.
+/// Normalize key, code and key_code to catch padding, embedded combinations, aliases and macOS Alt
+/// glyphs. GOAT 1 serverBrowserStream.ts:206-209 uses Alt=1, Ctrl=2, Meta=4, Shift=8.
 pub fn is_forbidden_desktop_live_key(
     key: &str,
     code: &str,
@@ -189,6 +187,8 @@ pub(super) fn map_web_key_to_driver(key: &str) -> Option<String> {
         "F8" => "f8",
         "F9" => "f9",
         "F10" => "f10",
+        // The Windows driver has no key named plus and looks a single character up in the layout.
+        "+" if cfg!(windows) => "+",
         "+" => "plus",
         other => {
             // Allow ONLY a single non-control, non-whitespace Unicode scalar (never `+` or chords).
@@ -213,6 +213,28 @@ pub(super) fn window_basis_json(bounds: Rect) -> Value {
     })
 }
 
+/// The delivery part of every planned input, with the bounds a point counts in. The macOS driver
+/// checks those bounds itself. The Windows and Linux drivers refuse them and the window watch
+/// switch: they scale a point from the given size to their last screenshot of the window, which
+/// `dispatch_live_input` takes and checks right before the input.
+fn delivery(bounds: Option<Rect>) -> Map<String, Value> {
+    let mut args = Map::new();
+    args.insert("delivery_mode".into(), json!("background"));
+    if cfg!(target_os = "macos") {
+        args.insert("post_action_wait".into(), json!("none"));
+    }
+    if let Some(bounds) = bounds {
+        if cfg!(target_os = "macos") {
+            args.insert("coordinate_space".into(), json!("window_points"));
+            args.insert("window_basis".into(), window_basis_json(bounds));
+        } else {
+            let size = json!({"width": bounds.w, "height": bounds.h});
+            args.insert("coordinate_space".into(), size);
+        }
+    }
+    args
+}
+
 pub(super) fn require_window_bounds(
     target: &AdmittedDesktopTarget,
 ) -> Result<Rect, LiveViewControlError> {
@@ -228,7 +250,8 @@ pub(super) fn require_window_bounds(
 }
 
 pub(super) fn clamp_point(x: f64, y: f64, bounds: Rect) -> (f64, f64) {
-    (x.clamp(0.0, bounds.w), y.clamp(0.0, bounds.h))
+    let last = |size: f64| (size - 1.0).max(0.0);
+    (x.clamp(0.0, last(bounds.w)), y.clamp(0.0, last(bounds.h)))
 }
 
 pub(super) fn click_button_str(button: LiveViewMouseButton) -> &'static str {
@@ -288,16 +311,12 @@ pub(super) fn plan_desktop_live_input(
                 if let Some(down) = press {
                     let dist = (ux - down.x).hypot(uy - down.y);
                     if dist >= DRAG_THRESHOLD_PTS {
-                        let mut args = Map::new();
+                        let mut args = delivery(Some(bounds));
                         args.insert("target".into(), window_target);
-                        args.insert("delivery_mode".into(), json!("background"));
-                        args.insert("post_action_wait".into(), json!("none"));
                         args.insert("from_x".into(), json!(down.x));
                         args.insert("from_y".into(), json!(down.y));
                         args.insert("to_x".into(), json!(ux));
                         args.insert("to_y".into(), json!(uy));
-                        args.insert("coordinate_space".into(), json!("window_points"));
-                        args.insert("window_basis".into(), window_basis_json(bounds));
                         args.insert("button".into(), json!(click_button_str(effective_button)));
                         if !mods.is_empty() {
                             args.insert("modifier".into(), json!(mods));
@@ -310,15 +329,11 @@ pub(super) fn plan_desktop_live_input(
                 }
 
                 if effective_button == LiveViewMouseButton::Right {
-                    let mut args = Map::new();
+                    let mut args = delivery(Some(bounds));
                     args.insert("pid".into(), json!(target.pid));
                     args.insert("window_id".into(), json!(target.window_id));
-                    args.insert("delivery_mode".into(), json!("background"));
-                    args.insert("post_action_wait".into(), json!("none"));
                     args.insert("x".into(), json!(ux));
                     args.insert("y".into(), json!(uy));
-                    args.insert("coordinate_space".into(), json!("window_points"));
-                    args.insert("window_basis".into(), window_basis_json(bounds));
                     if !mods.is_empty() {
                         args.insert("modifier".into(), json!(mods));
                     }
@@ -331,14 +346,10 @@ pub(super) fn plan_desktop_live_input(
                 let count = press
                     .map(|p| p.click_count)
                     .unwrap_or_else(|| (*click_count).clamp(1, 3));
-                let mut args = Map::new();
+                let mut args = delivery(Some(bounds));
                 args.insert("target".into(), window_target);
-                args.insert("delivery_mode".into(), json!("background"));
-                args.insert("post_action_wait".into(), json!("none"));
                 args.insert("x".into(), json!(ux));
                 args.insert("y".into(), json!(uy));
-                args.insert("coordinate_space".into(), json!("window_points"));
-                args.insert("window_basis".into(), window_basis_json(bounds));
                 args.insert("button".into(), json!(click_button_str(effective_button)));
                 args.insert("count".into(), json!(u32::from(count)));
                 if !mods.is_empty() {
@@ -374,32 +385,28 @@ pub(super) fn plan_desktop_live_input(
                 )
             };
             let amount = (u64::from(dominant).saturating_add(29) / 30).clamp(1, 20);
+            let mut args = delivery(Some(bounds));
+            args.insert("target".into(), window_target);
+            args.insert("x".into(), json!(cx));
+            args.insert("y".into(), json!(cy));
+            args.insert("direction".into(), json!(direction));
+            args.insert("by".into(), json!("line"));
+            args.insert("amount".into(), json!(amount));
             Ok(Some(PlannedDesktopCall {
                 tool: "scroll",
-                args: json!({
-                    "target": window_target,
-                    "delivery_mode": "background",
-                    "post_action_wait": "none",
-                    "x": cx,
-                    "y": cy,
-                    "coordinate_space": "window_points",
-                    "window_basis": window_basis_json(bounds),
-                    "direction": direction,
-                    "by": "line",
-                    "amount": amount,
-                }),
+                args: Value::Object(args),
             }))
         }
-        LiveViewInputEvent::Text { text } => Ok(Some(PlannedDesktopCall {
-            tool: "type_text",
-            args: json!({
-                "target": window_target,
-                "delivery_mode": "background",
-                "post_action_wait": "none",
-                "literal": true,
-                "text": text.as_str(),
-            }),
-        })),
+        LiveViewInputEvent::Text { text } => {
+            let mut args = delivery(None);
+            args.insert("target".into(), window_target);
+            args.insert("literal".into(), json!(true));
+            args.insert("text".into(), json!(text.as_str()));
+            Ok(Some(PlannedDesktopCall {
+                tool: "type_text",
+                args: Value::Object(args),
+            }))
+        }
         LiveViewInputEvent::Key {
             action,
             key,
@@ -421,10 +428,8 @@ pub(super) fn plan_desktop_live_input(
                 return Ok(None);
             };
             let mods = modifier_names(*modifiers);
-            let mut args = Map::new();
+            let mut args = delivery(None);
             args.insert("target".into(), window_target);
-            args.insert("delivery_mode".into(), json!("background"));
-            args.insert("post_action_wait".into(), json!("none"));
             args.insert("key".into(), json!(driver_key));
             if !mods.is_empty() {
                 args.insert("modifiers".into(), json!(mods));

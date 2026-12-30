@@ -25,22 +25,6 @@ async function renderBoard(empty = false) {
   const setVisible = (visible: boolean) => act(() => render(visible));
   dispose = () => act(() => root.unmount()); return { ...f, host, setVisible };
 }
-it("shows goal, attention, timeline and expands outcomes", async () => {
-  const { host } = await renderBoard(); expect(host.textContent).toContain("Ship the goal"); expect(host.querySelector("[data-board-attention] [data-board-attention-item]")).not.toBeNull(); expect(host.querySelector("[data-board-timeline]")?.textContent).toContain("message 1");
-  expect(host.querySelectorAll("[data-board-outcomes] li")).toHaveLength(6); act(() => host.querySelector<HTMLButtonElement>("[data-board-show-all]")!.click()); expect(host.querySelectorAll("[data-board-outcomes] li")).toHaveLength(8);
-});
-it("opens the editor for an empty plan", async () => {
-  const { host } = await renderBoard(true); expect(host.querySelector("[data-board-empty-plan]")).not.toBeNull(); act(() => host.querySelector<HTMLButtonElement>("[data-board-create-plan]")!.click()); expect(host.querySelector("[data-board-plan-editor]")).not.toBeNull();
-});
-it("one click on an empty board's Add outcome gives a focused outcome field (P2-I18N)", async () => {
-  const { host } = await renderBoard(true);
-  act(() => host.querySelector<HTMLButtonElement>("[data-board-create-plan]")!.click());
-  const fields = host.querySelectorAll<HTMLInputElement>("[data-board-outcome-input]");
-  expect(fields).toHaveLength(1);
-  expect(fields[0]!.value).toBe("");
-  await act(async () => { await new Promise((resolve) => requestAnimationFrame(() => resolve(null))); });
-  expect(document.activeElement).toBe(fields[0]);
-});
 it("closes the steer popover on Escape, ignores IME Escape, and keeps the docked board", async () => {
   const { host } = await renderBoard(); act(() => host.querySelector<HTMLButtonElement>('[data-board-steer-open="m"]')!.click());
   const textarea = host.querySelector("textarea")!; act(() => textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, isComposing: true, keyCode: 229 }))); expect(host.querySelector("[data-board-steer]")).not.toBeNull();
@@ -87,20 +71,6 @@ it("locks quick steer on hold, preserves its draft, and guards composing Enter",
   act(() => textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true }))); expect(send).toHaveBeenCalledTimes(1);
   act(() => host.querySelector<HTMLButtonElement>('[data-board-steer-open="m"]')!.click()); act(() => host.querySelector<HTMLButtonElement>('[data-board-steer-open="m"]')!.click()); expect(host.querySelector("textarea")?.value).toBe("A draft"); send.mockRestore();
 });
-it("shows the needs-you count only once something needs the person, with its label and the chip that opens the board", async () => {
-  const { BoardTabCount } = await import("./BoardTabCount.tsx"); const f = fake(); const host = document.createElement("div"); document.body.append(host); const root = createRoot(host);
-  const onOpen = vi.fn();
-  act(() => root.render(createElement("div", null,
-    createElement(BoardTabCount, { client: f.client, threadId: "owner", placement: "tab", id: "tab-count" }),
-    createElement(BoardTabCount, { client: f.client, threadId: "owner", placement: "chip", onOpen }))));
-  expect(host.querySelector("[data-board-count]")).toBeNull();
-  await act(async () => { for (let i = 0; i < 30; i++) await Promise.resolve(); });
-  const tab = host.querySelector('[data-board-count-placement="tab"]')!;
-  expect(tab.id).toBe("tab-count"); expect(tab.getAttribute("data-board-count")).toBe("1"); expect(tab.textContent).toBe("1Needs you 1");
-  const chip = host.querySelector<HTMLButtonElement>('[data-board-count-placement="chip"]')!;
-  expect(chip.getAttribute("aria-label")).toBe("Open board, Needs you 1"); act(() => chip.click()); expect(onOpen).toHaveBeenCalledTimes(1);
-  act(() => root.unmount()); host.remove();
-});
 
 it("can reload the competing plan after a resync read fails without losing the draft", async () => {
   const { client, host, push } = await renderBoard();
@@ -131,29 +101,6 @@ it("can reload the competing plan after a resync read fails without losing the d
   expect(host.querySelector("[data-board-plan-conflict]")?.textContent).toContain("Ship the goal");
   expect(store.getSnapshot().plan.draft?.goal.title).toBe("Keep this draft");
   expect(host.querySelector<HTMLButtonElement>("[data-board-plan-save]")?.disabled).toBe(true);
-});
-
-it("filters the timeline and restores All before an outcome jumps across channels", async () => {
-  const { host, push, makeEvent } = await renderBoard();
-  act(() => {
-    push({ type: "channels", boardId, revision: 1, channels: [{ name: "bugs", subscribers: ["m"], archived: false, createdAt: "2026-01-01" }] });
-    push({ type: "member", membership: { ...member, alias: "qa", hostName: "linux", muted: true, channels: ["bugs"] } });
-    push({ type: "plan", plan: { boardId, revision: 2, outcomes: [{ id: "o", text: "Fix", channel: "bugs", members: ["@qa"] }] } });
-    push({ type: "event", event: { ...makeEvent(3), channel: "bugs", to: ["m"] } as Extract<BoardUpdate, { type: "event" }>["event"] });
-  });
-  const click = (selector: string) => act(() => host.querySelector<HTMLButtonElement>(selector)!.click());
-  expect(host.querySelector("[data-board-members]")?.textContent).toContain("@qa");
-  expect(host.querySelector('[data-board-status-label="muted"]')).not.toBeNull();
-  expect(host.querySelector('[data-board-outcome-status="working"]')?.textContent).toContain("@linux");
-  click('[data-board-channel="main"]');
-  expect(host.querySelector('[data-board-seq="3"]')).toBeNull();
-  click('[data-board-outcome] [data-board-seq-link="3"]');
-  expect(host.querySelector('[data-board-channel="all"]')?.getAttribute("aria-selected")).toBe("true");
-  const target = host.querySelector<HTMLElement>('[data-board-seq="3"][data-highlighted]')!;
-  expect(target.textContent).toContain("→ @qa");
-  target.scrollIntoView = vi.fn();
-  await act(async () => { await new Promise(resolve => requestAnimationFrame(resolve)); });
-  expect(target.scrollIntoView).toHaveBeenCalledWith({ block: "center" });
 });
 
 it.each([

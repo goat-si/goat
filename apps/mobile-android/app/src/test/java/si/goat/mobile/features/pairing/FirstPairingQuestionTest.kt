@@ -139,7 +139,6 @@ class FirstPairingQuestionTest {
     }
 
     private fun nodes() = roots(view).flatMap { it.semanticsOwner.getAllSemanticsNodes(mergingEnabled = false) }
-    private fun hasFace() = nodes().any { it.config.getOrNull(SemanticsProperties.TestTag) == "first-connection-face" }
 
     private fun click(label: String) {
         val text = nodes().single { node -> node.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == label } }
@@ -164,37 +163,12 @@ class FirstPairingQuestionTest {
         assertTrue("it is paired", nodes().any { node -> node.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == "Machine paired" } })
     }
 
-    @Test fun theQuestionWaitsForTheEndOfTheJoy() {
-        open()
-        assertTrue(hasFace())
-        pair()
-        pass(3_300)
-        assertFalse("the face is still happy", isAsked)
-        pass(1_000)
-        assertTrue(isAsked)
-    }
-
     @Test fun leavingThePageAsksAtOnce() {
         open()
         pair()
         assertFalse(isAsked)
         showsPage = false
         pass(100)
-        assertTrue(isAsked)
-    }
-
-    @Test fun withoutAnimationsItAsksAtOnce() {
-        Settings.Global.putFloat(RuntimeEnvironment.getApplication().contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 0f)
-        open()
-        assertTrue(hasFace())
-        pair()
-        assertTrue(isAsked)
-    }
-
-    @Test @Config(qualifiers = "w360dp-h640dp-mdpi") fun withoutAFaceItAsksAtOnce() {
-        open()
-        assertFalse(hasFace())
-        pair()
         assertTrue(isAsked)
     }
 

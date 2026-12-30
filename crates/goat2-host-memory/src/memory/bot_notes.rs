@@ -26,8 +26,10 @@ use thiserror::Error;
 use crate::bot::mcp::NOTES_LOCK;
 use crate::bot::notes::{self, NOTES_SCAN_BYTES, WriteError};
 
+use goat2_host_kit::sqlite_journal::maintain_sqlite;
+
 use self::index::{
-    is_corruption_error, load_bot_rows, maintain_sqlite, map_memory_err, match_kind_rank,
+    is_corruption_error, is_db_moved_error, load_bot_rows, map_memory_err, match_kind_rank,
     open_and_init_db, query_fts_candidates, remove_sqlite_files, sync_bot_index_locked,
 };
 pub use self::migrate::{
@@ -134,13 +136,69 @@ pub fn bot_allows_shared_memory(exclude_shared_memory: bool) -> bool {
     !exclude_shared_memory
 }
 
+#[cfg(unix)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FileIdentity {
+    dev: u64,
+    ino: u64,
+}
+
+#[cfg(not(unix))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FileIdentity {
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FileCheck {
+    Missing,
+    Symlink,
+    Regular(FileIdentity),
+    Other,
+}
+
+fn inspect_file_no_follow(path: &Path) -> FileCheck {
+    match std::fs::symlink_metadata(path) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => FileCheck::Missing,
+        Err(_) => FileCheck::Other,
+        Ok(meta) if meta.file_type().is_symlink() => FileCheck::Symlink,
+        Ok(meta) if !meta.is_file() => FileCheck::Other,
+        Ok(meta) => {
+            #[cfg(unix)]
+            let id = {
+                use std::os::unix::fs::MetadataExt;
+                FileIdentity {
+                    dev: meta.dev(),
+                    ino: meta.ino(),
+                }
+            };
+            #[cfg(not(unix))]
+            let id = FileIdentity {
+                len: meta.len(),
+                modified: meta.modified().ok(),
+            };
+            FileCheck::Regular(id)
+        }
+    }
+}
+
+struct CachedIndexConn {
+    conn: Connection,
+    file_id: Option<FileIdentity>,
+}
+
 /// Unified bot-notes store combining canonical `<data_dir>/memory/bots/<bot_id>/MEMORY.md` files
 /// (with automatic lossless migration from legacy `<data_dir>/bots/<bot_id>/MEMORY.md`) with a
 /// derived, delete-safe BM25/FTS5 SQLite index at `<data_dir>/memory/.index/bot_notes.sqlite`.
 pub struct UnifiedBotNotesStore {
     data_dir: PathBuf,
     index_db_path: PathBuf,
-    lock: Mutex<()>,
+    /// Persistent SQLite connection guarded by a mutex so repeated turn-recall searches reuse
+    /// one connection and its prepared-statement cache instead of reopening and running DDL on
+    /// every call. Reopened automatically if the derived index file is deleted, replaced,
+    /// swapped for a symlink, or damaged.
+    conn: Mutex<Option<CachedIndexConn>>,
     writes_since_maintenance: AtomicU64,
 }
 
@@ -161,11 +219,12 @@ impl UnifiedBotNotesStore {
         let store = Self {
             data_dir,
             index_db_path,
-            lock: Mutex::new(()),
+            conn: Mutex::new(None),
             writes_since_maintenance: AtomicU64::new(0),
         };
-        if let Err(err) = store.open_index_db() {
-            tracing::warn!(%err, "deferred derived bot-notes index initialization");
+        match store.open_index_db() {
+            Ok(conn) => *store.lock_conn() = Some(conn),
+            Err(err) => tracing::warn!(%err, "deferred derived bot-notes index initialization"),
         }
         Ok(store)
     }
@@ -178,12 +237,25 @@ impl UnifiedBotNotesStore {
     /// Best-effort SQLite hygiene: bounded incremental vacuum + non-blocking WAL checkpoint.
     /// Never fails callers or stalls concurrent readers/writers on `SQLITE_BUSY`.
     pub fn maintain(&self, truncate: bool) {
-        let _guard = self.lock_store();
-        if !self.index_db_path.exists() {
-            return;
+        let mut guard = self.lock_conn();
+        match inspect_file_no_follow(&self.index_db_path) {
+            FileCheck::Missing | FileCheck::Symlink | FileCheck::Other => {
+                *guard = None;
+                return;
+            }
+            FileCheck::Regular(id) => {
+                if guard.as_ref().is_some_and(|c| c.file_id != Some(id)) {
+                    *guard = None;
+                }
+            }
         }
-        if let Ok(conn) = self.open_index_db() {
-            maintain_sqlite(&conn, SQLITE_INCREMENTAL_VACUUM_PAGES, truncate);
+        if guard.is_none()
+            && let Ok(cached) = self.open_index_db()
+        {
+            *guard = Some(cached);
+        }
+        if let Some(cached) = guard.as_ref() {
+            maintain_sqlite(&cached.conn, SQLITE_INCREMENTAL_VACUUM_PAGES, truncate);
             self.writes_since_maintenance
                 .store(0, AtomicOrdering::Relaxed);
         }
@@ -200,10 +272,59 @@ impl UnifiedBotNotesStore {
         }
     }
 
-    fn lock_store(&self) -> MutexGuard<'_, ()> {
-        self.lock
+    fn lock_conn(&self) -> MutexGuard<'_, Option<CachedIndexConn>> {
+        self.conn
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Runs `f` against the cached derived SQLite connection, transparently reopening when the
+    /// index file was deleted, atomically replaced (`SQLITE_READONLY_DBMOVED`), swapped for a
+    /// symlink, or corrupted.
+    fn with_index_conn<T>(
+        &self,
+        f: impl FnMut(&mut Connection) -> Result<T, BotNotesError>,
+    ) -> Result<T, BotNotesError> {
+        let guard = self.lock_conn();
+        self.with_index_conn_locked(guard, f)
+    }
+
+    fn with_index_conn_locked<T>(
+        &self,
+        mut guard: MutexGuard<'_, Option<CachedIndexConn>>,
+        mut f: impl FnMut(&mut Connection) -> Result<T, BotNotesError>,
+    ) -> Result<T, BotNotesError> {
+        if let Some(cached) = guard.as_ref() {
+            let still_same_file = matches!(
+                inspect_file_no_follow(&self.index_db_path),
+                FileCheck::Regular(id) if cached.file_id == Some(id)
+            );
+            if !still_same_file {
+                *guard = None;
+            }
+        }
+        if guard.is_none() {
+            *guard = Some(self.open_index_db()?);
+        }
+        let result = f(&mut guard.as_mut().expect("connection initialized").conn);
+        match result {
+            Err(err) if is_db_moved_error(&err) => {
+                *guard = None;
+                *guard = Some(self.open_index_db()?);
+                f(&mut guard.as_mut().expect("connection reopened").conn)
+            }
+            Err(err) if is_corruption_error(&err) => {
+                *guard = None;
+                ensure_dir_no_symlinks(&self.data_dir, Path::new(INDEX_REL_DIR))
+                    .map_err(map_memory_err)?;
+                let db_path = resolve_no_symlinks(&self.data_dir, Path::new(INDEX_REL_PATH))
+                    .map_err(map_memory_err)?;
+                remove_sqlite_files(&db_path);
+                *guard = Some(self.open_index_db()?);
+                f(&mut guard.as_mut().expect("connection reopened").conn)
+            }
+            other => other,
+        }
     }
 
     fn resolve_notes_path(&self, bot_id: &str) -> Result<PathBuf, BotNotesError> {
@@ -218,19 +339,24 @@ impl UnifiedBotNotesStore {
         Ok(resolved)
     }
 
-    fn open_index_db(&self) -> Result<Connection, BotNotesError> {
+    fn open_index_db(&self) -> Result<CachedIndexConn, BotNotesError> {
         ensure_dir_no_symlinks(&self.data_dir, Path::new(INDEX_REL_DIR)).map_err(map_memory_err)?;
         let db_path = resolve_no_symlinks(&self.data_dir, Path::new(INDEX_REL_PATH))
             .map_err(map_memory_err)?;
 
-        match open_and_init_db(&db_path) {
-            Ok(conn) => Ok(conn),
+        let conn = match open_and_init_db(&db_path) {
+            Ok(conn) => conn,
             Err(err) if is_corruption_error(&err) => {
                 remove_sqlite_files(&db_path);
-                open_and_init_db(&db_path)
+                open_and_init_db(&db_path)?
             }
-            Err(err) => Err(err),
-        }
+            Err(err) => return Err(err),
+        };
+        let file_id = match inspect_file_no_follow(&db_path) {
+            FileCheck::Regular(id) => Some(id),
+            _ => None,
+        };
+        Ok(CachedIndexConn { conn, file_id })
     }
 
     /// Lists a bot's authoritative notes and synchronizes its derived index partition if the
@@ -247,11 +373,12 @@ impl UnifiedBotNotesStore {
             let _notes_guard = NOTES_LOCK.lock().unwrap_or_else(|p| p.into_inner());
             notes::list(&path)?
         };
-        let _guard = self.lock_store();
-        let mut conn = self.open_index_db()?;
-        if sync_bot_index_locked(&mut conn, bot_id, &listed)? {
-            self.maybe_maintain_locked(&conn);
-        }
+        self.with_index_conn(|conn| {
+            if sync_bot_index_locked(conn, bot_id, &listed)? {
+                self.maybe_maintain_locked(conn);
+            }
+            Ok(())
+        })?;
         Ok(listed)
     }
 
@@ -286,11 +413,12 @@ impl UnifiedBotNotesStore {
             notes::list(&path)?
         };
 
-        let _guard = self.lock_store();
-        let mut conn = self.open_index_db()?;
-        if sync_bot_index_locked(&mut conn, bot_id, &listed)? {
-            self.maybe_maintain_locked(&conn);
-        }
+        self.with_index_conn(|conn| {
+            if sync_bot_index_locked(conn, bot_id, &listed)? {
+                self.maybe_maintain_locked(conn);
+            }
+            Ok(())
+        })?;
         Ok(listed)
     }
 
@@ -315,11 +443,6 @@ impl UnifiedBotNotesStore {
             let _notes_guard = NOTES_LOCK.lock().unwrap_or_else(|p| p.into_inner());
             notes::list(&path)?
         };
-        let _guard = self.lock_store();
-        let mut conn = self.open_index_db()?;
-        if sync_bot_index_locked(&mut conn, bot_id, &listed)? {
-            self.maybe_maintain_locked(&conn);
-        }
 
         let total_notes = listed.notes.len() as u32;
         let active_notes = listed
@@ -329,33 +452,36 @@ impl UnifiedBotNotesStore {
             .count() as u32;
 
         let trimmed_query = query.trim();
-        if trimmed_query.is_empty() || limit == 0 || active_notes == 0 {
-            return Ok(BotNoteSearchResult {
-                bot_id: bot_id.to_owned(),
-                query: query.to_owned(),
-                hits: Vec::new(),
-                total_notes,
-                active_notes,
-                revision: listed.revision,
-                incomplete: listed.truncated,
-            });
-        }
-
-        let rows = load_bot_rows(&conn, bot_id, &scope)?;
-        if rows.is_empty() {
-            return Ok(BotNoteSearchResult {
-                bot_id: bot_id.to_owned(),
-                query: query.to_owned(),
-                hits: Vec::new(),
-                total_notes,
-                active_notes,
-                revision: listed.revision,
-                incomplete: listed.truncated,
-            });
-        }
-
         let norm_query = normalize_lower(trimmed_query);
         let query_tokens = tokenize_cjk_aware(trimmed_query);
+
+        let (rows, fts_ranks) = self.with_index_conn(|conn| {
+            if sync_bot_index_locked(conn, bot_id, &listed)? {
+                self.maybe_maintain_locked(conn);
+            }
+            if trimmed_query.is_empty() || limit == 0 || active_notes == 0 {
+                return Ok((Vec::new(), HashMap::new()));
+            }
+            let rows = load_bot_rows(conn, bot_id, &scope)?;
+            if rows.is_empty() {
+                return Ok((rows, HashMap::new()));
+            }
+            let fts_ranks = query_fts_candidates(conn, bot_id, &scope, &norm_query, &query_tokens);
+            Ok((rows, fts_ranks))
+        })?;
+
+        if trimmed_query.is_empty() || limit == 0 || active_notes == 0 || rows.is_empty() {
+            return Ok(BotNoteSearchResult {
+                bot_id: bot_id.to_owned(),
+                query: query.to_owned(),
+                hits: Vec::new(),
+                total_notes,
+                active_notes,
+                revision: listed.revision,
+                incomplete: listed.truncated,
+            });
+        }
+
         let unique_query_terms: Vec<String> = {
             let mut seen = BTreeSet::new();
             let mut terms = Vec::new();
@@ -366,8 +492,6 @@ impl UnifiedBotNotesStore {
             }
             terms
         };
-
-        let fts_ranks = query_fts_candidates(&conn, bot_id, &scope, &norm_query, &query_tokens);
 
         let doc_count = rows.len() as f64;
         let mut doc_term_freqs: Vec<(HashMap<&str, usize>, f64)> = Vec::with_capacity(rows.len());
@@ -459,27 +583,26 @@ impl UnifiedBotNotesStore {
     /// Removes a single bot's derived index entries without affecting any other bot.
     pub fn remove_bot_index(&self, bot_id: &str) -> Result<(), BotNotesError> {
         validate_bot_id(bot_id)?;
-        let _guard = self.lock_store();
-        if !self.index_db_path.exists() {
+        let mut guard = self.lock_conn();
+        if matches!(
+            inspect_file_no_follow(&self.index_db_path),
+            FileCheck::Missing
+        ) {
+            *guard = None;
             return Ok(());
         }
-        let mut conn = self.open_index_db()?;
-        let tx = conn.transaction()?;
-        tx.execute(
-            "DELETE FROM bot_note_fts WHERE bot_id = ?1",
-            params![bot_id],
-        )?;
-        tx.execute(
-            "DELETE FROM bot_note_rows WHERE bot_id = ?1",
-            params![bot_id],
-        )?;
-        tx.execute(
-            "DELETE FROM bot_note_meta WHERE bot_id = ?1",
-            params![bot_id],
-        )?;
-        tx.commit()?;
-        self.maybe_maintain_locked(&conn);
-        Ok(())
+        self.with_index_conn_locked(guard, |conn| {
+            let tx = conn.transaction()?;
+            tx.prepare_cached("DELETE FROM bot_note_fts WHERE bot_id = ?1")?
+                .execute(params![bot_id])?;
+            tx.prepare_cached("DELETE FROM bot_note_rows WHERE bot_id = ?1")?
+                .execute(params![bot_id])?;
+            tx.prepare_cached("DELETE FROM bot_note_meta WHERE bot_id = ?1")?
+                .execute(params![bot_id])?;
+            tx.commit()?;
+            self.maybe_maintain_locked(conn);
+            Ok(())
+        })
     }
 }
 

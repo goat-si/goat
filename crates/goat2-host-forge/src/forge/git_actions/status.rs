@@ -10,8 +10,7 @@ use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard, Semaphore, SemaphorePerm
 
 const RESULT_TTL: Duration = Duration::from_millis(150);
 const MAX_IDLE_SLOTS: usize = 16;
-/// How long a folder's repository root and index path from `git rev-parse` are reused (each reuse
-/// also checks the folder still belongs to that repository).
+/// Revalidate repository membership on every reuse within this window.
 const PATHS_TTL: Duration = Duration::from_secs(60);
 const MAX_CACHED_PATHS: usize = 64;
 static READS: Semaphore = Semaphore::const_new(2);
@@ -19,8 +18,6 @@ static WORKTREES: LazyLock<Mutex<HashMap<PathBuf, Arc<WorktreeSlot>>>> =
     LazyLock::new(Mutex::default);
 static REPO_PATHS: LazyLock<Mutex<HashMap<PathBuf, RepoPaths>>> = LazyLock::new(Mutex::default);
 
-/// What `git rev-parse --git-path index --show-toplevel --git-common-dir` said for a folder inside
-/// a repository.
 #[derive(Clone)]
 struct RepoPaths {
     /// The index path as Git printed it (relative to the folder, or absolute).
@@ -28,8 +25,7 @@ struct RepoPaths {
     root_path: String,
     /// The root with every link resolved: the folder's real path has to lead up to it.
     physical_root: PathBuf,
-    /// The root's `.git` as it was at the lookup (a linked worktree's or submodule's `.git` file
-    /// names its git dir, so a changed file means another repository).
+    /// A changed `.git` file may redirect a linked worktree or submodule.
     dot_git: DotGit,
     /// The folder holding the index (the repository's or the worktree's git dir), absolute.
     git_dir: Option<PathBuf>,
@@ -58,9 +54,8 @@ fn dot_git(root: &Path) -> Option<DotGit> {
 }
 
 impl RepoPaths {
-    /// Still the folder's repository: fresh enough, the root keeps the same `.git`, the git dir is
-    /// there, and the folder's real path (a link may have been pointed elsewhere) leads up to the
-    /// root with no other `.git` on the way (a nested `git init`).
+    /// Verify freshness, unchanged .git and existing git dir. Resolve symlinks again and reject
+    /// nested repositories between cwd and root.
     fn still_valid(&self, cwd: &Path) -> bool {
         if self.looked_up.elapsed() >= PATHS_TTL
             || dot_git(&self.physical_root).as_ref() != Some(&self.dot_git)
@@ -209,14 +204,13 @@ impl WorktreeSlot {
         let global = READS
             .acquire()
             .await
-            .expect("static status semaphore stays open");
+            .map_err(|_| GitActionError::Unavailable("Git status worker stopped.".into()))?;
         let permit = Arc::new(ReadPermit {
             _slot: Arc::clone(self),
             _worktree: lock,
             _global: global,
         });
-        // The scan belongs to the worktree. A disconnected RPC can stop awaiting it
-        // while another caller still receives its result.
+        // Worktree scans outlive disconnected RPCs so other callers can share results.
         let git = git.clone();
         let root = root.to_owned();
         let slot = Arc::clone(self);
@@ -251,10 +245,9 @@ impl WorktreeSlot {
             {
                 // In the background, under the same two-read limit as status scans.
                 tokio::spawn(async move {
-                    let _global = READS
-                        .acquire()
-                        .await
-                        .expect("static status semaphore stays open");
+                    let Ok(_global) = READS.acquire().await else {
+                        return;
+                    };
                     if let Err(reason) = restat_index::refresh(&git, &root, &index).await {
                         tracing::debug!(reason, "status index copy not refreshed");
                     }
@@ -287,8 +280,7 @@ pub async fn read_git_status_with_options(
     read_status_for_request(git, cwd, options, false).await
 }
 
-/// Watch events, explicit upstream refreshes and mutation preconditions need a scan begun
-/// after the event or mutation, even if another caller was already scanning.
+/// Watch events, upstream refreshes and mutation checks require a scan started afterward.
 pub(crate) async fn read_fresh_git_status_with_options(
     git: &Git,
     cwd: &Path,
@@ -315,9 +307,8 @@ pub(crate) async fn read_status_for_request(
         ));
     }
 
-    // Index lock check + repository root + common dir in one spawn (v1
-    // GitVcsDriverCore.ts:1490-1497,2049-2084), reused across warm reads while the folder still
-    // belongs to that repository.
+    // Resolve lock path, root and common dir together on cache miss (v1
+    // GitVcsDriverCore.ts:1490-1497,2049-2084).
     let (index_rel, root_path, repo_dirs) = match cached_repo_paths(cwd) {
         Some(paths) => (
             paths.index_rel,
@@ -380,8 +371,7 @@ pub(crate) async fn read_status_for_request(
                     std::fs::canonicalize(&abs).unwrap_or(abs)
                 });
             let mut repo_dirs = None;
-            // Only a repository with a work tree and an index path is remembered: a plain folder
-            // may become a repository at any time.
+            // Cache only worktrees with an index path. Plain folders can become repos.
             if let Some(root) = root_path.as_ref()
                 && !index_rel.is_empty()
             {
@@ -585,9 +575,8 @@ async fn scan(
 ) -> Result<Snapshot, GitActionError> {
     // A refreshed copy of the index while the real one is unchanged (restat_index.rs).
     let copy = index.and_then(restat_index::current_copy);
-    // Run independent local reads concurrently (v1 GitVcsDriverCore.ts:1535-1580).
-    // Pass `--untracked-files=normal` explicitly so user gitconfig (`status.showUntrackedFiles=all`)
-    // never forces recursive crawls through large untracked directories.
+    // Parallel local reads (v1 GitVcsDriverCore.ts:1535-1580). Override
+    // status.showUntrackedFiles=all to avoid recursive walks.
     let ((status_res, copy, elapsed), meta_res) = tokio::join!(
         async {
             let started = Instant::now();
@@ -697,10 +686,9 @@ async fn scan(
         }
     }
 
-    // Numstat against HEAD, with unborn-HEAD fallback (v1 GitVcsDriverCore.ts:2108-2137).
-    // Skip `diff-index` entirely when porcelain reported zero tracked changes, and scope it to
-    // the changed tracked paths (from repo root with `--literal-pathspecs`) when small so large
-    // repositories with stale stat caches never re-hash unchanged files twice.
+    // Skip diff-index without tracked changes. Literal repo-root paths on small sets avoid
+    // rehashing unchanged files. Compare against HEAD with unborn fallback (v1
+    // GitVcsDriverCore.ts:2108-2137).
     let mut numstat = BTreeMap::new();
     if !tracked_paths.is_empty() {
         let first = diff_index(

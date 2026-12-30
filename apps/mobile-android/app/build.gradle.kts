@@ -1,5 +1,6 @@
 import groovy.json.JsonSlurper
 import java.io.File
+import java.util.Collections
 import java.util.zip.ZipFile
 
 plugins {
@@ -336,6 +337,16 @@ val inboxRequiredUniFfiExports = listOf(
     "func_inbox_request_state_new",
     "func_inbox_request_transition",
 )
+// Context records and links of the composers (composer_subagent_ffi/context_wire.rs). The codec is only in Rust.
+val composerContextRequiredUniFfiExports = listOf(
+    "func_composer_closed_code_ranges",
+    "func_composer_context_mention_id",
+    "func_composer_decode_context_records",
+    "func_composer_encode_context_records",
+    "func_composer_format_context_reference",
+    "func_composer_link_plain_mentions",
+    "func_composer_serialize_tab_link",
+)
 // Cloud agents of a paired computer (cloud_agents ffi).
 val cloudAgentsRequiredUniFfiExports = listOf(
     "func_cloud_agent_request_json",
@@ -428,12 +439,37 @@ val agentApprovalsRequiredUniFfiExports = listOf(
     "func_project_agent_approvals_json",
     "func_project_human_approval_card_json",
 )
+// Reads that wait for their computers (thread_reads_ffi).
+val threadReadsRequiredUniFfiExports = listOf(
+    "constructor_readqueuehandle_new",
+    "method_readqueuehandle_finish",
+    "method_readqueuehandle_forget",
+    "method_readqueuehandle_forget_host",
+    "method_readqueuehandle_host_gone",
+    "method_readqueuehandle_host_ready",
+    "method_readqueuehandle_machine_back",
+    "method_readqueuehandle_machine_heard",
+    "method_readqueuehandle_next_commands",
+    "method_readqueuehandle_note",
+    "method_readqueuehandle_routes",
+    "method_readqueuehandle_save",
+    "method_readqueuehandle_waiting",
+    "func_threads_show_unread",
+)
+// The Threads list (partition_ffi, bot_visibility_ffi). Its rules are only in Rust.
+val threadListRequiredUniFfiExports = listOf(
+    "func_thread_list_v2_partition",
+    "func_bot_visibility_hidden_thread_ids",
+    "func_bot_visibility_known_session_keys",
+    "func_bot_visibility_running_coding_threads",
+    "func_bots_fold_hold_note",
+)
 val requiredUniFfiExports = wave20RequiredUniFfiExports + wave21RequiredUniFfiExports + wave22RequiredUniFfiExports +
-    remoteBranchingRequiredUniFfiExports + botFaceRequiredUniFfiExports + crossThreadRequiredUniFfiExports +
+    remoteBranchingRequiredUniFfiExports + botFaceRequiredUniFfiExports + crossThreadRequiredUniFfiExports + composerContextRequiredUniFfiExports +
     inboxRequiredUniFfiExports + botRosterRequiredUniFfiExports + cloudAgentsRequiredUniFfiExports + threadGroupsRequiredUniFfiExports +
     terminalErgonomicsRequiredUniFfiExports + approvalLinkRequiredUniFfiExports + quotedReplyRequiredUniFfiExports +
     replyArtifactsRequiredUniFfiExports + skillRankingRequiredUniFfiExports + workflowRequiredUniFfiExports + agentApprovalsRequiredUniFfiExports +
-    sideChatsRequiredUniFfiExports
+    sideChatsRequiredUniFfiExports + threadReadsRequiredUniFfiExports + threadListRequiredUniFfiExports
 val wave20UniFfiSymbolRegex = Regex("""uniffi_goat2_client_ffi_fn_((?:func|method|constructor)_\w+)""")
 // The link rules of the supervisor and client-ping/1. Not required: bindings without them compile `src/linkHealthStub`.
 val linkHealthUniFfiExports = listOf(
@@ -501,6 +537,9 @@ val devCutoverDebugKeyPassword = readConfigValue(
     "GOAT_ANDROID_DEV_CUTOVER_KEY_PASSWORD",
 ) ?: "android"
 
+/** Whether this build compiles the bindings of the Rust library (src/uniffiDirect) and so can run what is only in Rust. */
+var hasRustLibrary = false
+
 android {
     namespace = "si.goat.mobile"
     compileSdk = 36
@@ -547,6 +586,7 @@ android {
     } else {
         hasWave2StandaloneUniFfiBindings
     }
+    hasRustLibrary = useDirectUniFfiBindings
 
     sourceSets {
         getByName("main") {
@@ -988,12 +1028,10 @@ val isolatedComposeRobolectricPatterns = listOf(
     "si.goat.mobile.Beta24PushNotesPairingRemoteBranchTest",
     "si.goat.mobile.Beta25IntegrationWiringTest",
     "si.goat.mobile.Beta25LiveVoiceWebRTCTest",
-    "si.goat.mobile.features.bots.face.BotFaceComposeTest",
     "si.goat.mobile.features.devtools.diff.Beta18DiffLiveSubsWidgetVisTest",
     "si.goat.mobile.features.liveview.Beta18DevicePreviewTest",
     "si.goat.mobile.features.voiceinput.Beta18LiveVoiceV2Test",
     "si.goat.mobile.LiveTF3AndroidGoatBotParityTest",
-    "si.goat.mobile.Wave12FHeadlessEvidenceRenderTest",
     "si.goat.mobile.Wave12GDecisionHistoryTest",
     "si.goat.mobile.Wave12GFinalReviewUiTest",
     "si.goat.mobile.Wave12GQrApprovalLauncherUiTest",
@@ -1001,27 +1039,179 @@ val isolatedComposeRobolectricPatterns = listOf(
     "si.goat.mobile.features.pairing.FirstConnectionFaceTest",
     "si.goat.mobile.features.richcontent.genui.card.GenUiCardInteractionsRobolectricTest",
     "si.goat.mobile.features.richcontent.genui.card.GenUiCardSurfaceRobolectricTest",
-    "si.goat.mobile.features.usage.UsageAccountScreenTest",
-    "si.goat.mobile.features.usage.UsageFleetControlsTest",
     "si.goat.mobile.parity4.Wave11FParity4N5203Test",
     "si.goat.mobile.parity4.Wave11FParity4N5205Test",
     "si.goat.mobile.parity6.Wave11FParity6N7403Test",
     "si.goat.mobile.parity6.Wave11FParity6N7404Test",
     "si.goat.mobile.ui.features.Wave2BSheetsComposeTest",
-    "si.goat.mobile.ui.features.inbox.InboxCardInteractionTest",
-    "si.goat.mobile.ui.features.threads.ThreadsKeyboardSelectionTest",
-    "si.goat.mobile.wave11fmount.Wave11FMountRobolectricTest",
     "si.goat.mobile.AndroidMediaZoomAndArtifactCopyTest",
-    "si.goat.mobile.features.library.memory.BotLibraryImageViewerTest",
-    "si.goat.mobile.features.media.studio.MediaViewerPageGestureTest",
     // The Android UX batch (2026-12-26) added these Compose tests to the shared JVM, and Beta24ThreadOpenScreenTest, which waits
     // on the real clock for frames, then failed four tests there after ~95 earlier classes (never alone, never on goat2).
     "si.goat.mobile.Beta24ThreadOpenScreenTest",
     "si.goat.mobile.AndroidHitboxSafetyTest",
     "si.goat.mobile.features.threads.attach.ComposerAttachmentTapTargetsTest",
     "si.goat.mobile.features.threads.detail.ThreadActivityPillTest",
-    "si.goat.mobile.features.threads.detail.ThreadSideChatsLineTest",
     "si.goat.mobile.features.threads.detail.ThreadSideChatsScreenTest",
+)
+// Tests that make the Threads list, send composer references, read a delivery or a silent reply, or parse a GenUI card or a chart. Those rules are only in Rust, so in a
+// build without the library (src/uniffiStub) a reference test skips and the others fail.
+// This is the only place that says which these are: without the library the unit test tasks leave them out, and
+// testPreviewDebugRustListUnitTest runs exactly these with it, so each of them runs in one of the two. A test that needs the list and is
+// missing here fails in the run without the library and says what it needs. A name that matches no test any more fails the run with it.
+// Some only open a screen with the list and do not look at it. They belong here too: the error of the missing library would reach whichever
+// test runs next. A class stands here by test where its other tests fail with the library.
+val rustListTestPatterns = listOf(
+    "si.goat.mobile.AndroidTF5AShellPushResilienceTest",
+    "si.goat.mobile.AndroidTF5AWireAndCoreTest.p0_06_userNotifiedClassifiedAsAssistantOrSystemAndNeverWipesStreamingOnAck",
+    "si.goat.mobile.AndroidTF5EWireAndWave11FTest.p0_12_liveBoardWiresAllWireFramesDecodesPrincipalReceiptsActivePlanResyncAndMachine",
+    "si.goat.mobile.Beta10RealPhoneFixesTest",
+    "si.goat.mobile.Beta11PairingEnvHardeningTest.livePairingHost_allFivePreviouslyOmittedMethodsAreWiredEndToEnd",
+    "si.goat.mobile.Beta12FastSyncAndParityTest.botThreadsAreExcludedFromPriorityThreadsSettledAndRunningCodingBotWorkFoldsAbovePriority",
+    "si.goat.mobile.Beta14HundredMachineCpuRamTest",
+    "si.goat.mobile.Beta14RealBugParityTest.cgateR1_p1_1_sanitizerPreservesProseMentionsAndStripsMultiBlockSingleLinesAndRoleHeaders",
+    "si.goat.mobile.Beta14RealBugParityTest.cgateR1_p1_6_and_p2_3_liveMultiFrameReadAtPersistsAcrossFramesAndBotDecisionStripsRuntimeNote",
+    "si.goat.mobile.Beta14RealBugParityTest.d2_feedParserEmitsRemoteReportsAndCrossThreadEnvelopesAsSystemNotUserOrDropped",
+    "si.goat.mobile.Beta14RealBugParityTest.d2_remoteReportsParserAndSanitizerStripLeaksWhilePreservingFencedCodeBlocks",
+    "si.goat.mobile.Beta15PrBoardBotParityTest.addendum_remoteReportAndCrossThreadResolveRealTitlesAcrossMachinesAndNavigateOnTap",
+    "si.goat.mobile.Beta15PrBoardBotParityTest.d1_prWatchParserStripsBoilerplatePreservesLinksCommentsAndCodeFences",
+    "si.goat.mobile.Beta15PrBoardBotParityTest.r1_p1_5_6_remoteEncodedHubIsolationAndReactiveWorkspaceTitleUpdate",
+    "si.goat.mobile.Beta16ThreadsListPerfTest",
+    "si.goat.mobile.Beta17GateScriptNestedSubthreadsTest",
+    "si.goat.mobile.Beta17SilentWireCardsDiagTest",
+    "si.goat.mobile.Beta18OmittedOutputsTurnCardsTest.P0-C2 and P1-C2 standing instructions split, session cleared lines, and NO_REPLY suppression",
+    "si.goat.mobile.Beta18iOSParityBoardLiveQaNestedTest.nestedSubthreadsCrossMachineOmittedEnvFoldsDepth3AndSubtractsPinnedUnfolded",
+    "si.goat.mobile.Beta19BoardHistoryUsagePtrTest.s2P0_3_boardSnapshotAvoidsObserveThreadOn296MembersAndClearsStoppedRuns",
+    "si.goat.mobile.Beta19ComposerTriggersW5ATest.bareAtShowsCapabilitiesAndCategoriesWithoutFetchingAppsAndShowsUnavailableReason",
+    "si.goat.mobile.Beta19ComposerTriggersW5ATest.sendInputAndCreateSideChatEmitContextRecordsAndGoatContextEnvelope",
+    "si.goat.mobile.Beta19NewTaskBotMenusW5BTest.w5p09_capabilityExpansionPlacesPrBeforeGoatContextAndPrunesDeletedStagedRecords",
+    "si.goat.mobile.Beta19SubagentVsSubthreadTest",
+    "si.goat.mobile.Beta20FfiWire3HostFramesTest.cGateR2Regressions_botChatParityGitScopeGroupsCursorBackfillAndHasMore",
+    "si.goat.mobile.Beta20FfiWire3HostFramesTest.r19C_internalDeliveryAndBotChatD3CleanViewWorkInBothRustAndHeadlessModes",
+    "si.goat.mobile.Beta20LiveQaWorkingTokensTest",
+    "si.goat.mobile.Beta20SubagentRnParityTest",
+    "si.goat.mobile.Beta21BotsWiringTest.a24_boardHandoffOpensFromHomeAndJoinsTheWorkerAfterConfirmation",
+    "si.goat.mobile.Beta21BrowserBoardConnDiagTest.boardReadAndUpdatesCarryWhereUntrustedTextCameFrom",
+    "si.goat.mobile.Beta21InboxDecisionsSearchUndoTest",
+    "si.goat.mobile.Beta21NewTaskScreensTest.p155_aSavedQueuedDraftKeepsItsModelAccountAndMentions",
+    "si.goat.mobile.Beta21ThreadListAndDecisionsTest",
+    "si.goat.mobile.Beta22DevToolsNewTaskBoardTest.thePlanEditorReadsThePlanFromTheBoardsMachineAndSavesFromItsForm",
+    "si.goat.mobile.Beta22LiveVoiceParityTest",
+    "si.goat.mobile.Beta22ThreadListGroupsPacerTest",
+    "si.goat.mobile.Beta22ThreadListStatusAndErrorsTest",
+    "si.goat.mobile.Beta23ThreadBubblesErrorsL10nTest.ux13_childCardsNeverPreviewNoReply",
+    "si.goat.mobile.Beta23ThreadBubblesErrorsL10nTest.ux13_theCardUnderAReplySaysStartedInstead",
+    "si.goat.mobile.Beta23ThreadsTopCollapseParityTest",
+    "si.goat.mobile.Beta24FeedPlansTest.aFollowUpWaitsInTheComposerWhileTheThreadAsksSomething",
+    "si.goat.mobile.Beta24ThreadListInboxTest",
+    "si.goat.mobile.Beta25A4SurfacesTest.aFailedSaveSaysWhyAndCanBeRepeated",
+    "si.goat.mobile.Beta25A4SurfacesTest.aRepeatedSaveFindsWhatTheFirstOneWrote",
+    "si.goat.mobile.Beta25A4SurfacesTest.aSavedVisualIsAPageOfItsOwn",
+    "si.goat.mobile.Beta25A4SurfacesTest.aVisualIsSavedOnceAndThenOpens",
+    "si.goat.mobile.Beta25ArtifactHtml1MiBTest.aChatVisualKeepsItsLimitAndIsNeverCut",
+    "si.goat.mobile.Beta25ArtifactHtml1MiBTest.aFragmentScrollsAsAPageWithGoatsStyles",
+    "si.goat.mobile.Beta25ArtifactHtml1MiBTest.aLongSourceOpensInPartsAndAShortOneAsBefore",
+    "si.goat.mobile.Beta25ArtifactHtml1MiBTest.aLostConnectionKeepsThePageOpenThatIsTooLongForTheCache",
+    "si.goat.mobile.Beta25ArtifactHtml1MiBTest.aPageFillsTheScreenBetweenTheBars",
+    "si.goat.mobile.Beta25ArtifactHtml1MiBTest.aPageGetsNoneOfGoatsStyles",
+    "si.goat.mobile.Beta25ArtifactHtml1MiBTest.aPageOfExactlyOneMebibyteIsShown",
+    "si.goat.mobile.Beta25ArtifactHtml1MiBTest.aPageOver256KibKeepsItsLastScript",
+    "si.goat.mobile.Beta25ArtifactHtml1MiBTest.anSvgRunsNoScriptAndIsLoadedAgainForANewTheme",
+    "si.goat.mobile.Beta25ArtifactHtml1MiBTest.eachStateHasItsBody",
+    "si.goat.mobile.Beta25ArtifactHtml1MiBTest.nothingOfThePageComesBeforeThePolicyAndTheLockdown",
+    "si.goat.mobile.Beta25NewTaskTest.ct35_pastedAppAndThreadLinksAreSentAsRecords",
+    "si.goat.mobile.Beta25ThreadDetailTest.aMentionInsertedForATitleWithBackticksOrBracketsComesBackWhole",
+    "si.goat.mobile.Beta26SmallParityTest",
+    "si.goat.mobile.Beta27BotRecipientSendTest",
+    "si.goat.mobile.Beta27BotTargetTest.aPickAtTheStartIsTheRecipientAndAnywhereElseAReference",
+    "si.goat.mobile.Beta27BotTargetTest.aThreadMessageThatNamesABotCarriesTheBot",
+    "si.goat.mobile.Beta27CrossThreadUiTest.theBotChatKeepsOtherBotsAndNobodyElse",
+    "si.goat.mobile.Beta27CrossThreadUiTest.theSharedCoreGetsTheSendingBotFromTheRosterAndTheLog",
+    "si.goat.mobile.BotThreadRoutingLiveTest.aNotificationThatStartsTheAppFollowsToTheBotsChat",
+    "si.goat.mobile.ComposerMentionTargetsTest.aLinkWithoutAComputerNeverTakesTheComputerOfAPickedThread",
+    "si.goat.mobile.ComposerMentionTargetsTest.aMessageToAnotherBotCarriesItsRecipientAndItsThreads",
+    "si.goat.mobile.ComposerMentionTargetsTest.aWindowIsSentWithItsAppAndItsId",
+    "si.goat.mobile.ComposerMentionTargetsTest.anOpenTabOfTheAgentIsOfferedAndSentWithItsAddress",
+    "si.goat.mobile.ComposerMentionTargetsTest.onlyTheLinkOfATabSendsItAndTwoTabsStayApart",
+    "si.goat.mobile.LiveTF3AndroidMediaLiveFoldTest",
+    "si.goat.mobile.M3IntAndroidCutoverDialTest.cancelActivePenPairingSendsHostCancelBeforePairClose",
+    "si.goat.mobile.M3IntAndroidCutoverDialTest.nativeRePairingClearsTheMissingKeyMarkSoAFailedFirstDialRetries",
+    "si.goat.mobile.M3IntAndroidCutoverDialTest.newPairingKeepsTheRestoredMachinesKeyReference",
+    "si.goat.mobile.M3IntAndroidCutoverDialTest.presentButBlankOrNonStringPhoneKeyRefFailsClosedAndSurvivesARewrite",
+    "si.goat.mobile.M3IntAndroidE2EFixesTest.finding4_identityCachedWithoutSecretStoreAndDuplicateInviteDoesNotRedial4401",
+    "si.goat.mobile.M3IntAndroidE2EFixesTest.finding4a_pingFrameTriggersImmediatePongKeepalive",
+    "si.goat.mobile.M3IntAndroidE2EFixesTest.finding4b_cardChangedHostFramesPopulateAll17Threads",
+    "si.goat.mobile.M3IntAndroidE2EFixesTest.finding4c_inboxHostFramePopulatesItemsAndDispatchesResolveRequest",
+    "si.goat.mobile.M3IntAndroidE2EFixesTest.finding4d_threadEventBatchUnwrapsItemCompletedAndAppliesRequestResolved",
+    "si.goat.mobile.M3IntAndroidE2EFixesTest.finding4e_nonRevokedDisconnectTriggersAutoReconnect",
+    "si.goat.mobile.M3IntAndroidE2EFixesTest.round2_duplicateApprovalCollapsesToHostRequestIdResolvesAndClearsInbox",
+    "si.goat.mobile.M3IntAndroidE2EFixesTest.round2_projectsFrameResolvesUuidProjectAndNullNeedsYouStaysIdle",
+    "si.goat.mobile.M3IntAndroidRealHubTest.path1_penQrV2DecodeAndRealHubPairingOpensManagedSocket",
+    "si.goat.mobile.M3IntAndroidRound4FixesTest.cutoverGatedInspectPenInviteSuspendsWhileRunningAndReturnsAddressOnceSettled",
+    "si.goat.mobile.M3IntAndroidRound4FixesTest.livePairingHostInspectsStreamsSixDigitCodeAndCompletesIdentityOnPhoneHello",
+    "si.goat.mobile.M3IntAndroidRound5FixesTest",
+    "si.goat.mobile.M3IntAndroidRound5Session2FixesTest.n11_201_and_n11_207_googleSignInSurfacesErrorAndVerifyPenRouteRejectsWrongMachine",
+    "si.goat.mobile.M3IntAndroidRound5Session2FixesTest.n11_202_composerSelectionSyncsChangeThreadAndAttachmentsWireIntoSendInput",
+    "si.goat.mobile.M3IntAndroidRound5Session2FixesTest.n11_205_loadUsageSummaryPopulatesLiveWidgetSnapshotAndPreservesOfflineCache",
+    "si.goat.mobile.M3IntAndroidRound5Session2FixesTest.p2_plainLineStripsHtmlTagsAndTruncatedMarkdownLinksOnCardPreviews",
+    "si.goat.mobile.M3IntAndroidRound5Session2FixesTest.r1_failedReconnectIncrementsAttemptsStrictlyOncePerFailure",
+    "si.goat.mobile.M3IntAndroidRound5Session2FixesTest.r2_epoch2ReconnectClearsStreamingFlagOnDisconnectRunFinishedReadPageAndIdleCard",
+    "si.goat.mobile.MarkAllReadRenderTest",
+    "si.goat.mobile.OfflineHostWorkingSpinnerRegressionTest",
+    "si.goat.mobile.WaveWireAndroid5Test.cgateR2_par04_boardResyncEpochChangeClearsOldEventsReceiptsAndHighWater",
+    "si.goat.mobile.WaveWireAndroid5Test.cgate_par04_boardDiscoveryRecoversAfterTransientParseErrorOrThrow",
+    "si.goat.mobile.WaveWireAndroid5Test.cgate_par04_strictMachineScopeEqualityAndResyncEpoch",
+    "si.goat.mobile.WaveWireAndroid5Test.par04_liveWave11FServicesBoardWiresSubscribeUnsubscribeActionAndBoardUpdates",
+    "si.goat.mobile.WaveWireAndroid5Test.rs8_and_rs9_streamKindNoReplySuppressionCaughtUpAndLatestReadUserRowId",
+    "si.goat.mobile.core.persistence.SavedFirstScreenTest",
+    "si.goat.mobile.core.rpc.ExternalJobsWireTest",
+    "si.goat.mobile.core.rpc.ThreadPagesTest",
+    "si.goat.mobile.core.rpc.ThreadsAwaitedTest",
+    "si.goat.mobile.core.transport.MachinePinPairingTest",
+    "si.goat.mobile.core.transport.MarkAllReadPriorityTest",
+    "si.goat.mobile.crash.RepeatedListEntriesTest.outcomesOfABoardPlan",
+    "si.goat.mobile.crash.WebPageRendererLossTest.aLiveVisual",
+    "si.goat.mobile.features.bots.chat.Beta17BotChatCleanViewTest",
+    "si.goat.mobile.features.bots.chat.BotCleanChatTest",
+    "si.goat.mobile.features.liveview.Beta26LiveViewTest.aClientNobodyUsesIsCollectedWithItsServices",
+    "si.goat.mobile.features.liveview.Beta26LiveViewTest.theLastWindowEndsBoardWorkAndTheNextStillKnowsTabsAndStop",
+    "si.goat.mobile.features.richcontent.chart.ChartJsonTest",
+    "si.goat.mobile.features.richcontent.chart.NativeChartCardLogicTest.streamingSkeletonHoldsLastValidSpecAndFallsBackOnInvalidFinalJson",
+    "si.goat.mobile.features.richcontent.genui.GenUiBoundsAndEgressTest",
+    "si.goat.mobile.features.richcontent.genui.GenUiConformanceTest.acceptsNullOptionalFieldsMatchingRustSerdeAndJsonSchema",
+    "si.goat.mobile.features.richcontent.genui.GenUiConformanceTest.marksIncompleteStreamingJsonCleanlyWithoutThrowing",
+    "si.goat.mobile.features.richcontent.genui.GenUiConformanceTest.parsesAll22NodeTypes5StateBindingsAnd8TypedIntents",
+    "si.goat.mobile.features.richcontent.genui.GenUiContractRoundtripTest.omitsEmptyCollectionsAndAbsentOptionalFieldsLikeSerdeSkipSerializingIf",
+    "si.goat.mobile.features.richcontent.genui.GenUiContractRoundtripTest.roundtripsAll22Nodes5BindingsAnd8IntentsCard",
+    "si.goat.mobile.features.richcontent.genui.GenUiContractRoundtripTest.roundtripsGoldenGenUiCardSpecFixture",
+    "si.goat.mobile.features.richcontent.genui.GenUiTrustBoundaryTest.enforcesExactUtf8ByteCapAt65536And65537WithMultibyteText",
+    "si.goat.mobile.features.richcontent.genui.GenUiTrustBoundaryTest.enforcesNodeCountAt256AndRejects257",
+    "si.goat.mobile.features.richcontent.genui.GenUiTrustBoundaryTest.enforcesNodeNestingDepthAt8AndRejects9AndJsonReaderDepthAt128AndRejects129",
+    "si.goat.mobile.features.richcontent.genui.GenUiTrustBoundaryTest.rejectsAllForbiddenKeysInIdentifiersAndMapKeysButIgnoresThemInUnknownFields",
+    "si.goat.mobile.features.richcontent.genui.GenUiTrustBoundaryTest.rejectsMalformedJsonTrailingContentNulBytesDuplicateStructFieldsNonFiniteAndLoneSurrogates",
+    "si.goat.mobile.features.richcontent.genui.card.GenUiCardInteractionsRobolectricTest",
+    "si.goat.mobile.features.richcontent.genui.card.GenUiCardSurfaceRobolectricTest",
+    "si.goat.mobile.features.richcontent.livehtml.Beta17HtmlRenderLiveFlashTest.patchControllerStreamsViaJsWithoutReloadAndSuppressesDuplicatePatches",
+    "si.goat.mobile.features.richcontent.livehtml.LiveVisualProtocolAndDocumentTest.navigationStaysOnAboutBlankAndOnlyATappedWebLinkLeaves",
+    "si.goat.mobile.features.richcontent.livehtml.LiveVisualProtocolAndDocumentTest.theLimitsOfTheAppAreThoseOfTheCore",
+    "si.goat.mobile.features.richcontent.livehtml.LiveVisualProtocolAndDocumentTest.theShellAndItsScriptsComeFromTheCore",
+    "si.goat.mobile.features.richcontent.livehtml.WidgetWebViewLruPoolAndControllerTest.controllerThrottlesStreamingPatchesFlushesFinalImmediatelyAndInjectsTheChartRuntime",
+    "si.goat.mobile.features.richcontent.markdown.RichMarkdownGenUiBudgetRobolectricTest.richFeedFenceRespectsBudgetedGenUiFlag",
+    "si.goat.mobile.features.threads.launched.JobSheetTest",
+    "si.goat.mobile.features.threads.launched.JobThreadsAndPastJobsTest",
+    "si.goat.mobile.features.threads.list.SharedProjectSectionsTest",
+    "si.goat.mobile.features.threads.list.ThreadsPriorityReadsTest",
+    "si.goat.mobile.features.threads.list.ThreadsProjectViewTest",
+    "si.goat.mobile.features.threads.list.ThreadsShelfTest",
+    "si.goat.mobile.features.threads.list.ThreadsTerminalCloseTest",
+    "si.goat.mobile.ui.HomeTabsParityTest",
+    "si.goat.mobile.ui.Wave7CCoreTabsQualityTest",
+    "si.goat.mobile.ui.features.threads.ThreadsListPinnedTopTest",
+    "si.goat.mobile.ui.features.threads.ThreadsListV2ViewModelTest",
+    "si.goat.mobile.ui.features.threads.ThreadsPerfDOptimizationTest",
+    "si.goat.mobile.ui.features.threads.ThreadsRowActionsViewModelTest",
+    "si.goat.mobile.ui.features.threads.ThreadsSearchAndFilterPersistenceTest",
+    "si.goat.mobile.ui.features.threads.ThreadsTerminalRosterAndEmptyStateTest",
+    "si.goat.mobile.ui.workspace.PerfCReactivityQuiesceTest",
 )
 val hasCliTestFilter = gradle.startParameter.taskRequests.any { req ->
     req.args.any { it == "--tests" || it.startsWith("--tests=") }
@@ -1038,6 +1228,13 @@ tasks.withType<Test>().configureEach {
     if (!hasCliTestFilter && name in isolatedComposeUnitTestVariants.map { "test${it}UnitTest" }) {
         isolatedComposeRobolectricPatterns.forEach { filter.excludeTestsMatching(it) }
     }
+    // With --tests the test runs and says that it needs the library.
+    if (!hasRustLibrary && !hasCliTestFilter) rustListTestPatterns.forEach { filter.excludeTestsMatching(it) }
+    // The JVM loads the library by a path in JAVA_TOOL_OPTIONS (build-host-test-ffi.sh), which Gradle does not see. Without this a change
+    // that is only in Rust would take the results of the last run from the build cache.
+    if (hasRustLibrary) {
+        inputs.files(fileTree(File(checkNotNull(configuredBindingsDir), "../lib"))).withPropertyName("rustLibrary").withPathSensitivity(PathSensitivity.NAME_ONLY)
+    }
 }
 afterEvaluate {
     val previewDebugUnitTest = tasks.named<Test>("testPreviewDebugUnitTest")
@@ -1049,6 +1246,40 @@ afterEvaluate {
         contactSheetTestPatterns.forEach { filter.includeTestsMatching(it) }
         forkEvery = 1
         outputs.upToDateWhen { false }
+    }
+
+    // The other half of rustListTestPatterns. One JVM per class, because the library keeps its open vaults for the whole process.
+    tasks.register<Test>("testPreviewDebugRustListUnitTest") {
+        group = "verification"
+        description = "Runs the unit tests that make the Threads list (preview debug). Needs the Rust library."
+        val base = previewDebugUnitTest.get()
+        dependsOn(base.taskDependencies.getDependencies(base).filterNot { it.name.endsWith("ComposeUnitTest") })
+        testClassesDirs = base.testClassesDirs
+        classpath = base.classpath
+        systemProperties(base.systemProperties)
+        jvmArgs(base.jvmArgs.orEmpty())
+        maxHeapSize = "2g"
+        maxParallelForks = 2
+        forkEvery = 1
+        rustListTestPatterns.forEach { filter.includeTestsMatching(it) }
+        val ran = Collections.synchronizedSet(HashSet<String>())
+        addTestListener(object : TestListener {
+            override fun beforeSuite(suite: TestDescriptor) = Unit
+            override fun afterSuite(suite: TestDescriptor, result: TestResult) = Unit
+            override fun beforeTest(test: TestDescriptor) = Unit
+            override fun afterTest(test: TestDescriptor, result: TestResult) {
+                ran += test.className.orEmpty()
+                ran += test.className + "." + test.name
+            }
+        })
+        val hasLibrary = hasRustLibrary
+        doFirst {
+            if (!hasLibrary) throw GradleException("These tests need the Rust library. Run native/goat-pen-rs/scripts/build-host-test-ffi.sh and source target/goat-pen-rs/host-jvm/gradle.env.")
+        }
+        doLast {
+            val gone = rustListTestPatterns.filterNot { it in ran }
+            if (gone.isNotEmpty()) throw GradleException("rustListTestPatterns names tests that did not run: " + gone.joinToString())
+        }
     }
 
     isolatedComposeUnitTestVariants.forEach { variant ->

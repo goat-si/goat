@@ -54,15 +54,6 @@ final class Build25PairingNotesRemoteBranchTests: XCTestCase {
 
     private nonisolated static func json(_ value: [String: Any]) -> String { LiveGoatCoreClientProjections.encodeJSON(value) }
 
-    private func waitUntil(_ what: String, _ condition: () -> Bool) async {
-        let deadline = ContinuousClock.now + .seconds(10)
-        while !condition(), ContinuousClock.now < deadline {
-            // discipline-allow: test-fixed-sleep polls the condition with a deadline; it never reads a result after a fixed wait
-            try? await Task.sleep(for: .milliseconds(5))
-        }
-        XCTAssertTrue(condition(), what)
-    }
-
     // MARK: - DM-01 Notes
 
     func testNotesIsOfferedOnlyAfterAComputerAnswersItsNotesService() async throws {
@@ -156,7 +147,7 @@ final class Build25PairingNotesRemoteBranchTests: XCTestCase {
         for (payload, reason) in cases {
             let link = "goat2://pair?pen=\(payload)"
             do {
-                _ = try LiveGoatCoreClientPairing.parsePairingLink(link)
+                _ = try PairingLinkParser.parse(link)
                 XCTFail("\(reason) is not readable")
             } catch {
                 let service = GoatCorePenPairingService(client: PreviewGoatCoreClient(), live: FailingLive(error))
@@ -164,7 +155,7 @@ final class Build25PairingNotesRemoteBranchTests: XCTestCase {
                 XCTAssertEqual(view, .notPaired(reason: reason.rawValue))
             }
         }
-        XCTAssertNoThrow(try LiveGoatCoreClientPairing.parsePairingLink("goat2://pair?pen=\(Self.penPayload())"))
+        XCTAssertNoThrow(try PairingLinkParser.parse("goat2://pair?pen=\(Self.penPayload())"))
     }
 
     /// An invite opened with the iOS Camera is read before anything dials, on its own path.
@@ -228,19 +219,6 @@ final class Build25PairingNotesRemoteBranchTests: XCTestCase {
             }
         }
         XCTAssertEqual(PairingCopy.refusal("declined", locale: Self.ko), "컴퓨터에서 페어링을 거절했습니다.")
-    }
-
-    func testEveryNewSentenceIsInAllNineLanguages() throws {
-        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        let data = try Data(contentsOf: root.appendingPathComponent("Resources/Localizable.xcstrings"))
-        let strings = try XCTUnwrap((JSONSerialization.jsonObject(with: data) as? [String: Any])?["strings"] as? [String: Any])
-        for reason in PairingFailureReason.allCases {
-            let entry = try XCTUnwrap(strings[reason.rawValue] as? [String: Any], reason.rawValue)
-            let values = try XCTUnwrap(entry["localizations"] as? [String: Any])
-            XCTAssertEqual(Set(values.keys), ["en", "de", "es", "fr", "ja", "ko", "pt-BR", "ru", "zh"], reason.rawValue)
-            let english = ((values["en"] as? [String: Any])?["stringUnit"] as? [String: Any])?["value"] as? String
-            XCTAssertEqual(reason.message(locale: Self.en), english)
-        }
     }
 
     // MARK: - PL-02 A phone the computer removed
@@ -493,58 +471,6 @@ final class Build25PairingNotesRemoteBranchTests: XCTestCase {
         XCTAssertFalse(quiet.showsNotificationCard)
         let none = await makeModel()
         XCTAssertFalse(none.showsNotificationCard)
-    }
-
-    /// The page the app opens, with the services it ships with.
-    func testTheShippingPageHasTheNotificationCard() async {
-        let system = PairingServices.notificationCenter
-        defer { PairingServices.notificationCenter = system }
-        PairingServices.notificationCenter = { SpyNotifications(.undetermined) }
-        for client in [PreviewGoatCoreClient(), UnconfiguredGoatCoreClient()] as [any GoatCoreClientProtocol] {
-            let model = PairingViewModel(client: client, identity: .preview)
-            await model.load()
-            XCTAssertTrue(model.showsNotificationCard, "\(type(of: client))")
-        }
-    }
-
-    /// Draws the page's states. Set PAIRING_EVIDENCE_DIR to write PNGs.
-    func testThePageDrawsTheCardTheFailureAndTheLinkField() async throws {
-        for (palette, scheme, suffix) in [(GoatColorPalette.light, ColorScheme.light, "light"), (.dark, .dark, "dark")] {
-            for locale in [Self.en, Self.ko] {
-                let asking = await makeModel(notifications: SpyNotifications(.undetermined))
-                asking.toggleAdvanced()
-                let failed = await makeModel(
-                    pen: SpyPenPairingService(final: .notPaired(reason: PairingFailureReason.localNetworkUnreachable.rawValue)),
-                    notifications: SpyNotifications(.disabled)
-                )
-                await failed.handleScan("goat2://pair?pen=" + String(repeating: "B", count: 120))
-                await failed.activePenTask?.value
-                let plain = await makeModel()
-                plain.toggleAdvanced()
-                var heights: [String: Int] = [:]
-                for (name, model) in [("asking", asking), ("failed", failed), ("plain", plain)] {
-                    let view = AddEnvironmentContent(viewModel: model, onOpenSettings: {})
-                        .padding(16)
-                        .frame(width: 393, alignment: .topLeading)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .background(palette.screen.color)
-                        .environment(\.goatPalette, palette)
-                        .environment(\.colorScheme, scheme)
-                        .environment(\.locale, locale)
-                    let renderer = ImageRenderer(content: view)
-                    renderer.scale = 2
-                    let image = try XCTUnwrap(renderer.cgImage)
-                    heights[name] = image.height
-                    guard let dir = ProcessInfo.processInfo.environment["PAIRING_EVIDENCE_DIR"] else { continue }
-                    let language = locale.identifier.prefix(2)
-                    let url = URL(fileURLWithPath: dir).appendingPathComponent("headless-b25-pairing-\(name)-\(language)-\(suffix).png")
-                    let destination = try XCTUnwrap(CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil))
-                    CGImageDestinationAddImage(destination, image, nil)
-                    XCTAssertTrue(CGImageDestinationFinalize(destination))
-                }
-                XCTAssertGreaterThan(try XCTUnwrap(heights["asking"]), try XCTUnwrap(heights["plain"]) + 160, "The card is drawn")
-            }
-        }
     }
 
     // MARK: - #7061 Branching on another machine

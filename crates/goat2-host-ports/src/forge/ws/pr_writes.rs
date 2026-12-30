@@ -26,8 +26,29 @@ fn issue_request(input: Box<goat2_contracts::IssueWriteInput>) -> (&'static str,
     (method, value)
 }
 
-#[allow(clippy::result_large_err)]
-pub fn take_read(frame: ClientFrame, args: Value) -> Result<TakenRead, ClientFrame> {
+// Candidate queries and writes share the frame envelope but have distinct typed inputs.
+macro_rules! pr_inputs {
+    ($frame:expr, $($variant:ident => $method:literal),+ $(,)?) => {
+        match $frame {
+            $(ClientFrame::$variant {
+                req_id, client_request_id, cwd, thread_id, pull_request, input, ..
+            } => (
+                req_id, client_request_id, cwd, thread_id, pull_request, $method,
+                serde_json::to_value(input).expect("serializable input"),
+            ),)+
+            other => return Err(other),
+        }
+    };
+}
+
+#[allow(
+    clippy::result_large_err,
+    reason = "unmatched frames continue to the next handler intact"
+)]
+fn take_request(
+    frame: ClientFrame,
+    write: bool,
+) -> Result<(String, String, PrWriteRequest), ClientFrame> {
     let (req_id, key, cwd, thread_id, pull_request, method, input) = match frame {
         ClientFrame::IssueWrite {
             req_id,
@@ -38,7 +59,7 @@ pub fn take_read(frame: ClientFrame, args: Value) -> Result<TakenRead, ClientFra
             input,
             expected_account_id,
             ..
-        } if !input.is_mutation() => {
+        } if input.is_mutation() == write => {
             let (method, mut input) = issue_request(input);
             if let Some(account) = expected_account_id {
                 input["expectedAccountId"] = Value::String(account);
@@ -53,91 +74,6 @@ pub fn take_read(frame: ClientFrame, args: Value) -> Result<TakenRead, ClientFra
                 input,
             )
         }
-        ClientFrame::PullRequestReviewerCandidates {
-            req_id,
-            client_request_id,
-            cwd,
-            thread_id,
-            pull_request,
-            input,
-            ..
-        } => (
-            req_id,
-            client_request_id,
-            cwd,
-            thread_id,
-            pull_request,
-            "pull_request_reviewer_candidates",
-            serde_json::to_value(input).expect("serializable input"),
-        ),
-        ClientFrame::PullRequestAssigneeCandidates {
-            req_id,
-            client_request_id,
-            cwd,
-            thread_id,
-            pull_request,
-            input,
-            ..
-        } => (
-            req_id,
-            client_request_id,
-            cwd,
-            thread_id,
-            pull_request,
-            "pull_request_assignee_candidates",
-            serde_json::to_value(input).expect("serializable input"),
-        ),
-        ClientFrame::PullRequestMilestoneCandidates {
-            req_id,
-            client_request_id,
-            cwd,
-            thread_id,
-            pull_request,
-            input,
-            ..
-        } => (
-            req_id,
-            client_request_id,
-            cwd,
-            thread_id,
-            pull_request,
-            "pull_request_milestone_candidates",
-            serde_json::to_value(input).expect("serializable input"),
-        ),
-        ClientFrame::PullRequestLabelCandidates {
-            req_id,
-            client_request_id,
-            cwd,
-            thread_id,
-            pull_request,
-            input,
-            ..
-        } => (
-            req_id,
-            client_request_id,
-            cwd,
-            thread_id,
-            pull_request,
-            "pull_request_label_candidates",
-            serde_json::to_value(input).expect("serializable input"),
-        ),
-        ClientFrame::PullRequestBaseCandidates {
-            req_id,
-            client_request_id,
-            cwd,
-            thread_id,
-            pull_request,
-            input,
-            ..
-        } => (
-            req_id,
-            client_request_id,
-            cwd,
-            thread_id,
-            pull_request,
-            "pull_request_base_candidates",
-            serde_json::to_value(input).expect("serializable input"),
-        ),
         ClientFrame::PullRequestCapabilities {
             req_id,
             client_request_id,
@@ -146,7 +82,7 @@ pub fn take_read(frame: ClientFrame, args: Value) -> Result<TakenRead, ClientFra
             pull_request,
             expected_account_id,
             ..
-        } => (
+        } if !write => (
             req_id,
             client_request_id,
             cwd,
@@ -155,217 +91,62 @@ pub fn take_read(frame: ClientFrame, args: Value) -> Result<TakenRead, ClientFra
             "pull_request_capabilities",
             serde_json::json!({"expectedAccountId":expected_account_id}),
         ),
-        other => return Err(other),
+        other if write => pr_inputs!(other,
+            PullRequestRunAction => "pull_request_run_action",
+            PullRequestUpdate => "pull_request_update",
+            PullRequestComment => "pull_request_comment",
+            PullRequestUpdateComment => "pull_request_update_comment",
+            PullRequestSubmitReview => "pull_request_submit_review",
+            PullRequestReplyThread => "pull_request_reply_thread",
+            PullRequestSetThreadResolution => "pull_request_set_thread_resolution",
+            PullRequestSetReaction => "pull_request_set_reaction",
+            PullRequestSetFileViewed => "pull_request_set_file_viewed",
+            PullRequestRequestReviewers => "pull_request_request_reviewers",
+            PullRequestSetAssignees => "pull_request_set_assignees",
+            PullRequestSetMilestone => "pull_request_set_milestone",
+            PullRequestSetLabels => "pull_request_set_labels",
+        ),
+        other => pr_inputs!(other,
+            PullRequestReviewerCandidates => "pull_request_reviewer_candidates",
+            PullRequestAssigneeCandidates => "pull_request_assignee_candidates",
+            PullRequestMilestoneCandidates => "pull_request_milestone_candidates",
+            PullRequestLabelCandidates => "pull_request_label_candidates",
+            PullRequestBaseCandidates => "pull_request_base_candidates",
+        ),
     };
-    Ok(TakenRead {
+    Ok((
         req_id,
         key,
-        args,
-        request: ForgeReadRequest::PrWriteRead(PrWriteRequest {
+        PrWriteRequest {
             cwd: PathBuf::from(cwd.as_str()),
             thread_id,
             pull_request,
             method,
             input,
-        }),
+        },
+    ))
+}
+
+#[allow(
+    clippy::result_large_err,
+    reason = "unmatched frames continue to the next handler intact"
+)]
+pub fn take_read(frame: ClientFrame, args: Value) -> Result<TakenRead, ClientFrame> {
+    let (req_id, key, request) = take_request(frame, false)?;
+    Ok(TakenRead {
+        req_id,
+        key,
+        args,
+        request: ForgeReadRequest::PrWriteRead(request),
     })
 }
 
-#[allow(clippy::result_large_err)]
+#[allow(
+    clippy::result_large_err,
+    reason = "unmatched frames continue to the next handler intact"
+)]
 fn take_write(frame: ClientFrame) -> Result<PrWriteRequest, ClientFrame> {
-    let (cwd, thread_id, pull_request, method, input) = match frame {
-        ClientFrame::IssueWrite {
-            cwd,
-            thread_id,
-            issue,
-            input,
-            expected_account_id,
-            ..
-        } if input.is_mutation() => {
-            let (method, mut input) = issue_request(input);
-            if let Some(account) = expected_account_id {
-                input["expectedAccountId"] = Value::String(account);
-            }
-            (cwd, thread_id, issue.into(), method, input)
-        }
-        ClientFrame::PullRequestRunAction {
-            cwd,
-            thread_id,
-            pull_request,
-            input,
-            ..
-        } => (
-            cwd,
-            thread_id,
-            pull_request,
-            "pull_request_run_action",
-            serde_json::to_value(input).expect("serializable input"),
-        ),
-        ClientFrame::PullRequestUpdate {
-            cwd,
-            thread_id,
-            pull_request,
-            input,
-            ..
-        } => (
-            cwd,
-            thread_id,
-            pull_request,
-            "pull_request_update",
-            serde_json::to_value(input).expect("serializable input"),
-        ),
-        ClientFrame::PullRequestComment {
-            cwd,
-            thread_id,
-            pull_request,
-            input,
-            ..
-        } => (
-            cwd,
-            thread_id,
-            pull_request,
-            "pull_request_comment",
-            serde_json::to_value(input).expect("serializable input"),
-        ),
-        ClientFrame::PullRequestUpdateComment {
-            cwd,
-            thread_id,
-            pull_request,
-            input,
-            ..
-        } => (
-            cwd,
-            thread_id,
-            pull_request,
-            "pull_request_update_comment",
-            serde_json::to_value(input).expect("serializable input"),
-        ),
-        ClientFrame::PullRequestSubmitReview {
-            cwd,
-            thread_id,
-            pull_request,
-            input,
-            ..
-        } => (
-            cwd,
-            thread_id,
-            pull_request,
-            "pull_request_submit_review",
-            serde_json::to_value(input).expect("serializable input"),
-        ),
-        ClientFrame::PullRequestReplyThread {
-            cwd,
-            thread_id,
-            pull_request,
-            input,
-            ..
-        } => (
-            cwd,
-            thread_id,
-            pull_request,
-            "pull_request_reply_thread",
-            serde_json::to_value(input).expect("serializable input"),
-        ),
-        ClientFrame::PullRequestSetThreadResolution {
-            cwd,
-            thread_id,
-            pull_request,
-            input,
-            ..
-        } => (
-            cwd,
-            thread_id,
-            pull_request,
-            "pull_request_set_thread_resolution",
-            serde_json::to_value(input).expect("serializable input"),
-        ),
-        ClientFrame::PullRequestSetReaction {
-            cwd,
-            thread_id,
-            pull_request,
-            input,
-            ..
-        } => (
-            cwd,
-            thread_id,
-            pull_request,
-            "pull_request_set_reaction",
-            serde_json::to_value(input).expect("serializable input"),
-        ),
-        ClientFrame::PullRequestSetFileViewed {
-            cwd,
-            thread_id,
-            pull_request,
-            input,
-            ..
-        } => (
-            cwd,
-            thread_id,
-            pull_request,
-            "pull_request_set_file_viewed",
-            serde_json::to_value(input).expect("serializable input"),
-        ),
-        ClientFrame::PullRequestRequestReviewers {
-            cwd,
-            thread_id,
-            pull_request,
-            input,
-            ..
-        } => (
-            cwd,
-            thread_id,
-            pull_request,
-            "pull_request_request_reviewers",
-            serde_json::to_value(input).expect("serializable input"),
-        ),
-        ClientFrame::PullRequestSetAssignees {
-            cwd,
-            thread_id,
-            pull_request,
-            input,
-            ..
-        } => (
-            cwd,
-            thread_id,
-            pull_request,
-            "pull_request_set_assignees",
-            serde_json::to_value(input).expect("serializable input"),
-        ),
-        ClientFrame::PullRequestSetMilestone {
-            cwd,
-            thread_id,
-            pull_request,
-            input,
-            ..
-        } => (
-            cwd,
-            thread_id,
-            pull_request,
-            "pull_request_set_milestone",
-            serde_json::to_value(input).expect("serializable input"),
-        ),
-        ClientFrame::PullRequestSetLabels {
-            cwd,
-            thread_id,
-            pull_request,
-            input,
-            ..
-        } => (
-            cwd,
-            thread_id,
-            pull_request,
-            "pull_request_set_labels",
-            serde_json::to_value(input).expect("serializable input"),
-        ),
-        other => return Err(other),
-    };
-    Ok(PrWriteRequest {
-        cwd: PathBuf::from(cwd.as_str()),
-        thread_id,
-        pull_request,
-        method,
-        input,
-    })
+    take_request(frame, true).map(|(_, _, request)| request)
 }
 
 pub async fn execute_write(

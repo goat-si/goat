@@ -31,14 +31,10 @@ export interface TurnFold {
   entryIds: ReadonlySet<string>;
   status: TurnFoldStatus;
   duration: string | null;
-  /** Set when the host's replay left this turn's work out (Perf-R6a): opening the fold loads it. */
   hostFold?: HostFoldedTurn;
 }
 
-/**
- * A settled turn the host's replay sent without its work (subscribe_thread foldSettledTurns, Perf-R6a): its fold row shows
- * even when nothing here is left to hide, and opening it loads the omitted lines (HostClient.expandFoldedTurn).
- */
+/** Keep a row even when replay omitted all the work. Opening it loads the missing lines. */
 export interface HostFoldedTurn {
   /** The run's time as the host measured it (FoldedTurnDigest.durationMs); the folded work is missing here. */
   readonly durationMs?: number | undefined;
@@ -48,7 +44,6 @@ export interface HostFoldedTurn {
   readonly error: string | null;
 }
 
-/** The host-folded turns by run, from a thread view's digests, the pages loading them and its lines; undefined when none. */
 export function hostFoldedTurnsByRunId(
   digests: ReadonlyArray<{ readonly runId: string; readonly durationMs?: number | undefined }> | undefined,
   pages: Readonly<Record<string, { readonly reqId: string | null; readonly error?: string | undefined }>> | undefined,
@@ -377,10 +372,7 @@ export function deriveTurnFolds(input: {
     // Entry timestamps omit startup and can collapse steered turns to an instant.
     startBoundary: string | null;
     anchorEntryId: string;
-    /**
-     * Each steer after the turn has produced output starts a new segment at
-     * this index into `entries`, so the steer sits between the work it split.
-     */
+    /** Steers after output split the work into segments at these entry indices. */
     steerSegments: Array<{ startIndex: number; steer: TimelineEntry }>;
   }
   const groupsByRunId = new Map<RunId, TurnGroup>();
@@ -639,15 +631,10 @@ export function deriveTurnFolds(input: {
   return foldsByAnchorEntryId;
 }
 
-/** The load a thread without older pages or folded turns hands to find. */
 const NO_LOAD = (): void => {};
 
-/**
- * What thread find reads as "more to load" (Perf-R6a): the work of the turns the host's replay folded, which lies inside
- * the loaded range, and older pages. Folded turns count only when `history.onFindOlder` (HostClient.readOlderForFind)
- * can load them. `onLoadOlder` is always one of the history's stable callbacks, never a new function per render: find
- * loads again whenever that reference changes, so a new one each streamed delta paged the whole thread under the reader.
- */
+// Find can load folded work inside the current range only through onFindOlder.
+// Keep the callback stable. A new reference on every delta makes Find page through the entire thread.
 export function threadFindHistory(
   history:
     | {

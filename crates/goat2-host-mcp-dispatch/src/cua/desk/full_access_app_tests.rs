@@ -88,7 +88,7 @@ impl Harness {
     async fn set_mode(&self, thread: &ThreadId, mode: &str) {
         let key = format!("mode-{mode}-{thread}");
         self.host
-            .command(Self::cmd(serde_json::json!({
+            .command(desk_command(serde_json::json!({
                 "type": "change_thread", "reqId": key, "clientRequestId": key,
                 "threadId": thread, "runtimeMode": mode
             })))
@@ -111,22 +111,11 @@ impl Harness {
         crate::core::commands::ask(&self.host, thread, |tx| {
             Msg::Input(
                 NewInput {
-                    caller_run: None,
                     from,
                     created_by: sender.map(|_| Actor::Agent),
                     sender_thread_id: sender.cloned(),
                     creation_source: sender.map(|_| CreationSource::Mcp),
-                    text: "open the app".into(),
-                    attachments: Vec::new(),
-                    context_records: Vec::new(),
-                    mode: None,
-                    client_request_id: key.to_owned(),
-                    kind: None,
-                    source: None,
-                    request_hash: None,
-                    target_boundary: None,
-                    model_override: None,
-                    quoted_message: None, trigger: None,
+                    ..NewInput::system("open the app".into(), key.to_owned())
                 },
                 tx,
             )
@@ -345,7 +334,7 @@ async fn a_revoked_app_asks_again_on_an_unattended_full_access_run() {
     // The person had allowed Notes for this conversation, then took it back.
     h.desk.ask(&root, &run.run_id, "com.apple.Notes").await.unwrap();
     h.host
-        .command(Harness::cmd(serde_json::json!({
+        .command(desk_command(serde_json::json!({
             "type": "resolve_request", "reqId": "allow-notes", "clientRequestId": "allow-notes",
             "threadId": root,
             "requestId": request_id(&root, &run.run_id, "com.apple.Notes"),
@@ -641,7 +630,8 @@ async fn long_report_chains_and_a_restart_bring_no_card_back() {
             request_hash: None,
             starts_run: true,
             model_override: None,
-            quoted_message: None, trigger: None,
+            quoted_message: None,
+            trigger: None,
         })
     };
     for round in 0..40 {
@@ -804,7 +794,7 @@ async fn every_other_guard_holds_on_an_unattended_full_access_run() {
     // A Decline in this run wins, and only for that app.
     h.desk.ask(&tid, &run.run_id, "com.apple.Notes").await.unwrap();
     h.host
-        .command(Harness::cmd(serde_json::json!({
+        .command(desk_command(serde_json::json!({
             "type": "resolve_request", "reqId": "deny-notes", "clientRequestId": "deny-notes",
             "threadId": tid,
             "requestId": request_id(&tid, &run.run_id, "com.apple.Notes"),
@@ -826,7 +816,7 @@ async fn every_other_guard_holds_on_an_unattended_full_access_run() {
     assert_eq!(h.foreground_cards(&tid), 1);
     assert!(is_granted(&h.mcp_cua_foreground(&run).await));
     h.host
-        .command(Harness::cmd(serde_json::json!({
+        .command(desk_command(serde_json::json!({
             "type": "resolve_request", "reqId": "deny-fg", "clientRequestId": "deny-fg",
             "threadId": tid,
             "requestId": foreground_request_id(&tid, &run.run_id),
@@ -844,7 +834,7 @@ async fn every_other_guard_holds_on_an_unattended_full_access_run() {
     assert!(!h.desk.full_access_app_run(&tid, &RunId::new("run_unknown"), "com.apple.finder").await);
 
     h.host
-        .command(Harness::cmd(serde_json::json!({
+        .command(desk_command(serde_json::json!({
             "type": "change_thread", "reqId": "plan-guards", "clientRequestId": "plan-guards",
             "threadId": tid, "interactionMode": "plan"
         })))

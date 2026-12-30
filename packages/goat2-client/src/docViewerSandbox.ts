@@ -1,17 +1,5 @@
-/**
- * Zero-exfiltration document viewer (Files panel HTML documents on Web and Desktop).
- *
- * A document opened from disk or an attachment is untrusted: it is shown, never run. One policy is shared by the Web
- * shell (apps/web/public/doc-viewer-shell.html, generated from buildDocViewerShellHtml), the hosted headers
- * (apps/web/public/_headers) and the Desktop isolated session (apps/desktop/src/security/docViewerIsolation.ts copies
- * DOC_VIEWER_CSP and a parity test pins it here). Only DOC_VIEWER_BOOTSTRAP_SCRIPT may run inside the viewer: it
- * freezes the network APIs, adopts the document through an inert DOMParser pass, counts every blocked load and reports
- * the count and link clicks to the app.
- */
-
 import { isRecord } from "./shared/records.ts";
 
-/** The bootstrap that runs inside the opaque-origin viewer before any document content exists. */
 export const DOC_VIEWER_BOOTSTRAP_SCRIPT = [
   '(function(){"use strict";',
   "var w=window,d=document,def=Object.defineProperty,info=console.info.bind(console),stringify=JSON.stringify;",
@@ -69,17 +57,10 @@ export const DOC_VIEWER_BOOTSTRAP_SCRIPT = [
   "})();",
 ].join("");
 
-/**
- * SHA-256 (base64) of DOC_VIEWER_BOOTSTRAP_SCRIPT, the only script DOC_VIEWER_CSP allows. docViewerSandbox.test.ts
- * recomputes it, so an edit to the script without a new hash fails there (and the viewer would stay blank).
- */
+/** Base64 SHA-256 of DOC_VIEWER_BOOTSTRAP_SCRIPT; must be updated whenever the bootstrap changes. */
 export const DOC_VIEWER_BOOTSTRAP_SHA256 = "4zwS4jkdwLlZsSAyKbw+duo9+vGjgdzieCjf3xNINXc=";
 
-/**
- * The shared zero-exfiltration policy: nothing but the bootstrap runs, nothing leaves, nothing frames it but the app.
- * webrtc 'block' is a second layer for engines that know the directive. Chromium does not (it logs it as unrecognized):
- * there the bootstrap, which removes the RTC constructors, is what keeps a document off WebRTC.
- */
+/** Zero-exfiltration CSP; `webrtc 'block'` layers on top of bootstrap RTC constructor removal. */
 export const DOC_VIEWER_CSP = [
   "default-src 'none'",
   `script-src 'sha256-${DOC_VIEWER_BOOTSTRAP_SHA256}'`,
@@ -98,32 +79,25 @@ export const DOC_VIEWER_CSP = [
   "frame-ancestors 'self'",
 ].join("; ");
 
-/** DOC_VIEWER_CSP as a header, which (unlike a meta element) can also sandbox the document into an opaque origin. */
 export const DOC_VIEWER_HEADER_CSP = `${DOC_VIEWER_CSP}; sandbox allow-scripts`;
 
-/** DOC_VIEWER_CSP as a meta element can carry it: frame-ancestors only works as a header. */
+/** Header-only `frame-ancestors` stripped so this policy is valid in `<meta http-equiv>`. */
 export const DOC_VIEWER_META_CSP = DOC_VIEWER_CSP.split("; ")
   .filter((directive) => !directive.startsWith("frame-ancestors "))
   .join("; ");
 
-/** Permissions-Policy header of every viewer response. */
 export const DOC_VIEWER_PERMISSIONS_POLICY =
   "camera=(), microphone=(), geolocation=(), interest-cohort=(), browsing-topics=()";
 
-/** The viewer iframe's sandbox: scripts for the bootstrap only (the CSP allows nothing else); never same-origin,
- * forms, popups, downloads or top navigation. */
+/** Scripts for the bootstrap only (CSP blocks all other scripts); never same-origin, forms, popups, or top nav. */
 export const DOC_VIEWER_IFRAME_SANDBOX = "allow-scripts";
 
-/** The viewer iframe's container policy (the frame-side twin of DOC_VIEWER_PERMISSIONS_POLICY). */
 export const DOC_VIEWER_IFRAME_ALLOW = "camera 'none'; microphone 'none'; geolocation 'none'; browsing-topics 'none'";
 
-/** Where the Web shell is served (Vite public folder, hosted _headers, the Desktop app scheme). */
 export const DOC_VIEWER_SHELL_PATH = "/doc-viewer-shell.html";
 
-/** Largest document the viewer takes (the html.render page cap, MAX_PAGE_BYTES in goat2-host-assets). */
 export const DOC_VIEWER_MAX_DOCUMENT_BYTES = 25 * 1024 * 1024;
 
-/** The console line prefix a top-level (Desktop webview) viewer reports through; main reads it. */
 export const DOC_VIEWER_CONSOLE_PREFIX = "goat-doc-viewer:";
 
 export const DOC_VIEWER_LOAD_TYPE = "goat.docViewer.load";
@@ -152,15 +126,11 @@ function shellHtml(payload: string): string {
   ].join("\n");
 }
 
-/** The static Web shell (apps/web/public/doc-viewer-shell.html); the document arrives by postMessage. */
 export function buildDocViewerShellHtml(): string {
   return shellHtml("");
 }
 
-/**
- * The shell with the document carried as an inert JSON data block (Desktop serves this from memory). Every "<" is
- * escaped so the document can never close the block or open a comment in it.
- */
+/** Escapes `<` and line separators so the JSON payload cannot break out of its `<script>` block. */
 export function buildDocViewerDocument(html: string): string {
   const json = JSON.stringify(html)
     .replace(/</g, "\\u003c")
@@ -169,7 +139,6 @@ export function buildDocViewerDocument(html: string): string {
   return shellHtml(`<script type="application/json" id="${PAYLOAD_ID}">${json}</script>`);
 }
 
-/** The app -> viewer message that hands over the document (only to the frame whose hello carried this nonce). */
 export function docViewerLoadMessage(
   nonce: string,
   html: string,
@@ -180,10 +149,8 @@ export function docViewerLoadMessage(
 export type DocViewerReport =
   | { readonly kind: "hello"; readonly nonce: string }
   | {
-      /** Distinct external URLs the viewer kept the document from reaching. */
       readonly kind: "blocked";
       readonly count: number;
-      /** Scripts, handlers and javascript: URLs removed from the document (they never run in the viewer). */
       readonly scripts: number;
     }
   | {
@@ -200,19 +167,16 @@ function readCount(value: unknown): number | undefined {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 }
 
-/** A fresh 128-bit hex nonce for one viewer mount (the caller supplies the random bytes). */
 export function docViewerNonce(bytes: Uint8Array): string {
   if (bytes.length !== 16) throw new Error("a document viewer nonce takes 16 random bytes");
   return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
-/** The shell URL for one mount: the nonce rides in the fragment, which only the shell itself reads. */
 export function docViewerShellUrl(nonce: string): string {
   if (!NONCE_PATTERN.test(nonce)) throw new Error("invalid document viewer nonce");
   return `${DOC_VIEWER_SHELL_PATH}#${nonce}`;
 }
 
-/** A viewer -> app message (frame postMessage data or a parsed console line), or undefined for anything else. */
 export function readDocViewerReport(data: unknown): DocViewerReport | undefined {
   if (!isRecord(data)) return undefined;
   if (data.type === DOC_VIEWER_HELLO_TYPE) {
@@ -233,7 +197,6 @@ export function readDocViewerReport(data: unknown): DocViewerReport | undefined 
   return undefined;
 }
 
-/** A Desktop viewer's console line, or undefined when it is not one of the bootstrap's reports. */
 export function readDocViewerConsoleReport(message: unknown): DocViewerReport | undefined {
   if (typeof message !== "string" || !message.startsWith(DOC_VIEWER_CONSOLE_PREFIX)) return undefined;
   if (message.length > MAX_HREF_LENGTH + 256) return undefined;

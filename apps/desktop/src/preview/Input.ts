@@ -1,12 +1,6 @@
-// Human input, menu-shortcut routing, and forwarded keybindings for embedded browser preview guests:
-// - Keeps track of recent human input to set tab ownership to "human" for HUMAN_INPUT_IDLE_MS.
-// - Intercepts mouse back/forward thumb buttons so navigation stays inside the preview guest.
-// - Routes editing shortcuts, forwarded workspace shortcuts, and the refresh and hard reload chords without
-//   disrupting native CJK/IME composition or dead-key input.
-// - Forwards guest recording pointer events to Recording.ts when recording is active.
 import type { AgentKeyboardShield } from "./AgentKeyboardShield.ts";
 import { createBackgroundPointerGuard } from "./backgroundPointerGuard.ts";
-import { matchesKeybindingShortcut } from "./keybindings.ts";
+import { matchesKeybindingShortcut } from "@goat2/client/keybinding-shortcut";
 import {
   HUMAN_INPUT_CHANNEL,
   PAGE_UNHANDLED_SHORTCUT_CHANNEL,
@@ -22,36 +16,19 @@ import { isPreviewRefreshShortcut } from "./previewRefresh.ts";
 import type { TabStore } from "./TabLife.ts";
 import { forwardPreviewCommand } from "./workspaceFocus.ts";
 
-/** How long a person's simple incidental click keeps the tab controller marked "human". */
 export const HUMAN_INPUT_IDLE_MS = 750;
-
-/** How long a person's keyboard typing or IME composition keeps the tab controller marked "human" (BR-COOP-01). */
 export const HUMAN_TYPING_IDLE_MS = 3_000;
-
-/**
- * Post-release grace window (ms) that absorbs any guestPreload HUMAN_INPUT_CHANNEL report of the injected input's
- * kind, for agent input that has no single expected echo (key up, insertText, pointer moves). It swallows unmatched
- * human input too, so it stays short; injected inputs with an expected echo rely on AGENT_INPUT_ECHO_TTL_MS instead.
- */
+/** Short post-release grace for agent inputs without a matchable echo (keyUp, insertText, pointer move). */
 export const AGENT_INPUT_RELEASE_GRACE_MS = 150;
-
-/**
- * How long (ms) after an agent input injection settles its expected guest echo (the injected keydown or pointerdown)
- * stays pending. Each pending echo is consumed by the first matching report, so a human key or click that matches no
- * pending echo still counts as human. The guest's report reaches the main process asynchronously and can be handled
- * well after the injection settled (for example while the main process is busy capturing the page), so this outlasts
- * AGENT_INPUT_RELEASE_GRACE_MS.
- */
+/** Outlasts release grace because guest echoes can arrive after main-process stalls (e.g. page capture). */
 export const AGENT_INPUT_ECHO_TTL_MS = 1_000;
 
-/** Broad input kind carried by an agent input injection window. */
 export type AgentInputKind = "pointer" | "key" | "wheel" | "any";
 
 export interface AgentInputInjectionOptions {
   readonly wc?: Electron.WebContents;
   readonly echo?: RemoteInputEcho;
   readonly kind?: AgentInputKind;
-  /** The input presses the page without an echo to match; a press may take the window's focus. */
   readonly presses?: boolean;
 }
 
@@ -63,7 +40,6 @@ const mouseButtonToDomButton = (button: unknown): number => {
   return 0;
 };
 
-/** Derives agent-input suppression options and expected echo for an effecting CDP input call, or null if non-input. */
 export const agentInputOptionsForCdp = (
   method: string,
   params: Record<string, unknown>,
@@ -117,11 +93,6 @@ interface PageShortcut {
   readonly shiftKey: boolean;
 }
 
-/**
- * Returns true when an Electron keyboard input event belongs to an active IME
- * composition or dead-key sequence. Skipping menu-shortcut toggles and chord
- * interception during these events preserves native CJK syllable composition.
- */
 export const isImeComposingInput = (input: Electron.Input): boolean =>
   input.isComposing === true ||
   input.key === "Process" ||
@@ -171,7 +142,6 @@ const decodePageShortcut = (input: unknown): PageShortcut | undefined => {
   };
 };
 
-/** A paired-person remote live-view input dispatched via CDP that will echo back on HUMAN_INPUT_CHANNEL. */
 export type RemoteInputEcho =
   | { readonly kind: "pointer"; readonly x: number; readonly y: number; readonly button: number }
   | { readonly kind: "key"; readonly key: string; readonly code: string }
@@ -179,11 +149,9 @@ export type RemoteInputEcho =
 
 const REMOTE_ECHO_TTL_MS = 250;
 const REMOTE_ECHO_INFLIGHT_MAX_MS = 5_000;
-/** Clock slack between the guest's wall time stamp and main's when an echo entry or grace window started. */
 const SEEN_AT_SLACK_MS = 50;
 const MAX_REMOTE_ECHO_ENTRIES = 16;
-// Agent typing can inject many keys while their echoes are still pending; dropping a pending entry would let its echo
-// count as human input.
+// Large enough to absorb rapid agent typing without letting dropped echoes count as human input.
 const MAX_AGENT_ECHO_ENTRIES = 128;
 
 const mergeAgentInputKind = (prev: AgentInputKind | undefined, next: AgentInputKind): AgentInputKind => {
@@ -246,29 +214,19 @@ export type GuestInput = ReturnType<typeof createGuestInput>;
 export const createGuestInput = (deps: {
   readonly port: PreviewPort;
   readonly store: TabStore;
-  /** Optional recording input forwarder bound by Manager.ts. */
   readonly onRecordingInput?: (tabId: string, wc: Electron.WebContents, input: unknown) => void;
-  /** Optional managed popup resolver bound by Manager.ts. */
   readonly resolvePopup?: (tabId: string) => { readonly webContents: Electron.WebContents } | undefined;
-  /** Wakes a hidden guest (unthrottled, no longer frozen) before agent input reaches it; bound by Manager.ts. */
   readonly wakeForAgentInput?: (tabId: string, wc: Electron.WebContents) => Promise<void>;
-  /** Keeps the person's keyboard out of a tab an agent holds; bound by Manager.ts. */
   readonly keyboardShield?: AgentKeyboardShield;
-  /** Wall clock the guest stamps its reports with (Date.now); tests pass a fake. */
   readonly wallNow?: () => number;
 }) => {
   const { port, store, keyboardShield } = deps;
   const wallNow = deps.wallNow ?? (() => Date.now());
   const hostPlatform = port.platform;
   let forwardedShortcuts: ReadonlyArray<PreviewForwardedShortcut> = [];
-  // Cache the last applied menu-shortcut flag per WebContents so redundant native calls are avoided.
   const ignoreMenuShortcutsByContents = new WeakMap<Electron.WebContents, boolean>();
-  // Bounded per-tab queue of recently dispatched remote live-view CDP inputs so their async
-  // guestPreload HUMAN_INPUT_CHANNEL echoes are absorbed without misclassifying them as local desktop takeovers.
   const remoteEchoesByTab = new Map<string, Array<{ readonly echo: RemoteInputEcho; expiresAt: number; readonly createdAt?: number }>>();
-  // Per-tab agent CDP/widget input injection state (BD-208: nested injection depth counter + post-release grace & echo queue).
   const agentInjectionDepthByTab = new Map<string, number>();
-  /** The part of that depth that may press a mouse button. */
   const agentPointerDepthByTab = new Map<string, number>();
   const agentGraceByTab = new Map<string, { expiresAt: number; kind: AgentInputKind; readonly startedAt: number }>();
   const agentEchoesByTab = new Map<string, Array<{ readonly echo: RemoteInputEcho; expiresAt: number; readonly createdAt?: number }>>();
@@ -282,7 +240,6 @@ export const createGuestInput = (deps: {
       try {
         fn(tabId, controller);
       } catch {
-        // Ignore subscriber errors on popup controller transitions.
       }
     }
   };
@@ -295,11 +252,7 @@ export const createGuestInput = (deps: {
     }
   >();
 
-  /**
-   * When the guest saw the input, on port.now()'s clock (live retro 2026-12-11). The guest stamps each report with its
-   * wall time; main can handle the message well after that (busy parsing a page snapshot or capturing), and judging
-   * the echo and grace windows by that late handling time turned the agent's own click on a fresh tab into "human".
-   */
+  // Map guest wall-clock `sentAt` onto `port.now()` so late main-process handling doesn't misclassify agent echoes as human.
   const seenAt = (raw: unknown): number => {
     const now = port.now();
     const sentAt = typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>)["sentAt"] : undefined;
@@ -358,8 +311,6 @@ export const createGuestInput = (deps: {
   const consumeRemoteEcho = (tabId: string, wc: Electron.WebContents, raw: unknown): boolean =>
     consumeEchoFrom(remoteEchoesByTab, tabId, wc, raw);
 
-  // Pointer input of a person on another machine goes out over CDP, outside withAgentInputInjection. Its depth marks it for the
-  // background pointer guard without using up the echo that the guest's own report still has to match.
   const remotePointerDepthByTab = new Map<string, number>();
   const withRemotePointerInput = async <T>(tabId: string, run: () => Promise<T>): Promise<T> => {
     remotePointerDepthByTab.set(tabId, (remotePointerDepthByTab.get(tabId) ?? 0) + 1);
@@ -374,7 +325,6 @@ export const createGuestInput = (deps: {
 
   const isAgentInjectingInput = (tabId: string): boolean => (agentInjectionDepthByTab.get(tabId) ?? 0) > 0;
 
-  /** A press now may be the agent's or a remote person's own: only one outside these is the local person's. */
   const mayPressForOthers = (tabId: string): boolean => {
     if ((agentPointerDepthByTab.get(tabId) ?? 0) > 0 || remotePointerDepthByTab.has(tabId)) return true;
     const grace = agentGraceByTab.get(tabId);
@@ -523,7 +473,6 @@ export const createGuestInput = (deps: {
       altKey: input.alt,
     });
 
-  /** Installs the guest's input listeners for one attachment; the returned function removes them. */
   const attach = (tabId: string, wc: Electron.WebContents): (() => void) => {
     let humanInputTimer: unknown;
     let humanInputDeadline = 0;
@@ -597,9 +546,6 @@ export const createGuestInput = (deps: {
       }
       const isTypingOrComposition = payloadKind === "key" || payloadKind === "composition";
       if (isTypingOrComposition) typingEpisodeTabs.add(tabId);
-      // BR-COOP-01: Ordinary clicking/typing/composition stays collaborative auto-resume (no forced
-      // hand-back). Simple clicks yield 750ms; keyboard typing / IME composition yields 3000ms.
-      // Only explicit Take over (`setExplicitHumanTakeover(tabId, true)`) stays sticky.
       incidentalHumanTabs.add(tabId);
       const idleMs = typingEpisodeTabs.has(tabId) ? HUMAN_TYPING_IDLE_MS : HUMAN_INPUT_IDLE_MS;
       humanInputDeadline = port.now() + idleMs;
@@ -670,12 +616,10 @@ export const createGuestInput = (deps: {
           }
         });
       } catch {
-        // Ignore transient navigation failures on closing guests.
       }
     };
     const beforeInput = (event: Electron.Event, input: Electron.Input): void => {
-      // Electron raises this event only for keys of this machine's keyboard: the agent's go over CDP or skipIfUnhandled widget
-      // input, which skip it. So a shielded tab stops every key here, also while the agent is typing.
+      // Only local keyboard events hit before-input-event (agent CDP/widget input bypasses it).
       if (keyboardShield?.shields(tabId)) {
         event.preventDefault();
         const host = wc.hostWebContents;
@@ -684,11 +628,11 @@ export const createGuestInput = (deps: {
         return;
       }
       if (isAgentInjectingInput(tabId)) return;
-      // The guest preload does not run in embedded frames, so typing there is counted here.
+      // Guest preload does not run in subframes, so count local typing in held tabs here.
       if (input.type === "keyDown" && keyboardShield?.isHeldByAgent(tabId)) {
         handleHumanInput({ kind: isImeComposingInput(input) ? "composition" : "key" });
       }
-      // Managed popups intentionally load without guestPreload; capture human keydowns in main.
+      // Managed popups load without guestPreload; capture human keydowns in main.
       if (!store.get().get(tabId) && input.type === "keyDown") {
         const rawKey = isImeComposingInput(input)
           ? { kind: "composition", sentAt: wallNow() }
@@ -698,7 +642,6 @@ export const createGuestInput = (deps: {
         }
       }
       const imeComposing = isImeComposingInput(input);
-      // Plain/unmodified keys during IME composition stay untouched; Cmd/Ctrl chords still forward app shortcuts.
       if (!input.meta && !input.control && imeComposing) return;
       syncMenuShortcuts(wc, input);
       const host = wc.hostWebContents;
@@ -714,15 +657,12 @@ export const createGuestInput = (deps: {
         if (!input.isAutoRepeat) forwardPreviewCommand(host, forwarded.command);
         return;
       }
-      // The guest ignores menu shortcuts, so without this the chord did nothing; consumed here it never reaches the
-      // app's View > Force Reload either. A held chord reloads once and its repeats stay consumed.
       if (isPreviewHardReloadShortcut(input, hostPlatform)) {
         event.preventDefault();
         if (input.isAutoRepeat) return;
         try {
           attempt({ operation: "shortcut.hardReload", tabId, webContentsId: wc.id }, () => wc.reloadIgnoringCache());
         } catch {
-          // Ignore transient reload errors on closing guests.
         }
         return;
       }
@@ -731,7 +671,6 @@ export const createGuestInput = (deps: {
         try {
           attempt({ operation: "shortcut.refresh", tabId, webContentsId: wc.id }, () => wc.reload());
         } catch {
-          // Ignore transient reload errors on closing guests.
         }
         return;
       }
@@ -756,7 +695,6 @@ export const createGuestInput = (deps: {
     wc.on("before-mouse-event", beforeMouse);
     wc.on("blur", onBlur);
     return () => {
-      // Remove listeners first, then clear the cached shortcut flag and human controller timer.
       if (humanInputTimer !== undefined) port.clearTimeout(humanInputTimer);
       humanInputTimer = undefined;
       ignoreMenuShortcutsByContents.delete(wc);
@@ -778,7 +716,6 @@ export const createGuestInput = (deps: {
         wc.ipc.off(HUMAN_INPUT_CHANNEL, humanInput);
         wc.ipc.off(RECORDING_INPUT_CHANNEL, recordingInput);
       } catch {
-        // Ignore errors when detaching listeners from an already destroyed WebContents.
       }
       listening = false;
       humanInputDeadline = 0;

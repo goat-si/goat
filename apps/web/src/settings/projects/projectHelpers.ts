@@ -1,3 +1,5 @@
+import { MAX_SCRIPT_ID_LENGTH, SCRIPT_RUN_COMMAND_PATTERN } from "@goat2/contracts";
+import { inferProjectTitleFromPath as clientInferProjectTitleFromPath } from "@goat2/client/project-paths";
 import type {
   ClosedModelSelection,
   KnownProjectIcon,
@@ -7,11 +9,12 @@ import type {
   ProjectScript,
   ProjectScriptIcon,
 } from "@goat2/contracts-rs";
+import * as Schema from "effect/Schema";
 import type { CommandBody } from "../../host/wire.ts";
 import { webT } from "../../i18n/index.ts";
 
-export const MAX_SCRIPT_ID_LENGTH = 24;
-const SCRIPT_ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,23}$/;
+export { MAX_SCRIPT_ID_LENGTH };
+const isScriptRunCommand = Schema.is(SCRIPT_RUN_COMMAND_PATTERN);
 const LUCIDE_NAME_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const MONOGRAM_PATTERN = /^[\p{L}\p{N}][\p{L}\p{N}\p{M}\u200c\u200d]*$/u;
 
@@ -40,10 +43,9 @@ export function projectOptionLabel(project: Pick<Project, "title" | "pinnedAt" |
 }
 
 export function inferProjectTitleFromPath(rawPath: string): string {
-  const trimmed = rawPath.trim().replace(/[\\/]+$/g, "");
-  if (!trimmed) return "";
-  const segments = trimmed.split(/[\\/]/).filter(Boolean);
-  return segments[segments.length - 1] ?? trimmed;
+  const trimmed = rawPath.trim();
+  if (!trimmed || /^[\\/]+$/.test(trimmed)) return "";
+  return clientInferProjectTitleFromPath(trimmed);
 }
 
 export interface CreateProjectDraft {
@@ -414,7 +416,7 @@ export function validateScriptDraft(draft: ScriptDraft): string | null {
 }
 
 export function isValidProjectScriptId(id: string): boolean {
-  return SCRIPT_ID_PATTERN.test(id);
+  return isScriptRunCommand(`script.${id}.run`);
 }
 
 export function nextProjectScriptId(name: string, existingIds: Iterable<string>): string {

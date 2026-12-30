@@ -46,10 +46,7 @@ function createRegion() {
   return region;
 }
 
-/**
- * Tells screen reader users what an action did when focus alone doesn't show it. A message
- * replaces one still waiting from the same `source`, so a superseded status isn't read out.
- */
+/** Replace pending announcements from the same source so screen readers skip obsolete status updates. */
 export function announce(message: string, source?: string) {
   // Stores announce without a mounted owner, so they also run where no DOM exists (unit tests).
   if (typeof document === "undefined") return;

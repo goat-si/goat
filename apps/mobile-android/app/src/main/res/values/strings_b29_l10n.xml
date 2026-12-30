@@ -1118,6 +1118,13 @@
         <item>Auto-approved</item>
         <item>Auto-denied</item>
         <item>Sent for review</item>
+        <item>This QR code is not a valid Pen pairing invite.</item>
+        <item>This QR code belongs to a different machine.</item>
+        <item>Pairing link is missing a binary Pen QR payload. Scan the QR shown on your computer.</item>
+        <item>Direct HTTP/HTTPS pairing requires a GOAT2 Pen QR payload from your computer.</item>
+        <item>Pairing timed out waiting for confirmation on your computer.</item>
+        <item>Host returned an incomplete pairing response.</item>
+        <item>GOAT could not read a link from the clipboard. Copy the pairing link again, or paste it manually under Advanced.</item>
     </string-array>
     <string-array name="b29_copy_text">
         <item>* if billed at full API rate</item>
@@ -2216,5 +2223,12 @@
         <item>Auto-approved</item>
         <item>Auto-denied</item>
         <item>Sent for review</item>
+        <item>This QR code is not a valid Pen pairing invite.</item>
+        <item>This QR code belongs to a different machine.</item>
+        <item>Pairing link is missing a binary Pen QR payload. Scan the QR shown on your computer.</item>
+        <item>Direct HTTP/HTTPS pairing requires a GOAT2 Pen QR payload from your computer.</item>
+        <item>Pairing timed out waiting for confirmation on your computer.</item>
+        <item>Host returned an incomplete pairing response.</item>
+        <item>GOAT could not read a link from the clipboard. Copy the pairing link again, or paste it manually under Advanced.</item>
     </string-array>
 </resources>

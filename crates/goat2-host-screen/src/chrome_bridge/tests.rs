@@ -130,111 +130,49 @@ fn chunking_roundtrips_2mib_and_6mib_and_respects_900k_cap() {
 
 #[test]
 fn chunk_reassembler_rejects_corrupt_out_of_order_oversize_and_expired() {
+    let chunk = |id: &str, seq, total, data| ChunkFrame {
+        v: PROTOCOL_VERSION,
+        t: "chunk".to_owned(),
+        id: id.to_owned(),
+        seq,
+        total,
+        data,
+    };
     let mut r = ChunkReassembler::new();
 
     // total > 12 rejected
-    let err = r.feed(
-        ChunkFrame {
-            v: PROTOCOL_VERSION,
-            t: "chunk".to_owned(),
-            id: "chk_over12".to_owned(),
-            seq: 0,
-            total: 13,
-            data: "abc".to_owned(),
-        },
-        100,
-    );
+    let err = r.feed(chunk("chk_over12", 0, 13, "abc".to_owned()), 100);
     assert!(matches!(err, Err(FramingError::InvalidChunk(_))));
 
     // Out-of-order seq evicts stream immediately
     assert!(
-        r.feed(
-            ChunkFrame {
-                v: PROTOCOL_VERSION,
-                t: "chunk".to_owned(),
-                id: "chk_ooo".to_owned(),
-                seq: 0,
-                total: 3,
-                data: "part0".to_owned(),
-            },
-            100
-        )
-        .expect("seq 0")
-        .is_none()
+        r.feed(chunk("chk_ooo", 0, 3, "part0".to_owned()), 100)
+            .expect("seq 0")
+            .is_none()
     );
     assert_eq!(r.active_stream_count(), 1);
-    let err = r.feed(
-        ChunkFrame {
-            v: PROTOCOL_VERSION,
-            t: "chunk".to_owned(),
-            id: "chk_ooo".to_owned(),
-            seq: 2,
-            total: 3,
-            data: "part2".to_owned(),
-        },
-        110,
-    );
+    let err = r.feed(chunk("chk_ooo", 2, 3, "part2".to_owned()), 110);
     assert!(matches!(err, Err(FramingError::InvalidChunk(_))));
     assert_eq!(r.active_stream_count(), 0);
 
     // Duplicate seq=0 evicts stream
     assert!(
-        r.feed(
-            ChunkFrame {
-                v: PROTOCOL_VERSION,
-                t: "chunk".to_owned(),
-                id: "chk_dup".to_owned(),
-                seq: 0,
-                total: 2,
-                data: "a".to_owned(),
-            },
-            200
-        )
-        .expect("seq 0")
-        .is_none()
+        r.feed(chunk("chk_dup", 0, 2, "a".to_owned()), 200)
+            .expect("seq 0")
+            .is_none()
     );
-    let err = r.feed(
-        ChunkFrame {
-            v: PROTOCOL_VERSION,
-            t: "chunk".to_owned(),
-            id: "chk_dup".to_owned(),
-            seq: 0,
-            total: 2,
-            data: "a".to_owned(),
-        },
-        210,
-    );
+    let err = r.feed(chunk("chk_dup", 0, 2, "a".to_owned()), 210);
     assert!(matches!(err, Err(FramingError::InvalidChunk(_))));
     assert_eq!(r.active_stream_count(), 0);
 
     // Oversize > 8 MiB rejected
     let big_slice = "x".repeat(4 * 1024 * 1024 + 10);
     assert!(
-        r.feed(
-            ChunkFrame {
-                v: PROTOCOL_VERSION,
-                t: "chunk".to_owned(),
-                id: "chk_big".to_owned(),
-                seq: 0,
-                total: 2,
-                data: big_slice.clone(),
-            },
-            300
-        )
-        .expect("first half")
-        .is_none()
+        r.feed(chunk("chk_big", 0, 2, big_slice.clone()), 300)
+            .expect("first half")
+            .is_none()
     );
-    let err = r.feed(
-        ChunkFrame {
-            v: PROTOCOL_VERSION,
-            t: "chunk".to_owned(),
-            id: "chk_big".to_owned(),
-            seq: 1,
-            total: 2,
-            data: big_slice,
-        },
-        310,
-    );
+    let err = r.feed(chunk("chk_big", 1, 2, big_slice), 310);
     assert!(matches!(
         err,
         Err(FramingError::ChunkReassemblyTooLarge {
@@ -245,31 +183,11 @@ fn chunk_reassembler_rejects_corrupt_out_of_order_oversize_and_expired() {
 
     // Expired after 30 s
     assert!(
-        r.feed(
-            ChunkFrame {
-                v: PROTOCOL_VERSION,
-                t: "chunk".to_owned(),
-                id: "chk_exp".to_owned(),
-                seq: 0,
-                total: 2,
-                data: "a".to_owned(),
-            },
-            1_000
-        )
-        .expect("seq 0")
-        .is_none()
+        r.feed(chunk("chk_exp", 0, 2, "a".to_owned()), 1_000)
+            .expect("seq 0")
+            .is_none()
     );
-    let err = r.feed(
-        ChunkFrame {
-            v: PROTOCOL_VERSION,
-            t: "chunk".to_owned(),
-            id: "chk_exp".to_owned(),
-            seq: 1,
-            total: 2,
-            data: "b".to_owned(),
-        },
-        32_000,
-    );
+    let err = r.feed(chunk("chk_exp", 1, 2, "b".to_owned()), 32_000);
     assert!(matches!(err, Err(FramingError::InvalidChunk(_))));
     assert_eq!(r.active_stream_count(), 0);
 
@@ -296,6 +214,22 @@ fn duplicate_json_object_key_scanner_catches_shadowing_and_escapes() {
     ));
 }
 
+fn extension_hello() -> HelloFrame {
+    HelloFrame {
+        v: PROTOCOL_VERSION,
+        t: "hello".to_owned(),
+        extension_id: VALID_EXT_ID.to_owned(),
+        extension_version: "0.1.0".to_owned(),
+        protocol_version: PROTOCOL_VERSION,
+        browser_family: "chrome".to_owned(),
+        chrome_version: "125.0.0.0".to_owned(),
+        instance_id: VALID_INSTANCE_A.to_owned(),
+        profile_label: "Personal".to_owned(),
+        client_nonce: generate_nonce(),
+        capabilities: vec![],
+    }
+}
+
 #[test]
 fn auth_handshake_validates_hmac_ttl_skew_version_and_redaction() {
     let secret = BridgeSecret::generate();
@@ -315,127 +249,75 @@ fn auth_handshake_validates_hmac_ttl_skew_version_and_redaction() {
     );
 
     let epoch = generate_epoch();
-    let client_nonce = generate_nonce();
     let base_hello = HelloFrame {
-        v: PROTOCOL_VERSION,
-        t: "hello".to_owned(),
-        extension_id: VALID_EXT_ID.to_owned(),
-        extension_version: "0.1.0".to_owned(),
-        protocol_version: PROTOCOL_VERSION,
-        browser_family: "chrome".to_owned(),
-        chrome_version: "125.0.0.0".to_owned(),
-        instance_id: VALID_INSTANCE_A.to_owned(),
         profile_label: "Work".to_owned(),
-        client_nonce: client_nonce.clone(),
         capabilities: vec!["cdp_flat_session_125".to_owned(), "unknown_cap".to_owned()],
+        ..extension_hello()
+    };
+    let client_nonce = &base_hello.client_nonce;
+
+    let begin = || {
+        begin_handshake(
+            base_hello.clone(),
+            Some(VALID_EXT_ID),
+            "0.1.0",
+            &epoch,
+            secret.clone(),
+            None,
+            100_000,
+        )
+    };
+
+    let respond = |key: &BridgeSecret, challenge: &super::auth::AuthChallengeFrame, now| {
+        build_client_auth_response(
+            key,
+            VALID_EXT_ID,
+            VALID_INSTANCE_A,
+            client_nonce,
+            challenge,
+            now,
+        )
     };
 
     // Valid full 4-step mutual handshake.
-    let (pending, challenge) = begin_handshake(
-        base_hello.clone(),
-        Some(VALID_EXT_ID),
-        "0.1.0",
-        &epoch,
-        secret.clone(),
-        None,
-        100_000,
-    )
-    .expect("begin handshake");
+    let (pending, challenge) = begin().expect("begin handshake");
     assert_eq!(
         challenge.negotiated_capabilities,
         vec!["cdp_flat_session_125".to_owned()]
     );
-    let response = build_client_auth_response(
-        &secret,
-        VALID_EXT_ID,
-        VALID_INSTANCE_A,
-        &client_nonce,
-        &challenge,
-        100_500,
-    )
-    .expect("build response");
+    let response = respond(&secret, &challenge, 100_500).expect("build response");
     let (session, ok) = complete_handshake(pending, response, 100_600).expect("complete handshake");
     assert_eq!(session.profile_label, "Work");
     assert!(verify_server_auth_ok(
         &secret,
         VALID_EXT_ID,
         VALID_INSTANCE_A,
-        &client_nonce,
+        client_nonce,
         &challenge.server_nonce,
         &ok
     ));
 
     // Expired challenge (> 10 s) rejected.
-    let (pending_exp, challenge_exp) = begin_handshake(
-        base_hello.clone(),
-        Some(VALID_EXT_ID),
-        "0.1.0",
-        &epoch,
-        secret.clone(),
-        None,
-        100_000,
-    )
-    .expect("begin exp");
-    let resp_exp = build_client_auth_response(
-        &secret,
-        VALID_EXT_ID,
-        VALID_INSTANCE_A,
-        &client_nonce,
-        &challenge_exp,
-        100_000 + CHALLENGE_TTL_MS + 1,
-    )
-    .expect("build exp");
+    let (pending_exp, challenge_exp) = begin().expect("begin exp");
+    let resp_exp =
+        respond(&secret, &challenge_exp, 100_000 + CHALLENGE_TTL_MS + 1).expect("build exp");
     assert!(matches!(
         complete_handshake(pending_exp, resp_exp, 100_000 + CHALLENGE_TTL_MS + 1),
         Err(AuthError::ChallengeExpired)
     ));
 
     // Clock skew (> 30 s) rejected.
-    let (pending_skew, challenge_skew) = begin_handshake(
-        base_hello.clone(),
-        Some(VALID_EXT_ID),
-        "0.1.0",
-        &epoch,
-        secret.clone(),
-        None,
-        100_000,
-    )
-    .expect("begin skew");
-    let resp_skew = build_client_auth_response(
-        &secret,
-        VALID_EXT_ID,
-        VALID_INSTANCE_A,
-        &client_nonce,
-        &challenge_skew,
-        140_000,
-    )
-    .expect("build skew");
+    let (pending_skew, challenge_skew) = begin().expect("begin skew");
+    let resp_skew = respond(&secret, &challenge_skew, 140_000).expect("build skew");
     assert!(matches!(
         complete_handshake(pending_skew, resp_skew, 100_500),
         Err(AuthError::ClockSkewExceeded)
     ));
 
     // Wrong HMAC proof rejected.
-    let (pending_bad, challenge_bad) = begin_handshake(
-        base_hello.clone(),
-        Some(VALID_EXT_ID),
-        "0.1.0",
-        &epoch,
-        secret.clone(),
-        None,
-        100_000,
-    )
-    .expect("begin bad");
+    let (pending_bad, challenge_bad) = begin().expect("begin bad");
     let wrong_secret = BridgeSecret::generate();
-    let resp_bad = build_client_auth_response(
-        &wrong_secret,
-        VALID_EXT_ID,
-        VALID_INSTANCE_A,
-        &client_nonce,
-        &challenge_bad,
-        100_200,
-    )
-    .expect("build bad");
+    let resp_bad = respond(&wrong_secret, &challenge_bad, 100_200).expect("build bad");
     assert!(matches!(
         complete_handshake(pending_bad, resp_bad, 100_200),
         Err(AuthError::InvalidProof)
@@ -531,8 +413,7 @@ async fn unix_ipc_rejects_symlink_dir_and_world_readable_socket() {
 
     // 0644 socket file must be rejected by connect_ipc.
     let sock_data = tmp.path().join("sock_data");
-    let broker =
-        ChromeBridgeBroker::start(sock_data.path_or_self(), "0.1.0").expect("start broker");
+    let broker = ChromeBridgeBroker::start(sock_data.as_path(), "0.1.0").expect("start broker");
     let sock = unix_socket_path(&sock_data);
     std::fs::set_permissions(&sock, std::fs::Permissions::from_mode(0o644)).expect("chmod 644");
     assert!(matches!(
@@ -540,17 +421,6 @@ async fn unix_ipc_rejects_symlink_dir_and_world_readable_socket() {
         Err(IpcError::InsecurePath(_))
     ));
     broker.shutdown().await;
-}
-
-#[cfg(unix)]
-trait PathSelf {
-    fn path_or_self(&self) -> &std::path::Path;
-}
-#[cfg(unix)]
-impl PathSelf for PathBuf {
-    fn path_or_self(&self) -> &std::path::Path {
-        self.as_path()
-    }
 }
 
 #[test]
@@ -565,17 +435,14 @@ fn windows_pipe_sddl_and_name_helpers_are_deterministic() {
     assert!(name_a.starts_with(r"\\.\pipe\goat2-chrome-bridge-"));
 }
 
-async fn connect_fake_extension(
+async fn send_hello(
     data_dir: &std::path::Path,
-    instance_id: &str,
-    profile_label: &str,
-    existing_pair_key: Option<BridgeSecret>,
-) -> (super::ipc::IpcStream, BridgeSecret, String) {
-    let bridge_secret = read_bridge_secret(data_dir).expect("read bridge secret");
+    bridge_secret: &BridgeSecret,
+    hello: &HelloFrame,
+) -> super::ipc::IpcStream {
     let mut stream = connect_ipc(data_dir).await.expect("connect ipc");
 
-    let preamble =
-        ShimAuthPreamble::build(&bridge_secret, VALID_EXT_ORIGIN).expect("shim preamble");
+    let preamble = ShimAuthPreamble::build(bridge_secret, VALID_EXT_ORIGIN).expect("shim preamble");
     write_frame_async(
         &mut stream,
         &serde_json::to_vec(&preamble).expect("ser preamble"),
@@ -583,28 +450,31 @@ async fn connect_fake_extension(
     )
     .await
     .expect("write preamble");
-
-    let client_nonce = generate_nonce();
-    let hello = HelloFrame {
-        v: PROTOCOL_VERSION,
-        t: "hello".to_owned(),
-        extension_id: VALID_EXT_ID.to_owned(),
-        extension_version: "0.1.0".to_owned(),
-        protocol_version: PROTOCOL_VERSION,
-        browser_family: "chrome".to_owned(),
-        chrome_version: "125.0.0.0".to_owned(),
-        instance_id: instance_id.to_owned(),
-        profile_label: profile_label.to_owned(),
-        client_nonce: client_nonce.clone(),
-        capabilities: vec!["cdp_flat_session_125".to_owned(), "tab_groups".to_owned()],
-    };
     write_frame_async(
         &mut stream,
-        &serde_json::to_vec(&hello).expect("ser hello"),
+        &serde_json::to_vec(hello).expect("ser hello"),
         MAX_PRE_AUTH_FRAME_BYTES,
     )
     .await
     .expect("write hello");
+    stream
+}
+
+async fn connect_fake_extension(
+    data_dir: &std::path::Path,
+    instance_id: &str,
+    profile_label: &str,
+    existing_pair_key: Option<BridgeSecret>,
+) -> (super::ipc::IpcStream, BridgeSecret, String) {
+    let bridge_secret = read_bridge_secret(data_dir).expect("read bridge secret");
+    let hello = HelloFrame {
+        instance_id: instance_id.to_owned(),
+        profile_label: profile_label.to_owned(),
+        capabilities: vec!["cdp_flat_session_125".to_owned(), "tab_groups".to_owned()],
+        ..extension_hello()
+    };
+    let client_nonce = &hello.client_nonce;
+    let mut stream = send_hello(data_dir, &bridge_secret, &hello).await;
 
     let challenge_raw = read_frame_async(&mut stream, MAX_PRE_AUTH_FRAME_BYTES)
         .await
@@ -622,7 +492,7 @@ async fn connect_fake_extension(
         &pair_secret,
         VALID_EXT_ID,
         instance_id,
-        &client_nonce,
+        client_nonce,
         &challenge,
         super::broker::now_unix_ms(),
     )
@@ -643,7 +513,7 @@ async fn connect_fake_extension(
         &pair_secret,
         VALID_EXT_ID,
         instance_id,
-        &client_nonce,
+        client_nonce,
         &challenge.server_nonce,
         &ok
     ));
@@ -957,19 +827,7 @@ fn review_r1_regressions_debug_redaction_windows_wrapper_and_sidecar() {
     // P1-3: AuthChallengeFrame Debug must redact bootstrap_pair_key.
     let secret = BridgeSecret::generate();
     let plain_b64 = secret.to_base64url();
-    let hello = HelloFrame {
-        v: PROTOCOL_VERSION,
-        t: "hello".to_owned(),
-        extension_id: VALID_EXT_ID.to_owned(),
-        extension_version: "0.1.0".to_owned(),
-        protocol_version: PROTOCOL_VERSION,
-        browser_family: "chrome".to_owned(),
-        chrome_version: "125.0.0.0".to_owned(),
-        instance_id: VALID_INSTANCE_A.to_owned(),
-        profile_label: "Personal".to_owned(),
-        client_nonce: generate_nonce(),
-        capabilities: vec![],
-    };
+    let hello = extension_hello();
     let (_, challenge) = begin_handshake(
         hello,
         Some(VALID_EXT_ID),
@@ -1013,35 +871,11 @@ async fn review_r1_regressions_unverified_bootstrap_not_persisted_and_token_remo
 
     // Attempt 1: send mismatched extension_id != shim_ext_id -> rejected without polluting pairs.json.
     {
-        let mut s = connect_ipc(tmp.path()).await.expect("connect");
-        let preamble = ShimAuthPreamble::build(&bridge_secret, VALID_EXT_ORIGIN).expect("preamble");
-        write_frame_async(
-            &mut s,
-            &serde_json::to_vec(&preamble).expect("ser"),
-            MAX_PRE_AUTH_FRAME_BYTES,
-        )
-        .await
-        .expect("write preamble");
         let bad_hello = HelloFrame {
-            v: PROTOCOL_VERSION,
-            t: "hello".to_owned(),
             extension_id: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_owned(),
-            extension_version: "0.1.0".to_owned(),
-            protocol_version: PROTOCOL_VERSION,
-            browser_family: "chrome".to_owned(),
-            chrome_version: "125.0.0.0".to_owned(),
-            instance_id: VALID_INSTANCE_A.to_owned(),
-            profile_label: "Personal".to_owned(),
-            client_nonce: generate_nonce(),
-            capabilities: vec![],
+            ..extension_hello()
         };
-        write_frame_async(
-            &mut s,
-            &serde_json::to_vec(&bad_hello).expect("ser"),
-            MAX_PRE_AUTH_FRAME_BYTES,
-        )
-        .await
-        .expect("write bad hello");
+        let mut s = send_hello(tmp.path(), &bridge_secret, &bad_hello).await;
         let err_raw = read_frame_async(&mut s, MAX_PRE_AUTH_FRAME_BYTES)
             .await
             .expect("read auth.error");
@@ -1051,35 +885,7 @@ async fn review_r1_regressions_unverified_bootstrap_not_persisted_and_token_remo
 
     // Attempt 2: valid hello, receive bootstrap_pair_key, then disconnect BEFORE auth.response.
     {
-        let mut s = connect_ipc(tmp.path()).await.expect("connect");
-        let preamble = ShimAuthPreamble::build(&bridge_secret, VALID_EXT_ORIGIN).expect("preamble");
-        write_frame_async(
-            &mut s,
-            &serde_json::to_vec(&preamble).expect("ser"),
-            MAX_PRE_AUTH_FRAME_BYTES,
-        )
-        .await
-        .expect("write preamble");
-        let hello = HelloFrame {
-            v: PROTOCOL_VERSION,
-            t: "hello".to_owned(),
-            extension_id: VALID_EXT_ID.to_owned(),
-            extension_version: "0.1.0".to_owned(),
-            protocol_version: PROTOCOL_VERSION,
-            browser_family: "chrome".to_owned(),
-            chrome_version: "125.0.0.0".to_owned(),
-            instance_id: VALID_INSTANCE_A.to_owned(),
-            profile_label: "Personal".to_owned(),
-            client_nonce: generate_nonce(),
-            capabilities: vec![],
-        };
-        write_frame_async(
-            &mut s,
-            &serde_json::to_vec(&hello).expect("ser"),
-            MAX_PRE_AUTH_FRAME_BYTES,
-        )
-        .await
-        .expect("write hello");
+        let mut s = send_hello(tmp.path(), &bridge_secret, &extension_hello()).await;
         let challenge_raw = read_frame_async(&mut s, MAX_PRE_AUTH_FRAME_BYTES)
             .await
             .expect("read challenge");

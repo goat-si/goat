@@ -37,6 +37,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import si.goat.mobile.R
 import si.goat.mobile.core.auth.CoreActionResult
@@ -187,11 +189,6 @@ internal fun ThreadFeedList(
             }
         }
     }
-    val metaRev by TurnItemRichMetadataStore.revisionFlow.collectAsStateWithLifecycle()
-    val lazyRev by TurnItemLazyDetailStore.revisionFlow.collectAsStateWithLifecycle()
-    val deferredRev by DeferredFoldStatusStore.revisionFlow.collectAsStateWithLifecycle()
-    val factsRev by FeedRowFactsStore.revisionFlow.collectAsStateWithLifecycle()
-    val storeRevision = metaRev + lazyRev + deferredRev + factsRev
     Column(modifier = modifier.goatChatColumn().fillMaxSize().then(tapToDismiss)) {
         ThreadSheetActionHelper.BlockerBanner(errorMessage = queueFeedback, onDismiss = { queueFeedback = null })
         ThreadFeedRefreshBox(
@@ -230,7 +227,6 @@ internal fun ThreadFeedList(
                         firstServerQueuedId = firstServerQueuedId,
                         lastServerQueuedId = lastServerQueuedId,
                         foldRunIds = foldRunIds,
-                        storeRevision = storeRevision,
                         onOpenTurnDiff = if (sourceThreadId == null) effectiveOnOpenTurnDiff else effectiveOnOpenTurnDiff?.let {
                             val source = GoatThreadRef(richScope?.environmentId.orEmpty(), sourceThreadId)
                             val open: (ThreadFeedCheckpoint) -> Unit = { navigator.navigate(GoatRoute.ThreadReview(source, turnRunId = it.runId)) }
@@ -278,7 +274,6 @@ private fun ThreadFeedRowView(
     firstServerQueuedId: String?,
     lastServerQueuedId: String?,
     foldRunIds: Set<String>,
-    storeRevision: Long,
     onOpenTurnDiff: ((ThreadFeedCheckpoint) -> Unit)?,
     onMoveQueuedDown: ((String) -> Unit)?,
     actions: ThreadFeedActions,
@@ -347,7 +342,10 @@ private fun ThreadFeedRowView(
                 SessionClearedDividerRow(entryId = item.id)
                 return
             }
-            FeedRowFactsStore.of(item.id)?.wake?.let { return ThreadWakeDividerRow(it) }
+            val wake = rememberScopedStoreValue(item.id, flow = FeedRowFactsStore.revisionFlow) {
+                FeedRowFactsStore.of(item.id)?.wake
+            }
+            if (wake != null) return ThreadWakeDividerRow(wake)
             val uriHandler = rememberMessageLinkHandler()
             val remoteReports = if (item.kind == ThreadMessageKind.SYSTEM || item.kind == ThreadMessageKind.USER) {
                 remember(item.id, item.body) { ThreadRemoteReportsParser.parse(item.body) }
@@ -490,13 +488,18 @@ private fun ThreadFeedRowView(
                             else -> (item.artifacts + artifacts).distinctBy { it.artifactId }
                         }
                     }
-                    val turnCheckpoint = remember(row.message.checkpoint, row.message.runId, foldRunIds, storeRevision) {
-                        row.message.checkpoint
-                            ?: row.message.runId?.takeIf { it !in foldRunIds }?.let(TurnItemRichMetadataStore::checkpointForRun)
-                    }
-                    val threadTargets = remember(row.message.runId, item.runId, storeRevision, row.cardThreadIds) {
-                        // The cards after the reply already show these, with what was said and a title from the feed.
-                        TurnItemRichMetadataStore.threadCreatedForRun(row.message.runId ?: item.runId).filterNot { it.targetThreadId in row.cardThreadIds }
+                    val checkpointRunId = row.message.runId?.takeIf { row.message.checkpoint == null && it !in foldRunIds }
+                    val turnCheckpoint = row.message.checkpoint ?: if (checkpointRunId != null) {
+                        rememberScopedStoreValue(checkpointRunId, flow = TurnItemRichMetadataStore.revisionFlow) {
+                            TurnItemRichMetadataStore.checkpointForRun(checkpointRunId)
+                        }
+                    } else null
+                    val targetsRunId = row.message.runId ?: item.runId
+                    val threadTargets = if (targetsRunId.isNullOrBlank()) emptyList() else {
+                        rememberScopedStoreValue(targetsRunId, row.cardThreadIds, flow = TurnItemRichMetadataStore.revisionFlow) {
+                            // The cards after the reply already show these, with what was said and a title from the feed.
+                            TurnItemRichMetadataStore.threadCreatedForRun(targetsRunId).filterNot { it.targetThreadId in row.cardThreadIds }
+                        }
                     }
                     val sanitizedForActions = remember(row.responseText, item.body) {
                         ThreadRemoteReportsParser.visibleAssistantReply(row.responseText.ifBlank { item.body }, streaming = false)
@@ -568,14 +571,11 @@ private fun ThreadFeedRowView(
             )
         }
         is ThreadFeedRow.RunFold -> {
-            val resolvedCheckpoint = remember(row.checkpoint, row.fold.runId, storeRevision) {
-                row.checkpoint ?: TurnItemRichMetadataStore.checkpointForRun(row.fold.runId)
+            val resolvedCheckpoint = row.checkpoint ?: rememberScopedStoreValue(row.fold.runId, flow = TurnItemRichMetadataStore.revisionFlow) {
+                TurnItemRichMetadataStore.checkpointForRun(row.fold.runId)
             }
-            val deferredLoading = remember(row.fold.runId, storeRevision) {
-                DeferredFoldStatusStore.isLoading(row.fold.runId)
-            }
-            val deferredError = remember(row.fold.runId, storeRevision) {
-                DeferredFoldStatusStore.errorFor(row.fold.runId)
+            val (deferredLoading, deferredError) = rememberScopedStoreValue(row.fold.runId, flow = DeferredFoldStatusStore.revisionFlow) {
+                DeferredFoldStatusStore.isLoading(row.fold.runId) to DeferredFoldStatusStore.errorFor(row.fold.runId)
             }
             val verifiedTurn = actions.checkpointTurnByRunId[row.fold.runId]
             ThreadRunFoldRowWithDiff(
@@ -608,27 +608,29 @@ private fun ThreadFeedRowView(
             },
         )
         is ThreadFeedRow.WorkRow -> {
+            val itemId = row.activity.resolvedTurnItemId
             if (isMediaGenRow(row)) {
-                ThreadMediaGenRow(row, storeRevision)
+                val mediaRevision = rememberScopedMediaRevision(itemId)
+                ThreadMediaGenRow(row, mediaRevision)
                 return
             }
-            val itemId = row.activity.resolvedTurnItemId
             if (isSessionClearedEntryId(itemId)) {
                 SessionClearedDividerRow(entryId = itemId)
                 return
             }
-            val facts = remember(itemId, storeRevision) { FeedRowFactsStore.of(itemId) }
+            val facts = rememberScopedStoreValue(itemId, flow = FeedRowFactsStore.revisionFlow) { FeedRowFactsStore.of(itemId) }
             if (facts?.runEnd != null) {
                 ThreadRunEndRow(facts.runEnd, row.activity.detail, copied, onLongPress = { onCopy(row.key, row.activity.copyText) })
                 return
             }
-            val threadCreated = remember(itemId, storeRevision) { TurnItemRichMetadataStore.threadCreatedForItem(itemId) }
+            val (threadCreated, meta) = rememberScopedStoreValue(itemId, flow = TurnItemRichMetadataStore.revisionFlow) {
+                TurnItemRichMetadataStore.threadCreatedForItem(itemId) to TurnItemRichMetadataStore.itemDetail(itemId)
+            }
             val child = row.opensChildThreadId ?: threadCreated?.let { target ->
                 resolveTurnThreadOpenId(target, actions.currentEnvironmentId, actions.workspaceFlow?.value)
             }
             val open = actions.onOpenThread
-            val meta = remember(itemId, storeRevision) { TurnItemRichMetadataStore.itemDetail(itemId) }
-            val lazyState = remember(itemId, storeRevision) { TurnItemLazyDetailStore.get(itemId) }
+            val lazyState = rememberScopedStoreValue(itemId, flow = TurnItemLazyDetailStore.revisionFlow) { TurnItemLazyDetailStore.get(itemId) }
             val effectiveCanExpand = row.canExpand || (meta?.needsLazyFetch == true) || (meta?.hasRichContent == true) || facts?.innerCalls != null
             val displayActivity = if (row.activity.kind != ThreadFeedItemKind.FILE_CHANGE &&
                 effectiveCanExpand && !row.activity.canExpand
@@ -679,12 +681,16 @@ private fun ThreadFeedRowView(
             }
         }
         is ThreadFeedRow.ErrorRow -> {
-            val meta = remember(row.key, storeRevision) { TurnItemRichMetadataStore.errorMeta(row.key) }
+            val meta = rememberScopedStoreValue(row.key, flow = TurnItemRichMetadataStore.revisionFlow) {
+                TurnItemRichMetadataStore.errorMeta(row.key)
+            }
             val splitLines = remember(row.message) {
                 val lines = row.message.trim().lines()
                 lines.firstOrNull().orEmpty() to lines.drop(1).joinToString("\n").trim().ifEmpty { null }
             }
-            val facts = remember(row.key, storeRevision) { FeedRowFactsStore.of(row.key) }
+            val facts = rememberScopedStoreValue(row.key, flow = FeedRowFactsStore.revisionFlow) {
+                FeedRowFactsStore.of(row.key)
+            }
             val resolvedTitle = when {
                 facts?.preparation != null -> stringResource(R.string.b24f_preparation_failed)
                 facts?.runEnd != null -> stringResource(R.string.b24f_run_failed)
@@ -768,3 +774,24 @@ private fun waitingMessageLabel(item: OutboxMessageItem): String? = when {
 
 /** RN floating-working-control.tsx:39-43,71-72. The overlay consumes 44 + 8 - 6 + 8 dp. */
 internal fun threadFeedBottomPadding(hasFloatingChips: Boolean): Int = 12 + if (hasFloatingChips) 54 else 0
+
+@Composable
+private fun <T> rememberScopedStoreValue(vararg keys: Any?, flow: StateFlow<Long>, read: () -> T): T =
+    androidx.compose.runtime.key(keys.toList()) {
+        val initial = remember { read() }
+        remember(flow) { flow.map { read() }.distinctUntilChanged() }.collectAsStateWithLifecycle(initialValue = initial).value
+    }
+
+@Composable
+private fun rememberScopedMediaRevision(itemId: String): Long {
+    val snap = rememberScopedStoreValue(itemId, flow = TurnItemRichMetadataStore.revisionFlow) {
+        TurnItemRichMetadataStore.mediaGenForItem(itemId) to TurnItemRichMetadataStore.itemDetail(itemId)
+    }
+    val rev = remember(itemId) { longArrayOf(0L) }
+    val prev = remember(itemId) { arrayOf<Any?>(snap) }
+    if (prev[0] != snap) {
+        prev[0] = snap
+        rev[0] += 1L
+    }
+    return rev[0]
+}

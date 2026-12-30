@@ -240,7 +240,6 @@ function paintOps(
   }
 }
 
-/** Paints a rendered `<table>` (and the backdrop behind it) onto a 2D canvas and encodes a PNG Blob. */
 export async function renderTablePng(table: HTMLTableElement): Promise<Blob> {
   if (!table.isConnected) throw new Error(webT("chat.tableRemoved"));
   const bounds = table.getBoundingClientRect();

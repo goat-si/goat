@@ -3,8 +3,7 @@
 use super::*;
 
 impl CheckpointService {
-    /// MCP turn-range query over the same index and filtered patches as the Changes panel.
-    /// v1 `CheckpointDiffQuery.ts:94-267`.
+    /// MCP turn ranges use the Changes panel's index and filtered patches.
     pub async fn turn_range_patch(
         &self,
         thread: &ThreadId,
@@ -19,7 +18,6 @@ impl CheckpointService {
             return Err("This thread's folder is not a git repository.".into());
         }
         let index = self.index(thread, &cwd).await;
-        // A ready checkpoint of `turn` together with its commit.
         let checkpoint = |turn| {
             index
                 .turns
@@ -75,11 +73,8 @@ impl CheckpointService {
         .map_err(|e| e.to_string())
     }
 
-    /// Capture (or coalesce onto a waiting capture of) a live mid-turn snapshot for `thread`,
-    /// serialized under `lock_for(cwd)` and deduplicated by tree OID. A caller joins only a capture
-    /// that still waits for the folder: one that reads already could miss the caller's change.
-    /// `budget` bounds the wait for the folder and the capture each. A seal or a run start that wants
-    /// the folder goes first: the capture waits for its end, without `place`, and tries again.
+    /// Join only captures still waiting for the folder to avoid missing newer edits.
+    /// Budget the lock wait and capture separately. Yield the permit to seals and starts.
     pub(super) async fn capture_live_snapshot(
         &self,
         thread: &ThreadId,
@@ -142,7 +137,6 @@ impl CheckpointService {
                             .flatten()
                     }
                     Ok(Err(ahead)) => {
-                        // Whoever waits for this capture gets the same choice.
                         drop(leader);
                         place.leave();
                         let own_seal = ahead.own_seal;
@@ -154,8 +148,7 @@ impl CheckpointService {
                         if in_time && !own_seal {
                             continue;
                         }
-                        // The own turn is sealed now: the list is read again and shows that. The seal's end
-                        // is counted under this lock, so the list sees it.
+                        // Retry the list after this thread's seal, counted under the same lock.
                         drop(self.pending.lock().unwrap_or_else(|e| e.into_inner()));
                         return None;
                     }
@@ -226,7 +219,7 @@ impl CheckpointService {
                 "paths must hold 1 to 2000 non-empty paths of at most 4096 bytes",
             ));
         }
-        // Only a range a list of this thread answered with, and only the paths it listed (review r1).
+        // Authorize only ranges and paths listed for this thread.
         let (exact, root) =
             self.issued_mode(thread, from, to, paths)
                 .ok_or(PatchError::Invalid(
@@ -263,9 +256,7 @@ impl CheckpointService {
         Ok(DiffPatch { patch, truncated })
     }
 
-    /// Full old/new text blobs for one diff file between two commits a list named
-    /// (v1 `GitVcsDriverCore.ts:3129-3247` `getReviewDiffFileContents`, read from the immutable
-    /// snapshot commits `(from, to)` so every diff scope expands without working-tree races).
+    /// Read both blobs from the listed immutable commits to avoid working-tree races.
     // discipline-allow: suppression-reason moved unchanged from checkpoint/mod.rs; the arguments are the call inputs.
     #[allow(clippy::too_many_arguments)]
     pub async fn file_contents(

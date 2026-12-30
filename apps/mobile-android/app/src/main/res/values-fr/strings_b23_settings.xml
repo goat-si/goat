@@ -1173,6 +1173,6 @@
     <string name="b23_state_open">En attente</string>
     <string name="b23_prov_aside_uses_cli_or_token">Utilise votre connexion Aside CLI (aside login) ou un jeton API Remote Control dans les réglages de bureau.</string>
     <string name="b23_prov_aside_share_thread">Partager le fil GOAT actif</string>
-    <string name="b23_prov_aside_share_thread_hint">Pendant un tour d’Aside, son serveur MCP goat2 agit en tant que ce fil GOAT. Tout ce qui utilise le même navigateur ou un jeton GOAT en accès complet le peut aussi.</string>
+    <string name="b23_prov_aside_share_thread_hint">Pendant un tour d’Aside, son serveur MCP goat2 agit en tant que ce fil GOAT. Chaque tour a son propre identifiant : les autres conversations et programmes ne peuvent donc pas agir en tant que ce fil.</string>
     <string name="b23_prov_aside_desktop_managed">Modifiez ce réglage dans les réglages de GOAT sur ordinateur.</string>
 </resources>

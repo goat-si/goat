@@ -282,7 +282,7 @@ private fun LinkPullRequestDialog(
                     singleLine = true,
                     placeholder = {
                         Text(
-                            text = "${terminology.singular.capitalizeTerm()} URL or #42",
+                            text = tr("${terminology.singular.capitalizeTerm()} URL or #42"),
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.foregroundTertiary,
                         )

@@ -205,8 +205,10 @@ class RemoteBrowserViewModel(
      */
     fun closeTab(tabId: String) {
         val snap = _uiState.value
-        // Live hosts push no tab list, so the open tab may be the only one this view knows.
-        if (!snap.canCloseTab || (tabId != snap.selectedTabId && snap.tabs.none { it.tabId == tabId })) return
+        val listed = snap.tabs.any { it.tabId == tabId }
+        val closability = snap.closabilityFor(tabId)
+        val matchesKnownTab = listed || (!snap.ownersReady && !snap.selectedTabId.isNullOrBlank() && tabId == snap.selectedTabId)
+        if (!closability.isClosable || !matchesKnownTab || snap.closingTabId != null) return
         _uiState.update { it.copy(closingTabId = tabId, errorMessage = null) }
         viewModelScope.launch {
             var failure: Throwable? = null
@@ -237,9 +239,51 @@ class RemoteBrowserViewModel(
         }
     }
 
+    /** Closes all agent-owned tabs sequentially, skipping personal PC tabs and reporting honest partial failures. */
+    fun closeAllAgentTabs() {
+        val snap = _uiState.value
+        if (snap.control.surface != RemoteBrowserSurface.BROWSER || snap.closingTabId != null ||
+            !snap.phoneMayOperate || !snap.hostAdvertisesControl || snap.liveAccess != RemoteBrowserLiveAccess.CONTROL ||
+            snap.unavailableReason == "disconnected"
+        ) return
+        val targets = snap.agentTabs.map { it.tabId }
+        if (targets.isEmpty()) return
+        _uiState.update { it.copy(closingTabId = targets.first(), errorMessage = null) }
+        viewModelScope.launch {
+            var lastFailure: Throwable? = null
+            var failedCount = 0
+            for (tabId in targets) {
+                _uiState.update { it.copy(closingTabId = tabId) }
+                try {
+                    client.closeTab(snap.control.threadId, tabId)
+                    onTabClosed(tabId)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    failedCount += 1
+                    lastFailure = error
+                }
+            }
+            _uiState.update {
+                it.copy(
+                    closingTabId = null,
+                    errorMessage = lastFailure?.let { e -> userMessage(e, R.string.b21_a14_close_tab_failed) } ?: it.errorMessage,
+                    leaveRequested = it.tabs.isEmpty() && failedCount == 0,
+                )
+            }
+        }
+    }
+
     fun consumeLeave() = _uiState.update { it.copy(leaveRequested = false) }
 
-    fun setAgentStepRunning(running: Boolean) = _uiState.update { it.copy(agentStepRunning = running) }
+    fun setAgentStepRunning(running: Boolean) = _uiState.update { state ->
+        val nextUrls = if (running != state.agentStepRunning && state.selectedTabId != null) {
+            state.knownUrlsByTabId - state.selectedTabId
+        } else {
+            state.knownUrlsByTabId
+        }
+        state.copy(agentStepRunning = running, knownUrlsByTabId = nextUrls)
+    }
 
     /** Resuming on the computer ends the stop this phone asked for, too. */
     fun setEmergencyStopped(stopped: Boolean?) = _uiState.update {
@@ -257,6 +301,7 @@ class RemoteBrowserViewModel(
             _uiState.update { it.copy(control = it.control.copy(controller = RemoteBrowserController.NONE, canOperate = false)) }
         }
         if (snap.tabs.any { it.tabId == tabId }) onTabs(snap.tabs.filterNot { it.tabId == tabId }, snap.ownersReady)
+        _uiState.update { it.copy(knownUrlsByTabId = it.knownUrlsByTabId - tabId) }
         if (_uiState.value.selectedTabId == tabId) {
             _uiState.update { it.copy(frame = null, streamUnavailableReason = "windowGone") }
         }
@@ -392,6 +437,7 @@ class RemoteBrowserViewModel(
         val normalized = mapRemoteBrowserTouch(layoutWidth, layoutHeight, mediaWidth, mediaHeight, x, y) ?: return emptyList()
         val point = toViewportPoint(normalized, viewport.first, viewport.second) ?: return emptyList()
         val events = remoteBrowserTapEvents(point)
+        invalidateKnownUrl(snap.selectedTabId)
         dispatch(events)
         return events
     }
@@ -427,9 +473,29 @@ class RemoteBrowserViewModel(
         return wheel
     }
 
-    fun goBack() = dispatchCommand(RemoteBrowserInput.HistoryBack)
-    fun goForward() = dispatchCommand(RemoteBrowserInput.HistoryForward)
+    fun goBack() {
+        invalidateKnownUrl(_uiState.value.selectedTabId)
+        dispatchCommand(RemoteBrowserInput.HistoryBack)
+    }
+
+    fun goForward() {
+        invalidateKnownUrl(_uiState.value.selectedTabId)
+        dispatchCommand(RemoteBrowserInput.HistoryForward)
+    }
+
     fun reload() = dispatchCommand(RemoteBrowserInput.Reload)
+
+    private fun invalidateKnownUrl(tabId: String?) {
+        if (tabId == null) return
+        _uiState.update { state ->
+            if (tabId in state.knownUrlsByTabId) state.copy(knownUrlsByTabId = state.knownUrlsByTabId - tabId) else state
+        }
+    }
+
+    private fun recordKnownUrl(tabId: String?, url: String) {
+        if (tabId.isNullOrBlank()) return
+        _uiState.update { it.copy(knownUrlsByTabId = it.knownUrlsByTabId + (tabId to url)) }
+    }
 
     fun updateAddress(text: String) {
         _uiState.update { it.copy(addressText = text, addressError = null) }
@@ -443,7 +509,7 @@ class RemoteBrowserViewModel(
             is RemoteBrowserAddressResult.Ok -> {
                 val tabId = snap.selectedTabId ?: snap.control.tabId
                 _uiState.update { it.copy(addressOpening = true, addressError = null, addressText = parsed.url) }
-                open(tabId) { client.openAddress(snap.control.threadId, tabId, parsed.url) }
+                open(tabId, navigatedUrl = parsed.url) { client.openAddress(snap.control.threadId, tabId, parsed.url) }
             }
         }
     }
@@ -464,12 +530,12 @@ class RemoteBrowserViewModel(
             is RemoteBrowserAddressResult.Rejected -> _uiState.update { it.copy(pageError = parsed.error.message) }
             is RemoteBrowserAddressResult.Ok -> {
                 _uiState.update { it.copy(addressOpening = true, pageError = null, errorMessage = null) }
-                open(tabId = null, onOpened = ::dismissNewTab) { client.openNewTab(snap.control.threadId, parsed.url) }
+                open(tabId = null, onOpened = ::dismissNewTab, navigatedUrl = parsed.url) { client.openNewTab(snap.control.threadId, parsed.url) }
             }
         }
     }
 
-    private fun open(tabId: String?, onOpened: () -> Unit = {}, request: suspend () -> RemoteBrowserOpenResult) {
+    private fun open(tabId: String?, onOpened: () -> Unit = {}, navigatedUrl: String? = null, request: suspend () -> RemoteBrowserOpenResult) {
         val epoch = controlEpoch
         // See takeControl: the token predates any claim made while the open is in flight (RN
         // useGoat2LiveView.ts:523-537 drops stale navigations).
@@ -488,6 +554,7 @@ class RemoteBrowserViewModel(
                 }
                 onOpened()
                 applyOpenResult(result, requestToken)
+                navigatedUrl?.let { recordKnownUrl(result.openedTabId ?: result.control.tabId ?: tabId, it) }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {

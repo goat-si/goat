@@ -5,7 +5,7 @@ import { useState } from "react";
 import type { ArtifactFacetCount, ArtifactRecord, MachineRef } from "@goat2/contracts-rs";
 import type { HostClient } from "../host/client.ts";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
-import { ARTIFACT_LIBRARY_PROJECT_FACETS, artifactsScopeKey, isArtifactLibraryOutdated as isOutdated, librarySource, servesArtifactLibrary, type ArtifactLibraryFilter } from "../host/artifacts.ts";
+import { ARTIFACT_LIBRARY_PROJECT_FACETS, artifactsScopeKey, isArtifactLibraryOutdated as isOutdated, librarySource, servesArtifactLibrary, type ArtifactLibraryFilter } from "@goat2/client";
 import { useArtifactFacets, useArtifactScopes, useArtifactsFeed, useArtifactWindows } from "../artifacts/useArtifacts.ts";
 import { ThreadId } from "@goat2/contracts";
 import { scopeThreadRef } from "@goat2/client/scoped-refs";
@@ -54,11 +54,8 @@ export interface SidebarArtifactTarget {
 const ROWS = 5;
 const NO_FILTER: ArtifactLibraryFilter = {};
 
-/**
- * The group's artifacts: how many there are and, once open, the newest. A machine with the library answers one count
- * request for all its projects, which every group shares, and one page per project of an open group. A machine without
- * it has its list read, up to its newest 2,000.
- */
+/** Groups share project counts per machine and load a page per project only when open.
+ * Hosts without the library expose at most their newest 2,000 artifacts. */
 function useProjectArtifacts(client: HostClient | null, targets: readonly SidebarArtifactTarget[], open: boolean) {
   const feed = useArtifactsFeed(client);
   const ready = feed.known && feed.available;
@@ -97,7 +94,6 @@ function useProjectArtifacts(client: HostClient | null, targets: readonly Sideba
   };
 }
 
-/** Opens an artifact where the person is: the active thread's right panel, else the Artifacts destination. */
 export function openSidebarArtifact(entry: SidebarArtifactEntry, activeThreadId: string | null) {
   if (activeThreadId) {
     useRightPanelStore.getState().openArtifact(scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(activeThreadId)), {

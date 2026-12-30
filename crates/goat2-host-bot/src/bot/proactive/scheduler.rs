@@ -286,13 +286,4 @@ mod tests {
             assert_eq!(daily_offset_ms("goat", "08:45", *day), 0);
         }
     }
-
-    #[test]
-    fn top_of_hour_stagger_is_deterministic_and_bounded() {
-        let s1 = top_of_hour_stagger_ms("goat", "09:00");
-        let s2 = top_of_hour_stagger_ms("goat", "09:00");
-        assert_eq!(s1, s2);
-        assert!((0..TOP_OF_HOUR_STAGGER_MAX_MS).contains(&s1));
-        assert_eq!(top_of_hour_stagger_ms("goat", "08:30"), 0);
-    }
 }

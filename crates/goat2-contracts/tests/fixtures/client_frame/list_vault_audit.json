@@ -1,0 +1,7 @@
+{
+  "type": "list_vault_audit",
+  "reqId": "r",
+  "clientRequestId": "c",
+  "id": "sec_1",
+  "cursor": "next-1"
+}

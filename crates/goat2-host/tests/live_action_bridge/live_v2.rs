@@ -1,6 +1,6 @@
 //! Exercise the actual Running host port. Only the engine and media handshake are fake.
 use super::pen_client::{MESH_ID, PHONE_ID, PHONE_KEY, SELF_NODE_ID, pen_client_stream};
-use super::{Id, State, create, test_config};
+use super::{Id, State, create, fake_config};
 use futures_util::{SinkExt, StreamExt};
 use goat2_contracts::{
     LiveV2Code, LiveV2Observation, LiveV2Payload as Payload, LiveV2ServerFrame as Frame,
@@ -45,7 +45,7 @@ impl ByokRealtimeBroker for Capture {
 
 async fn start(dir: &tempfile::TempDir) -> (Running, Arc<FakeEngine>) {
     let engine = Arc::new(FakeEngine::new(FakeScript::default()));
-    let host = start_with_engine(test_config(dir.path()), Some(engine.clone()))
+    let host = start_with_engine(fake_config(dir.path()), Some(engine.clone()))
         .await
         .unwrap();
     host.speech

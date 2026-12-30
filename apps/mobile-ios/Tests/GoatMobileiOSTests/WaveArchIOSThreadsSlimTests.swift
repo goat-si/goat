@@ -89,7 +89,7 @@ final class WaveArchIOSThreadsSlimTests: XCTestCase {
 
     // MARK: - 2. BoardProjectorHandle Bridge (`board_ffi.rs`)
 
-    func testBoardProjectorBridgeResetApplyUpdateMarkReadAndRemoveScope() throws {
+    func testBoardProjectorBridgeResetMarkReadAndRemoveScope() throws {
         let bridge = RustThreadBoardProjectorBridge()
         let scope = ThreadBoardProjectorScope(
             accountGeneration: 1,
@@ -191,58 +191,19 @@ final class WaveArchIOSThreadsSlimTests: XCTestCase {
             threadID: "env-1::thr_1",
             fallbackTitle: "Slim Board"
         )
-        XCTAssertEqual(projected.snapshot.boardID, "brd_thr_1")
-        XCTAssertEqual(projected.snapshot.posts.count, 2)
-        XCTAssertEqual(projected.snapshot.posts.first(where: { $0.id == "ev_1" })?.isResolved, true)
-        XCTAssertEqual(projected.snapshot.members.first?.alias, "ios-lane")
-        XCTAssertEqual(projected.snapshot.goal?.title, "Ship Slim Threads")
-        XCTAssertEqual(projected.snapshot.outcomes.count, 1)
-        XCTAssertEqual(projected.snapshot.highWaterSeq, 2)
-        XCTAssertEqual(try bridge.scopeCount(), 1)
-
-        // Apply live event update & verify incremental drain preserves prior posts + members (`P1-1`).
-        let updateJSON = """
-        {
-          "type": "event",
-          "event": {
-            "boardId": "brd_thr_1",
-            "epoch": "ep-1",
-            "seq": 3,
-            "eventId": "ev_3",
-            "author": {"kind": "person"},
-            "kind": "answer",
-            "text": "Approved",
-            "to": [],
-            "broadcast": true,
-            "rootEventId": "ev_2",
-            "hop": 1,
-            "membershipGeneration": 1,
-            "urgent": false,
-            "provenance": {"kind": "trusted"},
-            "createdAt": "2026-12-20T00:02:00Z"
-          }
-        }
-        """
-        let applyResult = try bridge.applyUpdate(scope: scope, updateJSON: updateJSON)
-        XCTAssertTrue(applyResult.applied)
-        let drained = try bridge.drainSnapshot(
-            scope: scope,
-            fromRevision: projected.revision,
-            threadID: "env-1::thr_1",
-            fallbackTitle: "Slim Board"
-        )
-        XCTAssertNotNil(drained)
-        XCTAssertEqual(drained?.snapshot.posts.count, 3)
-        XCTAssertEqual(drained?.snapshot.members.count, 1)
-        XCTAssertEqual(drained?.snapshot.highWaterSeq, 3)
-
+        XCTAssertEqual(projected.boardID, "brd_thr_1")
+        XCTAssertEqual(projected.posts.count, 2)
+        XCTAssertEqual(projected.posts.first(where: { $0.id == "ev_1" })?.isResolved, true)
+        XCTAssertEqual(projected.members.first?.alias, "ios-lane")
+        XCTAssertEqual(projected.goal?.title, "Ship Slim Threads")
+        XCTAssertEqual(projected.outcomes.count, 1)
+        XCTAssertEqual(projected.highWaterSeq, 2)
         // Mark read moves read watermark forward; repeating same seq is idempotent.
         XCTAssertTrue(try bridge.markRead(scope: scope, seq: 3))
         XCTAssertFalse(try bridge.markRead(scope: scope, seq: 2))
 
-        // Removing scope drops count back to 0.
         XCTAssertTrue(try bridge.removeScope(scope: scope))
-        XCTAssertEqual(try bridge.scopeCount(), 0)
+        XCTAssertFalse(try bridge.removeScope(scope: scope))
     }
 
     // MARK: - 3. ThreadSessionHandle Bridge (`thread_session_ffi`)

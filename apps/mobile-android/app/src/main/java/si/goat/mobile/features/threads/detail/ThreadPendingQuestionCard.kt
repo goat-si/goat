@@ -3,6 +3,8 @@ package si.goat.mobile.features.threads.detail
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.runtime.remember
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -155,11 +157,57 @@ internal fun ThreadPendingQuestionCard(
                     QuestionBlock(question, drafts, disabled, onSelectOption, onChangeCustomAnswer, attachmentControl)
                 }
             }
+            val confirmSecretSubmit = remember(request.requestId) { androidx.compose.runtime.mutableStateOf(false) }
+            val hasSecretInAnswers = request.questions.any { q ->
+                si.goat.mobile.features.secrets.ComposerSecretScanner.detect(drafts.customAnswer(q.id)).isNotEmpty()
+            }
+            if (confirmSecretSubmit.value) {
+                val isKo = ComposerCopy.isKorean()
+                androidx.compose.material3.AlertDialog(
+                    onDismissRequest = { confirmSecretSubmit.value = false },
+                    containerColor = colors.card,
+                    titleContentColor = colors.foreground,
+                    textContentColor = colors.foreground,
+                    title = { Text(if (isKo) "답변에 비밀 키가 포함되어 있습니다" else "Secret key detected in answer") },
+                    text = {
+                        Text(
+                            if (isKo) {
+                                "제출하기 전에 감지된 API 키나 토큰을 숨길 수 있습니다."
+                            } else {
+                                "You can remove detected API keys or tokens before submitting."
+                            },
+                        )
+                    },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            request.questions.forEach { q ->
+                                val raw = drafts.customAnswer(q.id)
+                                if (si.goat.mobile.features.secrets.ComposerSecretScanner.detect(raw).isNotEmpty()) {
+                                    onChangeCustomAnswer(q.id, si.goat.mobile.features.secrets.ComposerSecretScanner.redactDetected(raw))
+                                }
+                            }
+                            confirmSecretSubmit.value = false
+                        }) {
+                            Text(if (isKo) "키 숨기기" else "Hide key")
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = {
+                            confirmSecretSubmit.value = false
+                            onSubmit()
+                        }) {
+                            Text(if (isKo) "그대로 보내기" else "Send anyway", color = colors.danger)
+                        }
+                    },
+                )
+            }
             PendingActionButton(
                 label = stringResource(R.string.b23t_input_submit),
                 primary = canSubmit,
                 enabled = canOperateThread && !disabled && canSubmit,
-                onClick = onSubmit,
+                onClick = {
+                    if (hasSecretInAnswers) confirmSecretSubmit.value = true else onSubmit()
+                },
                 fullWidth = true,
                 maxLines = 2,
             )
@@ -240,14 +288,42 @@ private fun QuestionBlock(
 /** RN `CustomAnswerInput.tsx:30-40`: "Or type a custom answer", multi-line (A4 look row 23). */
 @Composable
 private fun CustomAnswerField(value: String, enabled: Boolean, onValueChange: (String) -> Unit) {
-    GoatTextField(
-        value = value,
-        onValueChange = onValueChange,
-        placeholder = stringResource(R.string.b23t_input_custom),
-        enabled = enabled,
-        singleLine = false,
-        minLines = 2,
-    )
+    val hasSecret = remember(value) { si.goat.mobile.features.secrets.ComposerSecretScanner.detect(value).isNotEmpty() }
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        GoatTextField(
+            value = value,
+            onValueChange = onValueChange,
+            placeholder = stringResource(R.string.b23t_input_custom),
+            enabled = enabled,
+            singleLine = false,
+            minLines = 2,
+        )
+        if (hasSecret) {
+            val isKo = ComposerCopy.isKorean()
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = if (isKo) "답변에 비밀 키가 포함되어 있습니다." else "Secret key detected in answer.",
+                    style = PendingNoteStyle,
+                    color = GoatTheme.colors.warning,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = if (isKo) "키 숨기기" else "Hide key",
+                    style = PendingNoteStyle.copy(fontWeight = FontWeight.Medium),
+                    color = GoatTheme.colors.focus,
+                    modifier = Modifier
+                        .clickable(enabled = enabled, role = Role.Button) {
+                            onValueChange(si.goat.mobile.features.secrets.ComposerSecretScanner.redactDetected(value))
+                        }
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                )
+            }
+        }
+    }
 }
 
 /** RN `ControlPill` danger "Stop", 44 square (`PendingUserInputCard.tsx:105-114`). */

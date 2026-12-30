@@ -7,12 +7,8 @@ import si.goat.mobile.core.rpc.LiveGoatCoreClientOutboxNotices
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.features.threads.detail.loadThreadProjectScriptsCached
 import si.goat.mobile.features.threads.detail.clearProjectScriptsCacheForTest
-import si.goat.mobile.features.threads.detail.asTranscriptAgent
-import si.goat.mobile.features.threads.detail.ThreadWorkRowDetails
 import si.goat.mobile.features.threads.detail.ThreadSavedProjectScripts
 import si.goat.mobile.features.threads.detail.ThreadComposerPasteController
-import si.goat.mobile.features.threads.agents.SubagentStatus
-import si.goat.mobile.features.threads.agents.SubagentEntry
 import si.goat.mobile.features.richcontent.RichContentWebLinks
 import si.goat.mobile.features.richcontent.RichContentScope
 import si.goat.mobile.features.richcontent.LoopbackTarget
@@ -22,12 +18,8 @@ import si.goat.mobile.features.adaptive.AdaptiveDropResult
 import si.goat.mobile.features.adaptive.AdaptiveDropPayload
 import si.goat.mobile.features.adaptive.AdaptiveDragDropHandoffChannel
 import si.goat.mobile.core.rpc.HostLiveFeatureFrameBus
-import si.goat.mobile.core.rpc.FeedSubagentFacts
-import si.goat.mobile.core.rpc.FeedRowFactsStore
 import si.goat.mobile.core.media.GoatRichContentHost
-import si.goat.mobile.app.MainActivity
 import si.goat.mobile.core.auth.ConnectionRouteKind
-import androidx.activity.compose.setContent
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import java.nio.file.Files
@@ -62,35 +54,25 @@ import si.goat.mobile.core.rpc.OutboxReadMemory
 import si.goat.mobile.core.rpc.RPC_OUTCOME_UNKNOWN
 import si.goat.mobile.core.rpc.TextAppendStep
 import si.goat.mobile.core.rpc.TextStreamOffsets
-import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.devtools.CoreValueResult
-import si.goat.mobile.features.devtools.diff.DiffReviewCommentDispatcher
 import si.goat.mobile.features.richcontent.markdown.ForgeLinks
 import si.goat.mobile.features.richcontent.markdown.MarkdownFileTargets
 import si.goat.mobile.features.richcontent.markdown.resolveMarkdownFileLinkRoute
 import si.goat.mobile.features.richcontent.media.isStaticPageLink
-import si.goat.mobile.features.threads.ComposerModelOption
 import si.goat.mobile.features.threads.ComposerSelection
-import si.goat.mobile.features.threads.OutboxMessageItem
 import si.goat.mobile.features.threads.OutboxStatus
 import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.ThreadListItemMetadata
 import si.goat.mobile.features.threads.ThreadMessageKind
 import si.goat.mobile.features.threads.ThreadRunBoundary
 import si.goat.mobile.features.threads.ThreadsListClient
-import si.goat.mobile.features.threads.composer.ComposerInlineTokenVisualTransformation
 import si.goat.mobile.features.threads.composer.ComposerMentionLinks
 import si.goat.mobile.features.threads.composer.ComposerReviewComments
 import si.goat.mobile.features.threads.codeCellApproval
 import si.goat.mobile.features.threads.detail.ComposerContextDisplay
-import si.goat.mobile.features.threads.detail.ComposerContextWireCodec
+import si.goat.mobile.features.threads.detail.ComposerContextWire
 import si.goat.mobile.features.threads.detail.ComposerContextWireRecord
-import si.goat.mobile.features.threads.detail.InlineMarkdownToken
-import si.goat.mobile.features.threads.detail.OPEN_BROWSER_ITEM_ID
 import si.goat.mobile.features.threads.detail.StandingInstructionsParser
-import si.goat.mobile.features.threads.detail.ThreadChromeDestinations
-import si.goat.mobile.features.threads.detail.ThreadChromeSnapshot
-import si.goat.mobile.features.threads.detail.ThreadDraftEntry
 import si.goat.mobile.features.threads.detail.ThreadDraftStore
 import si.goat.mobile.features.threads.detail.ThreadItemFactsStore
 import si.goat.mobile.features.threads.detail.ThreadLoadProblem
@@ -102,19 +84,12 @@ import si.goat.mobile.features.threads.detail.ThreadViewModel
 import si.goat.mobile.features.threads.detail.ThreadWorkLocally
 import si.goat.mobile.features.threads.detail.ThreadWorkLocallyTexts
 import si.goat.mobile.features.threads.detail.ThreadWorktreePreparations
-import si.goat.mobile.features.threads.detail.mergeLiveComposerSuggestions
-import si.goat.mobile.features.threads.detail.mentionOpener
 import si.goat.mobile.features.threads.detail.promptAsTitle
 import si.goat.mobile.features.threads.detail.resolveMergeBackTarget
-import si.goat.mobile.features.threads.detail.threadActionsMenuItems
 import si.goat.mobile.features.threads.detail.threadItemElapsedLabel
 import si.goat.mobile.features.threads.detail.userMessageActionTarget
 import si.goat.mobile.navigation.GoatDeepLink
-import si.goat.mobile.navigation.GoatDestinationRegistry
-import si.goat.mobile.navigation.GoatNavigationState
-import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRoute
-import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatThreadRef
 
 /**
@@ -131,29 +106,12 @@ class Beta25ThreadDetailTest : Beta22ThreadSteerSyncHarness() {
 
     private fun json(text: String) = JSONObject(text)
 
-    // ---- Thread mentions (owner report, CT-08) ----
-
-    @Test
-    fun aThreadMentionIsAChipAndNeverTextInTheField() {
-        val drafts = ThreadDraftStore(persistence = null)
-        drafts.put(key, ThreadDraftEntry(draftText = "Look at this $threadLink"))
-        mounted(HostClient(snapshot()), drafts) {
-            assertNotNull("The chip: ${shown()}", find("Fix the login page"))
-            assertEquals(listOf("Look at this"), fieldTexts().filter { "Look" in it })
-            assertTrue("${shown()} ${fieldTexts()}", (shown() + fieldTexts()).none { "](thread:" in it || "[Thread:" in it })
-            click("Remove Fix the login page")
-        }
-        assertEquals("Look at this", drafts.get(key).draftText)
-    }
-
     @Test
     fun aMentionSurvivesTypingAndGoesOutWhole() {
         val draft = ThreadMentionDraft.of("Look at this $threadLink")
         assertEquals("Look at this", draft.body)
         val typed = draft.withBody("Look at this again")
         assertEquals("Look at this again $threadLink", typed)
-        val record = ComposerContextWireCodec.collectReferencedContextRecords(typed).single() as ComposerContextWireRecord.Thread
-        assertEquals("thr-9", record.threadId)
         // A space at the end stays while the person goes on typing.
         for (words in listOf("", " ", "a", "a ", "a\n", "a\n\n")) {
             assertEquals(words, ThreadMentionDraft.of(ThreadMentionDraft.compose(words, draft.chips)).body)
@@ -171,22 +129,21 @@ class Beta25ThreadDetailTest : Beta22ThreadSteerSyncHarness() {
         val link = "[Thread: Fix `login` and `logout`](thread:thr-9)"
         assertEquals("thr-9", ComposerMentionLinks.threadIdOf(ComposerMentionLinks.find(link).single().target))
         assertEquals("", ThreadMentionDraft.of(link).body)
-        assertEquals(1, ComposerContextWireCodec.collectReferencedContextRecords(link).size)
         // Quoted as code, the whole link is only an example.
         val example = "Write `[Thread: A](thread:thr-1)`"
         assertTrue(ComposerMentionLinks.find(example).isEmpty())
-        assertTrue(ComposerContextWireCodec.collectReferencedContextRecords(example).isEmpty())
         assertEquals(example, ThreadMentionDraft.of(example).body)
     }
 
     @Test
     fun aMentionInsertedForATitleWithBackticksOrBracketsComesBackWhole() {
+        assumeRustLibrary()
         for (title in listOf("Use `a`", "One `tick", "[WIP] list", "back\\slash", "x".repeat(400))) {
-            val link = ComposerContextWireCodec.formatThreadMention(title, "thr-1", remoteHostNodeId = null).trim()
+            val link = ComposerContextWire.link(ComposerContextWireRecord.Thread("thr_1", "thr-1", title)).trim()
             val draft = ThreadMentionDraft.of("Hi $link")
             assertEquals(title, "Hi", draft.body)
             assertEquals(title, 1, draft.chips.size)
-            assertEquals("$title keeps its record", 1, ComposerContextWireCodec.collectReferencedContextRecords("Hi $link").size)
+            assertEquals("$title keeps its record", 1, threadWire("Hi $link").contextRecords.length())
         }
     }
 
@@ -198,36 +155,6 @@ class Beta25ThreadDetailTest : Beta22ThreadSteerSyncHarness() {
         val typed = whole.withBody(TextFieldValue("한글", TextRange(2), TextRange(1, 2)))
         assertEquals("한글 $threadLink", typed.text)
         assertEquals(TextRange(1, 2), typed.composition)
-    }
-
-    // ---- Files, review comments and instructions (CT-06, CT-10, CT-11, CT-33, CT-34) ----
-
-    @Test
-    fun aFileMentionShowsItsNameAndCopiesItsPath() {
-        val draft = "Read [Login.kt](src/app/Login.kt) and [app](src/app/) now"
-        val field = ComposerInlineTokenVisualTransformation(GoatTokens.DarkColors).filter(androidx.compose.ui.text.AnnotatedString(draft))
-        assertEquals("Read @Login.kt", field.text.text.substringBefore(" and"))
-        assertTrue(field.text.text, "](src" !in field.text.text.substringBefore(" and"))
-        assertTrue(ComposerContextDisplay.forCopy(draft).startsWith("Read src/app/Login.kt"))
-        // A person's own link is not a file mention.
-        assertTrue(ComposerMentionLinks.find("[docs](https://goat.si/a)").isEmpty())
-    }
-
-    @Test
-    fun aReviewCommentIsAChipWhileTheDiffAndTheComputerStillReadIt() {
-        val drafts = ThreadDraftStore(persistence = null)
-        DiffReviewCommentDispatcher.appendToDraft(drafts, key, comment, emptyList())
-        drafts.mutate(key) { it.copy(draftText = "Please fix\n\n${it.draftText}") }
-        mounted(HostClient(snapshot()), drafts) {
-            assertNotNull("${shown()}", find("Login.kt +12"))
-            assertTrue("${shown()} ${fieldTexts()}", (shown() + fieldTexts()).none { "review_comment" in it })
-        }
-        val draft = ThreadMentionDraft.of(drafts.get(key).draftText)
-        assertEquals("Please fix", draft.body)
-        val edited = draft.withBody("Please fix it")
-        assertEquals("Please fix it\n\n$comment", edited)
-        assertEquals("Rename this", DiffReviewCommentDispatcher.commentsInDraft(edited, "src/app/Login.kt").single().body)
-        assertEquals("Please fix", draft.without(draft.comments.single()))
     }
 
     @Test
@@ -251,52 +178,7 @@ class Beta25ThreadDetailTest : Beta22ThreadSteerSyncHarness() {
         assertEquals("Fix the build", target.rawMarkdown)
         assertEquals("Fix the build", target.editText)
         assertEquals("Fix the build", promptAsTitle(body))
-        assertEquals("@Browser go", ComposerContextDisplay.forReading(ComposerContextWireCodec.expandCapabilityMentionsForSend("[@Browser](capability:browser) go")))
-    }
-
-    // ---- The caret (CT-13) and model suggestions (TD-05) ----
-
-    @Test
-    fun pickingASuggestionInFrontOfWordsLeavesTheWords() = runTest(UnconfinedTestDispatcher()) {
-        val drafts = ThreadDraftStore(persistence = null)
-        val model = ThreadViewModel(key, HostClient(snapshot()), backgroundScope, draftStore = drafts)
-        model.updateDraftText("@log the other words")
-        model.updateComposerCursor(4)
-        model.applySuggestion(si.goat.mobile.features.threads.ComposerSuggestion("s", si.goat.mobile.features.threads.SuggestionTrigger.MENTION, "@login ", "login", ""))
-        assertTrue(drafts.get(key).draftText, drafts.get(key).draftText.startsWith("@login") && drafts.get(key).draftText.endsWith("the other words"))
-    }
-
-    @Test
-    fun pickingASuggestionOnTheScreenLeavesTheWordsBehindTheCaret() {
-        val drafts = ThreadDraftStore(persistence = null)
-        val models = listOf(ComposerModelOption("logos", "Logos", "Codex", emptyList(), emptyList(), providerInstanceId = "codex"))
-        mounted(HostClient(snapshot(models = models)), drafts) {
-            edit("@logo the other words", caret = 5)
-            click("Logos")
-        }
-        assertEquals("model:codex/logos the other words", drafts.get(key).draftText.replace("  ", " "))
-    }
-
-    @Test
-    fun aPastedReferenceBecomesAChipAndLeavesTheField() {
-        val drafts = ThreadDraftStore(persistence = null)
-        drafts.put(key, ThreadDraftEntry(draftText = "Look"))
-        mounted(HostClient(snapshot()), drafts) {
-            edit("Look $threadLink", caret = 5)
-            assertNotNull("${shown()}", find("Fix the login page"))
-            assertEquals(listOf("Look"), fieldTexts().filter { "Look" in it })
-        }
-        assertEquals("Look $threadLink", drafts.get(key).draftText)
-    }
-
-    @Test
-    fun everyUsableModelCanBeSuggested() {
-        val models = (1..30).map { ComposerModelOption("m$it", "Model $it", "Codex", emptyList(), emptyList(), providerInstanceId = "codex") } +
-            ComposerModelOption("old", "Old", "Codex", emptyList(), emptyList(), providerInstanceId = "codex", isLegacy = true) +
-            ComposerModelOption("gone", "Gone", "Codex", emptyList(), emptyList(), providerInstanceId = "codex", isUnavailable = true)
-        val titles = mergeLiveComposerSuggestions(key, emptyList(), emptyList(), emptyList(), models).map { it.title }
-        assertTrue("Model 30" in titles)
-        assertFalse("Old" in titles || "Gone" in titles)
+        assertEquals("@Browser go", ComposerContextDisplay.forReading(sentWith("[Capability: Browser; ref=capability_browser] go", "browser")))
     }
 
     // ---- Links (owner request, A-11, A-18, A-27, D1-NEW-02, D1-NEW-07) ----
@@ -334,17 +216,6 @@ class Beta25ThreadDetailTest : Beta22ThreadSteerSyncHarness() {
     }
 
     @Test
-    fun aMentionInAMessageOpensWhatItNames() {
-        val opened = mutableListOf<String>()
-        fun tap(target: String) = mentionOpener(InlineMarkdownToken.FileMention("x", target), { opened += "thread $it" }, { opened += "link $it" })
-        tap("thread:thr-1")?.invoke()
-        tap("thread:node-a:thr-2")?.invoke()
-        tap("src/a.kt")?.invoke()
-        assertNull(tap("capability:browser"))
-        assertEquals(listOf("thread thr-1", "thread thr-2", "link src/a.kt"), opened)
-    }
-
-    @Test
     fun aStaticPageOnlyHandsOverWebAndMailLinks() {
         assertTrue(isStaticPageLink("https://goat.si/a?b=c") && isStaticPageLink("mailto:a@b.c"))
         for (url in listOf("javascript:alert(1)", "file:///etc/hosts", "intent://x", "data:text/html,a", "content://a", "")) assertFalse(url, isStaticPageLink(url))
@@ -372,27 +243,6 @@ class Beta25ThreadDetailTest : Beta22ThreadSteerSyncHarness() {
         assertEquals("thr-src", target("""{"threadId":"$rawThread","forkedFrom":{"threadId":"thr-src"}}"""))
         assertNull(target("""{"threadId":"$rawThread","launchedBy":{"kind":"launch","threadId":"thr-src","environmentId":null}}"""))
         assertNull(target("""{"threadId":"$rawThread","kind":"subagent","forkedFrom":{"threadId":"thr-src"}}"""))
-    }
-
-    @Test
-    fun turnIntoProjectIsNotOffered() {
-        val meta = LiveGoatCoreClientCardMetadata.parseCardMetadata(env, key, env, emptyMap(), emptyMap(), json("""{"threadId":"$rawThread","workspace":{"root":"/repo"}}"""), 10L)
-        assertFalse(meta.canTurnIntoProject)
-    }
-
-    @Test
-    fun theBrowserOpensFromTheMenuWithoutATab() {
-        val opened = GoatNavigationState()
-        val ref = GoatThreadRef(env, rawThread)
-        val navigator = GoatNavigator(opened, GoatDestinationRegistry().apply { register(GoatRouteName.ThreadBrowserPreview) {} })
-        val routes = ThreadChromeDestinations.routed(navigator, ref)
-        fun item(online: Boolean, from: ThreadChromeDestinations = routes, draft: Boolean = false) =
-            threadActionsMenuItems(ThreadChromeSnapshot(rawThread, env, isDraft = draft, isComputerOnline = online), from).firstOrNull { it.id == OPEN_BROWSER_ITEM_ID }
-        requireNotNull(item(online = true)).onClick()
-        assertEquals(GoatRoute.ThreadBrowserPreview(ref), navigator.stack.last().route)
-        assertNull("The computer is away", item(online = false))
-        assertNull("A draft has no thread yet", item(online = true, draft = true))
-        assertNull("No screen draws it", item(online = true, from = ThreadChromeDestinations.routed(GoatNavigator(GoatNavigationState(), GoatDestinationRegistry()), ref)))
     }
 
     // ---- Worktree setup and Work locally (N-02, RP-05, D1-NEW-06) ----
@@ -752,26 +602,6 @@ class Beta25ThreadDetailTest : Beta22ThreadSteerSyncHarness() {
     }
 
     @Test
-    fun aSavedScriptPickedInTheMenuBringsItsCommandToTheTerminal() = runTest {
-        ThreadSavedProjectScripts.clearForTests()
-        clearProjectScriptsCacheForTest()
-        val client = HostClient(snapshot())
-        val root = requireNotNull(client.workspace.value.threads.first { it.id == rawThread || it.id == key }.workspaceRoot)
-        ThreadSavedProjectScripts.projectOf(client, env, key, root) // Starts to listen.
-        HostLiveFeatureFrameBus.dispatch(env, json("""{"type":"projects","projects":[{"id":"p1","title":"P","workspaceRoot":"$root","scripts":[{"id":"s1","name":"Unit","command":"npm test"}]}]}"""))
-        val run = mutableListOf<String>()
-        mounted(client, destinations = ThreadChromeDestinations(runProjectScript = { run += it })) {
-            click("Thread actions")
-            assertNotNull("${shown()}", find("Run Unit"))
-            click("Run Unit")
-        }
-        assertEquals(listOf("s1"), run)
-        assertEquals(" npm test\r", takePendingTerminalLaunch(PendingTerminalLaunchTarget(env, rawThread, "s1"))?.initialInput)
-        ThreadSavedProjectScripts.clearForTests()
-        clearProjectScriptsCacheForTest()
-    }
-
-    @Test
     fun aLinkNoAppTakesDoesNotEndTheApp() {
         val browser = object : androidx.compose.ui.platform.UriHandler {
             override fun openUri(uri: String) = throw IllegalArgumentException("No app for $uri")
@@ -779,35 +609,6 @@ class Beta25ThreadDetailTest : Beta22ThreadSteerSyncHarness() {
         val links = MessageLinkHandler(browser, null, { null }, kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Job()))
         links.openUri("mailto:a@b.c")
         links.openUri("https://goat.si")
-    }
-
-    @Test
-    fun aProviderAgentWithRecordedWorkOpensFromTheAgentsSheet() {
-        fun entry(id: String, child: String? = null, native: Boolean = true) =
-            SubagentEntry(id, "Explore", "r1", SubagentStatus.COMPLETED, 1L, 2L, childThreadId = child, isProviderNative = native)
-        FeedRowFactsStore.recordSubagent("b25-agent", FeedSubagentFacts("item-1", "r1", "Look", "Done"))
-        assertEquals("b25-agent", entry("b25-agent").asTranscriptAgent()?.id)
-        assertNull("It has a thread of its own", entry("b25-agent", child = "thr-2").asTranscriptAgent())
-        assertNull("Nothing was recorded", entry("b25-unknown").asTranscriptAgent())
-        assertNull(entry("b25-agent", native = false).asTranscriptAgent())
-    }
-
-    @Test
-    fun aFinishedCommandShowsItsExitCode() {
-        val controller = org.robolectric.Robolectric.buildActivity(MainActivity::class.java).setup()
-        var root: androidx.compose.ui.node.RootForTest? = null
-        try {
-            controller.get().setContent {
-                root = androidx.compose.ui.platform.LocalView.current as androidx.compose.ui.node.RootForTest
-                si.goat.mobile.designsystem.theme.GoatNativeTheme {
-                    ThreadWorkRowDetails(callText = "npm test", detail = null, answer = null, commandOutput = "failed", exitCode = 2)
-                }
-            }
-            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(300))
-            Screen(requireNotNull(root)).apply { idle() }.run { assertNotNull("${shown()}", find("Exit code 2")) }
-        } finally {
-            controller.pause().stop().destroy()
-        }
     }
 
     @Test

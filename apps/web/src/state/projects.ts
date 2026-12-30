@@ -1,17 +1,6 @@
-// Seam (lane F, then lane P3-F): replaces v1 apps/web/src/state/projects.ts @916b5cc. v1 builds these atoms with
-// client-runtime createProjectEnvironmentAtoms (projectCommands.ts:82-200) over its environment RPC; GOAT 2 answers
-// them from the host's workspace frames (seam/goat2/files/hostFiles.ts) with v1's inputs, results and errors, so the
-// lifted file viewer, projectFilesQueryState and save coordinator run unchanged:
-// - readFile (workspace_read_file): read afresh whenever refreshed (v1 staleTimeMs 0); failures are v1
-//   ProjectReadFileError with the host's v1 ProjectFileFailure reason.
-// - listEntries (workspace_list_entries), optimisticFile (v1's per-file atom of unsaved edits, unchanged).
-// - writeFile (workspace_write_file): v1 input (expectedVersion guards against changes on disk), v1 result; also what
-//   ProposedPlanCard's "Save to workspace" runs (lane F / Wave 2C), through the timeline's host client if no Files tab
-//   installed one. A path that is not workspace-relative fails as v1 workspace_path_outside_root before the host.
-// - fileMetadata: v1 reads metadata only for host files outside a workspace (absolute paths); GOAT 2 opens those in a
-//   later P3-F slice, so it fails with that reason.
-// - searchEntries (workspace_search_entries): live workspace entry search through hostFiles.ts.
-// Listed in docs/PROVENANCE.md (v1 bridge table).
+// Workspace reads refresh on demand and preserve ProjectFileFailure reasons.
+// Writes require relative paths and use expectedVersion to guard against disk edits.
+// The timeline can save without a Files tab. Absolute file metadata is unavailable here.
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import { AsyncResult, Atom } from "effect/reactivity";
@@ -155,8 +144,6 @@ export const projectEnvironment = {
       }
     },
   } satisfies AtomCommand<Target<ProjectWriteFileInput>, ProjectWriteFileResult, Error>,
-  // G20: v1 CommandPalette adds a project by calling projectEnvironment.create -> handleNewThread.
-  // Bridges onto GOAT 2's host open_project_folder command via PaletteHostPort.
   create: {
     label: "project:create",
     run: async (_registry, target: Target<{

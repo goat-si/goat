@@ -1,6 +1,4 @@
-// 1-Click Multi-Workspace Slack OAuth v2 panel rendered at the top of Settings > Channels > Slack
-// when the host advertises `host_status.botChannels`. Supports connecting multiple Slack workspaces,
-// focus reconciliation via `channelOAuth`, manual handoff fallback, and per-workspace controls.
+// Reconcile Slack OAuth on focus after browser handoff and support manual completion.
 import { useState } from "react";
 import type { ChannelConnectionConfig } from "@goat2/client/bot-channels";
 import type { ChannelOAuthStartResult } from "@goat2/contracts-rs";

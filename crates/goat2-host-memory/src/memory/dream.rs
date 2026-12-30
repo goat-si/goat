@@ -1,9 +1,5 @@
-//! Auto-summarizer, fact-checked dreaming consolidation engine, watermark persistence,
-//! conflict resolution, stale-entry decay, and background scheduler hook.
-//!
-//! All consolidation writes pass through [`MemoryService`] so secret refusal,
-//! anti-resurrection tombstones, history, derived FTS indexing, and multi-device
-//! sync stay consistent.
+//! Scheduled, fact-checked memory consolidation. Route writes through [`MemoryService`] to
+//! enforce secret checks and tombstones and maintain history, FTS and peer sync.
 
 pub use goat2_contracts::limits::{
     MEMORY_BOT_L1_MAX_CHARS, MEMORY_DREAM_INTERVAL_SECS, MEMORY_DREAM_MAX_ENTRIES_PER_RUN,
@@ -53,11 +49,7 @@ mod fearless_pruning_recovery_tests;
 mod fearless_pruning_tests;
 mod page_family;
 #[cfg(test)]
-mod pressure_tests;
-#[cfg(test)]
 mod safety_layers_tests;
-#[cfg(test)]
-mod tier_rank_tests;
 mod topic_routing;
 #[cfg(test)]
 mod utf8_boundary_tests;
@@ -381,7 +373,6 @@ impl MemoryDreamEngine {
         *self.provider_pool.lock().unwrap_or_else(|p| p.into_inner()) = pool;
     }
 
-    /// Returns the currently configured provider pool.
     pub fn provider_pool(&self) -> Arc<dyn DreamProviderPool> {
         self.provider_pool
             .lock()
@@ -397,7 +388,6 @@ impl MemoryDreamEngine {
             .unwrap_or_else(|p| p.into_inner()) = consolidator;
     }
 
-    /// Returns the currently configured semantic consolidator.
     pub fn semantic_consolidator(&self) -> Arc<dyn DreamSemanticConsolidator> {
         self.semantic_consolidator
             .lock()
@@ -413,7 +403,6 @@ impl MemoryDreamEngine {
             .unwrap_or_else(|p| p.into_inner()) = runner;
     }
 
-    /// Returns the currently configured Agentic Dreaming runner.
     pub fn agentic_runner(&self) -> Arc<dyn DreamAgenticRunner> {
         self.agentic_runner
             .lock()
@@ -421,9 +410,7 @@ impl MemoryDreamEngine {
             .clone()
     }
 
-    /// Resolves the live Dreaming execution mode & model for `cfg` against the current provider
-    /// pool, returning `(resolution, mode_label)` where `mode_label` is `"agentic"` or
-    /// `"deterministic"`.
+    /// Resolve the live provider pool to a model and mode (`agentic` or `deterministic`).
     pub fn resolve_effective_model(
         &self,
         cfg: &goat2_contracts::MemoryDreamModelConfig,
@@ -486,7 +473,6 @@ impl MemoryDreamEngine {
         *self.leader_oracle.lock().unwrap_or_else(|p| p.into_inner()) = oracle;
     }
 
-    /// Returns the currently configured leader oracle.
     pub fn leader_oracle(&self) -> Arc<dyn DreamLeaderOracle> {
         self.leader_oracle
             .lock()
@@ -538,7 +524,6 @@ impl MemoryDreamEngine {
         self.auto_check.notify_one();
     }
 
-    /// Returns the engine's configured memory root directory.
     pub fn memory_root(&self) -> &Path {
         &self.memory_root
     }
@@ -576,15 +561,10 @@ impl MemoryDreamEngine {
             .clone()
     }
 
-    /// Returns the watermark store associated with this engine.
     pub fn watermark_store(&self) -> DreamWatermarkStore {
         DreamWatermarkStore::new(self.memory_root.clone())
     }
 }
-
-// ---------------------------------------------------------------------------
-// Target file parsing, conflict resolution, and maintenance
-// ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone)]
 struct ParsedBullet {
@@ -873,10 +853,6 @@ fn atomic_write_bytes_no_symlinks(abs: &Path, bytes: &[u8]) -> Result<(), Memory
     }
     Ok(())
 }
-
-// ---------------------------------------------------------------------------
-// Unit & async tests
-// ---------------------------------------------------------------------------
 
 /// Write options for transactional dream commits: pin pre/after images for revert and leave the
 /// run record to the single `Dreaming` run the service appends for the whole commit.

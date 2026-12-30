@@ -9,7 +9,7 @@ import type { ThreadCard } from "../../host/wire.ts";
 import type { HostClient } from "../../host/client.ts";
 import type { OutboxEntry } from "../../host/outbox.ts";
 import type { ConnectionState } from "../../host/transport.ts";
-import type { DerivedThread } from "../../host/deriveThread.ts";
+import type { DerivedThread } from "@goat2/client";
 import { buildPendingTimelineMessages, hasActiveOutboxEntries } from "../../host/pendingTimeline.ts";
 import { outboxBotTarget } from "../../composer/botTargetRecord.ts";
 import { NO_QUEUED, NO_STEERING, useSteerHandoff } from "../../host/steerHandoff.ts";
@@ -21,9 +21,7 @@ export function useThreadPendingTimeline({ card, viewId, thread, caughtUp, hostO
   /** The thread on screen (its key); a new one forgets the steers seen. */
   readonly viewId: string | null;
   readonly thread: Pick<DerivedThread, "queued" | "steering" | "starting" | "acceptedClientRequestIds">;
-  /** The loaded log has caught up with the host. */
   readonly caughtUp: boolean;
-  /** Every unlogged message of this host (the snapshot's outbox). */
   readonly hostOutbox: ReadonlyArray<OutboxEntry>;
   readonly running: boolean;
   readonly fenced: boolean;

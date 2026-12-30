@@ -1,4 +1,3 @@
-// Closing the inspector's face editor from outside it: a press anywhere else, or Escape.
 import { useRef, type RefObject } from "react";
 import { useDocumentListener, useWindowListener } from "../../hooks/useGlobalListener.ts";
 import { isImeComposingEvent } from "../../ui-state/ime.ts";

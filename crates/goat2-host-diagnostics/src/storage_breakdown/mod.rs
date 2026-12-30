@@ -1,16 +1,9 @@
-//! Per-category host storage disk breakdown and TOCTOU-safe bounded cleanup.
-//!
-//! Provides a reusable service (`StorageBreakdownService`) that:
-//! 1. Computes logical disk usage across four explicit host storage categories
-//!    (`ThreadDbsWal`, `AttachmentsBlobs`, `ManagedWorktrees`, `ScratchCaches`) plus per-thread
-//!    attribution, without following symlinks/reparse points or crossing mount boundaries.
-//!    Sizes are logical file bytes (including shared clone blocks or hardlinks) and do not imply
-//!    reclaimable filesystem blocks.
-//! 2. Executes TOCTOU-safe, strictly bounded cleanup confined exclusively to managed scratch and
-//!    cache sub-roots beneath `data_dir` (`tmp`, `temp`, `cache`, `caches`, `scratch`) or a
-//!    validated external `cache_root` (`scratch`, `derived`, `cache`, `tmp`). Cleanup refuses
-//!    symlinks/reparse points, mount escapes, active/locked thread artifacts (including live OS
-//!    `flock` locks), and any target exceeding configured cumulative file/byte/entry/depth bounds.
+//! [StorageBreakdownService] reports logical bytes per category and thread. Clones and hard
+//! links may share blocks, so totals cannot predict reclaimed space. Never follow symlinks,
+//! reparse points or mount crossings. Cleanup accepts only managed subtrees of `data_dir`
+//! (`tmp`, `temp`, `cache`, `caches`, `scratch`) or a validated external cache (`scratch`,
+//! `derived`, `cache`, `tmp`). Refuse active or locked artifacts and enforce cumulative
+//! file, byte and entry budgets plus a depth limit.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -22,6 +15,7 @@ use serde::{Deserialize, Serialize};
 mod details;
 #[cfg(not(unix))]
 mod fallback;
+mod scan;
 #[cfg(unix)]
 pub(crate) mod unix;
 #[cfg(unix)]
@@ -365,9 +359,11 @@ impl StorageBreakdownService {
     ) -> DiskUsageBreakdown {
         let normalized_active = normalize_active_ids(active_thread_ids);
         #[cfg(unix)]
-        let mut report = unix::scan_breakdown(self, limits, &normalized_active);
+        let mut report =
+            scan::scan_breakdown::<unix::UnixBackend>(self, limits, &normalized_active);
         #[cfg(not(unix))]
-        let mut report = fallback::scan_breakdown(self, limits, &normalized_active);
+        let mut report =
+            scan::scan_breakdown::<fallback::FallbackBackend>(self, limits, &normalized_active);
         report.details = details::scan(&self.data_dir, limits);
         report
     }
@@ -587,8 +583,7 @@ pub(crate) fn matches_active_thread_component(
     false
 }
 
-/// Validates that `rel` is a clean relative path targeting a proper descendant beneath an allowed
-/// managed sub-root of `scope`, with no traversal components or protected/active artifact names.
+/// Require a clean relative descendant of a managed root without active or protected names.
 pub(crate) fn validate_relative_target(
     scope: CleanupScope,
     rel: &Path,
@@ -683,8 +678,7 @@ pub(crate) fn validate_relative_target(
     Ok(parts)
 }
 
-/// Validates that an external `cache_root` is a non-symlink directory that does not overlap
-/// `data_dir`, `HOME`, the filesystem root, or any `.goat2*` live data home.
+/// Reject links, filesystem roots, data overlap, live `.goat2*` homes and `HOME` or its parents.
 #[cfg(unix)]
 pub(crate) fn validate_external_cache_root(
     cache_root: &Path,

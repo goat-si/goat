@@ -127,66 +127,24 @@ final class Build18BotsHubProposalsTests: XCTestCase {
         }
     }
 
-    private static func buildSamplePenQrV2Base64URL(nodeByte: UInt8, pubByte: UInt8) -> String {
-        let expiresAt: UInt32 = 1_900_000_000
-        var bytes: [UInt8] = [2]
-        bytes.append(contentsOf: Array(repeating: nodeByte, count: 16))
-        bytes.append(contentsOf: Array(repeating: pubByte, count: 32))
-        bytes.append(contentsOf: Array(repeating: 0x33, count: 32))
-        bytes.append(UInt8((expiresAt >> 24) & 0xFF))
-        bytes.append(UInt8((expiresAt >> 16) & 0xFF))
-        bytes.append(UInt8((expiresAt >> 8) & 0xFF))
-        bytes.append(UInt8(expiresAt & 0xFF))
-        let relayASCII = Array("wss://158-180-76-7.sslip.io".utf8)
-        bytes.append(1)
-        bytes.append(UInt8(relayASCII.count))
-        bytes.append(contentsOf: relayASCII)
-        bytes.append(0)
-        return Data(bytes).base64EncodedString()
-            .replacingOccurrences(of: "+", with: "-")
-            .replacingOccurrences(of: "/", with: "_")
-            .replacingOccurrences(of: "=", with: "")
+
+    @MainActor
+    private func makeLiveClient() -> (LiveGoatCoreClient, FakeNativeClientBridge) {
+        let bridge = FakeNativeClientBridge()
+        let store = NativePairedMachineStore(backend: InMemoryKeychainForRealHub())
+        let client = LiveGoatCoreClient(bridge: bridge, identity: .preview, machineStore: store, enableNetworkMonitor: false)
+        return (client, bridge)
     }
 
     @discardableResult
     private static func pairHost(
-        client: LiveGoatCoreClient,
-        bridge: FakeNativeClientBridge,
-        environmentID: String,
-        label: String,
-        seedByte: UInt8,
-        capabilities: [String] = ["host_memory", "bot_chat_tabs/1", "artifacts/1"]
+        client: LiveGoatCoreClient, bridge: FakeNativeClientBridge, environmentID: String,
+        label: String, seedByte: UInt8
     ) async throws -> String {
-        let b64url = buildSamplePenQrV2Base64URL(nodeByte: seedByte, pubByte: seedByte &+ 1)
-        bridge.pairHttpResponder = { method, path, _ in
-            if method == "POST", path == "/api/pen/pair" {
-                return PenPairingHttpResponse(status: 202, bodyText: #"{"status":"pending"}"#)
-            }
-            let bodyObj: [String: Any] = [
-                "environmentId": environmentID,
-                "label": label,
-                "relays": ["wss://158-180-76-7.sslip.io"],
-            ]
-            return PenPairingHttpResponse(status: 200, bodyText: LiveGoatCoreClientProjections.encodeJSON(bodyObj))
-        }
-        _ = try await client.pairMachine(input: .pairingURI("goat2://pair?pen=\(b64url)"))
-        await client.waitForDrainIdle()
-        let req = try XCTUnwrap(bridge.openedSockets.last(where: { $0.socketID.contains(environmentID) }))
-        let helloObj: [String: Any] = [
-            "type": "phone_hello",
-            "environmentId": environmentID,
-            "label": label,
-            "trustLevel": "owner",
-            "scopes": ["orchestration:read", "orchestration:operate", "settings:write", "filesystem:read"],
-            "capabilities": capabilities,
-        ]
-        bridge.emitInboundFrame(
-            environmentID: environmentID,
-            socketID: req.socketID,
-            rawJSON: LiveGoatCoreClientProjections.encodeJSON(helloObj)
+        try await LiveTestFixtures.pairHost(
+            client: client, bridge: bridge, environmentID: environmentID, label: label, seedByte: seedByte,
+            capabilities: ["host_memory", "bot_chat_tabs/1", "artifacts/1"]
         )
-        await client.waitForDrainIdle()
-        return req.socketID
     }
 
     private func makeBot(
@@ -340,11 +298,10 @@ final class Build18BotsHubProposalsTests: XCTestCase {
 
     @MainActor
     func testB18Bot01_LiveClientCreateBotAutoTargetsDirectHubAndBlocksUnpairedHub() async throws {
-        let bridge = FakeNativeClientBridge()
-        let store = NativePairedMachineStore(backend: InMemoryKeychainForRealHub())
-        let client = LiveGoatCoreClient(bridge: bridge, identity: .preview, machineStore: store, enableNetworkMonitor: false)
+        let (client, bridge) = makeLiveClient()
 
-        let secSock = try await Self.pairHost(client: client, bridge: bridge, environmentID: "env-sec", label: "MacBook Secondary", seedByte: 0x31)
+        let secSock = try await Self.pairHost(
+            client: client, bridge: bridge, environmentID: "env-sec", label: "MacBook Secondary", seedByte: 0x31)
         let hubSock = try await Self.pairHost(client: client, bridge: bridge, environmentID: "env-hub", label: "Mac Studio Hub", seedByte: 0x32)
 
         bridge.emitInboundFrame(
@@ -401,9 +358,7 @@ final class Build18BotsHubProposalsTests: XCTestCase {
         XCTAssertEqual(createCall.environmentID, "env-hub")
 
         // Unpaired Hub case: secondary points to unpaired `env-cloud` -> fails closed without sending `create_bot`!
-        let unpairedBridge = FakeNativeClientBridge()
-        let unpairedStore = NativePairedMachineStore(backend: InMemoryKeychainForRealHub())
-        let unpairedClient = LiveGoatCoreClient(bridge: unpairedBridge, identity: .preview, machineStore: unpairedStore, enableNetworkMonitor: false)
+        let (unpairedClient, unpairedBridge) = makeLiveClient()
         let unpairedSecSock = try await Self.pairHost(client: unpairedClient, bridge: unpairedBridge, environmentID: "env-sec", label: "MacBook Secondary", seedByte: 0x35)
         unpairedBridge.emitInboundFrame(
             environmentID: "env-sec",
@@ -601,9 +556,7 @@ final class Build18BotsHubProposalsTests: XCTestCase {
 
     @MainActor
     func testB18Bot02_LiveClientListAndResolveBotProposalsRPCs() async throws {
-        let bridge = FakeNativeClientBridge()
-        let store = NativePairedMachineStore(backend: InMemoryKeychainForRealHub())
-        let client = LiveGoatCoreClient(bridge: bridge, identity: .preview, machineStore: store, enableNetworkMonitor: false)
+        let (client, bridge) = makeLiveClient()
         let sock = try await Self.pairHost(client: client, bridge: bridge, environmentID: "env-hub", label: "Mac Studio", seedByte: 0x41)
 
         bridge.emitInboundFrame(
@@ -689,9 +642,7 @@ final class Build18BotsHubProposalsTests: XCTestCase {
     @MainActor
     func testB18Bot03_LiveClientListBotArtifactsDirectAndFallbackRealSizesAndPreview() async throws {
         // Case A: Host directly serves `list_bot_artifacts` + `read_bot_artifact` with real byte sizes.
-        let directBridge = FakeNativeClientBridge()
-        let directStore = NativePairedMachineStore(backend: InMemoryKeychainForRealHub())
-        let directClient = LiveGoatCoreClient(bridge: directBridge, identity: .preview, machineStore: directStore, enableNetworkMonitor: false)
+        let (directClient, directBridge) = makeLiveClient()
         let directSock = try await Self.pairHost(client: directClient, bridge: directBridge, environmentID: "env-hub", label: "Mac Studio", seedByte: 0x51)
         directBridge.emitInboundFrame(
             environmentID: "env-hub",
@@ -736,9 +687,7 @@ final class Build18BotsHubProposalsTests: XCTestCase {
 
         // Case B: GOAT 2 Rust host rejects `list_bot_artifacts` (unknown variant) -> falls back to
         // `artifact_list` + `artifact_get` hydrating REAL `rawBytes` (NEVER `sizeBytes: 0`!) and `artifact_read_text`.
-        let fallbackBridge = FakeNativeClientBridge()
-        let fallbackStore = NativePairedMachineStore(backend: InMemoryKeychainForRealHub())
-        let fallbackClient = LiveGoatCoreClient(bridge: fallbackBridge, identity: .preview, machineStore: fallbackStore, enableNetworkMonitor: false)
+        let (fallbackClient, fallbackBridge) = makeLiveClient()
         let fallbackSock = try await Self.pairHost(client: fallbackClient, bridge: fallbackBridge, environmentID: "env-hub", label: "Mac Studio", seedByte: 0x52)
         fallbackBridge.emitInboundFrame(
             environmentID: "env-hub",
@@ -907,9 +856,7 @@ final class Build18BotsHubProposalsTests: XCTestCase {
         }
 
         // Pair a real LiveGoatCoreClient with a pooled Hub so we can prove sync & async cutover enforcement.
-        let bridge = FakeNativeClientBridge()
-        let store = NativePairedMachineStore(backend: InMemoryKeychainForRealHub())
-        let live = LiveGoatCoreClient(bridge: bridge, identity: .preview, machineStore: store, enableNetworkMonitor: false)
+        let (live, bridge) = makeLiveClient()
         let secSock = try await Self.pairHost(client: live, bridge: bridge, environmentID: "env-sec", label: "Secondary", seedByte: 0x61)
         let hubSock = try await Self.pairHost(client: live, bridge: bridge, environmentID: "env-hub", label: "Hub Mac", seedByte: 0x62)
         bridge.emitInboundFrame(
@@ -960,9 +907,7 @@ final class Build18BotsHubProposalsTests: XCTestCase {
 
     @MainActor
     func testR1_WaitingPoolHostNeverClassifiedStandaloneAndBlocksCreateBot() async throws {
-        let bridge = FakeNativeClientBridge()
-        let store = NativePairedMachineStore(backend: InMemoryKeychainForRealHub())
-        let client = LiveGoatCoreClient(bridge: bridge, identity: .preview, machineStore: store, enableNetworkMonitor: false)
+        let (client, bridge) = makeLiveClient()
         let secSock = try await Self.pairHost(client: client, bridge: bridge, environmentID: "env-sec", label: "Secondary", seedByte: 0x71)
         bridge.emitInboundFrame(
             environmentID: "env-sec",
@@ -998,9 +943,7 @@ final class Build18BotsHubProposalsTests: XCTestCase {
         XCTAssertFalse(LiveGoatCoreClient.isSafeBotArtifactRelativePath("reports/a\0b.txt"))
 
         // P1-2: Remote-relayed Hub bot preview must fail closed (never read from secondary transport host).
-        let bridge = FakeNativeClientBridge()
-        let store = NativePairedMachineStore(backend: InMemoryKeychainForRealHub())
-        let client = LiveGoatCoreClient(bridge: bridge, identity: .preview, machineStore: store, enableNetworkMonitor: false)
+        let (client, bridge) = makeLiveClient()
         let secSock = try await Self.pairHost(client: client, bridge: bridge, environmentID: "env-sec", label: "Secondary", seedByte: 0x73)
         bridge.emitInboundFrame(
             environmentID: "env-sec",

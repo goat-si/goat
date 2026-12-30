@@ -85,7 +85,8 @@ pub fn strip_dangerous_globals(ctx: &Ctx<'_>) -> rquickjs::Result<()> {
     Ok(())
 }
 
-/// Monotonic thread CPU timestamp (nanoseconds) backed by `CLOCK_THREAD_CPUTIME_ID` on Unix.
+/// Monotonic thread CPU timestamp (nanoseconds) from `CLOCK_THREAD_CPUTIME_ID` on Unix and
+/// `GetThreadTimes` on Windows, which moves in steps of one clock tick, 15.6 ms by default.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct CpuTimestamp(u128);
 
@@ -110,9 +111,33 @@ impl CpuTimestamp {
         }
     }
 
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     pub fn now() -> Option<Self> {
-        None
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetCurrentThread() -> *mut std::ffi::c_void;
+            fn GetThreadTimes(
+                thread: *mut std::ffi::c_void,
+                created: *mut u64,
+                exited: *mut u64,
+                kernel: *mut u64,
+                user: *mut u64,
+            ) -> i32;
+        }
+        let [mut created, mut exited, mut kernel, mut user] = [0_u64; 4];
+        // SAFETY: the pseudo handle needs no closing, and each out-pointer is a live, aligned `u64`,
+        // which has the size and little-endian layout of the `FILETIME` written to it.
+        let ok = unsafe {
+            GetThreadTimes(
+                GetCurrentThread(),
+                &mut created,
+                &mut exited,
+                &mut kernel,
+                &mut user,
+            )
+        };
+        // FILETIME counts 100 ns.
+        (ok != 0).then(|| Self((u128::from(kernel) + u128::from(user)) * 100))
     }
 
     pub fn checked_add(self, duration: Duration) -> Self {
@@ -127,31 +152,29 @@ impl CpuTimestamp {
     }
 }
 
-/// Deadline for a single synchronous JS CPU slice: thread CPU time on Unix so OS preemption under
-/// load never counts against guest work, with wall-clock fallback on non-Unix platforms.
+/// Deadline for a single synchronous JS slice, in thread CPU time so OS preemption under load never
+/// counts against guest work. The same wall time must pass too: the coarse Windows clock alone
+/// reports 60 ms after as little as 47 ms. Without a thread clock only the wall time counts.
 #[derive(Clone, Copy)]
-pub enum SyncSliceDeadline {
-    Cpu(CpuTimestamp),
-    Wall(Instant),
+pub struct SyncSliceDeadline {
+    cpu: Option<CpuTimestamp>,
+    wall: Instant,
 }
 
 impl SyncSliceDeadline {
     pub fn arm(slice: Duration, cell_end: Instant) -> Self {
-        match CpuTimestamp::now() {
-            Some(now) => Self::Cpu(now.checked_add(slice)),
-            None => Self::Wall((Instant::now() + slice).min(cell_end)),
+        Self {
+            cpu: CpuTimestamp::now().map(|now| now.checked_add(slice)),
+            wall: (Instant::now() + slice).min(cell_end),
         }
     }
 
     pub fn is_expired(self, wall_now: Instant) -> bool {
-        match self {
-            Self::Cpu(end) => match CpuTimestamp::now() {
-                Some(now) => now >= end,
+        wall_now >= self.wall
+            && self.cpu.is_none_or(|end| {
                 // Fail closed if the thread CPU clock stops reporting mid-slice.
-                None => true,
-            },
-            Self::Wall(end) => wall_now >= end,
-        }
+                CpuTimestamp::now().is_none_or(|now| now >= end)
+            })
     }
 }
 

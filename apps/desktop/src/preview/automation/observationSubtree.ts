@@ -1,4 +1,3 @@
-// The subtree of one node in an observation, for observe({ scope }) and observe({ rootRef }).
 type TreeNodeRef = { readonly frameId: string; readonly backendNodeId: number; readonly parentBackendNodeId: number | null };
 const nodeKey = (frameId: string, backendNodeId: number): string => `${frameId}:${backendNodeId}`;
 
@@ -6,7 +5,6 @@ const nodeKey = (frameId: string, backendNodeId: number): string => `${frameId}:
 export const frameOfNode = (elements: ReadonlyArray<TreeNodeRef>, backendNodeId: number): string | undefined =>
   elements.find((el) => el.backendNodeId === backendNodeId || el.parentBackendNodeId === backendNodeId)?.frameId;
 
-/** The elements at and below a node, by frame and backend node id together. */
 export function elementSubtree<T extends TreeNodeRef>(
   elements: ReadonlyArray<T>,
   rootBackendNodeId: number,

@@ -1,5 +1,3 @@
-// Moved from packages/v1 shared (Cut 2B): MCP App references, their sandbox policy and frame helpers, shared by the
-// web and the phone.
 import { ARTIFACT_IFRAME_PERMISSIONS_POLICY } from "../sandboxHardening.ts";
 
 /** A non-null, non-array object, read key by key (effect's Predicate.isObject). */

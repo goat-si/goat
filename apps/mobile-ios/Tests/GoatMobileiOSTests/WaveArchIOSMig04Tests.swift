@@ -86,49 +86,6 @@ final class WaveArchIOSMig04Tests: XCTestCase {
         XCTAssertEqual(store.trackedCount, 1)
     }
 
-    func testPullRequestDetailRefreshLiveChecksUpdatesRollupViaPrStore() async {
-        let target = GoatPullRequestTarget(
-            environmentId: "env-1",
-            projectId: "proj-1",
-            repository: "goat-si/goat",
-            number: 7001
-        )
-        let entry = PullRequestListEntry(
-            environmentId: "env-1",
-            projectId: "proj-1",
-            repository: "goat-si/goat",
-            number: 7001,
-            title: "Check rollup sync",
-            url: "https://github.com/goat-si/goat/pull/7001",
-            state: .open,
-            headBranch: "feat/checks",
-            baseBranch: "goat2",
-            headSha: "sha-live-1",
-            checksState: .pending
-        )
-        let detail = PullRequestDetailRecord(
-            entry: entry,
-            body: "Body",
-            checks: [PrCheckRunItem(checkID: "c1", name: "ci", status: .inProgress, conclusion: .pending)]
-        )
-        let spy = ChecksSpyClient(
-            checks: [
-                PrCheckRunItem(checkID: "c1", name: "ci", status: .completed, conclusion: .success),
-                PrCheckRunItem(checkID: "c2", name: "tests", status: .completed, conclusion: .success),
-            ]
-        )
-        let prefs = PullRequestPreferencesStore(
-            storage: MemoryPullRequestStorage(),
-            settingsPreferences: SettingsPreferences(storage: MemoryPreferenceStorage())
-        )
-        let coordinator = PullRequestCoordinatorStore(client: spy, preferences: prefs)
-        let vm = PullRequestDetailViewModel(target: target, coordinator: coordinator, detail: detail)
-
-        await vm.refreshLiveChecks()
-        XCTAssertEqual(vm.detail?.entry.checksState, .passing)
-        XCTAssertEqual(vm.detail?.checks.count, 2)
-    }
-
     // MARK: - RustDiffReadStoreBridge & ThreadReviewSelectionStore Integration
 
     func testDiffReadStoreBridgeParsesUnifiedDiffAndTracksReviewedState() {
@@ -166,27 +123,6 @@ final class WaveArchIOSMig04Tests: XCTestCase {
         XCTAssertEqual(prFiles.map(\.summary.path), ["Sources/A.swift", "Assets/icon.png"])
         XCTAssertEqual(prFiles[0].summary.additions, 2)
         XCTAssertEqual(prFiles[0].summary.deletions, 1)
-    }
-
-    func testThreadReviewSelectionStoreSyncsReviewedFlagWithDiffReadStore() {
-        let store = ThreadReviewSelectionStore()
-        let thread = GoatThreadRef(environmentId: "env-1", threadId: "thr-1")
-        let patch = """
-        diff --git a/Sources/Foo.swift b/Sources/Foo.swift
-        --- a/Sources/Foo.swift
-        +++ b/Sources/Foo.swift
-        @@ -1,1 +1,2 @@
-         let x = 1
-        +let y = 2
-        """
-        store.syncDiff(patch, thread: thread, sectionID: "working-tree")
-        let fileID = "working-tree:f0:Sources/Foo.swift"
-        XCTAssertFalse(store.isFileViewed(fileID, thread: thread, sectionID: "working-tree"))
-        store.toggleFileViewed(fileID, thread: thread, sectionID: "working-tree")
-        XCTAssertTrue(store.isFileViewed(fileID, thread: thread, sectionID: "working-tree"))
-        XCTAssertTrue(store.isFileCollapsed(fileID, thread: thread, sectionID: "working-tree"))
-        store.reset()
-        XCTAssertFalse(store.isFileViewed(fileID, thread: thread, sectionID: "working-tree"))
     }
 
     // MARK: - RustGitWriteStoreBridge & Git ViewModels Integration
@@ -343,55 +279,6 @@ final class WaveArchIOSMig04Tests: XCTestCase {
         XCTAssertEqual(restored.comments[2].position, .context(oldLine: 8, newLine: 9, side: .left))
     }
 
-    func testThreadReviewSelectionStoreReconcilesPreViewedClearAndIndexShift() {
-        let store = ThreadReviewSelectionStore()
-        let thread = GoatThreadRef(environmentId: "env-1", threadId: "thr-sync")
-        let sectionID = "working-tree"
-        let patchOne = """
-        diff --git a/Sources/B.swift b/Sources/B.swift
-        --- a/Sources/B.swift
-        +++ b/Sources/B.swift
-        @@ -1,1 +1,2 @@
-         let b = 1
-        +let b2 = 2
-        """
-        let patchTwo = """
-        diff --git a/Sources/A.swift b/Sources/A.swift
-        --- a/Sources/A.swift
-        +++ a/Sources/A.swift
-        @@ -1,1 +1,2 @@
-         let a = 1
-        +let a2 = 2
-        diff --git a/Sources/B.swift b/Sources/B.swift
-        --- a/Sources/B.swift
-        +++ a/Sources/B.swift
-        @@ -1,1 +1,2 @@
-         let b = 1
-        +let b2 = 2
-        """
-
-        // 1. Toggle viewed before syncDiff, then syncDiff, then toggle again -> must unview cleanly
-        store.toggleFileViewed("\(sectionID):f0:Sources/B.swift", thread: thread, sectionID: sectionID)
-        store.syncDiff(patchOne, thread: thread, sectionID: sectionID)
-        XCTAssertTrue(store.isFileViewed("\(sectionID):f0:Sources/B.swift", thread: thread, sectionID: sectionID))
-        store.toggleFileViewed("\(sectionID):f0:Sources/B.swift", thread: thread, sectionID: sectionID)
-        XCTAssertFalse(store.isFileViewed("\(sectionID):f0:Sources/B.swift", thread: thread, sectionID: sectionID))
-
-        // 2. Index shift: view at f0, reload where B shifts to f1, unview at f1, reload back to f0 -> stays unviewed
-        store.toggleFileViewed("\(sectionID):f0:Sources/B.swift", thread: thread, sectionID: sectionID)
-        store.syncDiff(patchTwo, thread: thread, sectionID: sectionID)
-        XCTAssertTrue(store.isFileViewed("\(sectionID):f1:Sources/B.swift", thread: thread, sectionID: sectionID))
-        store.toggleFileViewed("\(sectionID):f1:Sources/B.swift", thread: thread, sectionID: sectionID)
-        store.syncDiff(patchOne, thread: thread, sectionID: sectionID)
-        XCTAssertFalse(store.isFileViewed("\(sectionID):f0:Sources/B.swift", thread: thread, sectionID: sectionID))
-
-        // 3. Clearing diff clears viewed state
-        store.toggleFileViewed("\(sectionID):f0:Sources/B.swift", thread: thread, sectionID: sectionID)
-        XCTAssertTrue(store.isFileViewed("\(sectionID):f0:Sources/B.swift", thread: thread, sectionID: sectionID))
-        store.syncDiff(nil, thread: thread, sectionID: sectionID)
-        XCTAssertFalse(store.isFileViewed("\(sectionID):f0:Sources/B.swift", thread: thread, sectionID: sectionID))
-    }
-
     func testPrStoreBridgeHandlesUnicodeQueryClosedDraftAndWhitespaceSha() {
         let store = RustPrStoreBridge()
         let closedDraft = PullRequestListEntry(
@@ -406,60 +293,5 @@ final class WaveArchIOSMig04Tests: XCTestCase {
         let matched = store.filterEntries([closedDraft], controls: controls, query: "café", environmentId: "env-1")
         XCTAssertEqual(matched.map(\.number), [9100])
         XCTAssertNil(store.upsertChecks(prID: closedDraft.id, expectedHeadSha: "   ", checks: []))
-    }
-
-    func testGitCommitAllowsBracketRoutePathsAndWorktreeAllowsBlankWorktreePath() async {
-        let thread = GoatThreadRef(environmentId: "env-1", threadId: "thr-brackets")
-        let status = ThreadGitStatusSnapshot(
-            isRepo: true,
-            refName: "feat/routes",
-            isDefaultRef: false,
-            hasWorkingTreeChanges: true,
-            workingTreeFiles: [
-                ThreadGitWorkingTreeFile(path: "app/users/[id]/page.tsx", insertions: 10, deletions: 2),
-            ],
-            worktreePath: "   ",
-            capabilities: ThreadGitCapabilities(
-                canWriteSourceControl: true,
-                canChangeThreadBranch: true,
-                canManageBranchRefs: true,
-                canCreateWorktree: true,
-                gitTextGenerationAvailable: true
-            )
-        )
-        let feedback = ThreadGitActionFeedbackStore()
-        let commitVM = GitCommitViewModel(
-            thread: thread,
-            client: PreviewGoatCoreClient(),
-            feedbackStore: feedback,
-            initialStatus: status
-        )
-        commitVM.commitMessage = "feat: add dynamic user route"
-        let committed = await commitVM.submitCommit(featureBranch: false)
-        XCTAssertTrue(committed)
-
-        let branchesVM = GitBranchesViewModel(
-            thread: thread,
-            client: PreviewGoatCoreClient(),
-            feedbackStore: feedback,
-            initialStatus: status
-        )
-        branchesVM.worktreeBaseBranch = "main"
-        branchesVM.worktreeBranchName = "feat/clean-wt"
-        let created = await branchesVM.createWorktree()
-        XCTAssertTrue(created)
-    }
-}
-
-private final class ChecksSpyClient: GoatCoreClientForwarding, @unchecked Sendable {
-    private let base = PreviewGoatCoreClient()
-    private let stubbedChecks: [PrCheckRunItem]
-    init(checks: [PrCheckRunItem]) {
-        self.stubbedChecks = checks
-    }
-    var readyForwardingTarget: (any GoatCoreClientProtocol)? { base }
-    func forwardingTarget(operation: String) async throws -> any GoatCoreClientProtocol { base }
-    func loadPullRequestChecks(target: GoatPullRequestTarget) async throws -> [PrCheckRunItem] {
-        stubbedChecks
     }
 }

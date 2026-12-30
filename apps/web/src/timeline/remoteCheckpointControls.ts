@@ -9,7 +9,6 @@ import { hostStatusSubscriber } from "../host/hostStatusFlag.ts";
 export interface RemoteCheckpointControls {
   /** Edit from here, Roll back, Restore and Undo of a workspace checkpoint. */
   readonly rollback: boolean;
-  /** Fork from here in a new worktree. */
   readonly worktreeFork: boolean;
 }
 
@@ -36,10 +35,7 @@ export function remoteCheckpointBits(client: RemoteCheckpointClient | null, hasM
   return (rollback ? 1 : 0) | (worktreeFork ? 2 : 0);
 }
 
-/**
- * The checkpoint controls of a thread: every one on this machine's threads, and on a remote thread (`remote`) the ones
- * this host forwards to its machine. `hasMachine` is false while a remote thread's card (and so its machine) is unknown.
- */
+/** Hide remote controls until the thread card identifies the owning machine. */
 export function useRemoteCheckpointControls(
   client: RemoteCheckpointClient | null,
   remote: boolean,

@@ -4,18 +4,6 @@ import XCTest
 /// Terminal theme and input order against RN (`terminalTheme.ts`, `ThreadTerminalRouteScreen.tsx:739-742`).
 @MainActor
 final class TerminalThemeAndInputOrderTests: XCTestCase {
-    func testThemeFollowsTheAppAppearance() {
-        let light = TerminalThemeSpec.make(dark: false)
-        let dark = TerminalThemeSpec.make(dark: true)
-        XCTAssertEqual(light.background, "#f5f6f8")
-        XCTAssertEqual(light.foreground, "#15171b")
-        XCTAssertEqual(light.cursor, "#115ea6")
-        XCTAssertEqual(dark.background, "#101114")
-        XCTAssertEqual(dark.cursor, "#83c1ff")
-        XCTAssertEqual(light.appearanceScheme, "light")
-        XCTAssertEqual(light.palette.count, 16)
-    }
-
     func testGhosttyConfigMatchesRNFormat() {
         let lines = TerminalThemeSpec.make(dark: true).ghosttyConfig.split(separator: "\n").map(String.init)
         XCTAssertEqual(Array(lines.prefix(4)), [

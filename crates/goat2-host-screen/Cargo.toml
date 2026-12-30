@@ -29,13 +29,12 @@ goat2-host-api.workspace = true
 goat2-host-kit.workspace = true
 goat2-host-secrets.workspace = true
 goat2-phone.workspace = true
+goat2-secret-redaction.workspace = true
 # sqlite_space: bounded freelist reclaim, auto_vacuum conversion and WAL truncation for code_cell_journals.
 goat2-thread-store.workspace = true
 async-trait.workspace = true
 base64.workspace = true
 chrono.workspace = true
-# PDF text extraction (direct_cdp/pdf_text): inflate FlateDecode streams with flate2's default rust_backend,
-# already in the lockfile (as goat2-host-assets and goat2-host-forge use it).
 flate2 = "1"
 futures-util.workspace = true
 hmac.workspace = true

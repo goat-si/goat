@@ -1,8 +1,5 @@
-// Human-only Connector Install Preview & Email Draft-to-Send Approval Card.
-// Follows DESIGN.md / FE-COLOR-RESTRAINT-01: neutral recessed surface, monochrome ink primary CTA,
-// explicit external-send / Bcc / Full-Access guard visibility, zero one-sided accent bars.
-// The card is the only bordered layer (DESIGN.md NO 6): its details sit in one borderless recessed tray, with hairline
-// separation inside the tray and plain text in place of nested pills.
+// Keep external sends, Bcc recipients and Full Access warnings visible for human approval.
+// Only the outer card has a border.
 import type {
   ApprovalDecisionScope,
   ApprovalOrigin,

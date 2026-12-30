@@ -3033,7 +3033,7 @@ Sources read from GOAT v1 (`goat-si/goat`, MIT) @ `25cd07b7ba5` and goat-cu (`go
 |---|---|---|
 | `crates/goat2-host/src/cua/manifest.rs` | v1 `packages/shared/src/cuaDriverManifest.ts` (+ `.test.ts`, `.launch.test.ts`, `.strict.test.ts`), `cuaDriverRelease.ts` (channel app ids) | ported: allowed / excluded tools, never-touched apps (+ GOAT 2's `si.goat.goat2`, `si.goat.goat2.dev` and their `.computer-use`), admitted / requestable apps, `cuaAppKey`, v3 manifest text and its readers; browser claims and the Linux `/proc` read left out. `set_agent_cursor_badge` (new in 0.69) allowed with its `set_agent_cursor_*` siblings. Test `matches_v1_typescript_on_a_real_listing` compares against v1's TS run with node on a real 0.69 `list_apps` (fixtures `tests/fixtures/cua/v1-manifest-golden.json`, `list-apps-0.69.json`): byte-identical manifests. |
 | `crates/goat2-host/src/cua/driver.rs` | goat-cu `rust/crates/cua-driver-sdk/src/embedded.rs` (`allowed_environment_name`), `lib.rs` (`typed_success`, `refusal_message`, `normalize_result`); v1 `apps/desktop/native/computer-use-helper/McpRelay.swift` (manifest file + approved + standard mode) | adapted: the environment allow list and the refusal/typed-result rules re-written in the host over rmcp; v1's settings (manifest file, `APPROVED=1`, `standard`) kept, plus `DISABLE_UNRESTRICTED=1`, telemetry and update check off. |
-| `crates/goat2-host/Cargo.toml` -> `cua-driver-contract` | goat-cu-src `rust/crates/cua-driver-contract` | vendored at `vendor/cua-driver-contract` from the pinned rev 9f34879f9bc3bf2ef8f33dc5b837f816fa8ef847 (release `cua-driver-rs-v0.79.2-goat.8`, goat-cu-src is private): files byte-identical except `Cargo.toml` (workspace fields written out, `[lints] workspace` dropped) and the local discipline comment in `src/witness.rs`; its README.md records source, changes and refresh steps. |
+| `crates/goat2-host/Cargo.toml` -> `cua-driver-contract` | goat-cu-src `rust/crates/cua-driver-contract` | vendored at `vendor/cua-driver-contract` from the pinned rev 1eeacb274246043cd5fbb7657787ece16e0cdad7 (release `cua-driver-rs-v0.87.0-goat.1`, goat-cu-src is private): files byte-identical except `Cargo.toml` (workspace fields written out, `[lints] workspace` dropped) and the local discipline comment in `src/witness.rs`; its README.md records source, changes and refresh steps. |
 | `scripts/fetch-cua-driver.sh` | v1 `packages/shared/src/cuaDriverRelease.ts` (archive pins) | adapted: release assets checked against the release SHA256SUMS, the pinned sha256 and `gh attestation verify` (goat-ci workflow, pinned commit, release tag ref). |
 | `scripts/release/ensure-gh.sh`, `scripts/release/gh-checksums.txt`, `scripts/test-fetch-cua-driver.sh` | none (v1 release jobs ran only where gh was installed) | new: when gh is not on PATH (self-hosted lidge runner, Nightly 47569877200) fetch-cua-driver.sh uses the pinned gh 2.106.1 release archive for this OS/arch, sha256-checked against lines copied from the official `gh_2.106.1_checksums.txt` before extraction, for both `release download` and `attestation verify`; the offline harness covers mismatch, missing line, match and gh on PATH. |
 
@@ -4929,3 +4929,29 @@ The per-repository fetch queue, bounded backoff and transaction barrier test are
 | `usage_antigravity.rs` | `crates/goat2-engine-acp/src/usage_antigravity.rs` | The parsing of the `/usage` answer verbatim. Running `agy` stays. |
 | `muse/usage.rs` | `crates/goat2-engine-sdk/src/muse/usage.rs` | Verbatim. |
 | `serde_util.rs, limits.rs, open_enum.rs` | the same files in crates/goat2-contracts/src | Only the parts the usage types need. goat2-contracts re-exports the field rules and the limit. The `open_enum!` copy has no schema traits. |
+
+## Nabitab and Ovis license notices (2026-12-30)
+
+The notices were registered before any browser code was taken. GOAT 2 holds no Nabitab code. Earlier
+work already credits Ovis for the relay operating notes named in `NOTICE` and for the snap-fold behavior of the terminals
+drawer (`apps/web/src/mux/sidebarSplit.ts`). A change that adapts a file from either project adds a row with the
+GOAT 2 path, the source path and line range at a pinned commit, and the treatment.
+
+| GOAT 2 path | Source | Treatment |
+|---|---|---|
+| `LICENSES/Nabitab-MIT.txt` | `teach97/nabitab` `LICENSE` @ `67b85ad3690ddbc07bd04927ae76b8bbb02d0030` (MIT, Copyright (c) 2026 teach97) | Verbatim. |
+| `LICENSES/Ovis-MIT.txt` | `ovis-sh/ovis` `LICENSE` @ `3ccf1d8310ef8005286d1c41d138c43735a6e228` (MIT, Copyright (c) 2026 devswha) | Verbatim. `devswha/ovis` redirects to this repository. |
+| `packages/browser-core/src/passwordAxMask.ts` (`omitEditableDerivedAxNames`) | `ovis-sh/ovis` `packages/browser/accessibility.ts:33-95,110-116` @ `226a2ccb1abe3e11c9922e8d69b250bed4b64422` (#8844, MIT) | Adapted. The backward trace through children and label references, the dropped name for a label that is not in the tree, the comparison of a field's name with the text around it, and generic editors shown as textboxes. GOAT compares every name read from a label or from contents that way, takes a caller's own withheld nodes, counts image names, keeps names from an SVG title, has a size limit, and makes only the outermost editor a textbox. |
+
+Only Nabitab's own MIT code may be used. Its `THIRD_PARTY_NOTICES.md` and file headers put these parts under other
+licenses, and they are strictly excluded from GOAT 2, whether copied, ported or adapted. Lines are at the commit above.
+
+| Excluded Nabitab path | Content | License |
+|---|---|---|
+| `ui/src/reactbits/*` | React Bits components | MIT + Commons Clause v1.0 |
+| `extension/overlay.js:231-371` | Port of React Bits Specular Button (the status pill glow) | MIT + Commons Clause v1.0 |
+| `ui/src/neon.js`, `site/neon.js` | Port of React Bits Neon Glyphs | MIT + Commons Clause v1.0 |
+| `site/app.js:318-355`, `site/styles.css:291-294` and `:366-367` | Port of React Bits Blur Text (the script is lines 318-331; the reveal and counter code after it is excluded with it) | MIT + Commons Clause v1.0 |
+| `extension/ui/assets/*` | Built UI that bundles the React Bits components, the VS Code logo and the fonts | MIT + Commons Clause v1.0, CC BY 4.0, SIL OFL 1.1 |
+| `ui/src/agentIcons.ts` | Agent logos, with the VS Code logo from Microsoft Codicons | CC BY 4.0 (VS Code logo) |
+| Pretendard and Bitcount Single font files | UI fonts | SIL OFL 1.1 |

@@ -2,6 +2,7 @@ package si.goat.mobile.features.pairing.flow
 
 import androidx.compose.ui.res.stringResource
 import si.goat.mobile.R
+import si.goat.mobile.designsystem.components.GoatSpinner
 
 import android.app.Activity
 import android.content.Context
@@ -25,7 +26,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Cancel
 import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -311,7 +311,7 @@ internal fun PairingCheckingContent(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            if (showsSpinner) CircularProgressIndicator(
+            if (showsSpinner) GoatSpinner(
                 strokeWidth = 2.dp,
                 color = colors.foregroundMuted,
                 modifier = Modifier.size(20.dp),

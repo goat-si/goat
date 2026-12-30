@@ -1,10 +1,5 @@
-// The view of a thread a link opened that this app does not hold (#5910): never the new-thread composer, which would
-// let the person type into a thread they did not choose. The host is asked where the thread is (locate_thread): on
-// another machine it opens there, here its card is on the way (the card replaces this view; past LOCAL_CARD_WAIT_MS
-// it reads as missing), nowhere it says the thread is not found, and a lookup that failed or could not reach every
-// machine says so (as RemoteThreadPending does). Either way the person leaves with an explicit action.
-// A thread that was open and went away while the person was in it (deleted on another device) ends here too, with the
-// message they had not sent: to copy, or to go on with in a new thread. Its images and files do not go along, and it says so.
+// A missing thread must never silently become a draft. Distinguish incomplete lookups from confirmed absence,
+// and let users recover unsent text after deletion with a warning that files and images stay behind.
 import { Suspense, use, useSyncExternalStore } from "react";
 import type { ThreadLocation } from "@goat2/contracts-rs";
 import { composerDraftKeyForThread, useComposerDraft } from "../../composer/composerDraftStore.ts";

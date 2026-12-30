@@ -1,23 +1,15 @@
-//! Resumes and the sidecar's stored stops.
-//!
-//! The sidecar keeps every pause and emergency stop on disk. After a restart it still refuses input
-//! because of them, although its lock then reads as not paused, and after a global stop it cannot
-//! resume one device alone. A resume that did not reach it leaves the phone refusing all input
-//! while nothing on this host says that it is paused (#7070).
-//!
-//! Only a person's resume ends a stored global stop ([Goat2PhoneAdapter::resume_in_sidecar]). One
-//! made while the sidecar is down is remembered and delivered before control is next handed out.
+//! Stored stops survive restart even when the sidecar lock looks clear (#7070). Only a person's
+//! resume can end a global stop ([Goat2PhoneAdapter::resume_in_sidecar]). Deliver missed resumes
+//! before granting control, restoring stops on devices the person did not resume.
 
 use super::*;
 
-/// What is paused in one sidecar, and which resumes it was not told about. The adapters that share
-/// a sidecar share this too: a person pauses an iPhone through one and an agent asks through another.
+/// Adapters sharing a sidecar must see each other's pauses and undelivered resumes.
 #[derive(Debug, Default)]
 pub(crate) struct SharedPauses {
     /// Devices stopped by an emergency stop, under the id they are known by.
     pub(super) stopped: StdMutex<BTreeSet<String>>,
-    /// Paused devices (in lowercase) with the strongest reason, so that the host's overlays never
-    /// disagree with the sidecar's lock (#6793).
+    /// Strongest pause per lowercase device ID for consistent lock overlays (#6793).
     pub(super) paused: StdMutex<BTreeMap<String, PauseSource>>,
     owed: StdMutex<OwedResume>,
     delivery: tokio::sync::Mutex<()>,
@@ -87,8 +79,7 @@ impl Goat2PhoneAdapter {
         now.into_keys().collect()
     }
 
-    /// Counts a pause or stop of this device, so that a resume under way notices it, and forgets an
-    /// older resume of it. In this order: whoever reads the new count finds the resume gone.
+    /// Forget the missed resume before publishing a new pause count to concurrent resumes.
     pub(super) fn count_device_stop(&self, device_id: &str) {
         self.owed().settle(device_id);
         self.privacy_curtain.count_stop(Some(device_id));
@@ -103,9 +94,8 @@ impl Goat2PhoneAdapter {
         *self.owed() = OwedResume::default();
     }
 
-    /// Resumes a device in the running sidecar for a person. After a global stop every other device
-    /// is paused again, unless a person resumed it too. Fails when the device is stopped again
-    /// meanwhile, and then leaves it stopped in the sidecar.
+    /// Resume one device for a person, restoring other pauses after a global stop. A concurrent
+    /// stop wins and fails the resume.
     pub(super) async fn resume_in_sidecar(&self, device_id: &str) -> Result<u64, PhoneError> {
         let stops = self.privacy_curtain.stops_of(device_id);
         self.resume_in_sidecar_since(device_id, stops).await
@@ -144,11 +134,8 @@ impl Goat2PhoneAdapter {
         Err(stopped_again())
     }
 
-    /// Ends the sidecar's global stop and pauses again every listed device that a person did not
-    /// resume: all but `target` and the ones with a remembered resume. When that fails, everything
-    /// is stopped again.
-    ///
-    /// The sidecar's global resume also forgets which devices are tainted, so that is kept here.
+    /// After global resume, re-pause all listed devices except `target` and other resumed devices.
+    /// Stop everything on failure. Preserve taints here because global resume clears them.
     async fn lift_stored_stop(&self, target: &str) -> Result<(), PhoneError> {
         let mut kept = Vec::new();
         let mut freed = Vec::new();
@@ -160,8 +147,7 @@ impl Goat2PhoneAdapter {
             if id.eq_ignore_ascii_case(target) {
                 continue;
             }
-            // Paused in the sidecar's own lock means paused since it started, so after a resume it
-            // was not told about.
+            // A live sidecar pause postdates the missed resume.
             let resumed = self.owed().covers(&id)
                 && !self.is_device_stopped(&id)
                 && !self.sidecar.lock_state(&id).await?.paused;
@@ -201,8 +187,8 @@ impl Goat2PhoneAdapter {
         Ok(())
     }
 
-    /// Tells the sidecar about a resume it missed, before control of `device_id` is handed out. It
-    /// never resumes a device that this host or the running sidecar holds as paused.
+    /// Deliver a missed resume before granting control unless the host or live sidecar still
+    /// reports a pause.
     pub(super) async fn deliver_owed_resume(&self, device_id: &str) -> Result<(), PhoneError> {
         // One at a time: a second delivery would end the control the first one led to.
         let _delivering = self.pauses().delivery.lock().await;
@@ -250,9 +236,8 @@ impl Goat2PhoneAdapter {
         self.stop_again_if_stopped_since(id, stops).await
     }
 
-    /// A person resumes one device through an adapter that shares its sidecar. Leaves the global
-    /// curtain to the adapter that owns it. The caller knows whether the daemon runs: an adapter on a
-    /// fixed socket does not.
+    /// Resume through a shared sidecar. The owning adapter manages the global curtain and the
+    /// caller supplies daemon status for fixed sockets.
     pub async fn resume_shared_device(
         &self,
         device_id: &str,
@@ -290,8 +275,7 @@ impl Goat2PhoneAdapter {
         self.privacy_curtain.set_device_curtain(device_id, false);
     }
 
-    /// Follows a resume seen in the device list. It may be older than the latest stop, so it never
-    /// ends an emergency stop and is never remembered.
+    /// A stale list resume must never clear an emergency stop or be remembered.
     pub async fn follow_device_resume(&self, device_id: &str) {
         if self.is_emergency_stopped() {
             return;
@@ -310,14 +294,9 @@ impl Goat2PhoneAdapter {
         self.clear_device_stopped_state(device_id).await;
     }
 
-    /// Marks the device paused when the sidecar refused input because of a pause. The input stays
-    /// refused either way.
-    ///
-    /// The sidecar also refuses input as paused while it cannot read its stored state, which is over
-    /// by itself. So a refusal that names no person or stop, and that the sidecar's own lock does not
-    /// confirm, has to happen twice in a row. Then it is shown as a pause that a person can end.
-    ///
-    /// Every answer to an input passes here, so a lock it names is remembered too.
+    /// Remember lock evidence from every input. A pause refusal always blocks input, but a
+    /// transient failure to read stored state can mimic a pause. Without a named person, stop or
+    /// confirming lock, require two consecutive refusals before latching it.
     pub(super) async fn note_sidecar_pause_refusal(
         &self,
         device_id: &str,
@@ -363,7 +342,7 @@ impl Goat2PhoneAdapter {
         self.latch_sidecar_paused_with_source(device_id, source);
     }
 
-    /// Emergency-stops every device: a person or an agent asked for it.
+    /// A manual emergency stop survives disabling and re-enabling device support.
     pub async fn emergency_stop_all(&self) -> EmergencyStopReport {
         self.support_off().take();
         self.stop_everything().await
@@ -434,8 +413,7 @@ impl Goat2PhoneAdapter {
         self.stop_everything().await
     }
 
-    /// Device support is on again: ends only the stop from turning it off. Devices that were paused
-    /// before stay paused, and an emergency stop stays.
+    /// Re-enable device support without clearing prior pauses or emergency stops.
     pub async fn resume_after_device_support_on(&self) -> Result<usize, PhoneError> {
         let Some(held) = self.support_off().take() else {
             return Ok(0);

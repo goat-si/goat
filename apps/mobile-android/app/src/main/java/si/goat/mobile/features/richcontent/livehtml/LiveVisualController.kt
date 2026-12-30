@@ -4,18 +4,18 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import si.goat.mobile.features.richcontent.RustWave2RichContentAdapter
+import si.goat.mobile.features.richcontent.Wave2LiveHtmlSurface
 
 /**
- * Coroutine-driven streaming patch throttler (135 ms), lazy offline chart runtime injector,
- * and render-process crash recovery state machine (up to 3 recoveries).
+ * Coroutine-driven streaming patch throttler (135 ms) and render-process crash recovery state machine (up to 3 recoveries).
  * Mirrors `apps/mobile/src/features/threads/LiveVisualWebView.tsx:LiveVisualWebViewSurface`.
  */
 internal class LiveVisualPatchController(
     private val scope: CoroutineScope,
     private val nowMs: () -> Long = System::currentTimeMillis,
-    private val chartRuntimeLoader: () -> String? = { null },
     private val processTerminatedMessage: String = "",
-    private val maxBytes: Int = WIDGET_STREAM_MAX_BYTES,
+    private val surface: Wave2LiveHtmlSurface = Wave2LiveHtmlSurface.INLINE_FRAGMENT,
     private val onEvaluateScript: (String) -> Unit,
 ) {
     var generation: Int = 0
@@ -28,7 +28,6 @@ internal class LiveVisualPatchController(
     private var hasInjectedPatch: Boolean = false
     private var lastInjectedAtMs: Long = 0L
     private var crashCount: Int = 0
-    private var runtimeInjectedGeneration: Int = -1
     private var lastInjectedThemeScript: String = ""
     private var lastFlushedHtml: String? = null
     private var lastFlushedIsFinal: Boolean = false
@@ -134,33 +133,13 @@ internal class LiveVisualPatchController(
         ) {
             return
         }
-        val needsChart = isFinal && needsChartRuntime(rawHtml)
-        val html = if (needsChart) rewriteExternalChartScripts(rawHtml) else rawHtml
-        val runtimeJs = if (needsChart && runtimeInjectedGeneration != generation) {
-            chartRuntimeLoader()?.takeIf { it.isNotEmpty() }?.also {
-                runtimeInjectedGeneration = generation
-            }
-        } else {
-            null
-        }
-
         seq += 1
         hasInjectedPatch = true
         lastInjectedAtMs = nowMs()
         lastFlushedHtml = rawHtml
         lastFlushedIsFinal = isFinal
         lastFlushedGeneration = generation
-        onEvaluateScript(
-            buildLiveVisualPatchScript(
-                payload = LiveVisualPatchPayload(
-                    html = html,
-                    isFinal = isFinal,
-                    seq = seq,
-                    runtimeJs = runtimeJs,
-                ),
-                maxBytes = maxBytes,
-            ),
-        )
+        RustWave2RichContentAdapter.liveVisualPatchScriptOrNull(rawHtml, isFinal, seq, surface)?.let(onEvaluateScript)
     }
 }
 

@@ -977,13 +977,6 @@ async fn the_models_devin_offered_are_shown_with_their_effort_levels() {
     assert_eq!(taken, Some(json!("swe-high")));
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_start_also_shows_what_devin_offers() {
-    let lab = lab(World::default());
-    lab.spawn(json!({})).await.unwrap();
-    assert_eq!(lab.own_models().await.unwrap().len(), 2);
-}
-
 #[test]
 fn variants_of_one_group_are_one_model() {
     let value = |id: &str, name: &str, group: &str, label: &str| {

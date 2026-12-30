@@ -1,14 +1,10 @@
-//! `phone.observe` options, and the rule for accepting an `unchanged` answer.
-//!
-//! An `unchanged` answer carries no elements. It is never treated as an observation: it leaves the
-//! snapshot cache, taint and refs as they are, and it is accepted only when it proves on its own that
-//! the screen is safe and is the one the caller already holds.
+//! An `unchanged` reply lacks elements and must independently prove the caller's screen safe and
+//! unchanged. Preserve cached snapshot, taint and refs.
 
 use super::*;
 use crate::guards::{detail_has_attested_surface_metadata, detect_sensitive_surface_leak};
 use crate::sidecar::ObserveOptions;
 
-/// The sidecar answered `unchanged` in place of a new tree.
 pub(super) fn claims_unchanged(receipt: &CommandReceipt) -> bool {
     receipt.verdict == CommandVerdict::Confirmed
         && receipt.detail.get("unchanged") == Some(&Value::Bool(true))
@@ -41,7 +37,6 @@ fn proves_a_clear_screen(detail: &Value) -> bool {
         }
 }
 
-/// Whether what the screen says about password fields can be read at all.
 fn password_marks_are_well_formed(detail: &Value) -> bool {
     matches!(
         detail.get("hasPasswordField"),
@@ -53,8 +48,7 @@ fn password_marks_are_well_formed(detail: &Value) -> bool {
 }
 
 impl Goat2PhoneAdapter {
-    /// Captures a fresh observation, optionally with a screenshot, subject to fail-closed privacy
-    /// checks.
+    /// Capture a fresh observation and optional screenshot under privacy guards.
     pub async fn observe_with_image(
         &self,
         target: impl Into<CommandTarget>,
@@ -67,8 +61,7 @@ impl Goat2PhoneAdapter {
         self.observe_with_options(target, &options).await
     }
 
-    /// [Self::observe_with_image] with every option. A receipt whose detail says `unchanged: true`
-    /// names the snapshot the caller already holds and carries no snapshot ID of its own.
+    /// An `unchanged` reply names the caller's snapshot and has no new ID.
     pub async fn observe_with_options(
         &self,
         target: impl Into<CommandTarget>,
@@ -100,8 +93,7 @@ impl Goat2PhoneAdapter {
             == Some(&self.sidecar.daemon_generation())
     }
 
-    /// Records an input refused as `tainted_session`. When the host holds no taint the refusal is
-    /// the sidecar's: the host then keeps one too, so observations say why input is refused.
+    /// Mirror sidecar `tainted_session` refusals locally so observations explain blocked input.
     pub async fn note_tainted_refusal(&self, device_id: &str) {
         if self.is_adapter_tainted(device_id) || !self.use_sidecar_for(device_id).await {
             return;
@@ -120,12 +112,8 @@ impl Goat2PhoneAdapter {
             .remove(device_id);
     }
 
-    /// Whether the host's own taint of `device_id` ends although the sidecar refused to clear.
-    ///
-    /// A sidecar judges every screen with a masked password field as unsafe to clear on, which kept
-    /// the whole screen refused after one lost answer. A second, read-only look must then prove the
-    /// screen open. The field itself stays closed to typing, taps are checked as always, and a
-    /// taint the sidecar holds itself stays: it still refuses input.
+    /// A second read must prove the screen open before clearing host taint after a masked-field
+    /// refusal. Preserve sidecar taint, tap checks and the typing ban on that field.
     pub(super) async fn host_taint_may_end(&self, device_id: &str, refused: &PhoneError) -> bool {
         if !refused.to_string().contains(TAINT_CLEAR_REFUSED_CODE)
             || self.privacy_curtain.is_active(device_id)

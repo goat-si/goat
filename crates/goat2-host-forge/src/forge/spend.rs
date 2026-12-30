@@ -1,9 +1,7 @@
-//! `quota.spend` (RL-C1): the native backend's count of what each GitHub operation spent for one
-//! admitted credential in the previous and the current clock hour. Closed and bounded as the retired
-//! Node helper bounded it (`apps/forge-helper/src/validation.ts` `parseSpendReport` @
-//! 82fda87602): operation labels and REST route templates only, never ids, paths, query strings or
-//! a secret. A backend that does not count answers an error, which the host shows as spend
-//! unavailable.
+//! `quota.spend` reports GitHub operations per credential for the current and previous clock
+//! hour. Allow only bounded operation labels and REST templates, never IDs, paths, queries or
+//! secrets (`apps/forge-helper/src/validation.ts` `parseSpendReport` @ 82fda87602). Unsupported
+//! counters report unavailable.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

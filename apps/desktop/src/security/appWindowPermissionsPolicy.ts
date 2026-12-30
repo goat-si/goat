@@ -1,15 +1,9 @@
-// Explicit allowlist permission policy for GOAT app windows (session.defaultSession).
-// Kept in the lazy mainSubsystems chunk and registered by mainSubsystemInstall.ts with main.ts's exact isAppUrl
-// before main.ts calls denyCameraInAppWindows(session.defaultSession).
+// Register the policy before denyCameraInAppWindows or the default session will deny all permissions.
 import type { PermissionSession } from "./appWindowPermissions.ts";
 
 const CONTROL_OR_WHITESPACE = /[\s\u0000-\u001f\u007f]/;
 
-/**
- * Web permissions legitimately used by GOAT's own trusted top-level app frame.
- * Every other permission (camera, geolocation, midi, openExternal, pointerLock, hid, serial, usb, bluetooth,
- * fileSystem, deprecated-sync-clipboard-read, etc.) and every subframe request is denied.
- */
+// Only trusted top-level app frames can request these permissions.
 export const ALLOWED_APP_PERMISSIONS: ReadonlySet<string> = new Set([
   "display-capture",
   "clipboard-read",
@@ -86,7 +80,6 @@ export function installAppWindowPermissions(
     return ALLOWED_APP_PERMISSIONS.has(permission);
   });
 
-  // Block USB, HID, and serial hardware device permissions in app windows.
   session.setDevicePermissionHandler(() => false);
   if (typeof session.on === "function") {
     const on = session.on.bind(session) as (event: string, listener: (...args: unknown[]) => void) => void;

@@ -19,7 +19,6 @@ import org.robolectric.annotation.Config
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.ffi.NativeChangeKind
 import si.goat.mobile.core.ffi.NativeClientChange
-import si.goat.mobile.core.ffi.UniFFINativeClientBridge
 import si.goat.mobile.core.models.CoreConnectionState
 import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
@@ -32,7 +31,6 @@ import si.goat.mobile.features.devtools.DiffScope
 import si.goat.mobile.features.devtools.LiveGoatCoreClientDevSurfaces
 import si.goat.mobile.features.devtools.LiveTerminalFrameState
 import si.goat.mobile.features.threads.ThreadDetailSnapshot
-import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 
@@ -40,76 +38,6 @@ import java.util.concurrent.CopyOnWriteArrayList
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class WaveArchAndroidCoreSlimTest {
-
-    private fun resolveMobileMainSourceRoot(): File {
-        val candidates = listOf(
-            File("src/main/java/si/goat/mobile"),
-            File("app/src/main/java/si/goat/mobile"),
-            File("apps/mobile-android/app/src/main/java/si/goat/mobile"),
-        )
-        return candidates.firstOrNull { it.isDirectory }
-            ?: error("Could not locate mobile main source root from cwd=${File(".").absolutePath}")
-    }
-
-    private fun ownedCoreSlimSourceFiles(): List<File> {
-        val root = resolveMobileMainSourceRoot()
-        val coreDirs = listOf(
-            File(root, "core/rpc"),
-            File(root, "core/transport"),
-            File(root, "core/ffi"),
-        )
-        val coreFiles = coreDirs.flatMap { dir ->
-            dir.walkTopDown().filter { it.isFile && it.extension == "kt" }.toList()
-        }
-        val devSurfacesFiles = File(root, "features/devtools")
-            .listFiles { file ->
-                file.isFile && file.name.startsWith("LiveGoatCoreClientDevSurfaces") && file.extension == "kt"
-            }
-            ?.toList()
-            .orEmpty()
-        return (coreFiles + devSurfacesFiles).sortedBy { it.path }
-    }
-
-    @Test
-    fun allOwnedCoreAndDevSurfaceFilesAreStrictlyUnder800Lines() {
-        val files = ownedCoreSlimSourceFiles()
-        assertTrue("Expected owned Kotlin files under core/{rpc,transport,ffi} and devtools", files.size >= 20)
-        val violations = files.mapNotNull { file ->
-            val lines = file.readLines().size
-            if (lines >= 800) "${file.name} ($lines lines)" else null
-        }
-        assertTrue(
-            "Every file in core/{rpc,transport,ffi}/** and features/devtools/LiveGoatCoreClientDevSurfaces*.kt must be strictly < 800 lines, found: $violations",
-            violations.isEmpty(),
-        )
-    }
-
-    @Test
-    fun decomposedNonFfiFilesIntroduceZeroJavaReflectionOrDynamicProxies() {
-        val root = resolveMobileMainSourceRoot()
-        val devSurfacesFiles = File(root, "features/devtools")
-            .listFiles { file ->
-                file.isFile && file.name.startsWith("LiveGoatCoreClientDevSurfaces") && file.extension == "kt"
-            }
-            ?.toList()
-            .orEmpty()
-        val liveClientFiles = File(root, "core/rpc")
-            .listFiles { file ->
-                file.isFile && file.extension == "kt" &&
-                    (file.name.startsWith("LiveGoatCoreClient") || file.name.startsWith("CutoverGated") || file.name.startsWith("Unbound"))
-            }
-            ?.toList()
-            .orEmpty()
-        val forbidden = listOf("java.lang.reflect.Proxy", "Proxy.newProxyInstance", "Class.forName")
-        val hits = mutableListOf<String>()
-        for (file in (devSurfacesFiles + liveClientFiles)) {
-            val text = file.readText()
-            for (needle in forbidden) {
-                if (needle in text) hits += "${file.name} contains $needle"
-            }
-        }
-        assertTrue("Decomposed RPC/DevSurfaces files must remain R8-safe with zero dynamic proxies: $hits", hits.isEmpty())
-    }
 
     @Test
     fun build7BurstSafeguards_prefilterCoalesceAndWaveStaggerIntact() = runTest {

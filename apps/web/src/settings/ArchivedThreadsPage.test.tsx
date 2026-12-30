@@ -72,15 +72,48 @@ function mountPage(props?: { readonly onDeleted?: (threadId: string) => void }) 
   act(() => {
     root.render(<ArchivedThreadsMain {...props} />);
   });
+  const button = (label: string) =>
+    container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+  const click = (label: string) => act(() => button(label)?.click());
   return {
     container,
-    unmount: () => {
-      act(() => {
-        root.unmount();
+    button,
+    click,
+    confirmDelete: async (title: string) => {
+      click(`Delete ${title}`);
+      const confirm = button(`Confirm delete ${title}`);
+      await act(async () => {
+        confirm?.click();
+        await Promise.resolve();
       });
+    },
+    clickReceipt: (action: "restore" | "delete" | "confirm-delete", id: string) =>
+      act(async () => {
+        container.querySelector<HTMLButtonElement>(`[data-soft-deleted-${action}="${id}"]`)?.click();
+        await Promise.resolve();
+      }),
+    unmount: () => {
+      act(() => root.unmount());
       container.remove();
     },
   };
+}
+
+async function mountLoadedPage(props?: Parameters<typeof mountPage>[0]) {
+  const view = mountPage(props);
+  await act(async () => { await Promise.resolve(); });
+  return view;
+}
+
+function mockReceiptAction(receipt: ThreadDeleteReceipt, action: "restore_deleted_thread" | "purge_delete_receipt") {
+  let active = [receipt];
+  mocked.command.mockImplementation(async ({ type, receiptId }: { type: string; receiptId?: string }) => {
+    if (type === "list_delete_receipts") return { ok: true, value: { deleteReceipts: [...active] } };
+    if (type !== action) return { ok: true, value: {} };
+    active = active.filter((row) => row.receiptId !== receiptId);
+    const value = action === "restore_deleted_thread" ? { threadId: receipt.threadId } : { purgedDeleteReceiptId: receiptId };
+    return { ok: true, value };
+  });
 }
 
 beforeEach(() => {
@@ -153,9 +186,8 @@ describe("ArchivedThreadsMain delete wording", () => {
     const label = (softDeleteReceipts: boolean | null, title: string) => {
       mocked.softDeleteReceipts.mockReturnValue(softDeleteReceipts);
       const view = mountPage();
-      const open = view.container.querySelector<HTMLButtonElement>(`button[aria-label="Delete ${title}"]`);
-      act(() => open?.click());
-      const text = view.container.querySelector<HTMLButtonElement>(`button[aria-label="Confirm delete ${title}"]`)?.textContent;
+      view.click(`Delete ${title}`);
+      const text = view.button(`Confirm delete ${title}`)?.textContent;
       view.unmount();
       return text;
     };
@@ -173,18 +205,15 @@ describe("ArchivedThreadsMain rows of another machine", () => {
     const remote = { ...makeArchivedCard("t-same", "Remote twin", "2026-11-30T04:00:00Z"), machine } as ThreadCard;
     mocked.cards = { "t-same": local, [threadKey("t-same", machine)]: remote };
     const deleted: string[] = [];
-    const view = mountPage({ onDeleted: (key) => deleted.push(key) });
-    await act(async () => {
-      await Promise.resolve();
-    });
+    const view = await mountLoadedPage({ onDeleted: (key) => deleted.push(key) });
     const click = (label: string) => {
-      const button = view.container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+      const button = view.button(label);
       expect(button, label).not.toBeNull();
       act(() => button?.click());
     };
     // Only the remote row asks for confirmation; the local twin keeps its plain Delete button.
     click("Delete Remote twin");
-    expect(view.container.querySelector('button[aria-label="Confirm delete Local twin"]')).toBeNull();
+    expect(view.button("Confirm delete Local twin")).toBeNull();
     click("Confirm delete Remote twin");
     await act(async () => {
       await Promise.resolve();
@@ -202,29 +231,22 @@ describe("ArchivedThreadsMain rows of another machine", () => {
 
 describe("ArchivedThreadsMain delete & unarchive actions", () => {
   it("requires inline confirmation before sending delete_thread and supports Cancel", async () => {
-    const view = mountPage();
-    await act(async () => {
-      await Promise.resolve();
-    });
-    const deleteBtn = view.container.querySelector<HTMLButtonElement>('button[aria-label="Delete Old refactor thread"]');
+    const view = await mountLoadedPage();
+    const deleteBtn = view.button("Delete Old refactor thread");
     expect(deleteBtn).not.toBeNull();
 
-    act(() => {
-      deleteBtn?.click();
-    });
+    act(() => deleteBtn?.click());
     expect(mocked.command).not.toHaveBeenCalledWith(expect.objectContaining({ type: "delete_thread" }));
 
-    const confirmBtn = view.container.querySelector<HTMLButtonElement>('button[aria-label="Confirm delete Old refactor thread"]');
-    const cancelBtn = view.container.querySelector<HTMLButtonElement>('button[aria-label="Cancel delete Old refactor thread"]');
+    const confirmBtn = view.button("Confirm delete Old refactor thread");
+    const cancelBtn = view.button("Cancel delete Old refactor thread");
     expect(confirmBtn).not.toBeNull();
     expect(cancelBtn).not.toBeNull();
 
-    act(() => {
-      cancelBtn?.click();
-    });
+    act(() => cancelBtn?.click());
     expect(mocked.command).not.toHaveBeenCalledWith(expect.objectContaining({ type: "delete_thread" }));
-    expect(view.container.querySelector('button[aria-label="Confirm delete Old refactor thread"]')).toBeNull();
-    expect(view.container.querySelector('button[aria-label="Delete Old refactor thread"]')).not.toBeNull();
+    expect(view.button("Confirm delete Old refactor thread")).toBeNull();
+    expect(view.button("Delete Old refactor thread")).not.toBeNull();
 
     view.unmount();
   });
@@ -239,16 +261,7 @@ describe("ArchivedThreadsMain delete & unarchive actions", () => {
     const onDeleted = vi.fn();
     const view = mountPage({ onDeleted });
 
-    const deleteBtn = view.container.querySelector<HTMLButtonElement>('button[aria-label="Delete Old refactor thread"]');
-    act(() => {
-      deleteBtn?.click();
-    });
-
-    const confirmBtn = view.container.querySelector<HTMLButtonElement>('button[aria-label="Confirm delete Old refactor thread"]');
-    await act(async () => {
-      confirmBtn?.click();
-      await Promise.resolve();
-    });
+    await view.confirmDelete("Old refactor thread");
 
     expect(mocked.command).toHaveBeenCalledWith({ type: "delete_thread", threadId: "t-1" });
     expect(onDeleted).toHaveBeenCalledWith("t-1");
@@ -259,7 +272,7 @@ describe("ArchivedThreadsMain delete & unarchive actions", () => {
       }),
     );
     expect(view.container.querySelector('[role="alert"]')).toBeNull();
-    expect(view.container.querySelector('button[aria-label="Confirm delete Old refactor thread"]')).toBeNull();
+    expect(view.button("Confirm delete Old refactor thread")).toBeNull();
 
     view.unmount();
   });
@@ -279,26 +292,15 @@ describe("ArchivedThreadsMain delete & unarchive actions", () => {
       });
     });
 
-    const view = mountPage();
-    await act(async () => {
-      await Promise.resolve();
-    });
+    const view = await mountLoadedPage();
 
-    act(() => {
-      view.container.querySelector<HTMLButtonElement>('button[aria-label="Delete Old refactor thread"]')?.click();
-    });
-    act(() => {
-      view.container.querySelector<HTMLButtonElement>('button[aria-label="Confirm delete Old refactor thread"]')?.click();
-    });
-    act(() => {
-      view.container.querySelector<HTMLButtonElement>('button[aria-label="Delete Legacy build fix"]')?.click();
-    });
-    act(() => {
-      view.container.querySelector<HTMLButtonElement>('button[aria-label="Confirm delete Legacy build fix"]')?.click();
-    });
+    view.click("Delete Old refactor thread");
+    view.click("Confirm delete Old refactor thread");
+    view.click("Delete Legacy build fix");
+    view.click("Confirm delete Legacy build fix");
 
-    expect(view.container.querySelector<HTMLButtonElement>('button[aria-label="Unarchive Old refactor thread"]')?.disabled).toBe(true);
-    expect(view.container.querySelector<HTMLButtonElement>('button[aria-label="Unarchive Legacy build fix"]')?.disabled).toBe(true);
+    expect(view.button("Unarchive Old refactor thread")?.disabled).toBe(true);
+    expect(view.button("Unarchive Legacy build fix")?.disabled).toBe(true);
 
     await act(async () => {
       resolveFirst({ ok: true });
@@ -306,8 +308,8 @@ describe("ArchivedThreadsMain delete & unarchive actions", () => {
       await Promise.resolve();
     });
 
-    expect(view.container.querySelector<HTMLButtonElement>('button[aria-label="Unarchive Old refactor thread"]')?.disabled).toBe(false);
-    expect(view.container.querySelector<HTMLButtonElement>('button[aria-label="Unarchive Legacy build fix"]')?.disabled).toBe(false);
+    expect(view.button("Unarchive Old refactor thread")?.disabled).toBe(false);
+    expect(view.button("Unarchive Legacy build fix")?.disabled).toBe(false);
     view.unmount();
   });
 
@@ -316,21 +318,9 @@ describe("ArchivedThreadsMain delete & unarchive actions", () => {
       if (body.type === "list_delete_receipts") return { ok: true, value: { deleteReceipts: [] } };
       return { ok: false, error: { message: "Host refused delete" } };
     });
-    const view = mountPage();
-    await act(async () => {
-      await Promise.resolve();
-    });
+    const view = await mountLoadedPage();
 
-    const deleteBtn = view.container.querySelector<HTMLButtonElement>('button[aria-label="Delete Old refactor thread"]');
-    act(() => {
-      deleteBtn?.click();
-    });
-
-    const confirmBtn = view.container.querySelector<HTMLButtonElement>('button[aria-label="Confirm delete Old refactor thread"]');
-    await act(async () => {
-      confirmBtn?.click();
-      await Promise.resolve();
-    });
+    await view.confirmDelete("Old refactor thread");
 
     const alert = view.container.querySelector('[role="alert"]');
     expect(alert?.textContent).toBe("Failed to delete thread: Host refused delete");
@@ -339,12 +329,9 @@ describe("ArchivedThreadsMain delete & unarchive actions", () => {
   });
 
   it("sends archive_thread { archived: false } when clicking Unarchive", async () => {
-    const view = mountPage();
-    await act(async () => {
-      await Promise.resolve();
-    });
+    const view = await mountLoadedPage();
 
-    const unarchiveBtn = view.container.querySelector<HTMLButtonElement>('button[aria-label="Unarchive Legacy build fix"]');
+    const unarchiveBtn = view.button("Unarchive Legacy build fix");
     expect(unarchiveBtn).not.toBeNull();
 
     await act(async () => {
@@ -360,32 +347,15 @@ describe("ArchivedThreadsMain delete & unarchive actions", () => {
 describe("ArchivedThreadsMain Recently deleted restore list", () => {
   it("loads soft-delete receipts on mount, shows days left and project title, and restores by receiptId", async () => {
     const receipt = makeReceipt({ receiptId: "del_restore_1", threadId: "t-gone", title: "Deleted feature" });
-    let activeReceipts: ThreadDeleteReceipt[] = [receipt];
-    mocked.command.mockImplementation(async (body: { type: string; receiptId?: string }) => {
-      if (body.type === "list_delete_receipts") {
-        return { ok: true, value: { deleteReceipts: [...activeReceipts] } };
-      }
-      if (body.type === "restore_deleted_thread") {
-        activeReceipts = activeReceipts.filter((r) => r.receiptId !== body.receiptId);
-        return { ok: true, value: { threadId: "t-gone" } };
-      }
-      return { ok: true, value: {} };
-    });
-
-    const view = mountPage();
-    await act(async () => {
-      await Promise.resolve();
-    });
+    mockReceiptAction(receipt, "restore_deleted_thread");
+    const view = await mountLoadedPage();
 
     expect(mocked.command).toHaveBeenCalledWith({ type: "list_delete_receipts" });
     expect(view.container.querySelector('[data-soft-deleted-item="del_restore_1"]')?.textContent).toContain("Deleted feature");
     expect(view.container.querySelector('[data-soft-deleted-retention="del_restore_1"]')?.textContent).toContain("GOAT Web");
     expect(view.container.querySelector('[data-soft-deleted-retention="del_restore_1"]')?.textContent).toContain("days left");
 
-    await act(async () => {
-      view.container.querySelector<HTMLButtonElement>('[data-soft-deleted-restore="del_restore_1"]')?.click();
-      await Promise.resolve();
-    });
+    await view.clickReceipt("restore", "del_restore_1");
 
     expect(mocked.command).toHaveBeenCalledWith({
       type: "restore_deleted_thread",
@@ -397,31 +367,11 @@ describe("ArchivedThreadsMain Recently deleted restore list", () => {
 
   it("permanently removes a receipt via purge_delete_receipt after inline confirmation", async () => {
     const receipt = makeReceipt({ receiptId: "del_purge_1", threadId: "t-purge", title: "Throwaway thread" });
-    let activeReceipts: ThreadDeleteReceipt[] = [receipt];
-    mocked.command.mockImplementation(async (body: { type: string; receiptId?: string }) => {
-      if (body.type === "list_delete_receipts") {
-        return { ok: true, value: { deleteReceipts: [...activeReceipts] } };
-      }
-      if (body.type === "purge_delete_receipt") {
-        activeReceipts = activeReceipts.filter((r) => r.receiptId !== body.receiptId);
-        return { ok: true, value: { purgedDeleteReceiptId: body.receiptId } };
-      }
-      return { ok: true, value: {} };
-    });
+    mockReceiptAction(receipt, "purge_delete_receipt");
+    const view = await mountLoadedPage();
 
-    const view = mountPage();
-    await act(async () => {
-      await Promise.resolve();
-    });
-
-    await act(async () => {
-      view.container.querySelector<HTMLButtonElement>('[data-soft-deleted-delete="del_purge_1"]')?.click();
-      await Promise.resolve();
-    });
-    await act(async () => {
-      view.container.querySelector<HTMLButtonElement>('[data-soft-deleted-confirm-delete="del_purge_1"]')?.click();
-      await Promise.resolve();
-    });
+    await view.clickReceipt("delete", "del_purge_1");
+    await view.clickReceipt("confirm-delete", "del_purge_1");
 
     expect(mocked.command).toHaveBeenCalledWith({
       type: "purge_delete_receipt",
@@ -454,10 +404,7 @@ describe("ArchivedThreadsMain Recently deleted restore list", () => {
       return Promise.resolve({ ok: true, value: {} });
     });
 
-    const view = mountPage();
-    await act(async () => {
-      await Promise.resolve();
-    });
+    const view = await mountLoadedPage();
     expect(view.container.querySelector('[data-soft-deleted-item="del_race_1"]')).not.toBeNull();
 
     // Trigger an overlapping refresh (call #2) that hangs while user restores the row.
@@ -466,10 +413,7 @@ describe("ArchivedThreadsMain Recently deleted restore list", () => {
       notifyDeleteReceiptsChanged();
     });
 
-    await act(async () => {
-      view.container.querySelector<HTMLButtonElement>('[data-soft-deleted-restore="del_race_1"]')?.click();
-      await Promise.resolve();
-    });
+    await view.clickReceipt("restore", "del_race_1");
     expect(view.container.querySelector('[data-soft-deleted-item="del_race_1"]')).toBeNull();
 
     // Now the stale call #2 resolves with the old list containing del_race_1: it MUST be ignored.

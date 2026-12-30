@@ -10,7 +10,7 @@ import type { HostProviderPort } from "../providers/hostProviderPort.ts";
 import type { ServerProviderEntry } from "../providers/wire.ts";
 import { providerClients } from "../components/settings/providerDriverMeta";
 import { V1I18n } from "../i18n.tsx";
-import { FleetScreen, FleetSidebar } from "./FleetScreen.tsx";
+import { FleetScreen, FleetSidebar, type FleetScreenProps } from "./FleetScreen.tsx";
 import { installGraphJsdomShims, keyDownEvent } from "./fleetTestShims.ts";
 
 const since = "2026-11-29T00:00:00.000Z";
@@ -26,38 +26,20 @@ const sample: HostSample = {
   admission: { running: 2, waiting: 0, waitingThreadIds: [], maxRuns: null },
 };
 
-const snapshot: FleetSnapshot = {
-  machines: [
-    {
-      status: { machine: { nodeId: "dev-1", name: "Mac Studio" }, state: "online", version: "1" },
-      sample,
-    },
-  ],
-};
+function onlineMachine(nodeId: string, name: string) {
+  return { status: { machine: { nodeId, name }, state: "online" as const, version: "1" }, sample };
+}
 
+const snapshot: FleetSnapshot = { machines: [onlineMachine("dev-1", "Mac Studio")] };
 const multiMachineSnapshot: FleetSnapshot = {
-  machines: [
-    {
-      status: { machine: { nodeId: "dev-1", name: "Mac Studio" }, state: "online", version: "1" },
-      sample,
-    },
-    {
-      status: { machine: { nodeId: "dev-2", name: "Build Mini" }, state: "online", version: "1" },
-      sample,
-    },
-  ],
+  machines: [onlineMachine("dev-1", "Mac Studio"), onlineMachine("dev-2", "Build Mini")],
 };
 
 function makeDenseSnapshot(count: number): FleetSnapshot {
   return {
-    machines: Array.from({ length: count }, (_, index) => ({
-      status: {
-        machine: { nodeId: `node-${index + 1}`, name: `Worker ${String(index + 1).padStart(2, "0")}` },
-        state: "online" as const,
-        version: "1",
-      },
-      sample,
-    })),
+    machines: Array.from({ length: count }, (_, index) =>
+      onlineMachine(`node-${index + 1}`, `Worker ${String(index + 1).padStart(2, "0")}`),
+    ),
   };
 }
 
@@ -125,19 +107,74 @@ describe("FleetSidebar stub cleanup", () => {
   });
 });
 
+function graphRoot() {
+  Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
+  const shims = installGraphJsdomShims();
+  cleanupShims = shims.restore;
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  let unmounted = false;
+  const unmount = () => {
+    if (unmounted) return;
+    unmounted = true;
+    act(() => root.unmount());
+    container.remove();
+  };
+  activeUnmounts.push(unmount);
+  function flushResize() {
+    act(() => shims.flushResize());
+  }
+  return { container, root, unmount, flushResize };
+}
+
+function dispatchKey(target: EventTarget | null | undefined, ...args: Parameters<typeof keyDownEvent>) {
+  act(() => {
+    target?.dispatchEvent(keyDownEvent(...args));
+  });
+}
+
+function mountTable(
+  initial: FleetSnapshot,
+  callbacks: Partial<Pick<FleetScreenProps,
+    "onOpenSettings" | "onCordonMachine" | "onDrainMachine" | "onRetryControlPlane" | "onOpenControlPlaneDetails"
+  >> = {},
+  port?: HostProviderPort,
+) {
+  const { container, root, unmount, flushResize } = graphRoot();
+  function renderSnap(snap: FleetSnapshot) {
+    const table = (
+      <V1I18n>
+        <FleetScreen
+          snapshot={snap}
+          unavailable={null}
+          live
+          tab="table"
+          onTab={vi.fn()}
+          selectedMachineId={null}
+          onSelectMachine={vi.fn()}
+          {...callbacks}
+          onOpenSettings={callbacks.onOpenSettings ?? vi.fn()}
+        />
+      </V1I18n>
+    );
+    act(() => root.render(port ? <ProvidersProvider port={port}>{table}</ProvidersProvider> : table));
+  }
+  renderSnap(initial);
+  flushResize();
+  return { container, renderSnap, unmount };
+}
+
 describe("Fleet graph fullscreen", () => {
+  const fullscreen = () => document.querySelector<HTMLElement>('[data-fleet-graph-fullscreen="true"]');
+
   function mountFleetScreen(options: {
     readonly data?: FleetSnapshot;
     readonly onSelectMachine?: (id: string | null) => void;
     readonly onOpenSettings?: (id: string) => void;
     readonly onNewThread?: (id: string) => void;
   } = {}) {
-    Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
-    const shims = installGraphJsdomShims();
-    cleanupShims = shims.restore;
-    const container = document.createElement("div");
-    document.body.append(container);
-    const root = createRoot(container);
+    const { container, root, flushResize, unmount } = graphRoot();
     const onSelectMachine = options.onSelectMachine ?? vi.fn();
     const onOpenSettings = options.onOpenSettings ?? vi.fn();
 
@@ -163,50 +200,32 @@ describe("Fleet graph fullscreen", () => {
       );
     }
 
-    act(() => {
-      root.render(<Harness />);
-    });
-    act(() => {
-      shims.flushResize();
-    });
+    act(() => root.render(<Harness />));
+    flushResize();
+    const expandButton = container.querySelector<HTMLButtonElement>('button[aria-label="Expand fleet graph"]');
+    function expand() {
+      act(() => expandButton?.click());
+      flushResize();
+      return fullscreen();
+    }
+    return { container, flushResize, expandButton, expand, unmount };
+  }
 
-    let unmounted = false;
-    const unmount = () => {
-      if (unmounted) return;
-      unmounted = true;
-      act(() => {
-        root.unmount();
-      });
-      container.remove();
-    };
-    activeUnmounts.push(unmount);
-
-    return {
-      container,
-      flushResize: () => {
-        act(() => {
-          shims.flushResize();
-        });
-      },
-      onSelectMachine,
-      onOpenSettings,
-      unmount,
-    };
+  function selectMachine(node: SVGGElement | null | undefined) {
+    const pointer = { button: 0, clientX: 100, clientY: 100, bubbles: true };
+    act(() => {
+      node?.dispatchEvent(new PointerEvent("pointerdown", pointer));
+      node?.dispatchEvent(new PointerEvent("pointerup", pointer));
+    });
   }
 
   it("expands into a modal fullscreen dialog and exits via close button while restoring focus", () => {
-    const { container, flushResize, unmount } = mountFleetScreen();
-    const expandButton = container.querySelector<HTMLButtonElement>('button[aria-label="Expand fleet graph"]');
+    const { expandButton, expand, unmount } = mountFleetScreen();
     expect(expandButton).not.toBeNull();
     expect(expandButton?.getAttribute("aria-expanded")).toBe("false");
-    expect(document.querySelector('[data-fleet-graph-fullscreen="true"]')).toBeNull();
+    expect(fullscreen()).toBeNull();
 
-    act(() => {
-      expandButton?.click();
-    });
-    flushResize();
-
-    const dialog = document.querySelector<HTMLElement>('[data-fleet-graph-fullscreen="true"]');
+    const dialog = expand();
     expect(dialog).not.toBeNull();
     expect(dialog?.getAttribute("role")).toBe("dialog");
     expect(dialog?.getAttribute("aria-modal")).toBe("true");
@@ -231,35 +250,24 @@ describe("Fleet graph fullscreen", () => {
       exitButton?.click();
     });
 
-    expect(document.querySelector('[data-fleet-graph-fullscreen="true"]')).toBeNull();
+    expect(fullscreen()).toBeNull();
     expect(document.activeElement).toBe(expandButton);
     unmount();
   });
 
   it("ignores Escape during IME composition and closes on regular Escape", () => {
-    const { container, flushResize, unmount } = mountFleetScreen();
-    const expandButton = container.querySelector<HTMLButtonElement>('button[aria-label="Expand fleet graph"]');
+    const { expandButton, expand, unmount } = mountFleetScreen();
+    expand();
+    expect(fullscreen()).not.toBeNull();
 
-    act(() => {
-      expandButton?.click();
-    });
-    flushResize();
-    expect(document.querySelector('[data-fleet-graph-fullscreen="true"]')).not.toBeNull();
+    dispatchKey(window, "Escape", { isComposing: true, keyCode: 27 });
+    expect(fullscreen()).not.toBeNull();
 
-    act(() => {
-      window.dispatchEvent(keyDownEvent("Escape", { isComposing: true, keyCode: 27 }));
-    });
-    expect(document.querySelector('[data-fleet-graph-fullscreen="true"]')).not.toBeNull();
+    dispatchKey(window, "Escape", { isComposing: false, keyCode: 229 });
+    expect(fullscreen()).not.toBeNull();
 
-    act(() => {
-      window.dispatchEvent(keyDownEvent("Escape", { isComposing: false, keyCode: 229 }));
-    });
-    expect(document.querySelector('[data-fleet-graph-fullscreen="true"]')).not.toBeNull();
-
-    act(() => {
-      window.dispatchEvent(keyDownEvent("Escape", { isComposing: false, keyCode: 27 }));
-    });
-    expect(document.querySelector('[data-fleet-graph-fullscreen="true"]')).toBeNull();
+    dispatchKey(window, "Escape", { isComposing: false, keyCode: 27 });
+    expect(fullscreen()).toBeNull();
     expect(document.activeElement).toBe(expandButton);
     unmount();
   });
@@ -270,54 +278,33 @@ describe("Fleet graph fullscreen", () => {
     container.append(input);
     input.focus();
 
-    act(() => {
-      input.dispatchEvent(keyDownEvent("f"));
-    });
-    expect(document.querySelector('[data-fleet-graph-fullscreen="true"]')).toBeNull();
+    dispatchKey(input, "f");
+    expect(fullscreen()).toBeNull();
 
     input.blur();
-    act(() => {
-      window.dispatchEvent(keyDownEvent("f", { isComposing: true }));
-    });
-    expect(document.querySelector('[data-fleet-graph-fullscreen="true"]')).toBeNull();
+    dispatchKey(window, "f", { isComposing: true });
+    expect(fullscreen()).toBeNull();
 
-    act(() => {
-      window.dispatchEvent(keyDownEvent("f"));
-    });
+    dispatchKey(window, "f");
     flushResize();
-    expect(document.querySelector('[data-fleet-graph-fullscreen="true"]')).not.toBeNull();
+    expect(fullscreen()).not.toBeNull();
 
-    act(() => {
-      window.dispatchEvent(keyDownEvent("f"));
-    });
-    expect(document.querySelector('[data-fleet-graph-fullscreen="true"]')).toBeNull();
+    dispatchKey(window, "f");
+    expect(fullscreen()).toBeNull();
     unmount();
   });
 
   it("triggers machine selection cleanly inside fullscreen and opens settings from selected chip", () => {
     const onSelectMachine = vi.fn();
     const onOpenSettings = vi.fn();
-    const { container, flushResize, unmount } = mountFleetScreen({ onSelectMachine, onOpenSettings });
-
-    act(() => {
-      container.querySelector<HTMLButtonElement>('button[aria-label="Expand fleet graph"]')?.click();
-    });
-    flushResize();
-
-    const dialog = document.querySelector<HTMLElement>('[data-fleet-graph-fullscreen="true"]');
+    const { expand, unmount } = mountFleetScreen({ onSelectMachine, onOpenSettings });
+    const dialog = expand();
     expect(dialog).not.toBeNull();
 
     const machineNode = dialog?.querySelector<SVGGElement>('[role="button"][aria-label^="Build Mini"]');
     expect(machineNode).not.toBeNull();
 
-    act(() => {
-      machineNode?.dispatchEvent(
-        new PointerEvent("pointerdown", { button: 0, clientX: 100, clientY: 100, bubbles: true }),
-      );
-      machineNode?.dispatchEvent(
-        new PointerEvent("pointerup", { button: 0, clientX: 100, clientY: 100, bubbles: true }),
-      );
-    });
+    selectMachine(machineNode);
 
     expect(onSelectMachine).toHaveBeenCalledWith("dev-2");
 
@@ -335,21 +322,14 @@ describe("Fleet graph fullscreen", () => {
     });
 
     expect(onOpenSettings).toHaveBeenCalledWith("dev-2");
-    expect(document.querySelector('[data-fleet-graph-fullscreen="true"]')).toBeNull();
+    expect(fullscreen()).toBeNull();
     unmount();
   });
 
   it("offers a new thread on the selected remote machine", () => {
     const onNewThread = vi.fn();
-    const { container, flushResize } = mountFleetScreen({ onNewThread });
-    act(() => container.querySelector<HTMLButtonElement>('button[aria-label="Expand fleet graph"]')?.click());
-    flushResize();
-    const dialog = document.querySelector<HTMLElement>('[data-fleet-graph-fullscreen="true"]');
-    const node = dialog?.querySelector<SVGGElement>('[role="button"][aria-label^="Build Mini"]');
-    act(() => {
-      node?.dispatchEvent(new PointerEvent("pointerdown", { button: 0, clientX: 100, clientY: 100, bubbles: true }));
-      node?.dispatchEvent(new PointerEvent("pointerup", { button: 0, clientX: 100, clientY: 100, bubbles: true }));
-    });
+    const dialog = mountFleetScreen({ onNewThread }).expand();
+    selectMachine(dialog?.querySelector<SVGGElement>('[role="button"][aria-label^="Build Mini"]'));
     const button = [...(dialog?.querySelectorAll("button") ?? [])].find((item) => item.textContent?.includes("New thread in Build Mini"));
     expect(button).toBeDefined();
     act(() => button?.click());
@@ -357,14 +337,8 @@ describe("Fleet graph fullscreen", () => {
   });
 
   it("expands dense 20-machine fleet generously across the fullscreen viewport", () => {
-    const { container, flushResize, unmount } = mountFleetScreen({ data: makeDenseSnapshot(20) });
-
-    act(() => {
-      container.querySelector<HTMLButtonElement>('button[aria-label="Expand fleet graph"]')?.click();
-    });
-    flushResize();
-
-    const dialog = document.querySelector<HTMLElement>('[data-fleet-graph-fullscreen="true"]');
+    const { expand, unmount } = mountFleetScreen({ data: makeDenseSnapshot(20) });
+    const dialog = expand();
     expect(dialog?.textContent).toContain("20 machines");
 
     const svg = dialog?.querySelector('[data-fleet-graph-fullscreen-canvas] svg[role="group"]');
@@ -376,13 +350,8 @@ describe("Fleet graph fullscreen", () => {
   });
 
   it("yields Escape to a higher modal dialog mounted above fullscreen and traps Tab focus", () => {
-    const { container, flushResize, unmount } = mountFleetScreen();
-    act(() => {
-      container.querySelector<HTMLButtonElement>('button[aria-label="Expand fleet graph"]')?.click();
-    });
-    flushResize();
-
-    const dialog = document.querySelector<HTMLElement>('[data-fleet-graph-fullscreen="true"]');
+    const { expand, unmount } = mountFleetScreen();
+    const dialog = expand();
     expect(dialog).not.toBeNull();
 
     // A topmost modal (e.g. Command Palette) mounted later receives Escape without closing the graph underneath.
@@ -391,19 +360,15 @@ describe("Fleet graph fullscreen", () => {
     topDialog.setAttribute("aria-modal", "true");
     document.body.append(topDialog);
 
-    act(() => {
-      window.dispatchEvent(keyDownEvent("Escape", { keyCode: 27 }));
-    });
-    expect(document.querySelector('[data-fleet-graph-fullscreen="true"]')).not.toBeNull();
+    dispatchKey(window, "Escape", { keyCode: 27 });
+    expect(fullscreen()).not.toBeNull();
 
     topDialog.remove();
 
     // Tab wraps within the fullscreen dialog instead of escaping to background app controls.
     const exitButton = dialog?.querySelector<HTMLButtonElement>('button[aria-label="Exit fullscreen"]');
     expect(exitButton).not.toBeNull();
-    act(() => {
-      dialog?.dispatchEvent(keyDownEvent("Tab", { shiftKey: true }));
-    });
+    dispatchKey(dialog, "Tab", { shiftKey: true });
     expect(dialog?.contains(document.activeElement)).toBe(true);
 
     unmount();
@@ -412,21 +377,15 @@ describe("Fleet graph fullscreen", () => {
   it("supports Korean KeyF physical key and ignores key repeat", () => {
     const { flushResize, unmount } = mountFleetScreen();
 
-    act(() => {
-      window.dispatchEvent(keyDownEvent("f", { code: "KeyF", repeat: true }));
-    });
-    expect(document.querySelector('[data-fleet-graph-fullscreen="true"]')).toBeNull();
+    dispatchKey(window, "f", { code: "KeyF", repeat: true });
+    expect(fullscreen()).toBeNull();
 
-    act(() => {
-      window.dispatchEvent(keyDownEvent("ㄹ", { code: "KeyF", isComposing: false }));
-    });
+    dispatchKey(window, "ㄹ", { code: "KeyF", isComposing: false });
     flushResize();
-    expect(document.querySelector('[data-fleet-graph-fullscreen="true"]')).not.toBeNull();
+    expect(fullscreen()).not.toBeNull();
 
-    act(() => {
-      window.dispatchEvent(keyDownEvent("ㄹ", { code: "KeyF", isComposing: false }));
-    });
-    expect(document.querySelector('[data-fleet-graph-fullscreen="true"]')).toBeNull();
+    dispatchKey(window, "ㄹ", { code: "KeyF", isComposing: false });
+    expect(fullscreen()).toBeNull();
     unmount();
   });
 });
@@ -454,14 +413,6 @@ describe("Fleet fluid wide-screen layout, summary strip, overflow actions, filte
     readonly onCordonMachine?: ((id: string, cordoned: boolean) => void) | undefined;
     readonly onDrainMachine?: ((id: string, draining: boolean) => void) | undefined;
   } = {}) {
-    Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
-    const shims = installGraphJsdomShims();
-    cleanupShims = shims.restore;
-    const container = document.createElement("div");
-    document.body.append(container);
-    const root = createRoot(container);
-    const onOpenSettings = options.onOpenSettings ?? vi.fn();
-
     const richSnapshot = (options.data ?? {
       home: { nodeId: "dev-1", name: "Studio Home", voterCount: 3, healthy: true },
       machines: [
@@ -482,36 +433,18 @@ describe("Fleet fluid wide-screen layout, summary strip, overflow actions, filte
       ],
     }) as unknown as FleetSnapshot;
 
-    act(() => {
-      root.render(
-        <V1I18n>
-          <FleetScreen
-            snapshot={richSnapshot}
-            unavailable={null}
-            live={true}
-            tab="table"
-            onTab={vi.fn()}
-            selectedMachineId={null}
-            onSelectMachine={vi.fn()}
-            onOpenSettings={onOpenSettings}
-            onCordonMachine={options.onCordonMachine}
-            onDrainMachine={options.onDrainMachine}
-          />
-        </V1I18n>,
-      );
+    return mountTable(richSnapshot, {
+      onOpenSettings: options.onOpenSettings ?? vi.fn(),
+      onCordonMachine: options.onCordonMachine,
+      onDrainMachine: options.onDrainMachine,
     });
-    act(() => {
-      shims.flushResize();
-    });
+  }
 
-    const unmount = () => {
-      act(() => {
-        root.unmount();
-      });
-      container.remove();
-    };
-    activeUnmounts.push(unmount);
-    return { container, onOpenSettings, unmount };
+  function chooseAction(trigger: HTMLButtonElement | null, action: "cordon" | "drain" | "settings") {
+    act(() => trigger?.click());
+    act(() => {
+      document.body.querySelector<HTMLButtonElement>(`[role="menuitem"][data-fleet-action="${action}"]`)?.click();
+    });
   }
 
   function setInputValue(input: HTMLInputElement, value: string) {
@@ -650,52 +583,26 @@ describe("Fleet fluid wide-screen layout, summary strip, overflow actions, filte
     expect(document.activeElement).toBe(cordonItem);
 
     // ArrowDown, End, Home move focus across enabled menuitems; Escape closes and restores trigger focus.
-    act(() => {
-      menu?.dispatchEvent(keyDownEvent("ArrowDown"));
-    });
+    dispatchKey(menu, "ArrowDown");
     expect(document.activeElement).toBe(drainItem);
-    act(() => {
-      menu?.dispatchEvent(keyDownEvent("End"));
-    });
+    dispatchKey(menu, "End");
     expect(document.activeElement).toBe(settingsItem);
-    act(() => {
-      menu?.dispatchEvent(keyDownEvent("Home"));
-    });
+    dispatchKey(menu, "Home");
     expect(document.activeElement).toBe(cordonItem);
-    act(() => {
-      document.dispatchEvent(keyDownEvent("Escape"));
-    });
+    dispatchKey(document, "Escape");
     expect(document.body.querySelector('[role="menu"][data-fleet-host-menu="dev-1"]')).toBeNull();
     expect(document.activeElement).toBe(menuTrigger);
 
-    // Trigger Cordon.
-    act(() => {
-      menuTrigger?.click();
-    });
-    act(() => {
-      document.body.querySelector<HTMLButtonElement>('[role="menuitem"][data-fleet-action="cordon"]')?.click();
-    });
+    chooseAction(menuTrigger, "cordon");
     expect(onCordonMachine).toHaveBeenCalledWith("dev-1", true);
     expect(container.querySelector('[data-fleet-control-tag="cordoned"]')?.textContent).toBe("Cordoned");
     expect(container.querySelector("[data-fleet-action-feedback]")?.textContent).toContain("Studio Home cordoned");
 
-    // Re-open menu and trigger Drain.
-    act(() => {
-      menuTrigger?.click();
-    });
-    act(() => {
-      document.body.querySelector<HTMLButtonElement>('[role="menuitem"][data-fleet-action="drain"]')?.click();
-    });
+    chooseAction(menuTrigger, "drain");
     expect(onDrainMachine).toHaveBeenCalledWith("dev-1", true);
     expect(container.querySelector('[data-fleet-control-tag="draining"]')?.textContent).toBe("Draining");
 
-    // Re-open menu and trigger Settings…
-    act(() => {
-      menuTrigger?.click();
-    });
-    act(() => {
-      document.body.querySelector<HTMLButtonElement>('[role="menuitem"][data-fleet-action="settings"]')?.click();
-    });
+    chooseAction(menuTrigger, "settings");
     expect(onOpenSettings).toHaveBeenCalledWith("dev-1");
     unmount();
   });
@@ -704,21 +611,18 @@ describe("Fleet fluid wide-screen layout, summary strip, overflow actions, filte
     const { container, unmount } = mountFluidFleet({ data: makeMixedSnapshot(15) });
     expect(container.querySelector("[data-fleet-filter-bar]")).not.toBeNull();
 
-    act(() => {
-      container.querySelector<HTMLButtonElement>('[data-fleet-status-filter="offline"]')?.click();
-    });
+    function filterBy(status: string) {
+      act(() => container.querySelector<HTMLButtonElement>(`[data-fleet-status-filter="${status}"]`)?.click());
+    }
+    filterBy("offline");
     expect(container.querySelectorAll("[data-fleet-machine-row]").length).toBe(1);
     expect(container.querySelector('[data-fleet-machine-row="node-2"]')).not.toBeNull();
 
-    act(() => {
-      container.querySelector<HTMLButtonElement>('[data-fleet-status-filter="attention"]')?.click();
-    });
+    filterBy("attention");
     expect(container.querySelectorAll("[data-fleet-machine-row]").length).toBe(1);
     expect(container.querySelector('[data-fleet-machine-row="node-3"]')).not.toBeNull();
 
-    act(() => {
-      container.querySelector<HTMLButtonElement>('[data-fleet-status-filter="all"]')?.click();
-    });
+    filterBy("all");
     const search = container.querySelector<HTMLInputElement>("[data-fleet-host-search]");
     expect(search).not.toBeNull();
     act(() => {
@@ -754,57 +658,23 @@ describe("Fleet fluid wide-screen layout, summary strip, overflow actions, filte
   });
 
   it("hydrates drainState from host snapshots and reconciles optimistic toggles on snapshot updates", () => {
-    Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
-    const shims = installGraphJsdomShims();
-    cleanupShims = shims.restore;
-    const container = document.createElement("div");
-    document.body.append(container);
-    const root = createRoot(container);
-    activeUnmounts.push(() => {
-      act(() => root.unmount());
-      container.remove();
-    });
     const onCordonMachine = vi.fn();
     const onDrainMachine = vi.fn();
 
-    const makeSnap = (dev1Drain: string, dev2Drain: string): FleetSnapshot =>
-      ({
-        machines: [
-          {
-            status: { machine: { nodeId: "dev-1", name: "Mac Studio" }, state: "online", version: "1", drainState: dev1Drain },
-            sample,
-          },
-          {
-            status: { machine: { nodeId: "dev-2", name: "Build Mini" }, state: "online", version: "1" },
-            drainState: dev2Drain,
-            sample,
-          },
-        ],
-      }) as unknown as FleetSnapshot;
-
-    const renderSnap = (snap: FleetSnapshot) => {
-      act(() => {
-        root.render(
-          <V1I18n>
-            <FleetScreen
-              snapshot={snap}
-              unavailable={null}
-              live={true}
-              tab="table"
-              onTab={vi.fn()}
-              selectedMachineId={null}
-              onSelectMachine={vi.fn()}
-              onOpenSettings={vi.fn()}
-              onCordonMachine={onCordonMachine}
-              onDrainMachine={onDrainMachine}
-            />
-          </V1I18n>,
-        );
-      });
+    const makeSnap = (dev1Drain: string, dev2Drain: string): FleetSnapshot => {
+      const studio = onlineMachine("dev-1", "Mac Studio");
+      const mini = onlineMachine("dev-2", "Build Mini");
+      const machines = [
+        { ...studio, status: { ...studio.status, drainState: dev1Drain } },
+        { ...mini, drainState: dev2Drain },
+      ];
+      return { machines };
     };
 
-    renderSnap(makeSnap("cordoned", "drained"));
-    act(() => shims.flushResize());
+    const { container, renderSnap } = mountTable(makeSnap("cordoned", "drained"), {
+      onCordonMachine,
+      onDrainMachine,
+    });
 
     expect(container.querySelector('[data-fleet-machine-row="dev-1"] [data-fleet-control-tag="cordoned"]')?.textContent).toBe("Cordoned");
     expect(container.querySelector('[data-fleet-machine-row="dev-2"] [data-fleet-control-tag="drained"]')?.textContent).toBe("Drained");
@@ -812,12 +682,7 @@ describe("Fleet fluid wide-screen layout, summary strip, overflow actions, filte
     expect(container.querySelector("[data-fleet-control-summary]")?.textContent).toContain("1 drained");
 
     // Optimistic uncordon on dev-1 transitions locally while awaiting host confirmation.
-    act(() => {
-      container.querySelector<HTMLButtonElement>('[data-fleet-host-menu-trigger="dev-1"]')?.click();
-    });
-    act(() => {
-      document.body.querySelector<HTMLButtonElement>('[role="menuitem"][data-fleet-action="cordon"]')?.click();
-    });
+    chooseAction(container.querySelector<HTMLButtonElement>('[data-fleet-host-menu-trigger="dev-1"]'), "cordon");
     expect(onCordonMachine).toHaveBeenCalledWith("dev-1", false);
     expect(container.querySelector('[data-fleet-machine-row="dev-1"] [data-fleet-control-tag]')).toBeNull();
 
@@ -839,44 +704,13 @@ describe("Fleet fluid wide-screen layout, summary strip, overflow actions, filte
         voters: ["dev-1", "dev-2", "dev-3"],
         error: "Only 1 of 3 voters reachable",
       },
-      machines: [
-        {
-          status: { machine: { nodeId: "dev-1", name: "Studio Home" }, state: "online", version: "1" },
-          sample,
-        },
-      ],
+      machines: [onlineMachine("dev-1", "Studio Home")],
     } as unknown as FleetSnapshot;
 
-    Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
-    const shims = installGraphJsdomShims();
-    cleanupShims = shims.restore;
-    const container = document.createElement("div");
-    document.body.append(container);
-    const root = createRoot(container);
-
-    const mount = (snap: FleetSnapshot) => {
-      act(() => {
-        root.render(
-          <V1I18n>
-            <FleetScreen
-              snapshot={snap}
-              unavailable={null}
-              live={true}
-              tab="table"
-              onTab={vi.fn()}
-              selectedMachineId={null}
-              onSelectMachine={vi.fn()}
-              onOpenSettings={vi.fn()}
-              onRetryControlPlane={onRetry}
-              onOpenControlPlaneDetails={onDetails}
-            />
-          </V1I18n>,
-        );
-      });
-    };
-
-    mount(degradedSnapshot);
-    act(() => shims.flushResize());
+    const { container, renderSnap } = mountTable(degradedSnapshot, {
+      onRetryControlPlane: onRetry,
+      onOpenControlPlaneDetails: onDetails,
+    });
 
     const banner = container.querySelector<HTMLElement>("[data-fleet-raft-recovery-banner]");
     expect(banner).not.toBeNull();
@@ -905,13 +739,8 @@ describe("Fleet fluid wide-screen layout, summary strip, overflow actions, filte
       controlPlane: { state: "healthy", hasQuorum: true, leaderNodeId: "dev-1", voterCount: 3, raftServiceHealthy: true },
       machines: degradedSnapshot.machines,
     } as unknown as FleetSnapshot;
-    mount(healthySnapshot);
+    renderSnap(healthySnapshot);
     expect(container.querySelector("[data-fleet-raft-recovery-banner]")).toBeNull();
-
-    activeUnmounts.push(() => {
-      act(() => root.unmount());
-      container.remove();
-    });
   });
 });
 
@@ -933,35 +762,14 @@ describe("Fleet graph provider nodes (owner report 2026-12-04: codex drawn as '?
   const working: FleetSnapshot = {
     machines: [
       {
-        status: { machine: { nodeId: "dev-1", name: "Mac Studio" }, state: "online", version: "1" },
-        sample,
+        ...onlineMachine("dev-1", "Mac Studio"),
         work: { running: 1, attention: 0, agents: [{ instanceId: "codex", running: 1, attention: 0 }] },
       },
     ],
   };
 
   it("draws the Codex logo for a running codex thread and no node for an idle ready Antigravity", () => {
-    Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
-    const shims = installGraphJsdomShims();
-    cleanupShims = shims.restore;
-    const container = document.createElement("div");
-    document.body.append(container);
-    const root = createRoot(container);
-    act(() => {
-      root.render(
-        <ProvidersProvider port={port}>
-          <V1I18n>
-            <FleetScreen snapshot={working} unavailable={null} live tab="table" onTab={vi.fn()}
-              selectedMachineId={null} onSelectMachine={vi.fn()} onOpenSettings={vi.fn()} />
-          </V1I18n>
-        </ProvidersProvider>,
-      );
-    });
-    act(() => shims.flushResize());
-    activeUnmounts.push(() => {
-      act(() => root.unmount());
-      container.remove();
-    });
+    const { container } = mountTable(working, {}, port);
 
     const agentNodes = [...container.querySelectorAll("svg g > title")]
       .filter((title) => title.textContent?.includes(" · ") && !title.textContent.startsWith("Mac Studio"))

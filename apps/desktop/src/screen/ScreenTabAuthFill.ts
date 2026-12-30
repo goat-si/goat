@@ -1,5 +1,3 @@
-// Credential fill preflight, granular locator_error classification, non-secret submission_diagnostics,
-// and bounded max-1 pre-release retry helper for ScreenTabExtras.ts.
 import {
   SubmissionDiagnosticsBuilder,
   canAutoRetryCredentialFill,
@@ -147,11 +145,7 @@ function withDiagnostics(
   };
 }
 
-/**
- * Executes a credential fill operation with ordered non-secret `submission_diagnostics`,
- * granular `locator_error` reporting, and at most 1 automatic retry with fresh element indices
- * ONLY when a `locator_error` occurs prior to credential release and the tab origin is unchanged.
- */
+// Retry a locator failure once, only before releasing credentials and while the origin is unchanged.
 export async function runCredentialFillWithDiagnostics(params: {
   readonly port: AutomationPort;
   readonly id: string;

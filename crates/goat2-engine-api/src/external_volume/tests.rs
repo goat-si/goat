@@ -241,3 +241,145 @@ fn a_question_that_panics_can_be_asked_again() {
     }
     assert!(!lock(&asked.0)[&VolumeKind::Network].asking);
 }
+
+#[test]
+fn startup_disk_cache_avoids_repeated_readlinks_and_preserves_symlink_security() {
+    let base = std::env::temp_dir().join(format!("goat2-volume-cache-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let (disk, startup, sibling) = (
+        base.join("disk"),
+        base.join("startup/project/a"),
+        base.join("startup/project/b"),
+    );
+    std::fs::create_dir_all(&disk).unwrap();
+    std::fs::create_dir_all(&startup).unwrap();
+    std::fs::create_dir_all(&sibling).unwrap();
+
+    let _mounted = mount(&disk, Access::Denied);
+    let snapshot = external_mounts_snapshot();
+
+    let calls = RefCell::new(Vec::<PathBuf>::new());
+    let counted_probe = |at: &Path| {
+        calls.borrow_mut().push(at.to_path_buf());
+        real_read_link(at)
+    };
+
+    // First lookup populates both the full-path cache and confirmed non-symlink prefixes.
+    assert_eq!(
+        volume_of_with_snapshot(&startup, &snapshot, counted_probe),
+        None
+    );
+    assert!(
+        !calls.borrow().is_empty(),
+        "cold startup lookup should inspect components once"
+    );
+    calls.borrow_mut().clear();
+
+    // Repeated lookup of the same startup-disk path hits the path cache with zero readlink syscalls.
+    assert_eq!(
+        volume_of_with_snapshot(&startup, &snapshot, counted_probe),
+        None
+    );
+    assert!(
+        calls.borrow().is_empty(),
+        "warm startup lookup must not invoke readlink again: {:?}",
+        calls.borrow()
+    );
+
+    // Sibling path reuses cached confirmed non-symlink ancestors and probes only its own leaf.
+    assert_eq!(
+        volume_of_with_snapshot(&sibling, &snapshot, counted_probe),
+        None
+    );
+    assert_eq!(
+        calls.borrow().as_slice(),
+        std::slice::from_ref(&sibling),
+        "sibling path should probe only the uncached leaf component"
+    );
+    calls.borrow_mut().clear();
+
+    // A previously non-existent path is NOT cached as startup-disk, so creating a symlink into the
+    // external volume afterwards is caught immediately (fail-closed, never probing inside the volume).
+    let delayed_link = base.join("startup/project/worktree_link");
+    let inside_delayed = delayed_link.join("nested/repo");
+    assert_eq!(
+        volume_of_with_snapshot(&inside_delayed, &snapshot, counted_probe),
+        None
+    );
+    std::os::unix::fs::symlink(&disk, &delayed_link).unwrap();
+    calls.borrow_mut().clear();
+    let found = volume_of_with_snapshot(&inside_delayed, &snapshot, counted_probe);
+    assert!(
+        found.is_some(),
+        "newly created symlink to external volume must be detected immediately"
+    );
+    let canonical_disk = plain(&std::fs::canonicalize(&disk).unwrap_or_else(|_| disk.clone()));
+    assert!(
+        calls
+            .borrow()
+            .iter()
+            .all(|at| !at.starts_with(&canonical_disk)),
+        "must never call readlink inside the external mount: {:?}",
+        calls.borrow()
+    );
+    assert!(
+        !background_may_read(&inside_delayed),
+        "fail-closed TCC guard must still block background reads through symlink"
+    );
+
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn mount_cache_reuses_within_ttl_and_bumps_generation_on_change() {
+    let mut cache = MountCache::new();
+    let fetches = RefCell::new(0usize);
+    let v1 = volume("/Volumes/SSD", 1);
+    let v2 = volume("/Volumes/NAS", 2);
+
+    let call = |cache: &mut MountCache, ttl: Duration, vols: Option<Vec<Volume>>| {
+        #[cfg(target_os = "macos")]
+        {
+            cache.snapshot_with_ttl(ttl, |_| {
+                *fetches.borrow_mut() += 1;
+                vols
+            })
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            cache.snapshot_with_ttl(ttl, || {
+                *fetches.borrow_mut() += 1;
+                vols
+            })
+        }
+    };
+
+    let s1 = call(&mut cache, Duration::from_secs(60), Some(vec![v1.clone()]));
+    assert_eq!(*fetches.borrow(), 1);
+    assert_eq!(s1.entries.len(), 1);
+
+    // Within TTL: does not re-fetch and keeps the same generation.
+    let s2 = call(&mut cache, Duration::from_secs(60), Some(vec![v2.clone()]));
+    assert_eq!(*fetches.borrow(), 1);
+    assert_eq!(s2.generation, s1.generation);
+    assert_eq!(s2.entries.len(), 1);
+    assert_eq!(s2.entries[0].volume, v1);
+
+    // After TTL with unchanged mounts: re-fetches, keeps generation stable.
+    let s3 = call(&mut cache, Duration::ZERO, Some(vec![v1.clone()]));
+    assert_eq!(*fetches.borrow(), 2);
+    assert_eq!(s3.generation, s1.generation);
+
+    // Transient syscall error (`None`) keeps prior entries fail-closed instead of caching empty.
+    let s_err = call(&mut cache, Duration::ZERO, None);
+    assert_eq!(*fetches.borrow(), 3);
+    assert_eq!(s_err.entries.len(), 1);
+    assert_eq!(s_err.entries[0].volume, v1);
+
+    // After TTL with changed mounts: updates entries and bumps generation.
+    let s4 = call(&mut cache, Duration::ZERO, Some(vec![v1, v2.clone()]));
+    assert_eq!(*fetches.borrow(), 4);
+    assert!(s4.generation > s3.generation);
+    assert_eq!(s4.entries.len(), 2);
+    assert_eq!(s4.entries[1].volume, v2);
+}

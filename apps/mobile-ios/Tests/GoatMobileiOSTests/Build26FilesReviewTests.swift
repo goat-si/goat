@@ -25,7 +25,6 @@ final class Build26FilesReviewTests: XCTestCase {
         private var _refusals: [String: String] = [:]
         private var _writes: [[String: Any]] = []
         private var _dropsNextAnswer = false
-        private var _beforeWrite: (@Sendable () -> Void)?
 
         init(_ contents: String?, lineEnding: String = "lf", encoding: String = "utf-8", bom: Bool = false) {
             _contents = contents
@@ -219,11 +218,17 @@ final class Build26FilesReviewTests: XCTestCase {
         XCTAssertEqual(disk.contents, "three")
     }
 
-    func testAChangedFileIsNotOverwrittenUntilThePersonSaysSo() async throws {
+    private func editingNotes(_ draft: String) async throws -> (Disk, FileScreenViewModel, FileDraftStore) {
         let disk = Disk("mine")
-        let (model, _) = try await open("notes.txt", disk)
+        let drafts = FileDraftStore()
+        let (model, _) = try await open("notes.txt", disk, drafts: drafts)
         model.beginEditing()
-        model.editor?.draft = "my edit"
+        model.editor?.draft = draft
+        return (disk, model, drafts)
+    }
+
+    func testAChangedFileIsNotOverwrittenUntilThePersonSaysSo() async throws {
+        let (disk, model, _) = try await editingNotes("my edit")
         disk.change("theirs")
         await model.saveEdits()
         XCTAssertEqual(disk.contents, "theirs")
@@ -237,10 +242,7 @@ final class Build26FilesReviewTests: XCTestCase {
     }
 
     func testReloadingAfterAConflictShowsTheComputersText() async throws {
-        let disk = Disk("mine")
-        let (model, _) = try await open("notes.txt", disk)
-        model.beginEditing()
-        model.editor?.draft = "my edit"
+        let (disk, model, _) = try await editingNotes("my edit")
         disk.change("theirs")
         await model.saveEdits()
         await model.reloadDiscardingEdits()
@@ -250,10 +252,7 @@ final class Build26FilesReviewTests: XCTestCase {
     }
 
     func testADeletedFileCanBeSavedAgain() async throws {
-        let disk = Disk("mine")
-        let (model, _) = try await open("notes.txt", disk)
-        model.beginEditing()
-        model.editor?.draft = "my edit"
+        let (disk, model, _) = try await editingNotes("my edit")
         disk.change(nil)
         await model.saveEdits()
         XCTAssertEqual(model.editor?.conflict, .deleted)
@@ -266,10 +265,7 @@ final class Build26FilesReviewTests: XCTestCase {
 
     /// Between "deleted" and the person's answer someone made the file again. Nobody agreed to replace that one.
     func testAFileMadeAgainAfterItsDeletionIsANewConflict() async throws {
-        let disk = Disk("mine")
-        let (model, _) = try await open("notes.txt", disk)
-        model.beginEditing()
-        model.editor?.draft = "my edit"
+        let (disk, model, _) = try await editingNotes("my edit")
         disk.change(nil)
         await model.saveEdits()
         disk.change("made again")
@@ -288,10 +284,7 @@ final class Build26FilesReviewTests: XCTestCase {
     }
 
     func testASaveWhoseAnswerWasLostIsNotAConflict() async throws {
-        let disk = Disk("mine")
-        let (model, _) = try await open("notes.txt", disk)
-        model.beginEditing()
-        model.editor?.draft = "my edit"
+        let (disk, model, _) = try await editingNotes("my edit")
         disk.dropNextAnswer()
         await model.saveEdits()
         XCTAssertNotNil(model.editor?.errorMessage)
@@ -319,10 +312,7 @@ final class Build26FilesReviewTests: XCTestCase {
     }
 
     func testUnsavedTextSurvivesItsScreen() async throws {
-        let (disk, drafts) = (Disk("mine"), FileDraftStore())
-        let (first, _) = try await open("notes.txt", disk, drafts: drafts)
-        first.beginEditing()
-        first.editor?.draft = "not saved yet"
+        let (disk, first, drafts) = try await editingNotes("not saved yet")
         first.screenDisappeared()
         let (second, _) = try await open("notes.txt", disk, drafts: drafts)
         XCTAssertEqual(second.editor?.draft, "not saved yet")
@@ -336,10 +326,7 @@ final class Build26FilesReviewTests: XCTestCase {
 
     /// The person leaves while a save is on its way and comes back before it ends. Both screens hold the same editor.
     func testASaveThatEndsOnAnOldScreenDoesNotForgetTheNewScreensText() async throws {
-        let (disk, drafts) = (Disk("mine"), FileDraftStore())
-        let (old, _) = try await open("notes.txt", disk, drafts: drafts)
-        old.beginEditing()
-        old.editor?.draft = "first"
+        let (disk, old, drafts) = try await editingNotes("first")
         let (new, _) = try await open("notes.txt", disk, drafts: drafts)
         XCTAssertTrue(new.editor === old.editor)
         await old.saveEdits()
@@ -354,10 +341,7 @@ final class Build26FilesReviewTests: XCTestCase {
     }
 
     func testAScreenShowsWhatAnotherOneSaved() async throws {
-        let (disk, drafts) = (Disk("mine"), FileDraftStore())
-        let (old, _) = try await open("notes.txt", disk, drafts: drafts)
-        old.beginEditing()
-        old.editor?.draft = "first"
+        let (disk, old, drafts) = try await editingNotes("first")
         let (new, _) = try await open("notes.txt", disk, drafts: drafts)
         await old.saveEdits()
         new.followEditor()
@@ -367,10 +351,7 @@ final class Build26FilesReviewTests: XCTestCase {
     }
 
     func testDiscardedTextStaysDiscardedOnEveryScreen() async throws {
-        let (disk, drafts) = (Disk("mine"), FileDraftStore())
-        let (first, _) = try await open("notes.txt", disk, drafts: drafts)
-        first.beginEditing()
-        first.editor?.draft = "typed"
+        let (disk, first, drafts) = try await editingNotes("typed")
         let (second, _) = try await open("notes.txt", disk, drafts: drafts)
         let editor = first.editor
         first.discardEdits()

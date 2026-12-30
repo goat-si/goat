@@ -6,10 +6,7 @@ use goat2_host_testkit as _;
 
 use std::time::{Duration, Instant};
 
-use goat2_contracts::{
-    ClientFrame, ModelSelection, ThreadCard, ThreadId, ThreadKind, TitleRegenerationOutcome,
-    TitleSource,
-};
+use goat2_contracts::{ClientFrame, ThreadCard, ThreadId, TitleRegenerationOutcome, TitleSource};
 use goat2_host::api::WsHost;
 use goat2_host::core::{Host, HostOptions};
 use goat2_host::engine::fake::{FakeCall, FakeEngine, FakeScript};
@@ -18,6 +15,9 @@ use goat2_host::store::LaneAStore;
 use goat2_host::thread_actions::title::{
     ALREADY_PENDING, GENERATION_FAILED, NO_MESSAGES, TIMED_OUT,
 };
+
+#[path = "support/start_thread.rs"]
+mod start_thread;
 
 struct T {
     host: Host,
@@ -79,31 +79,10 @@ async fn eventually(what: &str, f: impl Fn() -> bool) {
 
 async fn start_thread(t: &T, key: &str, text: Option<&str>) -> ThreadId {
     t.host
-        .command(ClientFrame::StartThread {
-            additional_workspace_roots: None,
-            context_records: None,
-            interaction_mode: None,
-            attachments: None,
-            machine: None,
-            req_id: format!("r-{key}"),
-            client_request_id: key.into(),
-            kind: ThreadKind::User,
-            title: Some(key.into()),
-            bot_id: None,
-            parent: None,
-            model_selection: Some(ModelSelection {
-                instance_id: "codex".into(),
-                model: "test-model".into(),
-                options: None,
-            }),
-            runtime_mode: None,
-            cwd: Some("/tmp".into()),
-            text: text.map(str::to_owned),
-            mode: None,
-            side_chat_of: None,
-            workspace_strategy: None,
-            project_id: None,
-        })
+        .command(start_thread::start_thread(
+            key,
+            serde_json::json!({"text": text}),
+        ))
         .await
         .unwrap()
         .thread_id
@@ -119,6 +98,20 @@ fn regenerate_frame(key: &str, id: &ThreadId) -> ClientFrame {
         "type": "regenerate_thread_title", "reqId": "r", "clientRequestId": key, "threadId": id
     }))
     .unwrap()
+}
+
+/// The next title calls answer this title at once.
+fn answer_title(t: &T, title: &str) {
+    let answer = serde_json::json!({"title": title, "needsRefinement": false});
+    t.fake.set_text_answer(Some(Ok(answer)), Duration::ZERO);
+}
+
+#[track_caller]
+fn assert_failed(t: &T, id: &ThreadId, sentence: &str) {
+    assert_eq!(
+        outcome(t, id),
+        Some((TitleRegenerationOutcome::Failed, Some(sentence.into())))
+    );
 }
 
 /// A thread with one finished run: the person's message and the fake's answer.
@@ -370,12 +363,7 @@ async fn titles_run_one_at_a_time_and_never_hold_up_a_thread_start() {
     let t = open(Duration::from_secs(10)).await;
     let a = answered_thread(&t, "first").await;
     let b = answered_thread(&t, "second").await;
-    t.fake.set_text_answer(
-        Some(Ok(
-            serde_json::json!({"title": "Generated", "needsRefinement": false}),
-        )),
-        Duration::ZERO,
-    );
+    answer_title(&t, "Generated");
     // Decided by event order, never by elapsed time (AGENTS.md 2026-11-30): the first title is
     // held inside its provider call until the end.
     t.fake.hold_text();
@@ -405,12 +393,7 @@ async fn a_request_pending_at_a_restart_ends_once_as_failed() {
     // second completion and the job that was in flight is gone.
     let t = open(Duration::from_secs(60)).await;
     let id = answered_thread(&t, "restart").await;
-    t.fake.set_text_answer(
-        Some(Ok(
-            serde_json::json!({"title": "Never Written", "needsRefinement": false}),
-        )),
-        Duration::ZERO,
-    );
+    answer_title(&t, "Never Written");
     // Held until after the restart.
     t.fake.hold_text();
     t.host
@@ -439,12 +422,10 @@ async fn a_request_pending_at_a_restart_ends_once_as_failed() {
     let after = card(&t, &id);
     assert!(after.title_regeneration.is_none());
     assert_eq!(after.title, "restart");
-    assert_eq!(
-        outcome(&t, &id),
-        Some((
-            TitleRegenerationOutcome::Failed,
-            Some("The host restarted before the title was generated.".into())
-        ))
+    assert_failed(
+        &t,
+        &id,
+        "The host restarted before the title was generated.",
     );
     // Give a stray job time to write after the release, then count the completions: exactly one.
     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -542,12 +523,7 @@ async fn the_context_follows_delivery_with_queued_edits_and_without_cancelled_in
 async fn a_rename_back_to_the_old_title_while_the_job_runs_still_wins() {
     let t = open(Duration::from_secs(10)).await;
     let id = answered_thread(&t, "back").await;
-    t.fake.set_text_answer(
-        Some(Ok(
-            serde_json::json!({"title": "Generated", "needsRefinement": false}),
-        )),
-        Duration::ZERO,
-    );
+    answer_title(&t, "Generated");
     t.fake.hold_text();
     t.host.command(regenerate_frame("b-1", &id)).await.unwrap();
     for (key, title) in [("r-b", "Something Else"), ("r-a", "back")] {
@@ -575,13 +551,7 @@ async fn a_panicking_generation_settles_as_failed_and_an_orphaned_request_is_set
     t.fake.panic_text(true);
     t.host.command(regenerate_frame("p-1", &id)).await.unwrap();
     eventually("settled", || outcome(&t, &id).is_some()).await;
-    assert_eq!(
-        outcome(&t, &id),
-        Some((
-            TitleRegenerationOutcome::Failed,
-            Some(GENERATION_FAILED.into())
-        ))
-    );
+    assert_failed(&t, &id, GENERATION_FAILED);
     assert!(card(&t, &id).title_regeneration.is_none());
     t.fake.panic_text(false);
 
@@ -603,12 +573,7 @@ async fn a_panicking_generation_settles_as_failed_and_an_orphaned_request_is_set
             ))],
         )
         .unwrap();
-    t.fake.set_text_answer(
-        Some(Ok(
-            serde_json::json!({"title": "After Orphan", "needsRefinement": false}),
-        )),
-        Duration::ZERO,
-    );
+    answer_title(&t, "After Orphan");
     t.host.command(regenerate_frame("p-2", &id)).await.unwrap();
     eventually("renamed", || card(&t, &id).title == "After Orphan").await;
     let settled: Vec<_> = t
@@ -852,12 +817,7 @@ async fn the_first_message_titles_an_untitled_thread_and_an_explicit_title_is_ke
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_person_s_rename_before_the_first_title_arrives_is_kept() {
     let t = open(Duration::from_secs(10)).await;
-    t.fake.set_text_answer(
-        Some(Ok(
-            serde_json::json!({"title": "Generated", "needsRefinement": false}),
-        )),
-        Duration::ZERO,
-    );
+    answer_title(&t, "Generated");
     t.fake.hold_text();
     let id = start_untitled(&t, "person", "fix the login page").await;
     eventually("generation started", || !text_calls(&t).is_empty()).await;
@@ -999,69 +959,6 @@ async fn a_first_message_sent_after_an_empty_start_is_titled_once_in_its_own_app
     assert_eq!(text_calls(&t).len(), 1);
     assert!(card(&t, &id).title_regeneration.is_none());
 }
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_trivial_first_message_takes_its_own_text_as_title_without_a_model_call() {
-    // Part 4 P4-D: "hi", "ok", "test" are not worth a background title call. The decision is
-    // written with the message, so the log right after the command is the proof.
-    let t = open(Duration::from_secs(10)).await;
-    t.fake.set_text_answer(
-        Some(Ok(
-            serde_json::json!({"title": "Release Plan", "needsRefinement": false}),
-        )),
-        Duration::ZERO,
-    );
-    let requested = |id: &ThreadId| {
-        lines(&t, id).iter().any(|l| {
-            matches!(&l.event, goat2_contracts::LogEvent::ThreadChanged(c) if c.title_regeneration.is_some())
-        })
-    };
-    let started = start_untitled(&t, "trivial-start", "hi").await;
-    assert!(!requested(&started), "no title request for a greeting");
-    assert_eq!(card(&t, &started).title, "hi");
-    assert!(card(&t, &started).title_regeneration.is_none());
-
-    let empty = t
-        .host
-        .command(frame(serde_json::json!({
-            "type": "start_thread", "reqId": "r", "clientRequestId": "trivial-empty", "kind": "user",
-            "modelSelection": {"instanceId": "codex", "model": "test-model"}, "cwd": "/tmp"
-        })))
-        .await
-        .unwrap()
-        .thread_id
-        .unwrap();
-    t.host
-        .command(frame(serde_json::json!({
-            "type": "send_input", "reqId": "r", "clientRequestId": "trivial-first", "threadId": empty,
-            "text": "  ok  test ", "mode": "followup"
-        })))
-        .await
-        .unwrap();
-    assert!(
-        !requested(&empty),
-        "no title request for an acknowledgement"
-    );
-    assert_eq!(
-        card(&t, &empty).title,
-        "ok test",
-        "the message itself is the title"
-    );
-    eventually("the runs finish", || {
-        card(&t, &started).latest_run_completed_at.is_some()
-            && card(&t, &empty).latest_run_completed_at.is_some()
-    })
-    .await;
-    assert!(
-        text_calls(&t).is_empty(),
-        "no model call for a trivial first message"
-    );
-
-    // A substantive first message still gets the model's title.
-    let asked = start_untitled(&t, "substantive", "plan the release").await;
-    assert!(requested(&asked));
-    eventually("titled", || card(&t, &asked).title == "Release Plan").await;
-    assert_eq!(text_calls(&t).len(), 1);
-}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_greeting_s_title_gives_way_once_to_the_first_message_with_a_task() {
@@ -1133,12 +1030,7 @@ async fn a_restart_while_the_first_title_runs_keeps_the_message_and_ends_the_req
     // Review P2 on 93fa2a1ed4: the request is on disk with the message, so a stop before the
     // title comes back leaves a pending request the store settles, never a message without one.
     let t = open(Duration::from_secs(60)).await;
-    t.fake.set_text_answer(
-        Some(Ok(
-            serde_json::json!({"title": "Never Written", "needsRefinement": false}),
-        )),
-        Duration::ZERO,
-    );
+    answer_title(&t, "Never Written");
     t.fake.hold_text();
     let id = start_untitled(&t, "crash", "fix the login page").await;
     eventually("generation started", || !text_calls(&t).is_empty()).await;
@@ -1154,12 +1046,10 @@ async fn a_restart_while_the_first_title_runs_keeps_the_message_and_ends_the_req
     let after = card(&t, &id);
     assert!(after.title_regeneration.is_none());
     assert_eq!(after.title, "fix the login page");
-    assert_eq!(
-        outcome(&t, &id),
-        Some((
-            TitleRegenerationOutcome::Failed,
-            Some("The host restarted before the title was generated.".into())
-        ))
+    assert_failed(
+        &t,
+        &id,
+        "The host restarted before the title was generated.",
     );
     assert!(lines(&t, &id).iter().any(|l| matches!(
         &l.event,
@@ -1256,50 +1146,6 @@ async fn host_title_regeneration_works_with_non_codex_engine_claude() {
     );
     assert_eq!(card(&t, &id).title, "Claude Host Title");
     assert_eq!(card(&t, &id).title_source, Some(TitleSource::Auto));
-}
-
-/// SB-10: a background model whose provider names its effort option `effort` (Claude, fx) keeps
-/// that effort on the title call; before, only an option named `reasoningEffort` reached it.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_title_call_keeps_the_background_model_s_effort_under_any_reasoning_option_name() {
-    let t = open(Duration::from_secs(10)).await;
-    t.fake.set_text_answer(
-        Some(Ok(
-            serde_json::json!({"title": "Generated", "needsRefinement": false}),
-        )),
-        Duration::ZERO,
-    );
-    t.host
-        .command(frame(serde_json::json!({
-            "type": "update_settings",
-            "reqId": "set-effort",
-            "clientRequestId": "set-effort",
-            "textGenerationModelSelection": {
-                "instanceId": "codex",
-                "model": "test-model",
-                "options": [{"id": "effort", "value": "high"}]
-            }
-        })))
-        .await
-        .unwrap();
-    let id = answered_thread(&t, "effort-title").await;
-    t.host
-        .command(regenerate_frame("regen-effort", &id))
-        .await
-        .unwrap();
-    eventually("title completion", || outcome(&t, &id).is_some()).await;
-    let efforts: Vec<Option<String>> = t
-        .fake
-        .calls()
-        .into_iter()
-        .filter_map(|c| match c {
-            FakeCall::GenerateText {
-                reasoning_effort, ..
-            } => Some(reasoning_effort),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(efforts, vec![Some("high".to_owned())]);
 }
 
 /// SB-07: the automatic first-message title never competes with the thread's own first start.

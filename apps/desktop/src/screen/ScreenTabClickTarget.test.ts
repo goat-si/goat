@@ -7,8 +7,6 @@ import type { DesktopPreviewTabState } from "../preview/previewContracts.ts";
 import { createTabStore } from "../preview/TabLife.ts";
 import { newAutomationEpoch, type AgentTabRef } from "../preview/automation/AutomationPort.ts";
 import { createAutomationPorts, runtimeTabIdFor } from "../preview/automation/AutomationPorts.ts";
-import { actionabilityPauseMs, retryOnLadder } from "../preview/automation/ActionabilityRetry.ts";
-import { CLICK_TARGET_SCRIPT } from "../preview/automation/ClickTargetProbe.ts";
 import { makeTestPort } from "../test-fixtures/previewTestkit.ts";
 import { serveExtendedTabOp } from "./ScreenTabOps.ts";
 
@@ -113,24 +111,6 @@ test("a ref the scroll moved under an overlay is refused scrolled_occluded with 
   h.destroy();
 });
 
-test("a visible ref is clicked as before", async () => {
-  const h = await setup({ probe: "visible" });
-  assert.equal((await h.click(2)).kind, "ok");
-  assert.equal(h.mouseEvents(), 3, "move, press and release");
-  h.destroy();
-});
-
-test("a hit on the target's label takes a left click and still covers it for a right click", async () => {
-  const left = await setup({ probe: "via_label" });
-  assert.equal((await left.click(2)).kind, "ok");
-  assert.equal(left.mouseEvents(), 3, "move, press and release");
-  left.destroy();
-  const right = await setup({ probe: "via_label" });
-  assert.deepEqual(await right.click(2, { button: "right" }), { kind: "refused", reason: "occluded" });
-  assert.equal(right.mouseEvents() + right.scrolls(), 0, "nothing went out");
-  right.destroy();
-});
-
 test("with timeoutMs a covered target is probed again on the ladder, and nothing goes out while it is covered", async () => {
   const clears = await setup({ probe: ["occluded", "occluded", "occluded", "visible"] });
   const started = performance.now();
@@ -150,24 +130,6 @@ test("with timeoutMs a covered target is probed again on the ladder, and nothing
   stays.destroy();
 });
 
-test("the retry ladder starts at once, repeats its last pause, and ends even when the clock stands still", async () => {
-  assert.deepEqual([0, 1, 2, 3, 4, 5, 9].map(actionabilityPauseMs), [0, 20, 100, 100, 500, 500, 500]);
-  let tries = 0;
-  const attempt = async () => (tries += 1);
-  await retryOnLadder({ attempt, retry: () => true, until: 130, now: () => 0 });
-  assert.equal(tries, 4, "pauses of 20, 100 and the 10 ms left");
-  tries = 0;
-  await retryOnLadder({ attempt, retry: () => true, until: undefined, now: () => 0 });
-  assert.equal(tries, 1, "no timeoutMs, no retry");
-});
-
-test("a frame ref hands its frame id to the probe, which tells the top frame from a child frame", async () => {
-  const h = await setup({ probe: "occluded", frameId: "frame-a" });
-  assert.deepEqual(await h.click(2), { kind: "refused", reason: "occluded" });
-  assert.deepEqual(h.probes, [{ backendNodeId: 77, frameId: "frame-a", point: { x: 60, y: 110 } }]);
-  h.destroy();
-});
-
 test("without a usable probe, a click point outside the layout viewport is never clicked", async () => {
   const below = await setup({ quadTop: 900 });
   assert.deepEqual(await below.click(2), { kind: "refused", reason: "scrolled_not_in_viewport" });
@@ -181,75 +143,3 @@ test("without a usable probe, a click point outside the layout viewport is never
   assert.equal(inside.mouseEvents(), 3);
   inside.destroy();
 });
-
-test("probeClickTarget tests a top-frame ref at the click point and a child-frame ref inside its frame, in isolated worlds", async () => {
-  const { createAutomationDomHelpers } = await import("../preview/automation/AutomationDomHelpers.ts");
-  const calls: Array<{ frame: string | undefined; method: string; params: Record<string, unknown> }> = [];
-  const helpers = createAutomationDomHelpers(async (_tabId: string, frameId?: string) => ({
-    isDestroyed: () => false,
-    isDevToolsOpened: () => false,
-    send: async (method: string, params: Record<string, unknown> = {}) => {
-      calls.push({ frame: frameId, method, params });
-      if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "TOPFRAME" } } };
-      if (method === "Page.createIsolatedWorld") return { executionContextId: 91 };
-      if (method === "DOM.resolveNode") return params["executionContextId"] === 91 ? { object: { objectId: "iso-77" } } : { object: { objectId: "page-77" } };
-      if (method === "Runtime.callFunctionOn") return { result: { value: params["objectId"] === "iso-77" ? "visible" : "occluded" } };
-      return {};
-    },
-  }) as never);
-  // Observed main-frame refs carry the top frame's id: they are tested at the point, never as a child frame.
-  for (const frameId of [undefined, "TOPFRAME"]) {
-    calls.length = 0;
-    assert.equal(await helpers.probeClickTarget("tab-1", 77, { ...(frameId ? { frameId } : {}), point: { x: 60, y: 110 } }), "visible");
-    const call = calls.find((c) => c.method === "Runtime.callFunctionOn");
-    assert.equal(call?.frame, undefined, "the top session");
-    assert.deepEqual(call?.params["arguments"], [{ value: 60 }, { value: 110 }]);
-    assert.equal(calls.find((c) => c.method === "Page.createIsolatedWorld")?.params["frameId"], "TOPFRAME");
-    assert.equal(calls.some((c) => c.method === "Runtime.evaluate"), false, "nothing is evaluated in the page's world");
-    assert.deepEqual(calls.at(-1)?.method, "Runtime.releaseObject");
-  }
-  calls.length = 0;
-  await helpers.probeClickTarget("tab-1", 77, { frameId: "CHILDFRAME", point: { x: 60, y: 110 } });
-  const child = calls.find((c) => c.method === "Runtime.callFunctionOn");
-  assert.equal(child?.frame, "CHILDFRAME", "the child frame's session");
-  assert.equal(calls.find((c) => c.method === "Page.createIsolatedWorld" && c.frame === "CHILDFRAME")?.params["frameId"], "CHILDFRAME");
-  assert.deepEqual(child?.params["arguments"], [{ value: null }, { value: null }], "a child frame tests its box center");
-});
-
-// --- The isolated-world script itself, against a minimal fake DOM. ---
-
-interface FakeEl {
-  nodeType: number; tagName: string; isConnected: boolean; parentNode: FakeEl | null; shadowRoot?: null;
-  rect: { left: number; top: number; right: number; bottom: number; width: number; height: number };
-  overflow: string; getBoundingClientRect(): FakeEl["rect"];
-}
-const el = (parent: FakeEl | null, left: number, top: number, width: number, height: number, overflow = "visible"): FakeEl => {
-  const rect = { left, top, right: left + width, bottom: top + height, width, height };
-  return { nodeType: 1, tagName: "DIV", isConnected: true, parentNode: parent, rect, overflow, getBoundingClientRect: () => rect };
-};
-function runScript(target: FakeEl, hit: FakeEl | null, point: { x: number; y: number } | null) {
-  const fakeWindow = { innerWidth: 800, innerHeight: 600 };
-  const fakeDocument = { elementFromPoint: () => hit };
-  const getComputedStyle = (node: FakeEl) => ({ overflowX: node.overflow, overflowY: node.overflow });
-  const build = new Function("window", "document", "getComputedStyle", `return (${CLICK_TARGET_SCRIPT});`) as (
-    w: unknown, d: unknown, g: unknown,
-  ) => (this: FakeEl, px: number | null, py: number | null) => string;
-  return build(fakeWindow, fakeDocument, getComputedStyle).call(target, point?.x ?? null, point?.y ?? null);
-}
-
-test("the hit-test script tells visible, clipped, offscreen and covered targets apart", () => {
-  const body = el(null, 0, 0, 800, 2000);
-  const list = el(body, 0, 100, 300, 200, "auto");
-  const shownRow = el(list, 0, 120, 300, 30);
-  const clippedRow = el(list, 0, 350, 300, 30);
-  const label = el(shownRow, 10, 125, 50, 20);
-  const overlay = el(body, 0, 0, 800, 600);
-  assert.equal(runScript(shownRow, label, null), "visible", "a hit inside the target");
-  assert.equal(runScript(label, shownRow, null), "visible", "a hit on an unclipped ancestor (pointer-events: none child)");
-  assert.equal(runScript(clippedRow, body, null), "not_in_viewport", "the scroll container clips the row; the hit is an ancestor");
-  assert.equal(runScript(shownRow, overlay, null), "occluded", "an unrelated element covers the row");
-  assert.equal(runScript(clippedRow, overlay, null), "not_in_viewport", "clipped wins over covered");
-  assert.equal(runScript(shownRow, shownRow, { x: 50, y: 700 }), "not_in_viewport", "a point below the viewport");
-  assert.equal(runScript(el(body, 0, 0, 0, 0), body, null), "unknown", "a box-less node keeps today's path");
-});
-

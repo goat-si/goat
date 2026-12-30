@@ -8,10 +8,8 @@ pub struct ControlEntry {
     pub v: u16,
     pub at_ms: u64,
     pub cmd: serde_json::Value,
-    /// The lineage whose tokens (attempts, generations, fences, firings) the command names. Two
-    /// promotions split from one record share a lineage number and can hand out equal tokens, so
-    /// a record refuses an entry from another lineage instead of matching a token it never issued.
-    /// None on entries written before the field existed.
+    /// Split promotions can share a lineage number and issue equal tokens. Reject a
+    /// different issuing lineage even on a token match. Legacy entries carry `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<LineageId>,
 }
@@ -62,10 +60,8 @@ pub enum Command {
     Hub {
         command: Box<HubCommand>,
     },
-    /// Written by a new leader as soon as it leads: lease grace counts from here (PRD home.md
-    /// "임대 유예는 새 리더의 첫 커밋부터 센다"; the blank entry before it carries no time).
-    /// `leaderless_ms` is the longest the record can have been without a leader before this
-    /// (no holder could renew in that time); only leases that expired within it get grace.
+    /// The first stamped commit starts lease grace because the preceding blank entry
+    /// has no time. Only expirations within `leaderless_ms` qualify.
     TermStart {
         #[serde(default)]
         leaderless_ms: u64,
@@ -147,11 +143,9 @@ pub enum Command {
     SetHome {
         machine: MachineId,
     },
-    /// Is `fence` the live token of lease `key`, held by `holder`, at this entry's time?
-    /// Committed, so its clock stays in the record and a later failover can never revive a lease
-    /// it found expired. The holder matters after two promotions split from one record: both
-    /// issue tokens with the same lineage number, so a token alone can collide. (Entries written
-    /// before the field existed carry none and check the token alone.)
+    /// Commit the live-fence check so failover cannot revive an expired lease.
+    /// Split promotions can issue identical tokens, so also match the holder unless
+    /// replaying a legacy entry without one.
     FenceCheck {
         key: String,
         fence: u64,
@@ -174,8 +168,7 @@ pub enum Command {
         bot_id: String,
         name: String,
     },
-    /// Take, renew or wait for the Pool's brain lease ([`pool_brain`]); answered
-    /// [`Response::PoolBrain`]. Refused for a worker machine.
+    /// Acquire, renew or wait for the brain lease ([`Response::PoolBrain`]). Workers cannot acquire it.
     PoolBrainAcquire {
         machine: MachineId,
         node: u64,

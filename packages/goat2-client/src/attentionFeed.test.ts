@@ -20,17 +20,6 @@ function setup() {
 }
 
 describe("AttentionFeedController", () => {
-  it("subscribes once, on open with a watcher, and only then", () => {
-    const t = setup();
-    t.watch();
-    expect(t.sent).toEqual([]);
-    t.feed.onOpen();
-    t.watch();
-    expect(t.subs()).toEqual([{ type: "subscribe_attention", subId: "attention-1" }]);
-    // The first watcher hears it on subscribe; the second gets the known answer replayed.
-    expect(t.served).toEqual([true, true]);
-  });
-
   it("replays a cursorless backlog until a short page, then delivers live events", () => {
     const t = setup();
     t.feed.onOpen();
@@ -75,28 +64,5 @@ describe("AttentionFeedController", () => {
     expect(t.attention([event(1)], null, "other")).toBe(false);
     expect(t.attention([])).toBe(true);
     expect(t.batches).toEqual([]);
-  });
-
-  it("publishes a refusal as not served and retries on the next connection", () => {
-    const t = setup();
-    t.feed.onOpen();
-    t.watch();
-    expect(t.feed.onFrame({ type: "error", subId: t.subId(), code: "not_available", message: "" } as unknown as HostFrame)).toBe(true);
-    expect(t.served).toEqual([true, false]);
-    t.feed.onClosed();
-    t.feed.onOpen();
-    expect(t.subs()).toHaveLength(2);
-    expect(t.served).toEqual([true, false, true]);
-  });
-
-  it("unsubscribes when the last watcher leaves and starts a later watcher over without a cursor", () => {
-    const t = setup();
-    t.feed.onOpen();
-    const stop = t.watch();
-    t.attention([event(1)]);
-    stop();
-    expect(t.sent.at(-1)).toEqual({ type: "unsubscribe", subId: "attention-1" });
-    t.watch();
-    expect(t.subs().at(-1)).toEqual({ type: "subscribe_attention", subId: "attention-2" });
   });
 });

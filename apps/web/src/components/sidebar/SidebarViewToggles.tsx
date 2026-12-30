@@ -1,6 +1,4 @@
-// Seam (G20) for v1 apps/web/src/components/sidebar/SidebarViewToggles.tsx @916b5ccc1b2:
-// Controls the thread sidebar view mode (Activity vs Projects) persisted in ClientSettings.projectsSidebarEnabled,
-// synchronized with any extra local Group By mode (Status / None) from the Organize popover.
+// Activity view must clear local grouping and archive filters as well as the saved Projects setting.
 import { RAIL_JUMP_KEYBINDING_COMMANDS } from "@goat2/contracts";
 import { shortcutLabelForCommand } from "../../keybindings";
 import { getClientSettings, updateClientSettings, useClientSettings } from "../../hooks/useSettings";

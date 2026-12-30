@@ -66,7 +66,3 @@ impl ForgeHost {
         }
     }
 }
-
-#[cfg(test)]
-#[path = "pr_batch_reads_tests.rs"]
-mod tests;

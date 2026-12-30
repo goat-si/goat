@@ -26,10 +26,7 @@ pub(crate) fn own(
     Ok(unsafe { std::os::windows::io::OwnedHandle::from_raw_handle(handle) })
 }
 
-/// RAII handle owning an active Windows JobObject assigned to a sandboxed process.
-///
-/// Dropping the guard closes the JobObject handle (which triggers
-/// `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` if no other handle keeps it open).
+/// Dropping the last job handle triggers `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`.
 #[derive(Debug)]
 pub struct WindowsJobGuard {
     handle: windows_sys::Win32::Foundation::HANDLE,
@@ -203,11 +200,8 @@ fn check_program(line: &str) -> Result<(), SandboxError> {
     Ok(())
 }
 
-/// Spawn a Windows process suspended (`CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT`),
-/// attach it to a fail-closed JobObject BEFORE its main thread runs, and resume it.
-///
-/// If JobObject assignment or thread resumption fails, terminates the suspended process immediately
-/// (`TerminateProcess`) before closing handles so no orphaned process can leak.
+/// Spawn suspended without a window using a Unicode environment. Assign the job before resuming. On
+/// assignment or resume failure, terminate the process before closing handles.
 pub fn spawn_isolated_windows_process(
     policy: &SandboxPolicy,
     command_line: &str,
@@ -326,10 +320,8 @@ pub fn spawn_isolated_windows_process(
     })
 }
 
-/// Resume all suspended threads belonging to Windows process `pid` (e.g. after spawning with
-/// `CREATE_SUSPENDED` and attaching a fail-closed Job Object via [`apply_windows_job_to_process`]).
-///
-/// Fails closed if the thread snapshot fails or zero threads belonging to `pid` are resumed.
+/// Resume suspended threads for `pid` after [`apply_windows_job_to_process`]. Fail on snapshot
+/// error or if no thread resumes.
 pub fn resume_windows_process_threads(pid: u32) -> Result<(), SandboxError> {
     use std::io;
     use std::mem::{size_of, zeroed};

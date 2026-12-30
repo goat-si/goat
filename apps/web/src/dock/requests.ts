@@ -83,9 +83,7 @@ export interface Goat2DockRequests {
   readonly computerUseResumes: ReadonlyArray<ComputerUseResumeDockItem>;
   /** Bot decisions: request id -> the option ids offered (each option's value is its id). */
   readonly decisionOptionIds: ReadonlyMap<string, ReadonlyMap<string, string>>;
-  /** Bot decisions that also take a typed answer (the host's decisionFreeText). */
   readonly decisionFreeText: ReadonlySet<string>;
-  /** Bot decisions that declare a requiredProfile (e.g. "person", "owner"). */
   readonly decisionRequiredProfiles: ReadonlyMap<string, string>;
   /** Code Mode (`goat_run`) approval metadata: request id -> blocked call / script blob context. */
   readonly codeCellApprovals: ReadonlyMap<string, CodeCellApprovalMeta>;
@@ -389,7 +387,6 @@ export function resendUserInput(request: FixedChoiceRequest): ThreadPendingUserI
   };
 }
 
-/** The outcome a resend hold's chosen option sends, or null when neither option is chosen. */
 export function resendOutcome(chosen: unknown): { readonly outcome: "resend" | "dropped" } | null {
   return chosen === RESEND_LABEL ? { outcome: "resend" } : chosen === DROP_LABEL ? { outcome: "dropped" } : null;
 }
@@ -416,10 +413,8 @@ export function signinUserInput(request: FixedChoiceRequest): ThreadPendingUserI
   };
 }
 
-/**
- * An itemId names an item, which can be on an older page. Without one there never was an item to wait for. A question that
- * a restart reopened, or that carries its own questions, is answered by those and never by its summary.
- */
+/** A referenced item may be on an older page.
+ * Never substitute a summary for that item or for questions supplied or reopened after restart. */
 const isSummaryQuestion = (r: Goat2OpenRequest): boolean =>
   (r.itemId === null || r.itemId === undefined) && r.responseMode !== "message" && !r.restartQuestions?.length;
 

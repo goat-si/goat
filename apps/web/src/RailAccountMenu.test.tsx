@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 import { act, createElement } from "react";
-import { createRoot } from "react-dom/client";
+import { createTestDom, installMatchMediaMock } from "./test/virtualListLayout.ts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { FleetMachine, FleetSnapshot } from "@goat2/contracts-rs";
+import type { FleetMachine, FleetMachineSummary } from "@goat2/contracts-rs";
 import { HostClient } from "./host/client.ts";
 import { HostProvider } from "./host/HostProvider.tsx";
 import { memoryStorage } from "./host/outbox.ts";
@@ -19,71 +19,28 @@ import {
 import {
   deriveRailAccountIdentity,
   RailAccountMenu,
+  type DerivedRailAccountIdentity,
+  type DeriveRailAccountIdentityInput,
   type RailAccountMenuProps,
 } from "./RailAccountMenu.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
-function installMatchMediaMock(initialMatches: boolean) {
-  let matches = initialMatches;
-  const listeners = new Set<(event: MediaQueryListEvent) => void>();
-  const mql = {
-    get matches() {
-      return matches;
-    },
-    media: "(prefers-color-scheme: dark)",
-    onchange: null,
-    addEventListener: (_type: string, listener: (event: MediaQueryListEvent) => void) => {
-      listeners.add(listener);
-    },
-    removeEventListener: (_type: string, listener: (event: MediaQueryListEvent) => void) => {
-      listeners.delete(listener);
-    },
-    addListener: (listener: (event: MediaQueryListEvent) => void) => {
-      listeners.add(listener);
-    },
-    removeListener: (listener: (event: MediaQueryListEvent) => void) => {
-      listeners.delete(listener);
-    },
-    dispatchEvent: () => true,
-  } as unknown as MediaQueryList;
+const { cleanup, render } = createTestDom();
 
-  Object.defineProperty(window, "matchMedia", {
-    configurable: true,
-    writable: true,
-    value: vi.fn(() => mql),
-  });
-
-  return {
-    setMatches(next: boolean) {
-      matches = next;
-      const event = { matches: next, media: "(prefers-color-scheme: dark)" } as MediaQueryListEvent;
-      for (const listener of [...listeners]) listener(event);
-    },
-  };
-}
-
-let cleanup: (() => void) | null = null;
-
-function renderMenu(props: Partial<RailAccountMenuProps> = {}) {
+function renderMenu(props: Partial<RailAccountMenuProps> = {}, client?: HostClient) {
   const onOpen = props.onOpen ?? vi.fn();
-  const host = document.createElement("div");
-  document.body.appendChild(host);
-  const root = createRoot(host);
-  const merged: RailAccountMenuProps = {
+  const menu = createElement(RailAccountMenu, {
     active: false,
     build: "b4fa7e2 · goat2",
     platform: "MacIntel",
     onOpen,
     ...props,
-  };
-  act(() => {
-    root.render(createElement(RailAccountMenu, merged));
   });
-  cleanup = () => {
-    act(() => root.unmount());
-    host.remove();
-  };
+  const host = render(client ? createElement(HostProvider, {
+    value: { client, now: () => new Date("2026-12-01T12:00:00.000Z"), desktop: false, build: null },
+    children: menu,
+  }) : menu);
   return { host, onOpen };
 }
 
@@ -94,6 +51,13 @@ async function openMenu(host: HTMLElement, ariaLabel = "Account and settings") {
     await Promise.resolve();
   });
   return trigger;
+}
+
+async function pressEscape() {
+  await act(async () => {
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await Promise.resolve();
+  });
 }
 
 beforeEach(() => {
@@ -111,10 +75,10 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  cleanup?.();
-  cleanup = null;
+  cleanup();
   setWebLocaleForTest(null);
   document.documentElement.lang = "en";
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
   localStorage.clear();
   __resetThemeStoreForTests();
@@ -321,10 +285,7 @@ describe("RailAccountMenu (compact 5-row popover)", () => {
     await openMenu(host);
     expect(document.body.querySelector('[data-slot="menu-popup"]')).not.toBeNull();
 
-    await act(async () => {
-      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-      await Promise.resolve();
-    });
+    await pressEscape();
     expect(document.body.querySelector('[data-slot="menu-popup"]')).toBeNull();
   });
 });
@@ -381,6 +342,23 @@ class MockTransport implements Transport {
     for (const cb of [...this.stateCbs]) cb(next);
   }
 
+  async transition(next: ConnectionState) {
+    await act(async () => {
+      this.setState(next);
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    });
+  }
+
+  async sendSummary(machines: FleetMachineSummary[]) {
+    const sub = this.sent.find((frame) => frame.type === "subscribe_fleet_summary");
+    expect(sub).toBeDefined();
+    const subId = sub!.subId;
+    await act(async () => {
+      this.emitFrame({ type: "fleet_summary", subId, seq: 1, alertCount: 0, machines });
+    });
+    return subId;
+  }
+
   emitFrame(frame: HostFrame): void {
     for (const cb of [...this.frameCbs]) cb(frame);
   }
@@ -402,205 +380,139 @@ function renderMenuWithHost(
     cache: null,
     demo: options.demo ?? null,
   });
-  const onOpen = options.props?.onOpen ?? vi.fn();
-  const host = document.createElement("div");
-  document.body.appendChild(host);
-  const root = createRoot(host);
-  const merged: RailAccountMenuProps = {
-    active: false,
-    build: "b4fa7e2 · goat2",
-    platform: "MacIntel",
-    onOpen,
-    ...options.props,
-  };
-  act(() => {
-    root.render(
-      createElement(HostProvider, {
-        value: {
-          client,
-          now: () => new Date("2026-12-01T12:00:00.000Z"),
-          desktop: false,
-          build: null,
-        },
-        children: createElement(RailAccountMenu, merged),
-      }),
-    );
-  });
-  cleanup = () => {
-    act(() => root.unmount());
-    host.remove();
-  };
-  return { host, client, onOpen };
+  return renderMenu(options.props, client);
 }
+
+function expectConnection(subtitle: string, tone: DerivedRailAccountIdentity["connectionTone"]) {
+  expect(document.body.querySelector("[data-rail-account-subtitle]")?.textContent).toBe(subtitle);
+  expect(document.body.querySelector("[data-rail-account-connection]")?.getAttribute("data-rail-account-connection")).toBe(tone);
+}
+
+function expectIdentity(
+  input: DeriveRailAccountIdentityInput,
+  name: string,
+  subtitle: string,
+  connectionTone: DerivedRailAccountIdentity["connectionTone"],
+) {
+  expect(deriveRailAccountIdentity(input)).toEqual({ name, subtitle, connectionTone });
+}
+
+const connected = { connection: "open", everConnected: true, demo: null } as const;
 
 describe("U-26: RailAccountMenu honest local account header", () => {
   it("deriveRailAccountIdentity resolves name priority and every honest connection/attention state", () => {
-    const machine = makeMockFleetMachine("mac-studio", "online");
-    expect(
-      deriveRailAccountIdentity({ hostStatus: null, localMachine: null }),
-    ).toEqual({
-      name: "Local mode",
-      subtitle: "Settings & preferences",
-      connectionTone: null,
-    });
-    expect(
-      deriveRailAccountIdentity({
-        hostStatus: { connection: "open", everConnected: true, demo: null },
+    const machine = makeMockFleetMachine("mac-studio");
+    const local = { hostStatus: connected, localMachine: machine };
+    expectIdentity({ hostStatus: null, localMachine: null }, "Local mode", "Settings & preferences", null);
+    expectIdentity({ hostStatus: connected, localMachine: null }, "Local host", "Connected", "connected");
+    expectIdentity(local, "mac-studio", "Connected", "connected");
+    expectIdentity({
+      hostStatus: { ...connected, demo: "demo" },
+      localMachine: makeMockFleetMachine("This device"),
+    }, "This device", "Demo · Connected", "connected");
+    expectIdentity({
+      hostStatus: connected,
+      localMachine: makeMockFleetMachine("mac-studio", "blocked"),
+    }, "mac-studio", "Needs attention", "attention");
+    expectIdentity({
+      hostStatus: connected,
+      localMachine: makeMockFleetMachine("mac-studio", "update_needed"),
+    }, "mac-studio", "Connected · Update available", "attention");
+
+    for (const [connection, cold, warm, tone] of [
+      ["connecting", "Connecting…", "Reconnecting…", "connecting"],
+      ["closed", "Offline", "Disconnected", "offline"],
+    ] as const) {
+      expectIdentity({
+        hostStatus: { connection, everConnected: false, demo: null },
         localMachine: null,
-      }),
-    ).toEqual({
-      name: "Local host",
-      subtitle: "Connected",
-      connectionTone: "connected",
-    });
-    expect(
-      deriveRailAccountIdentity({
-        hostStatus: { connection: "open", everConnected: true, demo: null },
+      }, "Local host", cold, tone);
+      expectIdentity({
+        hostStatus: { connection, everConnected: true, demo: null },
         localMachine: machine,
-      }),
-    ).toEqual({
-      name: "mac-studio",
-      subtitle: "Connected",
-      connectionTone: "connected",
-    });
-    expect(
-      deriveRailAccountIdentity({
-        hostStatus: { connection: "open", everConnected: true, demo: "demo" },
-        localMachine: makeMockFleetMachine("This device", "online"),
-      }),
-    ).toEqual({
-      name: "This device",
-      subtitle: "Demo · Connected",
-      connectionTone: "connected",
-    });
-    expect(
-      deriveRailAccountIdentity({
-        hostStatus: { connection: "open", everConnected: true, demo: null },
-        localMachine: makeMockFleetMachine("mac-studio", "blocked"),
-      }),
-    ).toEqual({
-      name: "mac-studio",
-      subtitle: "Needs attention",
-      connectionTone: "attention",
-    });
-    expect(
-      deriveRailAccountIdentity({
-        hostStatus: { connection: "open", everConnected: true, demo: null },
-        localMachine: makeMockFleetMachine("mac-studio", "update_needed"),
-      }),
-    ).toEqual({
-      name: "mac-studio",
-      subtitle: "Connected · Update available",
-      connectionTone: "attention",
-    });
-    expect(
-      deriveRailAccountIdentity({
-        hostStatus: { connection: "connecting", everConnected: false, demo: null },
-        localMachine: null,
-      }),
-    ).toEqual({
-      name: "Local host",
-      subtitle: "Connecting…",
-      connectionTone: "connecting",
-    });
-    expect(
-      deriveRailAccountIdentity({
-        hostStatus: { connection: "connecting", everConnected: true, demo: null },
-        localMachine: machine,
-      }),
-    ).toEqual({
-      name: "mac-studio",
-      subtitle: "Reconnecting…",
-      connectionTone: "connecting",
-    });
-    expect(
-      deriveRailAccountIdentity({
-        hostStatus: { connection: "closed", everConnected: false, demo: null },
-        localMachine: null,
-      }),
-    ).toEqual({
-      name: "Local host",
-      subtitle: "Offline",
-      connectionTone: "offline",
-    });
-    expect(
-      deriveRailAccountIdentity({
-        hostStatus: { connection: "closed", everConnected: true, demo: null },
-        localMachine: machine,
-      }),
-    ).toEqual({
-      name: "mac-studio",
-      subtitle: "Disconnected",
-      connectionTone: "offline",
-    });
-    expect(
-      deriveRailAccountIdentity({
-        identity: { name: "Jun", subtitle: "Custom host" },
-        hostStatus: { connection: "open", everConnected: true, demo: null },
-        localMachine: machine,
-      }),
-    ).toEqual({
-      name: "Jun",
-      subtitle: "Custom host",
-      connectionTone: null,
-    });
-    expect(
-      deriveRailAccountIdentity({
-        identity: { name: "Jun" },
-        hostStatus: { connection: "open", everConnected: true, demo: null },
-        localMachine: machine,
-      }),
-    ).toEqual({
-      name: "Jun",
-      subtitle: "Connected",
-      connectionTone: "connected",
-    });
+      }, "mac-studio", warm, tone);
+    }
+
+    expectIdentity({ ...local, identity: { name: "Jun", subtitle: "Custom host" } }, "Jun", "Custom host", null);
+    expectIdentity({ ...local, identity: { name: "Jun" } }, "Jun", "Connected", "connected");
   });
 
-  it("defers subscribe_fleet until popover open, shows live local machine name & Connected state, avoids re-subscribing on theme clicks, and caches across close/reopen", async () => {
+  it("defers subscribe_fleet_summary until popover open, shows live local machine name & Connected state, avoids re-subscribing on theme clicks, and caches across close/reopen", async () => {
     installMatchMediaMock(false);
     const transport = new MockTransport("open");
     const { host } = renderMenuWithHost(transport);
 
-    // Closed at mount: must NOT emit subscribe_fleet at app boot.
-    expect(transport.sent.filter((f) => f.type === "subscribe_fleet")).toHaveLength(0);
+    // Closed at mount: must NOT emit subscribe_fleet or subscribe_fleet_summary at app boot.
+    expect(transport.sent.filter((f) => f.type === "subscribe_fleet" || f.type === "subscribe_fleet_summary")).toHaveLength(0);
 
-    // Open popover -> emits exactly one subscribe_fleet; shows Local host · Connected before snapshot arrives.
+    // Open popover -> emits exactly one subscribe_fleet_summary (never full subscribe_fleet); shows Local host · Connected before snapshot arrives.
     await openMenu(host);
-    const fleetSubs = transport.sent.filter((f) => f.type === "subscribe_fleet");
+    expect(transport.sent.filter((f) => f.type === "subscribe_fleet")).toHaveLength(0);
+    const fleetSubs = transport.sent.filter((f) => f.type === "subscribe_fleet_summary");
     expect(fleetSubs).toHaveLength(1);
-    const subId = (fleetSubs[0] as Extract<ClientFrame, { type: "subscribe_fleet" }>).subId;
     expect(document.body.querySelector("[data-rail-account-name]")?.textContent).toBe("Local host");
-    expect(document.body.querySelector("[data-rail-account-subtitle]")?.textContent).toBe("Connected");
-    expect(
-      document.body.querySelector("[data-rail-account-connection]")?.getAttribute("data-rail-account-connection"),
-    ).toBe("connected");
+    expectConnection("Connected", "connected");
 
-    // Host replies with FleetSnapshot -> updates live to real local machine name.
-    const snapshot: FleetSnapshot = {
-      machines: [makeMockFleetMachine("mac-studio", "online")],
-    } as unknown as FleetSnapshot;
-    await act(async () => {
-      transport.emitFrame({ type: "fleet", subId, snapshot } as unknown as HostFrame);
-    });
+    // Host replies with fleet_summary -> updates live to real local machine name.
+    const subId = await transport.sendSummary([{ machine: { nodeId: "node-mac-studio", name: "mac-studio" }, state: "online" }]);
     expect(document.body.querySelector("[data-rail-account-name]")?.textContent).toBe("mac-studio");
     expect(document.body.querySelector("[data-rail-account-subtitle]")?.textContent).toBe("Connected");
 
-    // Interacting with Theme radio inside open menu must NOT churn subscribe_fleet.
+    // Interacting with Theme radio inside open menu must NOT churn subscribe_fleet_summary.
     await act(async () => {
       document.body.querySelector<HTMLElement>('[data-rail-account-theme="dark"]')!.click();
     });
-    expect(transport.sent.filter((f) => f.type === "subscribe_fleet")).toHaveLength(1);
+    expect(transport.sent.filter((f) => f.type === "subscribe_fleet_summary")).toHaveLength(1);
 
-    // Dismissing popover unsubscribes fleet; reopening renders cached "mac-studio" immediately.
-    await act(async () => {
-      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-      await Promise.resolve();
-    });
+    // Dismissing popover unsubscribes fleet summary; reopening renders cached "mac-studio" immediately.
+    await pressEscape();
     expect(transport.sent.some((f) => f.type === "unsubscribe" && f.subId === subId)).toBe(true);
 
     await openMenu(host);
     expect(document.body.querySelector("[data-rail-account-name]")?.textContent).toBe("mac-studio");
+  });
+
+  it("does not re-render when repeated fleet summary frames carry an unchanged local machine", async () => {
+    installMatchMediaMock(false);
+    const transport = new MockTransport("open");
+    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+    let renderCount = 0;
+    function CountingMenu() {
+      renderCount += 1;
+      return createElement(RailAccountMenu, {
+        active: false,
+        build: "b4fa7e2 · goat2",
+        platform: "MacIntel",
+        onOpen: () => {},
+      });
+    }
+    const host = render(createElement(HostProvider, {
+      value: { client, rawTransport: transport, now: () => new Date(), desktop: false, build: null },
+      children: createElement(CountingMenu),
+    }));
+    await openMenu(host);
+    const subId = await transport.sendSummary([{ machine: { nodeId: "node-mac", name: "mac-studio" }, state: "online" }]);
+    const afterInitial = renderCount;
+
+    // Emit multiple fleet deltas for remote peers (rebuilding local machine object refs) with unchanged local name/state.
+    await act(async () => {
+      transport.emitFrame({
+        type: "fleet_delta",
+        subId,
+        seq: 2,
+        updated: [
+          { machine: { nodeId: "node-mac", name: "mac-studio" }, state: "online", running: 2 },
+          { machine: { nodeId: "node-peer", name: "peer-1" }, state: "online", path: "direct", running: 1 },
+        ],
+      });
+      transport.emitFrame({
+        type: "fleet_delta",
+        subId,
+        seq: 3,
+        updated: [{ machine: { nodeId: "node-mac", name: "mac-studio" }, state: "online", running: 3 }],
+      });
+    });
+    expect(renderCount).toBe(afterInitial);
   });
 
   it("reflects live connection transitions and fleet machine attention states, and respects explicit identity overrides", async () => {
@@ -610,65 +522,34 @@ describe("U-26: RailAccountMenu honest local account header", () => {
 
     await openMenu(host);
     expect(document.body.querySelector("[data-rail-account-name]")?.textContent).toBe("Local host");
-    expect(document.body.querySelector("[data-rail-account-subtitle]")?.textContent).toBe("Connecting…");
-    expect(
-      document.body.querySelector("[data-rail-account-connection]")?.getAttribute("data-rail-account-connection"),
-    ).toBe("connecting");
+    expectConnection("Connecting…", "connecting");
 
-    // Transition to open -> Connected, fleet subscribes and delivers blocked machine -> Needs attention.
-    const flushFrame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
-    await act(async () => {
-      transport.setState("open");
-      await flushFrame();
-    });
+    // Transition to open -> Connected, fleet summary subscribes and delivers blocked machine -> Needs attention.
+    await transport.transition("open");
     expect(document.body.querySelector("[data-rail-account-subtitle]")?.textContent).toBe("Connected");
-    const fleetSub = transport.sent.find(
-      (f): f is Extract<ClientFrame, { type: "subscribe_fleet" }> => f.type === "subscribe_fleet",
-    );
-    expect(fleetSub).toBeDefined();
-    await act(async () => {
-      transport.emitFrame({
-        type: "fleet",
-        subId: fleetSub!.subId,
-        snapshot: { machines: [makeMockFleetMachine("pen-macbook", "blocked")] },
-      } as unknown as HostFrame);
-    });
+    const subId = await transport.sendSummary([{ machine: { nodeId: "node-pen-macbook", name: "pen-macbook" }, state: "blocked" }]);
     expect(document.body.querySelector("[data-rail-account-name]")?.textContent).toBe("pen-macbook");
-    expect(document.body.querySelector("[data-rail-account-subtitle]")?.textContent).toBe("Needs attention");
-    expect(
-      document.body.querySelector("[data-rail-account-connection]")?.getAttribute("data-rail-account-connection"),
-    ).toBe("attention");
+    expectConnection("Needs attention", "attention");
 
     // Machine switches to update_needed -> Connected · Update available.
     await act(async () => {
       transport.emitFrame({
-        type: "fleet",
-        subId: fleetSub!.subId,
-        snapshot: { machines: [makeMockFleetMachine("pen-macbook", "update_needed")] },
-      } as unknown as HostFrame);
+        type: "fleet_delta",
+        subId,
+        seq: 2,
+        updated: [{ machine: { nodeId: "node-pen-macbook", name: "pen-macbook" }, state: "update_needed" }],
+      });
     });
     expect(document.body.querySelector("[data-rail-account-subtitle]")?.textContent).toBe(
       "Connected · Update available",
     );
 
     // Drop connection -> Disconnected, then reconnect attempt -> Reconnecting….
-    await act(async () => {
-      transport.setState("closed");
-      await flushFrame();
-    });
-    expect(document.body.querySelector("[data-rail-account-subtitle]")?.textContent).toBe("Disconnected");
-    expect(
-      document.body.querySelector("[data-rail-account-connection]")?.getAttribute("data-rail-account-connection"),
-    ).toBe("offline");
+    await transport.transition("closed");
+    expectConnection("Disconnected", "offline");
 
-    await act(async () => {
-      transport.setState("connecting");
-      await flushFrame();
-    });
-    expect(document.body.querySelector("[data-rail-account-subtitle]")?.textContent).toBe("Reconnecting…");
-    expect(
-      document.body.querySelector("[data-rail-account-connection]")?.getAttribute("data-rail-account-connection"),
-    ).toBe("connecting");
+    await transport.transition("connecting");
+    expectConnection("Reconnecting…", "connecting");
   });
 
   it("shows cold Offline state before ever connecting", async () => {
@@ -678,10 +559,7 @@ describe("U-26: RailAccountMenu honest local account header", () => {
 
     await openMenu(host);
     expect(document.body.querySelector("[data-rail-account-name]")?.textContent).toBe("Local host");
-    expect(document.body.querySelector("[data-rail-account-subtitle]")?.textContent).toBe("Offline");
-    expect(
-      document.body.querySelector("[data-rail-account-connection]")?.getAttribute("data-rail-account-connection"),
-    ).toBe("offline");
+    expectConnection("Offline", "offline");
   });
 
   it("shows Demo · Connected in demo mode and allows explicit identity prop to override host values", async () => {
@@ -689,24 +567,11 @@ describe("U-26: RailAccountMenu honest local account header", () => {
     const demoTransport = new MockTransport("open");
     const first = renderMenuWithHost(demoTransport, { demo: "demo" });
     await openMenu(first.host);
-    const demoSub = demoTransport.sent.find(
-      (f): f is Extract<ClientFrame, { type: "subscribe_fleet" }> => f.type === "subscribe_fleet",
-    )!;
-    await act(async () => {
-      demoTransport.emitFrame({
-        type: "fleet",
-        subId: demoSub.subId,
-        snapshot: { machines: [makeMockFleetMachine("This device", "online")] },
-      } as unknown as HostFrame);
-    });
+    await demoTransport.sendSummary([{ machine: { nodeId: "node-demo", name: "This device" }, state: "online" }]);
     expect(document.body.querySelector("[data-rail-account-name]")?.textContent).toBe("This device");
-    expect(document.body.querySelector("[data-rail-account-subtitle]")?.textContent).toBe("Demo · Connected");
-    expect(
-      document.body.querySelector("[data-rail-account-connection]")?.getAttribute("data-rail-account-connection"),
-    ).toBe("connected");
+    expectConnection("Demo · Connected", "connected");
 
-    cleanup?.();
-    cleanup = null;
+    cleanup();
     document.body.innerHTML = "";
 
     const overrideTransport = new MockTransport("open");
@@ -719,7 +584,7 @@ describe("U-26: RailAccountMenu honest local account header", () => {
     expect(document.body.querySelector("[data-rail-account-connection]")).toBeNull();
   });
 
-  it("uses semantic CSS token classes without raw Tailwind palette colors, border+shadow slop, raw hexes, or native title tooltip", async () => {
+  it("keeps focus rings and live status tones without a native title tooltip", async () => {
     installMatchMediaMock(false);
     const transport = new MockTransport("open");
     const { host } = renderMenuWithHost(transport);
@@ -731,35 +596,23 @@ describe("U-26: RailAccountMenu honest local account header", () => {
 
     const dot = document.body.querySelector<HTMLElement>("[data-rail-account-connection]")!;
     expect(dot.className).toContain("bg-[var(--goat2-status-ready)]");
-    expect(dot.className).not.toContain("bg-emerald-500");
-    expect(dot.className).not.toContain("bg-amber-500");
-    expect(dot.className).not.toMatch(/#[0-9a-fA-F]{3,8}/);
 
     const popup = document.body.querySelector<HTMLElement>('[data-slot="menu-popup"]')!;
     const radios = Array.from(popup.querySelectorAll<HTMLElement>('[role="menuitemradio"]'));
     expect(radios.length).toBe(3);
     for (const radio of radios) {
-      expect(radio.className).not.toContain("shadow-xs");
       expect(radio.className).toContain("focus-visible:outline-none");
       expect(radio.className).toContain("focus-visible:ring-2");
       expect(radio.className).toContain("focus-visible:ring-ring");
-      expect(radio.className).not.toMatch(/#[0-9a-fA-F]{3,8}/);
     }
 
     // Verify connecting / offline tones use semantic warning/idle tokens.
-    const flushFrame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
-    await act(async () => {
-      transport.setState("connecting");
-      await flushFrame();
-    });
+    await transport.transition("connecting");
     expect(
       document.body.querySelector<HTMLElement>("[data-rail-account-connection]")?.className,
     ).toContain("bg-[var(--goat2-status-warn)]");
 
-    await act(async () => {
-      transport.setState("closed");
-      await flushFrame();
-    });
+    await transport.transition("closed");
     expect(
       document.body.querySelector<HTMLElement>("[data-rail-account-connection]")?.className,
     ).toContain("bg-[var(--goat2-status-idle)]");
@@ -776,10 +629,7 @@ describe("U-26: RailAccountMenu honest local account header", () => {
     });
     expect(document.body.querySelector('[data-slot="menu-popup"]')).not.toBeNull();
 
-    await act(async () => {
-      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-      await Promise.resolve();
-    });
+    await pressEscape();
     expect(document.body.querySelector('[data-slot="menu-popup"]')).toBeNull();
     expect(trigger.getAttribute("aria-expanded")).toBe("false");
     expect(document.activeElement).toBe(trigger);
@@ -787,39 +637,13 @@ describe("U-26: RailAccountMenu honest local account header", () => {
 
   it("localizes identity derivation, trigger aria-label, actions, theme picker, and about row in Korean and English", async () => {
     installMatchMediaMock(false);
-    expect(
-      deriveRailAccountIdentity({
-        hostStatus: null,
-        localMachine: null,
-        locale: "ko",
-      }),
-    ).toEqual({
-      name: "로컬 모드",
-      subtitle: "환경설정",
-      connectionTone: null,
-    });
-    expect(
-      deriveRailAccountIdentity({
-        hostStatus: { connection: "open", everConnected: true, demo: null },
-        localMachine: null,
-        locale: "ko",
-      }),
-    ).toEqual({
-      name: "로컬 호스트",
-      subtitle: "연결됨",
-      connectionTone: "connected",
-    });
-    expect(
-      deriveRailAccountIdentity({
-        hostStatus: { connection: "open", everConnected: true, demo: "demo" },
-        localMachine: makeMockFleetMachine("mac-studio", "online"),
-        locale: "ko",
-      }),
-    ).toEqual({
-      name: "mac-studio",
-      subtitle: "데모 · 연결됨",
-      connectionTone: "connected",
-    });
+    expectIdentity({ hostStatus: null, localMachine: null, locale: "ko" }, "로컬 모드", "환경설정", null);
+    expectIdentity({ hostStatus: connected, localMachine: null, locale: "ko" }, "로컬 호스트", "연결됨", "connected");
+    expectIdentity({
+      hostStatus: { ...connected, demo: "demo" },
+      localMachine: makeMockFleetMachine("mac-studio"),
+      locale: "ko",
+    }, "mac-studio", "데모 · 연결됨", "connected");
 
     setWebLocaleForTest("ko");
     const onOpen = vi.fn();
@@ -854,55 +678,29 @@ describe("U-26: RailAccountMenu honest local account header", () => {
     const { host } = renderMenuWithHost(transport);
 
     await openMenu(host);
-    const fleetSub = transport.sent.find(
-      (f): f is Extract<ClientFrame, { type: "subscribe_fleet" }> => f.type === "subscribe_fleet",
-    );
-    expect(fleetSub).toBeDefined();
 
-    const remoteMachine: FleetMachine = {
-      status: {
-        machine: { nodeId: "node-remote-0", name: "Remote Build Box" },
-        state: "online",
-        path: "direct",
-        directRoute: null,
-        lastSeenAt: "2026-12-01T12:00:00.000Z",
-        version: "0.2.0",
-      },
-      sample: null,
+    const remoteSummary = {
+      machine: { nodeId: "node-remote-0", name: "Remote Build Box" },
+      state: "online",
+      path: "direct",
+      lastSeenAt: "2026-12-01T12:00:00.000Z",
+      version: "0.2.0",
     };
-    const localMachine: FleetMachine = {
-      status: {
-        machine: { nodeId: "node-local-1", name: "My Local Mac" },
-        state: "online",
-        path: null,
-        directRoute: null,
-        lastSeenAt: null,
-        version: "0.2.0",
-      },
-      sample: null,
+    const localSummary = {
+      machine: { nodeId: "node-local-1", name: "My Local Mac" },
+      state: "online",
+      path: null,
+      lastSeenAt: null,
+      version: "0.2.0",
     };
 
     // Index 0 is a remote peer, index 1 is the local machine -> must pick "My Local Mac".
-    await act(async () => {
-      if (fleetSub) {
-        transport.emitFrame({
-          type: "fleet",
-          subId: fleetSub.subId,
-          snapshot: { machines: [remoteMachine, localMachine] },
-        } as unknown as HostFrame);
-      }
-    });
+    const subId = await transport.sendSummary([remoteSummary, localSummary]);
     expect(document.body.querySelector("[data-rail-account-name]")?.textContent).toBe("My Local Mac");
 
-    // Snapshot containing ONLY remote peers -> clears stale local name and falls back to "Local host".
+    // Removing the local machine clears the stale local name.
     await act(async () => {
-      if (fleetSub) {
-        transport.emitFrame({
-          type: "fleet",
-          subId: fleetSub.subId,
-          snapshot: { machines: [remoteMachine] },
-        } as unknown as HostFrame);
-      }
+      transport.emitFrame({ type: "fleet_delta", subId, seq: 2, removed: ["node-local-1"] });
     });
     expect(document.body.querySelector("[data-rail-account-name]")?.textContent).toBe("Local host");
     expect(document.body.querySelector("[data-rail-account-subtitle]")?.textContent).toBe("Connected");

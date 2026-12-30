@@ -6,8 +6,7 @@ fn is_loader_key(key: &std::ffi::OsStr) -> bool {
     key.starts_with(b"LD_") || key.starts_with(b"DYLD_") || key == b"GLIBC_TUNABLES"
 }
 
-/// Remove the loader's variables from a command that starts `goat2-sandbox-exec`, inherited ones and set ones. Call it
-/// after everything else was set.
+/// Remove inherited and explicit loader variables after all other launcher environment changes.
 pub fn scrub_loader_env(command: &mut std::process::Command) {
     let set = command.get_envs().map(|(key, _)| key.to_os_string());
     let keys: Vec<_> = set.chain(std::env::vars_os().map(|(key, _)| key)).collect();
@@ -26,13 +25,9 @@ impl LaunchStatus {
         Self(status)
     }
 
-    /// Block until the launcher has exec'd the program (`Ok`) or stopped before it (its error
-    /// text, or a note that it exited or that the start could not be confirmed within `timeout`).
-    /// Started means only: it said `exec` and then the pipe closed, which the close-on-exec
-    /// descriptor does when the exec succeeds. Text after `exec` is the exec's failure. A pipe that
-    /// stays open after `exec` (a stray copy of the write end, e.g. on macOS where std marks a new
-    /// pipe CLOEXEC in a second call) is not confirmed and fails closed: a stray holder can turn a
-    /// start into a reported failure, never a failure into a start.
+    /// Without a status pipe, return at once. Otherwise require `exec\n` then EOF. Return launcher
+    /// errors (including text after the marker), early exit or timeout. A stray writer, possible
+    /// during macOS pipe creation before CLOEXEC, must never turn failure into success.
     pub fn wait(self, timeout: std::time::Duration) -> Result<(), String> {
         use std::io::Read;
         use std::os::fd::AsRawFd;

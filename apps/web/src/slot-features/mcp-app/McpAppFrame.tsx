@@ -1,8 +1,5 @@
 import { useLatestRef } from "../../lib/useLatest";
-// Seam (lane F / MCP-5): replaces v1 apps/web/src/components/chat/McpAppFrame.tsx @916b5cc.
-// Renders an interactive sandboxed MCP App iframe with strict URL sanitization, loading skeleton,
-// unavailable/error fallback with retry, and fullscreen toggle with Escape key exit.
-// Listed in docs/PROVENANCE.md (v1 bridge table).
+// Sandboxed replacement for v1 apps/web/src/components/chat/McpAppFrame.tsx @916b5cc.
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { AssetResource, ConfirmDialogOptions, EnvironmentId, ThreadId, TurnItemId } from "@goat2/contracts";
 import type { JsonValue, McpAppRequestBody } from "@goat2/contracts-rs";

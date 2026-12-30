@@ -295,3 +295,21 @@ fn build_artifacts_frame_and_row_field() {
     .unwrap();
     assert_eq!(done.removed.len(), 1);
 }
+
+#[test]
+fn inventory_rows_accept_at_most_200_threads() {
+    use goat2_contracts::{WorktreeInventoryRow, codegen::schema_value};
+    let mut row: serde_json::Value = serde_json::from_str(include_str!(
+        "fixtures/worktree_inventory_row/canonical.json"
+    ))
+    .unwrap();
+    let schema = jsonschema::validator_for(&schema_value::<WorktreeInventoryRow>()).unwrap();
+    for n in [200, 201] {
+        row["threads"] = json!(vec![row["threads"][0].clone(); n]);
+        assert_eq!(schema.is_valid(&row), n == 200);
+        assert_eq!(
+            serde_json::from_value::<WorktreeInventoryRow>(row.clone()).is_ok(),
+            n == 200
+        );
+    }
+}

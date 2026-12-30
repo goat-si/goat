@@ -17,6 +17,7 @@ use ts_rs::TS;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use crate::ids::{RequestId, ThreadId};
+pub use crate::secret_vault_v3::*;
 
 crate::open_enum! {
     /// What the person is asked to enter.
@@ -186,6 +187,11 @@ pub enum SecretRequestAnswer {
     Reference {
         reference: SecretReference,
     },
+    /// Pay with a card saved in the machine's own Vault. The Vault keeps no security code, so the person types it.
+    UseSavedCard {
+        vault_item_id: String,
+        cvc: String,
+    },
 }
 
 /// [SecretReference::provider] of an item in the Vault of the machine that asks. The reference is the item's id.
@@ -195,7 +201,13 @@ impl SecretRequestAnswer {
     /// Whether this names an item of the machine's own Vault. Only the window of that machine and its own phones may
     /// send it: another machine could otherwise choose what the asking agent gets.
     pub fn picks_saved_item(&self) -> bool {
-        matches!(self, Self::Reference { reference } if reference.provider == LOCAL_VAULT_PROVIDER)
+        match self {
+            Self::Reference { reference } => reference.provider == LOCAL_VAULT_PROVIDER,
+            Self::UseSavedCard { .. } => true,
+            Self::Save { .. } | Self::SaveLogin { .. } | Self::SaveCard { .. } | Self::Decline => {
+                false
+            }
+        }
     }
 }
 
@@ -207,6 +219,7 @@ impl std::fmt::Debug for SecretRequestAnswer {
             Self::SaveCard { .. } => "SaveCard",
             Self::Decline => "Decline",
             Self::Reference { .. } => "Reference",
+            Self::UseSavedCard { .. } => "UseSavedCard",
         };
         write!(f, "SecretRequestAnswer::{tag}(<redacted>)")
     }
@@ -237,6 +250,10 @@ impl Drop for SecretRequestAnswer {
                 for field in [number, expiry_month, expiry_year, cvc, name] {
                     field.zeroize();
                 }
+            }
+            Self::UseSavedCard { vault_item_id, cvc } => {
+                vault_item_id.zeroize();
+                cvc.zeroize();
             }
             Self::Decline | Self::Reference { .. } => {}
         }
@@ -274,6 +291,10 @@ enum RawAnswer {
     Reference {
         reference: RawReference,
     },
+    UseSavedCard {
+        vault_item_id: String,
+        cvc: String,
+    },
 }
 
 #[derive(Deserialize)]
@@ -296,6 +317,11 @@ fn trimmed_non_empty(value: String, field: &str) -> Result<String, String> {
     })
 }
 
+/// An ASCII digit string of min to max characters.
+fn is_digits(s: &str, min: usize, max: usize) -> bool {
+    (min..=max).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit())
+}
+
 /// v1 `CardDetails`.
 #[derive(Clone, PartialEq, Eq)]
 pub struct CardDetails {
@@ -316,15 +342,12 @@ impl std::fmt::Debug for CardDetails {
 /// (12 to 19 digits), month 1-12 (optional leading zero), year of 2 or 4 digits (2 digits become
 /// 20xx), CVC of 3 or 4 digits, a name with a non-space character. `None` when invalid.
 pub fn normalize_card_details(card: CardDetails) -> Option<CardDetails> {
-    let digits = |s: &str, min: usize, max: usize| {
-        (min..=max).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit())
-    };
     let number: String = card
         .number
         .chars()
         .filter(|c| *c != ' ' && *c != '-')
         .collect();
-    if !digits(&number, 12, 19) {
+    if !is_digits(&number, 12, 19) {
         return None;
     }
     let month = card.expiry_month.as_bytes();
@@ -336,7 +359,7 @@ pub fn normalize_card_details(card: CardDetails) -> Option<CardDetails> {
         return None;
     }
     let year = card.expiry_year.as_str();
-    if !(digits(year, 2, 2) || digits(year, 4, 4)) || !digits(&card.cvc, 3, 4) {
+    if !(is_digits(year, 2, 2) || is_digits(year, 4, 4)) || !is_digits(&card.cvc, 3, 4) {
         return None;
     }
     if !card
@@ -410,6 +433,16 @@ impl TryFrom<RawAnswer> for SecretRequestAnswer {
             RawAnswer::Reference { reference } => Self::Reference {
                 reference: SecretReference::checked(reference)?,
             },
+            RawAnswer::UseSavedCard { vault_item_id, cvc } => {
+                let vault_item_id = trimmed_non_empty(vault_item_id, "vaultItemId")?;
+                if vault_item_id.len() > MAX_VAULT_ITEM_ID_BYTES
+                    || vault_item_id.contains(['\r', '\n'])
+                    || !is_digits(&cvc, 3, 4)
+                {
+                    return Err("the saved card answer is invalid".into());
+                }
+                Self::UseSavedCard { vault_item_id, cvc }
+            }
         })
     }
 }
@@ -420,8 +453,8 @@ impl<'de> Deserialize<'de> for SecretRequestAnswer {
         // field), so they are replaced by one fixed message. The checks above name fields only.
         let raw = RawAnswer::deserialize(deserializer).map_err(|_| {
             serde::de::Error::custom(
-                "invalid secret answer: expected type save, save_login, save_card, decline or \
-                 reference with its string fields",
+                "invalid secret answer: expected type save, save_login, save_card, decline, \
+                 reference or use_saved_card with its string fields",
             )
         })?;
         Self::try_from(raw).map_err(serde::de::Error::custom)
@@ -489,74 +522,8 @@ crate::open_enum! {
     }
 }
 
-/// Maximum UTF-16 code unit length of a managed secret name.
-pub const MAX_MANAGED_SECRET_NAME_UTF16: usize = 128;
-
-/// Maximum character length of a managed secret domain.
-pub const MAX_MANAGED_SECRET_DOMAIN_CHARS: usize = 255;
-
-/// Maximum UTF-16 code unit length of a managed secret description.
-pub const MAX_MANAGED_SECRET_DESCRIPTION_UTF16: usize = 512;
-
-/// Maximum byte length of a managed secret plaintext value (64 KiB).
-pub const MAX_MANAGED_SECRET_VALUE_BYTES: usize = 64 * 1024;
-
-/// Scope category for a host-managed secret.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum SecretScope {
-    Global,
-    Project,
-    Provider,
-    Mcp,
-    Webhook,
-}
-
-/// Origin kind for a host-managed secret entry.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum SecretSourceKind {
-    LocalVault,
-    SecretReference,
-}
-
-/// Metadata-only descriptor for a host-managed secret.
-/// Structurally omits raw secret bytes so values can never be serialized onto the wire.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct ManagedSecretEntry {
-    pub id: String,
-    pub name: String,
-    pub scope: SecretScope,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub domain: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub project_title: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub description: Option<String>,
-    pub source: SecretSourceKind,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub provider_hint: Option<String>,
-    pub created_at: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub rotated_at: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub last_used_at: Option<String>,
-    /// The person allowed this item to be sent to another machine without a tap, when both machines are protected.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    #[ts(as = "Option<bool>", optional)]
-    pub allow_cross_machine_auto_transfer: bool,
-}
-
-/// Write-only secret plaintext carried on client create and rotate commands.
-/// Never printed in `Debug` output, never echoed in deserialization errors, and never returned on
-/// any host frame.
+/// Secret plaintext on the wire. Clients send it, and a host returns it only in [VaultReply].
+/// Never printed in `Debug` output and never echoed in deserialization errors.
 #[derive(Clone, PartialEq, Eq, Serialize, TS, JsonSchema)]
 #[serde(transparent)]
 pub struct SecretPlaintext(String);
@@ -750,31 +717,6 @@ mod tests {
         assert_eq!(VaultBackendKind::parse("Keyring"), None);
     }
 
-    #[test]
-    fn debug_never_prints_values() {
-        let answer = SecretRequestAnswer::SaveLogin {
-            username: "user-marker".into(),
-            password: "pw-marker".into(),
-            authenticator_setup_key: Some("key-marker".into()),
-        };
-        let input = SecretRequestAnswerInput {
-            thread_id: "t".into(),
-            request_id: "r".into(),
-            answer,
-        };
-        let text = format!("{input:?} {input:#?}");
-        for marker in ["user-marker", "pw-marker", "key-marker"] {
-            assert!(!text.contains(marker), "{text}");
-        }
-    }
-
-    #[test]
-    fn unknown_answer_type_is_refused() {
-        let value =
-            serde_json::json!({"threadId": "t", "requestId": "r", "answer": {"type": "future"}});
-        assert!(serde_json::from_value::<SecretRequestAnswerInput>(value).is_err());
-    }
-
     fn answer(value: serde_json::Value) -> Result<SecretRequestAnswer, serde_json::Error> {
         serde_json::from_value(value)
     }
@@ -828,43 +770,30 @@ mod tests {
 
     #[test]
     fn serde_error_never_echoes_values() {
-        let value = serde_json::json!({"type": "save_card", "number": "9999-marker", "expiryMonth": "01",
-            "expiryYear": "2030", "cvc": "000", "name": "N"});
-        let error = answer(value).unwrap_err().to_string();
-        assert!(!error.contains("marker"), "{error}");
         use serde_json::json;
-        for (value, marker) in [
-            (
-                json!({"type": "save_login", "username": "u", "password": 987654321}),
-                "987654321",
-            ),
-            (json!({"type": "save", "secret": 123456789}), "123456789"),
-            (
-                json!({"type": "save", "secret": ["arr-marker"]}),
-                "arr-marker",
-            ),
-            (
-                json!({"type": "save_card", "number": 4111111111111111u64, "expiryMonth": "01",
-                "expiryYear": "2030", "cvc": "000", "name": "N"}),
-                "4111111111111111",
-            ),
-            (json!({"type": "tag-marker", "secret": "v"}), "tag-marker"),
-            (
-                json!({"type": "save", "secret": "v", "field-marker": 1}),
-                "field-marker",
-            ),
-            (
-                json!({"type": "reference", "reference": {"provider": 7, "reference": "ref-marker"}}),
-                "ref-marker",
-            ),
+        for value in [
+            json!({"type": "save_card", "number": "9999-marker", "expiryMonth": "01", "expiryYear": "2030",
+                "cvc": "000", "name": "N"}),
+            json!({"type": "save_card", "number": 7777777777777777u64, "expiryMonth": "01", "expiryYear": "2030",
+                "cvc": "000", "name": "N"}),
+            json!({"type": "save_login", "username": "u", "password": 77777777}),
+            json!({"type": "save", "secret": 77777777}),
+            json!({"type": "save", "secret": ["marker"]}),
+            json!({"type": "tag-marker", "secret": "v"}),
+            json!({"type": "save", "secret": "v", "field-marker": 1}),
+            json!({"type": "reference", "reference": {"provider": 7, "reference": "marker"}}),
         ] {
-            let error = answer(value.clone()).unwrap_err().to_string();
-            assert!(!error.contains(marker), "{error}");
-            let input = json!({"threadId": "t", "requestId": "r", "answer": value});
-            let error = serde_json::from_value::<SecretRequestAnswerInput>(input)
-                .unwrap_err()
-                .to_string();
-            assert!(!error.contains(marker), "{error}");
+            let input = json!({"threadId": "t", "requestId": "r", "answer": value.clone()});
+            let input = serde_json::from_value::<SecretRequestAnswerInput>(input);
+            for error in [
+                answer(value).unwrap_err().to_string(),
+                input.unwrap_err().to_string(),
+            ] {
+                assert!(
+                    !error.contains("marker") && !error.contains("7777"),
+                    "{error}"
+                );
+            }
         }
     }
 
@@ -878,7 +807,6 @@ mod tests {
         assert!(reference("a".repeat(1025)).is_err());
         assert!(reference("\u{1F600}".repeat(512)).is_ok());
         assert!(reference("\u{1F600}".repeat(513)).is_err());
-        assert!(reference("\u{1F600}".repeat(600)).is_err());
     }
 
     #[test]
@@ -923,40 +851,49 @@ mod tests {
                 .to_string();
             assert!(!error.contains("marker"), "{error}");
         }
-        let ok = json!({"threadId": "t", "requestId": "r", "answer": {"type": "decline"}});
-        assert!(serde_json::from_value::<SecretRequestAnswerInput>(ok).is_ok());
+        let ok = json!({"threadId": "t", "requestId": "r", "answer": {"type": "save_login",
+            "username": "marker-1", "password": "marker-2", "authenticatorSetupKey": "marker-3"}});
+        let input = serde_json::from_value::<SecretRequestAnswerInput>(ok).unwrap();
+        assert!(!format!("{input:?} {input:#?}").contains("marker"));
     }
 
     #[test]
-    fn managed_secret_entry_wire_shape_is_metadata_only() {
-        let entry = ManagedSecretEntry {
-            id: "sec_0123456789abcdef0123456789abcdef".into(),
-            name: "OPENAI_API_KEY".into(),
-            scope: SecretScope::Provider,
-            domain: Some("api.openai.com".into()),
-            project_title: None,
-            description: Some("Production key".into()),
-            source: SecretSourceKind::LocalVault,
-            provider_hint: Some("openai".into()),
-            created_at: "2026-12-02T01:00:00Z".into(),
-            rotated_at: Some("2026-12-02T02:00:00Z".into()),
-            last_used_at: None,
-            allow_cross_machine_auto_transfer: false,
+    fn vault_metadata_round_trips_and_old_entries_stay_as_they_were() {
+        use serde_json::json;
+        let old = json!({"id": "sec_1", "name": "K", "scope": "provider", "domain": "api.example.com",
+            "description": "d", "source": "local_vault", "providerHint": "openai",
+            "createdAt": "2026-12-02T01:00:00Z", "rotatedAt": "2026-12-02T02:00:00Z"});
+        let mut new = old.clone();
+        new["vault"] = json!({"itemKind": "payment_card", "agentAccess": "always_ask_once",
+            "allowedHosts": ["pay.example.com"], "hasPreviousPassword": true, "hasTotp": true});
+        let mut newer = old.clone();
+        newer["vault"] = json!({"itemKind": "future_kind", "agentAccess": "future_policy"});
+        for value in [old, new, newer] {
+            let entry: ManagedSecretEntry = serde_json::from_value(value.clone()).unwrap();
+            assert_eq!(serde_json::to_value(entry).unwrap(), value);
+        }
+        let mistyped = json!({"agentAccess": "never_shared"});
+        assert!(serde_json::from_value::<SecretMetadataPatch>(mistyped).is_err());
+    }
+
+    #[test]
+    fn a_saved_card_answer_is_a_pick_and_is_checked() {
+        use serde_json::json;
+        let card = |id: &str, cvc: &str| {
+            answer(json!({"type": "use_saved_card", "vaultItemId": id, "cvc": cvc}))
         };
-        let value = serde_json::to_value(&entry).unwrap();
-        assert!(value.get("allowCrossMachineAutoTransfer").is_none());
-        assert_eq!(value["id"], entry.id);
-        assert_eq!(value["name"], "OPENAI_API_KEY");
-        assert_eq!(value["scope"], "provider");
-        assert_eq!(value["domain"], "api.openai.com");
-        assert_eq!(value["description"], "Production key");
-        assert_eq!(value["source"], "local_vault");
-        assert_eq!(value["providerHint"], "openai");
-        assert_eq!(value["createdAt"], "2026-12-02T01:00:00Z");
-        assert_eq!(value["rotatedAt"], "2026-12-02T02:00:00Z");
-        assert!(value.get("value").is_none());
-        let round_trip: ManagedSecretEntry = serde_json::from_value(value).unwrap();
-        assert_eq!(round_trip, entry);
+        let picked = card(" sec_marker ", "9876").unwrap();
+        assert!(picked.picks_saved_item());
+        let text = format!("{picked:?}");
+        assert!(!text.contains("marker") && !text.contains("9876"), "{text}");
+        assert!(card(&"a".repeat(MAX_VAULT_ITEM_ID_BYTES), "123").is_ok());
+        let refused = |id: &str, cvc: &str| {
+            let error = card(id, cvc).unwrap_err().to_string();
+            !error.contains("xx") && !error.contains("77")
+        };
+        let long = "x".repeat(MAX_VAULT_ITEM_ID_BYTES + 1);
+        assert!(refused(" ", "123") && refused("a\nb", "123") && refused(&long, "123"));
+        assert!(refused("a", "77") && refused("a", "77777") && refused("a", "77a"));
     }
 
     #[test]

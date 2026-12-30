@@ -1,12 +1,5 @@
-// GOAT 2 seam (G23 Item D / Issue #5): adapts verbatim-lifted v1 components/sidebar/destinationRail.logic.ts
-// to GOAT 2's left-rail middle destinations (Inbox, Usage, Pulls, Memory, Routines, Fleet, Artifacts, Media, Terminals). The bots'
-// Activity feed joins this list when Part 10 builds it; a saved order that still names "activity" is ignored.
-// Artifacts (GOAT Artifacts P1-D) is GOAT 2's own: v1's lifted logic never knew it, so it is resolved here (shown by
-// default while the host has artifacts) and the verbatim v1 file stays as lifted.
-// Terminals (lane T2, the dedicated terminal workspace) is GOAT 2's own too: shown by default unless the person hid it,
-// and last in the default order so every existing destination keeps its place and its Cmd+Option+N slot.
-// Visibility decisions for shared v1 IDs delegate directly to v1's resolveRailItems & setRailItemShown, while
-// ordering preserves GOAT 2's 7-destination order plus any foreign/v1-only IDs.
+// Resolve shared destinations through the v1 rail. Handle Artifacts and Terminals
+// here and keep Terminals last by default to preserve existing shortcut slots.
 import {
   DEFAULT_RAIL_PREFERENCES,
   orderRailItems,
@@ -95,7 +88,6 @@ export function orderGoat2RailDestinations(order: ReadonlyArray<string>): Goat2R
   return [...ordered];
 }
 
-/** Resolves all 7 GOAT 2 rail destinations (order + visibility), delegating v1 IDs to lifted resolveRailItems. */
 export function resolveGoat2RailDestinations(
   prefs?: Goat2RailPrefs,
   context?: Goat2RailContextOverrides,
@@ -123,7 +115,6 @@ export function resolveGoat2RailDestinations(
   });
 }
 
-/** Toggles a destination's visibility, delegating directly to lifted v1 setRailItemShown. */
 export function setGoat2RailDestinationShown(
   prefs: Goat2RailPrefs | undefined,
   id: Goat2RailDestinationId,
@@ -154,7 +145,6 @@ export function moveGoat2RailDestination(
   };
 }
 
-/** True when any destination's visibility or order differs from default. */
 export function isGoat2RailCustomized(
   prefs?: Goat2RailPrefs,
   context?: Goat2RailContextOverrides,
@@ -166,7 +156,6 @@ export function isGoat2RailCustomized(
   );
 }
 
-/** Resets rail preferences back to lifted DEFAULT_RAIL_PREFERENCES. */
 export function resetGoat2RailPrefs(): Goat2RailPrefs {
   return toMutablePrefs(DEFAULT_RAIL_PREFERENCES);
 }

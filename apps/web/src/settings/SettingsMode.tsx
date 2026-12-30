@@ -1,26 +1,19 @@
-// Canonical 5-group · 15-page Settings paths + permanent redirects for retired legacy routes (IA-RULE-02).
 import type { ChannelPlatform } from "@goat2/contracts-rs";
 import { isMacPlatform } from "@goat2/client/runtime/shared/keybindings";
 import type { UiState } from "../ui-state/uiState.ts";
 
-// Canonical 15 Settings pages (5 groups):
-// App (3): General, Appearance, Account
 export const SETTINGS_GENERAL_PATH = "/settings/general";
 export const SETTINGS_APPEARANCE_PATH = "/settings/appearance";
 export const SETTINGS_ACCOUNT_PATH = "/settings/account";
-// Agents (3): Providers, Bots & Channels, Skills & MCP
 export const SETTINGS_PROVIDERS_PATH = "/settings/providers";
 export const SETTINGS_BOTS_CHANNELS_PATH = "/settings/bots-channels";
 export const SETTINGS_SKILLS_MCP_PATH = "/settings/skills-mcp";
-// Controls (4): Computer use, Browser, Phone & Devices, Vault & Secrets
 export const SETTINGS_COMPUTER_USE_PATH = "/settings/computer-use";
 export const SETTINGS_BROWSER_PATH = "/settings/browser";
 export const SETTINGS_DEVICES_PATH = "/settings/devices";
 export const SETTINGS_SECRETS_PATH = "/settings/secrets";
-// Workspace (2): Projects & Git, Memory & Storage
 export const SETTINGS_PROJECTS_GIT_PATH = "/settings/projects-git";
 export const SETTINGS_MEMORY_STORAGE_PATH = "/settings/memory-storage";
-// System (3): Fleet, Machines, Security & System
 export const SETTINGS_FLEET_PATH = "/settings/fleet";
 export const SETTINGS_MACHINES_PATH = "/settings/machines";
 export const SETTINGS_SECURITY_SYSTEM_PATH = "/settings/security-system";
@@ -155,10 +148,7 @@ function resolveFleetTab(search?: Readonly<Record<string, string>>, hash?: strin
   return "table";
 }
 
-/**
- * Permanently resolves any canonical or legacy `/settings/*` path into either a top-level mode redirect
- * (Routines) or a canonical 13-page Settings destination with preserved search & scopeMachine.
- */
+/** Resolve legacy links while preserving search and machine scope across Settings pages. */
 export function resolveSettingsRoute(
   rawPath: string | undefined,
   rawSearch?: Readonly<Record<string, string>>,
@@ -168,13 +158,11 @@ export function resolveSettingsRoute(
   const search: Record<string, string> = rawSearch ? { ...rawSearch } : {};
   const hashAnchor = cleanHash(rawHash);
 
-  // Mode redirects (Dual-Home elimination: Routines -> Routines rail).
-  // Always reset settingsPath back to General so subsequent Cmd+, / Settings clicks never loop.
+  // Reset the Settings destination to General so reopening Settings won't redirect to Routines again.
   if (path === SETTINGS_ROUTINES_PATH || path === "/settings/scheduled-tasks") {
     return { kind: "redirect-mode", patch: { mode: "routines", settingsPath: SETTINGS_GENERAL_PATH } };
   }
 
-  // Group 1: App
   if (path === "/settings" || path === SETTINGS_GENERAL_PATH) {
     const tab = resolveGeneralTab(search, rawHash);
     return {
@@ -233,7 +221,6 @@ export function resolveSettingsRoute(
     return { kind: "settings", canonicalPath: SETTINGS_ACCOUNT_PATH, search, redirected: false };
   }
 
-  // Group 2: Agents
   if (path === SETTINGS_PROVIDERS_PATH) {
     return { kind: "settings", canonicalPath: SETTINGS_PROVIDERS_PATH, search, redirected: false };
   }
@@ -277,7 +264,6 @@ export function resolveSettingsRoute(
     };
   }
 
-  // Group 3: Workspace
   if (path === SETTINGS_PROJECTS_GIT_PATH || path === SETTINGS_PROJECTS_PATH || path === SETTINGS_SOURCE_CONTROL_PATH) {
     return {
       kind: "settings",
@@ -311,7 +297,6 @@ export function resolveSettingsRoute(
     };
   }
 
-  // Group 3: Controls (Unified 3-tab Control hub alias + canonical Computer use, Browser, Phone & Devices, Vault & Secrets)
   if (path === SETTINGS_CONTROL_PATH) {
     const rawTab = (search.tab ?? hashAnchor).toLowerCase();
     const { tab: _consumedTab, ...restSearch } = search;
@@ -365,7 +350,6 @@ export function resolveSettingsRoute(
     };
   }
 
-  // Group 5: System
   if (
     path === SETTINGS_SECURITY_SYSTEM_PATH ||
     path === SETTINGS_PERMISSIONS_LEGACY_PATH ||
@@ -421,7 +405,6 @@ export function resolveSettingsRoute(
     };
   }
 
-  // Fallback: default cleanly to General instead of PlannedSettingsPage stub.
   return {
     kind: "settings",
     canonicalPath: SETTINGS_GENERAL_PATH,

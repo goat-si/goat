@@ -11,7 +11,6 @@ export function normalizeSettingsQuery(raw: string): string {
     .replace(/\s+/g, " ");
 }
 
-/** Everyday Korean & English aliases so queries match across locales and spacing styles. */
 const RAW_BILINGUAL_SYNONYMS: Readonly<Record<string, ReadonlyArray<string>>> = {
   비밀번호: ["password", "vault", "secrets", "credentials"],
   패스워드: ["password", "vault", "secrets"],

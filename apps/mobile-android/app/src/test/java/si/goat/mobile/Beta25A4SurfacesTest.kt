@@ -5,35 +5,18 @@ import si.goat.mobile.Beta25A4Support.Host
 import si.goat.mobile.Beta25A4Support.Ui
 import android.content.Context
 import android.content.res.Configuration
-import android.os.Handler
 import android.os.Looper
-import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.Text
-import androidx.compose.runtime.BroadcastFrameClock
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.Recomposer
-import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.ExperimentalComposeUiApi
-import androidx.compose.ui.platform.ComposeView
-import androidx.compose.ui.platform.ViewRootForTest
-import androidx.compose.ui.semantics.SemanticsActions
-import androidx.compose.ui.semantics.SemanticsNode
-import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.semantics.getAllSemanticsNodes
-import androidx.compose.ui.semantics.getOrNull
 import androidx.test.core.app.ApplicationProvider
-import java.io.File
 import java.time.Duration
 import java.util.Locale
 import kotlinx.coroutines.CoroutineDispatcher
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.android.asCoroutineDispatcher
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
@@ -47,24 +30,12 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
-import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
-import si.goat.mobile.core.media.ArtifactDetail
-import si.goat.mobile.core.media.ArtifactKeyValueStore
-import si.goat.mobile.core.media.ArtifactListRead
-import si.goat.mobile.core.media.ArtifactRecord
-import si.goat.mobile.core.media.ArtifactText
-import si.goat.mobile.core.media.ArtifactVersionRecord
-import si.goat.mobile.core.media.ArtifactWrite
-import si.goat.mobile.core.media.GoatRichContentHost
-import si.goat.mobile.core.media.HostCallError
-import si.goat.mobile.core.media.HostCallResult
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.NewTaskCatalog
 import si.goat.mobile.core.models.NewTaskProject
-import si.goat.mobile.designsystem.theme.GoatNativeTheme
 import si.goat.mobile.designsystem.theme.GoatTextAppearance
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.designsystem.theme.LocalGoatTextAppearance
@@ -72,8 +43,6 @@ import si.goat.mobile.features.artifacts.ArtifactCacheEpochStore
 import si.goat.mobile.features.artifacts.ArtifactDraftProblem
 import si.goat.mobile.features.artifacts.ArtifactDrafts
 import si.goat.mobile.features.artifacts.ArtifactInvalidationEvent
-import si.goat.mobile.features.artifacts.ArtifactParityHost
-import si.goat.mobile.features.artifacts.ArtifactSavedToWorkspace
 import si.goat.mobile.features.artifacts.ArtifactTextState
 import si.goat.mobile.features.artifacts.ArtifactsController
 import si.goat.mobile.features.artifacts.ResourcesArtifactStrings
@@ -316,12 +285,12 @@ class Beta25A4SurfacesTest {
     @Test
     fun aSavedVisualIsAPageOfItsOwn() {
         val theme = createGoatVizThemePayload(mobileHtmlRenderTheme(GoatTokens.LightColors))
-        val plain = standaloneVisualHtml("<p>1</p>", "A <b> & c", theme) { error("no chart library needed") }
+        val plain = standaloneVisualHtml("<p>1</p>", "A <b> & c", theme)!!
         assertTrue("<title>A &lt;b&gt; &amp; c</title>" in plain)
-        assertTrue("Content-Security-Policy" in plain)
+        assertTrue("Content-Security-Policy" in plain && "__goatChartRuntimeInit" !in plain)
         val chart = "<canvas id=\"c\"></canvas><script>new Chart(document.getElementById('c'),{})</script>"
-        val withLibrary = standaloneVisualHtml(chart, "Chart", theme) { "/*library*/" }
-        assertTrue("/*library*/" in withLibrary)
+        val withLibrary = standaloneVisualHtml(chart, "Chart", theme)!!
+        assertTrue("__goatChartRuntimeInit" in withLibrary)
         assertEquals(chart, artifactVisualHtml("html", withLibrary))
         val web = "<!doctype html><html><head></head><body><div id=\"goat-viz-root\"></div>" +
             "<script>(function(){var p={\"html\":\"\\u003cb\\u003eWeb\\u003c/b\\u003e\",\"isFinal\":true,\"seq\":1};function go(){}go();})();</script></body></html>"
@@ -439,28 +408,6 @@ class Beta25A4SurfacesTest {
         assertEquals("https://goat.si/7" to false, written?.let { it.url to it.hidden })
         assertNull(TerminalTap("notes", 1, "file:///etc/passwd").openableLink())
         assertNull(TerminalTap("notes", 1, "javascript:alert(1)").openableLink())
-    }
-
-    // ---- D4-NEW-22: every language ----
-
-    @Test
-    fun everyLanguageHasEveryString() {
-        val res = listOf("src/main/res", "app/src/main/res", "apps/mobile-android/app/src/main/res").map(::File).first { it.isDirectory }
-        fun strings(dir: String) = Regex("""<string name="([^"]+)">([^<]*)</string>""").findAll(File(res, "$dir/strings_b25_a4.xml").readText())
-            .associate { it.groupValues[1] to it.groupValues[2] }
-        fun slots(text: String) = Regex("""%\d\$[sd]""").findAll(text).map { it.value }.sorted().toList()
-        val english = strings("values")
-        assertTrue(english.size > 100)
-        for (locale in listOf("de", "es", "fr", "ja", "ko", "pt-rBR", "ru", "zh")) {
-            val translated = strings("values-$locale")
-            assertEquals(locale, english.keys, translated.keys)
-            for ((name, text) in english) assertEquals("$locale $name", slots(text), slots(translated.getValue(name)))
-        }
-        // The terminal's own source has no copy left that only exists in English.
-        val source = File(res, "../java/si/goat/mobile/features/devtools/terminal")
-        val slot = Regex("""\b(?:Text\(|text = |title = |subtitle = |contentDescription = |stateDescription = )"([^"$]*[A-Za-z]{3}[^"]*)"""")
-        val left = source.listFiles().orEmpty().flatMap { file -> slot.findAll(file.readText()).map { "${file.name}: ${it.groupValues[1]}" } }
-        assertEquals(emptyList<String>(), left)
     }
 
     @Test

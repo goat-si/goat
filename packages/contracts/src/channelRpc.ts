@@ -85,7 +85,6 @@ import {
 
 const ChannelRpcError = Schema.Union([ChannelGatewayError, EnvironmentAuthorizationError]);
 
-/** Channel gateway and Slack settings RPCs. */
 const ChannelEnsureBotRpc = Rpc.make(CHANNEL_GATEWAY_WS_METHODS.ensureBot, {
   payload: ChannelEnsureBotInput,
   success: ChannelEnsureBotResult,

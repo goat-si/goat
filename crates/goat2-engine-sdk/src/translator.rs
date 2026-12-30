@@ -68,29 +68,10 @@ impl Translator {
                                     exited = true;
                                 }
                                 for scrubbed in self.redactor.apply(event) {
-                                    let usage_limited = match &scrubbed {
-                                        EngineEvent::ItemCompleted { turn_id, item, .. } => {
-                                            match &item.body {
-                                                goat2_contracts::TurnItemBody::Error {
-                                                    failure,
-                                                    ..
-                                                } if failure.class
-                                                    == goat2_contracts::ProviderFailureClass::UsageLimit =>
-                                                {
-                                                    Some(EngineEvent::UsageLimited {
-                                                        turn_id: Some(turn_id.clone()),
-                                                        message: failure.message.clone(),
-                                                        reset_at: failure
-                                                            .reset_at
-                                                            .clone()
-                                                            .flatten(),
-                                                    })
-                                                }
-                                                _ => None,
-                                            }
-                                        }
-                                        _ => None,
-                                    };
+                                    let usage_limited =
+                                        crate::usage_limited_event(&scrubbed, |ts| {
+                                            Some(ts.to_owned())
+                                        });
                                     // The message is one of GOAT's fixed sentences (muse/failure.rs), which
                                     // name the kind of refusal.
                                     let account = match &scrubbed {

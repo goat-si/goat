@@ -1,0 +1,20 @@
+{
+  "$comment": "Addresses no agent page may reach: the IANA special-purpose blocks, multicast and cloud metadata. Rust (crates/goat2-secret-redaction/src/network.rs), Desktop (apps/desktop/src/preview/automation/egressGuard.ts) and the Chrome extension (apps/chrome-extension/src/ipHostPolicy.ts) read this file. Mapped (::ffff:0:0/96), NAT64 (64:ff9b::/96) and 6to4 (2002::/16) addresses are not listed, because each reader judges the IPv4 address inside them. metadata is never allowed, whatever a person allows.",
+  "ipv4": {
+    "loopback": ["127.0.0.0/8"],
+    "metadata": ["100.100.100.200/32", "169.254.0.0/16"],
+    "nonPublic": [
+      "0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "172.16.0.0/12", "192.0.0.0/24", "192.0.2.0/24",
+      "192.88.99.0/24", "192.168.0.0/16", "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "224.0.0.0/4",
+      "240.0.0.0/4"
+    ]
+  },
+  "ipv6": {
+    "loopback": ["::1/128"],
+    "metadata": ["fd00:ec2::254/128", "fe80::/10"],
+    "nonPublic": [
+      "::/96", "::ffff:0:0:0/96", "64:ff9b:1::/48", "100::/64", "2001::/32", "2001:2::/48", "2001:10::/28",
+      "2001:db8::/32", "3fff::/20", "5f00::/16", "fc00::/7", "fec0::/10", "ff00::/8"
+    ]
+  }
+}

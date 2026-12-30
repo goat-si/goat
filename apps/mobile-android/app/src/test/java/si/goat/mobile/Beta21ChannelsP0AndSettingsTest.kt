@@ -1,36 +1,30 @@
 package si.goat.mobile
 
+import si.goat.mobile.testsupport.ThemedScreen
+import si.goat.mobile.testsupport.InMemorySecretStore
+import si.goat.mobile.testsupport.foregroundApplication
 import android.os.*
-import androidx.activity.ComponentActivity
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.*
-import androidx.compose.runtime.snapshots.Snapshot
-import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.*
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.AnnotatedString
-import java.time.Duration
 import kotlinx.coroutines.*
-import kotlinx.coroutines.android.asCoroutineDispatcher
 import kotlinx.coroutines.test.*
 import org.json.*
 import org.junit.*
 import org.junit.Assert.*
 import org.junit.runner.RunWith
 import org.robolectric.*
-import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import si.goat.mobile.core.auth.AppPreferences
 import si.goat.mobile.core.ffi.*
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
-import si.goat.mobile.core.storage.SecureSecretStore
 import si.goat.mobile.core.transport.*
 import si.goat.mobile.designsystem.theme.*
 import si.goat.mobile.features.bots.parseLiveBotProfile
 import si.goat.mobile.features.devtools.CoreValueResult
-import si.goat.mobile.features.library.projects.ApprovalCodec
 import si.goat.mobile.features.settings.*
 import si.goat.mobile.features.settings.bot.*
 import si.goat.mobile.features.settings.machines.*
@@ -39,7 +33,7 @@ import si.goat.mobile.features.settings.scheduledtasks.*
 import si.goat.mobile.preview.PreviewGoatCoreClient
 
 /** Beta .21 lane A3: real channel operations, bot profile, default machine, computer theme, proactive bot. */
-@OptIn(ExperimentalCoroutinesApi::class, ExperimentalComposeUiApi::class)
+@OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
 // Compose keeps one dispatcher per Robolectric sandbox. No other class renders on SDK 33, so this one cannot disturb them.
 @Config(sdk = [33], qualifiers = "w411dp-h6000dp-mdpi")
@@ -667,7 +661,7 @@ class Beta21ChannelsP0AndSettingsTest {
         var screen = Color.Unspecified
         val ui = render {
             ComputerThemedApp(client, AppPreferences(), darkTheme = true) {
-                remember { compositions += 1 }
+                remember { ++compositions }
                 screen = GoatTheme.colors.screen
             }
         }
@@ -681,86 +675,14 @@ class Beta21ChannelsP0AndSettingsTest {
 
     // ---- Harness ----
 
-    /** Own recomposer: the default one stays bound to the first Robolectric test (Beta21SettingsUsageWorktreesTest). */
-    private class Ui(content: @Composable () -> Unit) {
-        private val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
-        private val frameClock = BroadcastFrameClock()
-        private val uiContext = Handler(Looper.getMainLooper()).asCoroutineDispatcher() + frameClock
-        private val recomposer = Recomposer(uiContext)
-        private val recomposeJob = CoroutineScope(uiContext).launch(start = CoroutineStart.UNDISPATCHED) {
-            recomposer.runRecomposeAndApplyChanges()
-        }
-        private var frameNanos = 0L
-        private val view = ComposeView(controller.get())
-        init {
-            view.setParentCompositionContext(recomposer)
-            view.setContent { GoatNativeTheme { content() } }
-            controller.get().setContentView(view)
-            settle()
-        }
-
-        fun settle() = repeat(8) {
-            Snapshot.sendApplyNotifications()
-            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(50))
-            frameNanos += 50_000_000L
-            frameClock.sendFrame(frameNanos)
-            composeRoots().forEach { it.measureAndLayoutForTest() }
-            shadowOf(Looper.getMainLooper()).idle()
-        }
-
-        fun await(what: String, ready: () -> Boolean) {
-            val deadline = System.nanoTime() + 10_000_000_000L
-            while (!ready()) {
-                if (System.nanoTime() > deadline) throw AssertionError("Timed out waiting for $what in ${texts()}")
-                Thread.sleep(20) // discipline-allow: test-fixed-sleep one tick of a bounded 10 s poll
-                settle()
-            }
-        }
-
-        private fun nodes(): List<SemanticsNode> =
-            composeRoots().flatMap { it.semanticsOwner.getAllSemanticsNodes(mergingEnabled = true) }
-
-        private fun composeRoots(): List<ViewRootForTest> = buildList {
-            fun walk(v: android.view.View) {
-                if (v is ViewRootForTest) add(v)
-                if (v is android.view.ViewGroup) for (i in 0 until v.childCount) walk(v.getChildAt(i))
-            }
-            // Dialogs live in their own windows, so walk every root.
-            android.view.inspector.WindowInspector.getGlobalWindowViews().forEach(::walk)
-        }
-
-        private fun textsOf(node: SemanticsNode): List<String> =
-            node.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text } +
-                node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty()
-
-        fun texts(): List<String> = nodes().flatMap(::textsOf)
-        fun has(text: String): Boolean = texts().any { it.contains(text) }
-
+    private class Ui(content: @Composable () -> Unit) : ThemedScreen(content) {
         fun isOn(label: String): Boolean = nodes()
             .filter { node -> textsOf(node).any { it == label } }
             .firstNotNullOf { it.config.getOrNull(SemanticsProperties.ToggleableState) } == ToggleableState.On
 
-        private fun clickable(label: String) = nodes().filter { node ->
-            textsOf(node).any { it == label } && node.config.getOrNull(SemanticsActions.OnClick) != null
-        }
-
-        fun click(label: String) {
-            val target = clickable(label).lastOrNull() ?: throw AssertionError("No clickable '$label' in ${texts()}")
-            target.config[SemanticsActions.OnClick].action?.invoke()
-            settle()
-        }
-
         fun type(text: String) {
             nodes().firstNotNullOf { it.config.getOrNull(SemanticsActions.SetText) }.action?.invoke(AnnotatedString(text))
             settle()
-        }
-
-        fun close() {
-            view.disposeComposition()
-            shadowOf(Looper.getMainLooper()).idle()
-            recomposer.cancel()
-            recomposeJob.cancel()
-            controller.pause().stop().destroy()
         }
     }
 
@@ -816,18 +738,10 @@ class Beta21ChannelsP0AndSettingsTest {
 
     private fun TestScope.attachLiveClient(bridge: FakeNativeClientBridge, dispatcher: CoroutineDispatcher): LiveGoatCoreClient {
         val store = InMemorySecretStore()
-        store.putString(
-            LiveGoatCoreClientPairing.KEY_PAIRED_HOSTS,
-            JSONArray().put(
-                JSONObject().put("environmentId", ENV).put("label", "Mac Studio").put("nodeId", "node-$ENV")
-                    .put("remoteNoisePubB64", ApprovalCodec.encode(ByteArray(32) { 0x11 }))
-                    .put("deviceId", "phone-1").put("relays", JSONArray().put("wss://relay.example"))
-                    .put("direct", JSONArray()),
-            ).toString(),
-        )
+        store.seedSettingsHost(ENV, "phone-1")
         val client = LiveGoatCoreClient(
             penChannel = PenChannel.DEV, bridge = bridge, secretStore = store,
-            ioDispatcher = dispatcher, applicationContext = RuntimeEnvironment.getApplication(),
+            ioDispatcher = dispatcher, applicationContext = foregroundApplication(),
         )
         runCurrent()
         SettingsSuiteViewModelHolder().forClient(client, RuntimeEnvironment.getApplication())
@@ -839,14 +753,6 @@ class Beta21ChannelsP0AndSettingsTest {
         )
         runCurrent()
         return client
-    }
-
-    private class InMemorySecretStore : SecureSecretStore {
-        private val data = LinkedHashMap<String, String>()
-        override fun contains(key: String) = key in data
-        override fun getString(key: String) = data[key]
-        override fun putString(key: String, value: String): Boolean = true.also { data[key] = value }
-        override fun remove(key: String) = data.remove(key) != null
     }
 
     private companion object {

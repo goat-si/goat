@@ -49,29 +49,19 @@ extension ThreadsViewModel {
                 read: targets[thread.id], isListed: true
             )
         }
-        func counts(of thread: ThreadSummary) -> LaunchedGroupCounts? {
-            thread.childCounts.group ?? index.childrenByParentID[thread.id].map { offsets in
-                Self.launchedCounts(offsets.map { launched(index.sourceThreads[$0]) }, of: thread, page: launchPages[thread.id])
-            }
-        }
         let coordinator = index.indexByID[model.id].map { index.sourceThreads[$0] }
+        // The counts of a host that does not report them, worked out as the line in the list does it.
+        let family = (coordinator.map { [$0] } ?? []) + children + children.flatMap { index.childrenByParentID[$0.id] ?? [] }.map { index.sourceThreads[$0] }
+        let lined = ThreadListPartition.launchedCounts(in: family, lifecycles: (snapshot ?? lifecycle).lifecycles, launchPages: launchPages)
+        func counts(of thread: ThreadSummary) -> LaunchedGroupCounts? {
+            thread.childCounts.group ?? (index.childrenByParentID[thread.id] == nil ? nil : lined[thread.id])
+        }
         let startsAgain = model.takeSources(of: groups)
         model.takeLive(
             children.map(launched), coordinator: coordinator, counts: coordinator.flatMap(counts),
             nested: children.reduce(into: [:]) { nested, child in nested[child.id] = counts(of: child) }, isInList: { index.indexByID[$0] != nil }
         )
         if startsAgain { Task { await model.loadMore() } }
-    }
-
-    /// The counts of a host that does not report them, worked out as the line in the list does it.
-    static func launchedCounts(_ children: [LaunchedThread], of thread: ThreadSummary, page: ThreadLaunchPageTarget?) -> LaunchedGroupCounts {
-        let states = children.map(\.core)
-        let summary = ThreadLaunchPageResolver.summarize(
-            loadedStates: states.map { $0.needsYou ? .attention : $0.running ? .working : .finished },
-            sameMachineLoadedCount: children.count { $0.thread.machineID == thread.machineID }, rollup: nil, unfoldedAll: nil, unfoldedEscaped: nil,
-            launchPage: page, hostCounts: thread.childCounts
-        ).summary
-        return LaunchedGroupCounts(total: summary.count, running: summary.running, needsYou: summary.attention, unread: states.count(where: \.unread))
     }
 
     func openGroupSheet(_ thread: ThreadSummary, counts: LaunchedGroupCounts, client: any GoatCoreClientProtocol) {

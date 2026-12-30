@@ -1,4 +1,3 @@
-// The threads sidebar list with its own cards subscription (split from ThreadMode.tsx).
 import { projectDisplayTitle } from "@goat2/contracts-rs";
 import { useState, type ComponentProps } from "react";
 import { createJobPlacer, jobsCode } from "../../external-jobs/jobsCode.ts";
@@ -13,7 +12,6 @@ import type { CloudSessionRef, UiState } from "../../ui-state/uiState.ts";
 import { useLocalNodeId } from "../../fleet/fleetSnapshot.ts";
 import { ThreadSidebarList } from "../../surfaces.threads.ts";
 
-// Project titles by id for the bot fold's rows, one map per projects feed.
 const projectNameMaps = new WeakMap<ReadonlyArray<{ id: string; title: string; workspaceRoot: string }>, Readonly<Record<string, string>>>();
 export function projectNamesOf(projects: ReadonlyArray<{ id: string; title: string; workspaceRoot: string }>): Readonly<Record<string, string>> {
   let names = projectNameMaps.get(projects);
@@ -21,7 +19,6 @@ export function projectNamesOf(projects: ReadonlyArray<{ id: string; title: stri
   return names;
 }
 
-/** The four ui fields the list projection reads (ListReadState), absent ones left out as in UiState. */
 function listReadState(readPositions: UiState["readPositions"], firstSeenAnswers: UiState["firstSeenAnswers"], hostReadState: UiState["hostReadState"], threadId: UiState["threadId"]): Pick<UiState, "readPositions" | "firstSeenAnswers" | "hostReadState" | "threadId"> {
   return {
     ...(readPositions !== undefined ? { readPositions } : {}),

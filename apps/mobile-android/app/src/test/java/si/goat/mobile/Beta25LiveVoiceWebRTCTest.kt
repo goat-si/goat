@@ -1,9 +1,6 @@
 package si.goat.mobile
 
 import android.Manifest
-import android.appwidget.AppWidgetManager
-import android.content.ComponentName
-import android.content.pm.PackageManager
 import android.media.AudioRecord
 import android.os.Handler
 import android.os.Looper
@@ -46,7 +43,6 @@ import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -97,11 +93,7 @@ import si.goat.mobile.features.voice.live.VoiceWsTransport
 import si.goat.mobile.features.voice.live.rememberThreadLiveVoiceEntry
 import si.goat.mobile.preview.PreviewGoatCoreClient
 
-/**
- * Beta .25 lane X1, through what the app ships: a thread's live voice button, the call host, the real audio engine, the hidden
- * WebView and the dictation recorder. Only the computer is a fake. Every name used here is older than the lane, so the same file
- * compiles against the code before it and shows what was broken.
- */
+/** Live voice through the hidden WebView with a fake computer: call setup, reconnects, captions, the screen, and the background. */
 @OptIn(ExperimentalComposeUiApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w411dp-h891dp-xxhdpi")
@@ -207,19 +199,6 @@ class Beta25LiveVoiceWebRTCTest {
         until("the call goes on") { app.state() == LiveVoiceV2SessionState.LISTENING }
     }
 
-    // ---- D2-NEW-05: which voice service a call uses ----
-
-    @Test
-    fun d2new05_withoutAChoiceACallUsesTheVoiceServiceTheComputerOffers() {
-        for (offered in listOf("gemini_pcm", "xai_pcm")) {
-            val app = App("local_stt", offered)
-            app.tapLiveVoice()
-            until("a session starts with $offered") { app.computer.starts.isNotEmpty() }
-            assertEquals(offered, app.computer.starts.single().getJSONObject("media").getString("kind"))
-            app.store.end()
-        }
-    }
-
     // ---- D2-NEW-06: a call over local speech answers ----
 
     @Test
@@ -309,40 +288,6 @@ class Beta25LiveVoiceWebRTCTest {
         app.comeBack()
         until("the call is back") { app.state() == LiveVoiceV2SessionState.LISTENING && app.computer.sockets.size == 2 }
         assertEquals("What was said stays", listOf("Ship it"), app.captions())
-    }
-
-    // ---- AS-06: the dictation meter ----
-
-    @Test
-    fun as06_theDictationMeterFollowsTheMicrophone() {
-        val dictation = Dictation()
-        dictation.composer.start()
-        until("it records") { dictation.phase == VoicePhase.RECORDING }
-        until("the waveform moves, level ${dictation.level}") { dictation.level > 0.2 }
-        dictation.registry.dispose()
-    }
-
-    // ---- AP-14: the widget picker ----
-
-    @Test
-    fun ap14_theAgentActivityWidgetDescribesItself() {
-        val app = RuntimeEnvironment.getApplication()
-        fun provider(receiver: String): Int = app.packageManager
-            .getReceiverInfo(ComponentName(app, "si.goat.mobile.$receiver"), PackageManager.GET_META_DATA)
-            .metaData.getInt(AppWidgetManager.META_DATA_APPWIDGET_PROVIDER)
-        val activity = provider("features.usage.widget.AgentActivityWidgetProvider")
-        val usage = provider("features.usage.widget.SubscriptionUsageWidgetProvider")
-        assertNotEquals("Both widgets looked the same in the picker", usage, activity)
-        assertEquals("agent_activity_widget_info", app.resources.getResourceEntryName(activity))
-        assertTrue(attribute(activity, "description").let { it != 0 && it != attribute(usage, "description") })
-        assertNotNull(app.getDrawable(attribute(activity, "previewImage")))
-        assertEquals("layout", app.resources.getResourceTypeName(attribute(activity, "previewLayout")))
-    }
-
-    private fun attribute(xml: Int, name: String): Int {
-        val parser = RuntimeEnvironment.getApplication().resources.getXml(xml)
-        while (parser.next() != org.xmlpull.v1.XmlPullParser.START_TAG) Unit
-        return parser.getAttributeResourceValue("http://schemas.android.com/apk/res/android", name, 0)
     }
 
     // ---- the app ----

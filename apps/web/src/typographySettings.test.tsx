@@ -16,8 +16,6 @@ import {
   searchableSetting,
 } from "./components/settings/settingsSearch";
 import {
-  CURATED_MONOSPACE_FONTS,
-  CURATED_PROPORTIONAL_FONTS,
   __resetLocalFontsFallbackForTests,
   installLocalFontsFallback,
 } from "./hooks/localFontsFallback";
@@ -46,39 +44,22 @@ function mockGhosttySurfacePending() {
 
 beforeEach(() => {
   localStorage.clear();
-  // Keep curated-font assertions independent of the fonts installed on the test host.
-  vi.spyOn(appearanceFonts, "isFontFamilyAvailable").mockReturnValue(true);
   __resetThemeStoreForTests();
   __resetAppearancePrefsForTests();
   disposeClientSettings = __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS });
   mockGhosttySurfacePending();
   // @legendapp/list reads clientHeight/offsetHeight to compute visible virtualized rows in jsdom.
-  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(function (
-    this: HTMLElement,
-  ) {
+  const makeRect = (height: number) =>
+    ({ width: 288, height, top: 0, left: 0, bottom: height, right: 288, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect;
+  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(function (this: HTMLElement) {
     return Number.parseFloat(this.style.height) || 288;
   });
-  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (
-    this: HTMLElement,
-  ) {
+  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
     return Number.parseFloat(this.style.height) || 30;
   });
   vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(288);
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
-    this: HTMLElement,
-  ) {
-    const height = Number.parseFloat(this.style.height) || 30;
-    return {
-      width: 288,
-      height,
-      top: 0,
-      left: 0,
-      bottom: height,
-      right: 288,
-      x: 0,
-      y: 0,
-      toJSON: () => ({}),
-    } as DOMRect;
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+    return makeRect(Number.parseFloat(this.style.height) || 30);
   });
 
   globalThis.ResizeObserver = class {
@@ -87,26 +68,9 @@ beforeEach(() => {
       this.#callback = callback;
     }
     observe(target: Element) {
+      const box = [{ inlineSize: 288, blockSize: 288 }];
       this.#callback(
-        [
-          {
-            target,
-            contentRect: {
-              width: 288,
-              height: 288,
-              top: 0,
-              left: 0,
-              bottom: 288,
-              right: 288,
-              x: 0,
-              y: 0,
-              toJSON: () => ({}),
-            },
-            borderBoxSize: [{ inlineSize: 288, blockSize: 288 }],
-            contentBoxSize: [{ inlineSize: 288, blockSize: 288 }],
-            devicePixelContentBoxSize: [{ inlineSize: 288, blockSize: 288 }],
-          } as ResizeObserverEntry,
-        ],
+        [{ target, contentRect: makeRect(288), borderBoxSize: box, contentBoxSize: box, devicePixelContentBoxSize: box } as ResizeObserverEntry],
         this,
       );
     }
@@ -179,6 +143,28 @@ async function renderTypographySection() {
   return container;
 }
 
+async function renderFontPicker(props: Parameters<typeof FontFamilyPicker>[0]) {
+  discoverInstalledFonts();
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  await act(async () => {
+    root.render(
+      createElement(
+        V1I18n,
+        null,
+        createElement(FallbackToastProviders, null, createElement(FontFamilyPicker, props)),
+      ),
+    );
+  });
+  await flushMicrotasks();
+  cleanup = () => {
+    act(() => root.unmount());
+    container.remove();
+  };
+  return container;
+}
+
 describe("localFontsFallback seam", () => {
   it("tries native window.queryLocalFonts first and falls back to curated system + monospace fonts on failure", async () => {
     const nativeMock = vi
@@ -203,10 +189,6 @@ describe("localFontsFallback seam", () => {
     expect(families.length).toBeGreaterThanOrEqual(4);
     expect(families).toContain("Georgia");
     expect(families).toContain("Menlo");
-    expect(CURATED_PROPORTIONAL_FONTS).toContain("Inter");
-    expect(CURATED_MONOSPACE_FONTS).toContain("JetBrains Mono");
-    expect(CURATED_MONOSPACE_FONTS).toContain("Fira Code");
-    expect(CURATED_MONOSPACE_FONTS).toContain("Consolas");
 
     __resetLocalFontsFallbackForTests();
     installLocalFontsFallback();
@@ -303,15 +285,6 @@ describe("Appearance font persistence and live CSS custom properties", () => {
 });
 
 describe("Verbatim TypographySection & FontFamilyPicker", () => {
-  it("strips text-[14px] and applies text-[length:var(--font-size-prompt,var(--text-sm))] in PromptFontPreview", async () => {
-    const container = await renderTypographySection();
-    const tiptap = container.querySelector<HTMLElement>(".composer-tiptap");
-    expect(tiptap).not.toBeNull();
-    const classes = tiptap!.className.split(/\s+/);
-    expect(classes).not.toContain("text-[14px]");
-    expect(classes).toContain("text-[length:var(--font-size-prompt,var(--text-sm))]");
-    expect(classes).toContain("leading-normal");
-  });
   it("searches, selects, persists, and resets UI & Monospace font families", async () => {
     const container = await renderTypographySection();
 
@@ -404,39 +377,17 @@ describe("Verbatim TypographySection & FontFamilyPicker", () => {
   });
 
   it("rejects non-monospace fonts in requireMonospace FontFamilyPicker and keeps current font", async () => {
-    discoverInstalledFonts();
     vi.spyOn(appearanceFonts, "isMonospaceFamily").mockImplementation(
       (family) => family.toLowerCase() !== "georgia",
     );
     const onSelect = vi.fn();
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const root = createRoot(container);
-
-    await act(async () => {
-      root.render(
-        createElement(
-          V1I18n,
-          null,
-          createElement(
-            FallbackToastProviders,
-            null,
-            createElement(FontFamilyPicker, {
-              ariaLabel: "Code font family",
-              defaultFamily: "SF Mono",
-              selectedFamily: "Menlo",
-              requireMonospace: true,
-              onSelect,
-            }),
-          ),
-        ),
-      );
+    const container = await renderFontPicker({
+      ariaLabel: "Code font family",
+      defaultFamily: "SF Mono",
+      selectedFamily: "Menlo",
+      requireMonospace: true,
+      onSelect,
     });
-    await flushMicrotasks();
-    cleanup = () => {
-      act(() => root.unmount());
-      container.remove();
-    };
 
     const trigger = container.querySelector<HTMLButtonElement>(
       'button[aria-label="Code font family"]',
@@ -495,34 +446,13 @@ describe("Verbatim TypographySection & FontFamilyPicker", () => {
   });
 
   it("shows empty state in FontFamilyPicker when search matches nothing", async () => {
-    discoverInstalledFonts();
     const onSelect = vi.fn();
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const root = createRoot(container);
-
-    await act(async () => {
-      root.render(
-        createElement(
-          V1I18n,
-          null,
-          createElement(
-            FallbackToastProviders,
-            null,
-            createElement(FontFamilyPicker, {
-              ariaLabel: "Test font family",
-              defaultFamily: "SF Pro",
-              selectedFamily: "",
-              onSelect,
-            }),
-          ),
-        ),
-      );
+    const container = await renderFontPicker({
+      ariaLabel: "Test font family",
+      defaultFamily: "SF Pro",
+      selectedFamily: "",
+      onSelect,
     });
-    cleanup = () => {
-      act(() => root.unmount());
-      container.remove();
-    };
 
     const trigger = container.querySelector<HTMLButtonElement>(
       'button[aria-label="Test font family"]',

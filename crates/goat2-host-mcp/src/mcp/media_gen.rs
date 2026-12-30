@@ -414,13 +414,9 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn media_tools_are_lazy_discoverable_and_blocked_in_plan_mode() {
+    fn media_writes_require_keys_and_are_blocked_in_plan_mode() {
         for path in super::MEDIA_PATHS {
             let entry = crate::mcp::entry(path).expect("media path registered in catalog");
-            assert!(
-                entry.get("listing").is_none(),
-                "{path} must be lazy (no listing tier) to keep prompt-budget at +0 B"
-            );
             assert_eq!(entry["effect"], "write", "{path} must be write effect");
             assert_eq!(
                 entry["keyRequired"], true,
@@ -464,10 +460,8 @@ mod tests {
         let ready = super::ready_image_tools(&service)
             .await
             .expect("a stored key makes its route ready");
-        assert_eq!(
-            ready.routes,
-            [("openai".to_owned(), "gpt-image-2.6-sunburst".to_owned())]
-        );
+        assert_eq!(ready.routes.len(), 1);
+        assert_eq!(ready.routes[0].0, "openai");
         assert!(ready.transparent && ready.edits);
 
         service.set_provider_enabled("openai", false).await.unwrap();

@@ -1,7 +1,5 @@
 import { cardsSubscribeOf } from "../lib/cardsSubscribe.ts";
 import { localizeHostError } from "../i18n/hostErrors";
-// GOAT 2 seam: thread header PR status chip (`#123` or `#123 · +2`) with single worst-state dot,
-// multi-PR popover switcher, lazy checks loading, and live `subscribe_pull_request` updates.
 // Strictly gated on host forge capability (`host_status.forge === true`).
 import { useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
 import { ThreadId } from "@goat2/contracts";

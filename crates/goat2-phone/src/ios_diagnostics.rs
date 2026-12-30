@@ -1,8 +1,5 @@
-//! Shared physical iOS Developer Mode diagnostics (#6351).
-//!
-//! Kept in `goat2-phone` so `goat2-phone`, `goat2-host-device`, and `goat2-host-screen` share
-//! one bounded, fail-closed classifier and one remediation message without echoing raw untrusted
-//! text from device drivers or sidecars.
+//! Shared physical iOS Developer Mode diagnostics (#6351). Bound classification and return fixed
+//! guidance without echoing driver or sidecar text.
 
 use serde_json::Value;
 
@@ -34,7 +31,6 @@ pub(crate) fn reports_ddi_not_mounted(detail: &Value) -> bool {
         .any(|key| detail.get(*key) == Some(&Value::Bool(true)))
 }
 
-/// Hard cap on diagnostic text scanned so oversized daemon messages remain bounded.
 const MAX_SCAN_BYTES: usize = 4096;
 
 /// Returns `true` when `code` explicitly identifies disabled iOS Developer Mode.
@@ -49,9 +45,7 @@ pub fn is_developer_mode_disabled_code(code: &str) -> bool {
     )
 }
 
-/// Returns `true` when `raw` (scanned up to [`MAX_SCAN_BYTES`], ignoring path-like tokens)
-/// describes an iOS Developer Mode disabled failure (for example CoreDeviceError 12040 /
-/// `kAMDMobileImageMounterDiskImageRestricted` / `"Developer mode is not enabled"`).
+/// Scan up to `MAX_SCAN_BYTES` for disabled Developer Mode, ignoring path-like tokens.
 pub fn is_developer_mode_disabled_text(raw: &str) -> bool {
     let mut end = raw.len().min(MAX_SCAN_BYTES);
     while end > 0 && !raw.is_char_boundary(end) {
@@ -85,9 +79,7 @@ pub fn is_developer_mode_disabled_text(raw: &str) -> bool {
     {
         return true;
     }
-    // CoreDeviceError 12040 is Apple's documented code for Developer Mode disabled on DDI mount.
-    // Require exact token "12040" and explicit CoreDevice/disk-image context so substrings like
-    // "120400" or unrelated port numbers cannot match.
+    // Require exact 12040 with CoreDevice or disk-image context to exclude unrelated numbers.
     let has_code_12040 = haystack
         .split(|c: char| !c.is_ascii_alphanumeric())
         .any(|tok| tok == "12040");
@@ -103,8 +95,7 @@ pub fn is_developer_mode_disabled_error(code: &str, message: &str) -> bool {
     is_developer_mode_disabled_code(code) || is_developer_mode_disabled_text(message)
 }
 
-/// Extracts an optional boolean Developer Mode state from a sidecar device descriptor or status
-/// JSON object (`developerMode`, `developerModeEnabled`, `developerModeStatus`, or snake_case).
+/// Read Developer Mode flags or status from sidecar descriptors or status replies.
 pub fn parse_developer_mode_value(val: &Value) -> Option<bool> {
     let obj = val.as_object()?;
     for key in [

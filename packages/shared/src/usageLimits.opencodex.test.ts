@@ -12,7 +12,6 @@ import {
   collectLimitPools,
   collectProviderUsageLimits,
 } from "./usageLimits.ts";
-import { collectOpenCodexPools } from "./usageLimitsOpenCodex.ts";
 
 const now = Date.parse("2026-09-03T12:00:00.000Z");
 const window = {
@@ -198,37 +197,6 @@ describe("OpenCodex pools in Usage", () => {
     );
     const names = accounts.map((account) => account.displayName).toSorted();
     expect(names).toEqual(["legacy-a", "legacy-b", "main", "p32", "p61"]);
-  });
-
-  it("lists one pool line per Home and provider with its inventory and blocks", () => {
-    const blocked = {
-      ...routed,
-      usageLimits: {
-        ...routed.usageLimits!,
-        availability: [
-          {
-            id: "availability",
-            label: "Availability",
-            exhausted: true,
-            resetsAt: "2026-09-04T00:00:00.000Z",
-          },
-        ],
-      },
-    };
-    const lines = collectOpenCodexPools(
-      new Map([
-        [env("studio"), presentation("Studio", [blocked], [homeSnapshot])],
-        [env("home"), presentation("Home", [blocked], [homeSnapshot])],
-      ]),
-    );
-    expect(lines).toHaveLength(1);
-    expect(lines[0]).toMatchObject({
-      driver: "codex",
-      homeId: "home-a",
-      accounts: { available: 2, total: 3, excluded: 1 },
-      windows: [{ id: "weekly", usedPercent: 52 }],
-      availability: [{ id: "availability", exhausted: true }],
-    });
   });
 
   it("shows the routed login's credits in the composer and redeems them only where the driver can", () => {

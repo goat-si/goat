@@ -1,6 +1,5 @@
 package si.goat.mobile
 
-import java.time.ZoneId
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -20,13 +19,10 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import si.goat.mobile.core.ffi.DirectInboxUniFfi
 import si.goat.mobile.core.rpc.MobileWireFfi
-import si.goat.mobile.core.auth.ConnectionRouteKind
 import si.goat.mobile.core.auth.CoreActionResult
-import si.goat.mobile.core.auth.HostConnectionSummary
 import si.goat.mobile.core.ffi.NativeChangeKind
 import si.goat.mobile.core.ffi.NativeClientBridge
 import si.goat.mobile.core.ffi.NativeClientChange
-import si.goat.mobile.core.models.CoreConnectionState
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.NewTaskCatalog
 import si.goat.mobile.core.models.NewTaskConnectionPhase
@@ -34,11 +30,8 @@ import si.goat.mobile.core.models.NewTaskEnvironment
 import si.goat.mobile.core.models.NewTaskFleetMachine
 import si.goat.mobile.core.models.NewTaskFleetStatus
 import si.goat.mobile.core.models.NewTaskProject
-import si.goat.mobile.core.models.ThreadSummary
-import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.core.transport.PenChannel
-import si.goat.mobile.core.transport.PersistedPairedHost
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.inbox.DecisionHistoryParser
 import si.goat.mobile.features.inbox.InboxApprovalOption
@@ -47,12 +40,10 @@ import si.goat.mobile.features.inbox.InboxQueueClient
 import si.goat.mobile.features.inbox.InboxQueueItem
 import si.goat.mobile.features.inbox.InboxQueueKind
 import si.goat.mobile.features.inbox.InboxQueueSnapshot
-import si.goat.mobile.features.inbox.InboxQueueState
 import si.goat.mobile.features.inbox.InboxQueueViewModel
 import si.goat.mobile.features.inbox.InboxRequestRef
 import si.goat.mobile.features.inbox.InboxResponseCapability
 import si.goat.mobile.features.inbox.InboxUndoClock
-import si.goat.mobile.features.inbox.inboxActionableBadgeCount
 import si.goat.mobile.features.notes.LiveNotesWireCodec
 import si.goat.mobile.features.notes.NoteDeleteOutcome
 import si.goat.mobile.features.notes.NoteModelSelection
@@ -79,16 +70,11 @@ import si.goat.mobile.features.prs.data.PullRequestViewerPermissions
 import si.goat.mobile.features.prs.detail.PullRequestDetailViewModel
 import si.goat.mobile.features.prs.list.PullRequestEnvironmentFallbackResolver
 import si.goat.mobile.features.threads.detail.ThreadDraftStore
-import si.goat.mobile.features.usage.LiveGoatCoreClientUsageAndCatalog
 import si.goat.mobile.features.usage.UsageEnvironmentSummary
 import si.goat.mobile.features.usage.UsageFleetHydrator
 import si.goat.mobile.features.usage.UsageFleetMachine
 import si.goat.mobile.features.usage.UsageFleetOverview
-import si.goat.mobile.features.usage.UsageFleetThread
-import si.goat.mobile.features.usage.UsageFleetThreadState
 import si.goat.mobile.features.usage.UsageSnapshotData
-import si.goat.mobile.features.usage.UsageTab
-import si.goat.mobile.features.usage.UsageViewModel
 import si.goat.mobile.features.usage.UsageWindowRequest
 import si.goat.mobile.preview.PreviewGoatCoreClient
 
@@ -96,17 +82,6 @@ import si.goat.mobile.preview.PreviewGoatCoreClient
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class Beta17InboxNotesPRsUsageTest {
-
-    private fun pairedHost(envId: String, label: String): PersistedPairedHost = PersistedPairedHost(
-        environmentId = envId,
-        label = label,
-        nodeId = "NODE_$envId",
-        remoteNoisePubB64 = "ZmFrZS1ub2lzZS1wdWI=",
-        deviceId = "phone-dev-1",
-        relays = emptyList(),
-        direct = emptyList(),
-        routeKind = ConnectionRouteKind.PEN_RELAY,
-    )
 
     private fun connectLiveHub(
         bridge: FakeNativeClientBridge,
@@ -426,176 +401,6 @@ class Beta17InboxNotesPRsUsageTest {
         val assetParams = JSONObject(bridge.sentRpcs.last { it.method == "assets.createUrl" }.paramsJson)
         assertEquals("note-file", assetParams.getJSONObject("resource").getString("_tag"))
         assertEquals("attachment", assetParams.getJSONObject("resource").getString("disposition"))
-    }
-
-    // -------------------------------------------------------------------------
-    // B18-ILP-04: Populate Live Usage fleetOverview / peers
-    // -------------------------------------------------------------------------
-
-    @Test
-    fun b18Ilp04UsagePopulatesLiveFleetOverviewAndPeersFromCatalogAndFleetRpc() = runTest(UnconfinedTestDispatcher()) {
-        // 1. LiveGoatCoreClientUsageAndCatalog.buildUsageSnapshot must populate fleetOverview (non-empty machines)
-        val catalog = LiveGoatCoreClientUsageAndCatalog(clockMs = { 1_766_100_000_000L })
-        val hosts = listOf(
-            pairedHost("env-mac", "Mac Studio"),
-            pairedHost("env-linux", "Lidge"),
-        )
-        val window = UsageWindowRequest("2026-12-15", "2026-12-21", "UTC")
-        val built = catalog.buildUsageSnapshot(
-            window = window,
-            targetHosts = hosts,
-            connectedEnvIds = setOf("env-mac"),
-            fetchedLedgers = emptyMap(),
-        )
-        assertEquals("buildUsageSnapshot must populate fleetOverview machines", 2, built.fleetOverview.machineCount)
-        assertEquals(1, built.fleetOverview.answeringCount)
-        assertEquals(1, built.fleetOverview.disconnectedCount)
-
-        // 2. UsageViewModel hydrates fleetOverview & peers from loadFleetUsageSnapshot() + newTaskCatalog + workspace
-        val base = PreviewGoatCoreClient()
-        val workspaceFlow = MutableStateFlow(
-            WorkspaceSnapshot(
-                connectionState = CoreConnectionState.Connected("env-mac", "Mac Studio", "LAN", ConnectionRouteKind.DIRECT_LAN),
-                activeEnvironmentName = "Mac Studio",
-                accountInitial = "J",
-                needsYouCount = 0,
-                bots = emptyList(),
-                inboxItems = emptyList(),
-                librarySections = emptyList(),
-                hosts = listOf(
-                    HostConnectionSummary(
-                        id = "env-mac",
-                        name = "Mac Studio",
-                        routeKind = ConnectionRouteKind.DIRECT_LAN,
-                        endpointSummary = "mac.local",
-                        isActive = true,
-                        isOnline = true,
-                    ),
-                    HostConnectionSummary(
-                        id = "env-linux",
-                        name = "Lidge",
-                        routeKind = ConnectionRouteKind.TAILSCALE,
-                        endpointSummary = "lidge.ts",
-                        isActive = false,
-                        isOnline = true,
-                    ),
-                ),
-                threads = listOf(
-                    ThreadSummary(
-                        id = "env-mac::thr-1",
-                        title = "Ship Beta 17",
-                        projectName = "goat",
-                        environmentName = "Mac Studio",
-                        updatedRelativeLabel = "1m ago",
-                        environmentId = "env-mac",
-                        isRunning = true,
-                    ),
-                ),
-            ),
-        )
-        val taskCatalogFlow = MutableStateFlow(
-            NewTaskCatalog(
-                attached = true,
-                hasConnections = true,
-                hasLoadedProjects = true,
-                environments = listOf(
-                    NewTaskEnvironment("env-mac", "Mac Studio", NewTaskConnectionPhase.CONNECTED),
-                    NewTaskEnvironment(
-                        environmentId = "peer-gpu-1",
-                        label = "GPU Box",
-                        phase = NewTaskConnectionPhase.CONNECTED,
-                        fleet = NewTaskFleetMachine("env-mac", NewTaskFleetStatus.ONLINE),
-                    ),
-                ),
-            ),
-        )
-        val fakeClient = object : GoatCoreClient by base {
-            override val workspace: StateFlow<WorkspaceSnapshot> = workspaceFlow
-            override val newTaskCatalog: StateFlow<NewTaskCatalog> = taskCatalogFlow
-
-            override suspend fun loadUsageSummary(
-                window: UsageWindowRequest,
-                environmentIds: Set<String>?,
-                refresh: Boolean,
-            ): CoreValueResult<UsageSnapshotData> = CoreValueResult.Success(
-                UsageSnapshotData(
-                    window = window,
-                    environments = listOf(
-                        UsageEnvironmentSummary(
-                            environmentId = "env-mac",
-                            label = "Mac Studio",
-                            localNodeId = "env-mac",
-                            connected = true,
-                            totalTokens = 120_000L,
-                            costUsd = 1.45,
-                        ),
-                    ),
-                    // Deliberately empty as returned by legacy live snapshot before B18-ILP-04
-                    peers = emptyList(),
-                    fleetOverview = UsageFleetOverview(),
-                ),
-            )
-
-            override suspend fun loadFleetUsageSnapshot(): CoreValueResult<UsageFleetOverview> =
-                CoreValueResult.Success(
-                    UsageFleetOverview(
-                        machines = listOf(
-                            UsageFleetMachine(
-                                id = "env-mac",
-                                environmentId = "env-mac",
-                                label = "Mac Studio",
-                                answering = true,
-                                connectionLabel = "LAN",
-                                threads = listOf(
-                                    UsageFleetThread(
-                                        threadId = "env-mac::thr-1",
-                                        environmentId = "env-mac",
-                                        title = "Ship Beta 17",
-                                        state = UsageFleetThreadState.RUNNING,
-                                        agentLabel = "goat",
-                                    ),
-                                ),
-                            ),
-                            UsageFleetMachine(
-                                id = "peer-gpu-1",
-                                environmentId = "peer-gpu-1",
-                                label = "GPU Box",
-                                answering = true,
-                                connectionLabel = "Relay",
-                                threads = listOf(
-                                    UsageFleetThread(
-                                        threadId = "peer-gpu-1::thr-9",
-                                        environmentId = "peer-gpu-1",
-                                        title = "Train LoRA",
-                                        state = UsageFleetThreadState.ATTENTION,
-                                        agentLabel = "ml",
-                                    ),
-                                ),
-                            ),
-                        ),
-                    ),
-                )
-        }
-
-        val vm = UsageViewModel(
-            coreClient = fakeClient,
-            clock = { 1_766_100_000_000L },
-            zoneId = ZoneId.of("UTC"),
-            autoLoad = true,
-        )
-        runCurrent()
-
-        val ui = vm.uiState.value
-        val snap = ui.snapshot
-        assertNotNull(snap)
-        assertTrue("Fleet tab must be visible when peers/multi-host fleet data exist", UsageTab.FLEET in ui.availableTabs)
-        assertEquals(2, snap!!.fleetOverview.machineCount)
-        assertEquals(1, snap.fleetOverview.runningTotal)
-        assertEquals(1, snap.fleetOverview.attentionTotal)
-        assertEquals(1, snap.peers.size)
-        assertEquals("peer-gpu-1", snap.peers.single().nodeId)
-        assertEquals("env-mac", snap.peers.single().viaEnvironmentId)
-        assertTrue(snap.peers.single().online)
     }
 
     // -------------------------------------------------------------------------

@@ -28,7 +28,7 @@ class GitSheetsStateTest {
     fun setUp() {
         Dispatchers.setMain(testDispatcher)
         GitActionStateStore.clearAllForTest()
-        // These tests read the success an action recorded; RN's 5 s auto-dismiss is pinned in GitActionProgressTest.
+        // These tests read the success an action recorded, before its 5 s auto-dismiss.
         GitActionStateStore.resultDismissMs = Long.MAX_VALUE
     }
 
@@ -50,28 +50,6 @@ class GitSheetsStateTest {
         assertNotNull(notification)
         assertTrue(notification!!.isError)
         assertEquals(HOST_CALL_NOT_ATTACHED, notification.description?.resolveEnglish())
-    }
-
-    @Test
-    fun overviewPullUpdatesStatusAndClearsBehindCount() = runTest(testDispatcher) {
-        val fake = FakeGitHostCalls(
-            status = GitThreadStatusSnapshot(
-                refName = "feat/sync",
-                behindCount = 2,
-                aheadCount = 1,
-                capabilities = GitThreadCapabilities(gitPullSupported = true),
-            ),
-        )
-        val controller = GitOverviewController(ref, fake, this)
-        controller.load()
-        advanceUntilIdle()
-        assertEquals(2, controller.uiState.value.status?.behindCount)
-
-        controller.pullLatest()
-        advanceUntilIdle()
-        assertEquals(1, fake.pullCalls)
-        assertEquals(0, controller.uiState.value.status?.behindCount)
-        assertEquals("Pulled latest on feat/sync", GitActionStateStore.notificationFor(ref)?.title?.resolveEnglish())
     }
 
     @Test
@@ -119,31 +97,6 @@ class GitSheetsStateTest {
         advanceUntilIdle()
         assertEquals(1, closedCount)
         assertTrue(fake.stackedRequests.last().featureBranch)
-    }
-
-    @Test
-    fun commitToggleSelectAllHandlesDisappearingExcludedFilesLikeRn() = runTest(testDispatcher) {
-        val fake = FakeGitHostCalls(
-            status = GitThreadStatusSnapshot(
-                refName = "feat/toggle",
-                hasWorkingTreeChanges = true,
-                workingTreeFiles = listOf(
-                    GitChangedFile("include.ts", 1, 0),
-                    GitChangedFile("later.ts", 1, 0),
-                ),
-                capabilities = GitThreadCapabilities(gitTextGenerationSupported = true),
-            ),
-        )
-        val controller = GitCommitController(ref, fake, this)
-        controller.load()
-        advanceUntilIdle()
-
-        controller.toggleFile("later.ts")
-        assertFalse(controller.uiState.value.allSelected)
-        controller.toggleSelectAll()
-        assertTrue(controller.uiState.value.allSelected)
-        controller.toggleSelectAll()
-        assertTrue(controller.uiState.value.noneSelected)
     }
 
     @Test

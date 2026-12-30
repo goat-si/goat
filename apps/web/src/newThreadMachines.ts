@@ -12,7 +12,6 @@ import { fleetMachineState, type FleetMachineState } from "@goat2/client";
 /** The phone's Recent cap (fleetModel.ts MAX_RECENT_MACHINES). */
 export const MAX_RECENT_NEW_THREAD_MACHINES = 5;
 export const RECENT_NEW_THREAD_MACHINES_KEY = "goat2:new-thread-recent-machines:v1";
-/** The row key of this machine (the host this window talks to). */
 export const THIS_MACHINE_KEY = "this-machine";
 
 export type NewThreadMachineHealth = "ok" | "elevated" | "critical";
@@ -31,7 +30,6 @@ export interface NewThreadMachineRow {
   readonly needsConnect: boolean;
   /** Online peer whose on-demand Pen 2 link is currently dialing (#5517). */
   readonly linkConnecting: boolean;
-  /** A new thread can start there now. */
   readonly available: boolean;
   readonly running: number;
   readonly attention: number;
@@ -112,11 +110,7 @@ export interface NewThreadMachineItem {
   readonly row: NewThreadMachineRow;
 }
 
-/**
- * The picker's list. Searching shows every match in one group. Unsearched, Recent (the last picks still in the fleet,
- * at most 5) sits above All machines once the fleet lists more machines than Recent holds; a shorter list shows each
- * machine once.
- */
+/** Show up to five recent picks only when they form a subset of the fleet. Search lists each match once. */
 export function newThreadMachineGroups(
   rows: ReadonlyArray<NewThreadMachineRow>,
   query: string,
@@ -190,7 +184,6 @@ export function __resetMachineProjectsForTests(): void {
   for (const listener of machineProjectListeners) listener();
 }
 
-/** Active project titles in the host's order (the remote options list, or this machine's projects feed). */
 export function projectTitles(projects: ReadonlyArray<{ readonly title: string; readonly archivedAt?: string | null; readonly deletedAt?: string | null }>): string[] {
   return projects.filter((p) => !p.archivedAt && !p.deletedAt).map((p) => p.title);
 }
@@ -243,11 +236,8 @@ function pumpProjectsQueue(): void {
   }
 }
 
-/**
- * Asks each listed machine that can take a thread for its projects, unless it answered within the TTL or is being asked,
- * at most MACHINE_PROJECTS_CONCURRENCY at a time across every caller. A failed answer shows no project line (the row keeps
- * its status). Resolves when this call's machines have answered.
- */
+/** All callers share the concurrency limit and skip fresh or pending reads.
+ * Wait only for requests queued here, keeping machine status visible on failure. */
 export function loadMachineProjects(
   machines: ReadonlyArray<MachineRef>,
   fetchProjects: (machine: MachineRef) => Promise<ProjectsAnswer>,

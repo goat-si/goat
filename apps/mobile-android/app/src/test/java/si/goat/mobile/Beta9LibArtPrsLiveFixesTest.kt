@@ -1,5 +1,8 @@
 package si.goat.mobile
 
+import si.goat.mobile.testsupport.foregroundApplication
+import si.goat.mobile.testsupport.InMemorySecretStore
+import si.goat.mobile.testsupport.MemoryKv
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.SharedPreferences
@@ -60,7 +63,6 @@ import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
-import si.goat.mobile.core.storage.SecureSecretStore
 import si.goat.mobile.core.transport.LiveGoatCoreClientPairing
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.features.artifacts.ArtifactCache
@@ -133,21 +135,7 @@ class Beta9LibArtPrsLiveFixesTest {
         ArtifactCacheEpochStore.resetForTesting(); ArtifactInvalidationEpochStore.resetForTesting()
     }
 
-    private class InMemorySecretStore : SecureSecretStore {
-        private val map = ConcurrentHashMap<String, String>()
-        override fun getString(key: String) = map[key]
-        override fun putString(key: String, value: String) = true.also { map[key] = value }
-        override fun remove(key: String) = map.remove(key) != null
-        override fun contains(key: String) = map.containsKey(key)
-    }
 
-    private class MemoryKv : ArtifactKeyValueStore {
-        private val map = ConcurrentHashMap<String, String>()
-        override fun read(key: String) = map[key]
-        override fun write(key: String, value: String) { map[key] = value }
-        override fun remove(key: String) { map.remove(key) }
-        override fun keys(prefix: String) = map.keys.filter { it.startsWith(prefix) }
-    }
 
     private object StubArtifactStrings : ArtifactStrings {
         override fun kindHtml() = "HTML"; override fun kindMarkdown() = "Markdown"; override fun kindSvg() = "SVG"
@@ -188,7 +176,7 @@ class Beta9LibArtPrsLiveFixesTest {
                     .put("deviceId", "phone-dev-1").put("relays", JSONArray().put("wss://relay.example")).put("direct", JSONArray()),
             ).toString(),
         )
-        val client = LiveGoatCoreClient(PenChannel.DEV, bridge, store, ioDispatcher = dispatcher, applicationContext = RuntimeEnvironment.getApplication())
+        val client = LiveGoatCoreClient(PenChannel.DEV, bridge, store, ioDispatcher = dispatcher, applicationContext = foregroundApplication())
         runCurrent()
         val socketId = bridge.openedManagedSockets.last().second.socketId
         bridge.emitChange(NativeClientChange(revision = 1L, kind = NativeChangeKind.SOCKET_STATE_CHANGED, environmentId = envId, socketId = socketId, attachmentEpoch = 1L, connected = true))

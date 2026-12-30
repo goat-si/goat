@@ -2,6 +2,7 @@ package si.goat.mobile.features.voice
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -61,6 +62,9 @@ internal class HostedVoiceInputSession(
 
     @Volatile
     private var pendingSendAction: (() -> Unit)? = null
+
+    @Volatile
+    private var activePrewarmJob: Job? = null
 
     fun start(target: VoiceSessionTarget) {
         val phase = _state.value.phase
@@ -147,6 +151,7 @@ internal class HostedVoiceInputSession(
 
     override fun cancel() {
         clearPendingSend()
+        cancelPrewarm()
         when (_state.value.phase) {
             VoicePhase.IDLE -> return
             VoicePhase.ERROR -> enterIdle()
@@ -172,6 +177,7 @@ internal class HostedVoiceInputSession(
 
     override fun onAppBackground() {
         clearPendingSend()
+        cancelPrewarm()
         when (_state.value.phase) {
             VoicePhase.PREPARING -> {
                 operationToken += 1
@@ -191,6 +197,7 @@ internal class HostedVoiceInputSession(
 
     override fun dispose() {
         clearPendingSend()
+        cancelPrewarm()
         operationToken += 1
         if (_state.value.phase == VoicePhase.RECORDING) {
             currentTarget?.transcriber?.let { active -> launchOperation { stopRecorder(active) } }
@@ -239,7 +246,16 @@ internal class HostedVoiceInputSession(
                 return
             }
             try {
-                active.prepare(target.locale)
+                if (active.preparesInParallel) {
+                    active.checkPreconditions(target.locale)
+                    cancelPrewarm()
+                    // Fire remote `/api/voice/prewarm` non-blocking in parallel so mic startup is never stalled up to 10s.
+                    activePrewarmJob = teardownScope.launch {
+                        runCatching { active.prepare(target.locale) }
+                    }
+                } else {
+                    active.prepare(target.locale)
+                }
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
@@ -496,5 +512,10 @@ internal class HostedVoiceInputSession(
         pendingSendOp = -1
         pendingSendOwnerKey = null
         pendingSendAction = null
+    }
+
+    private fun cancelPrewarm() {
+        activePrewarmJob?.cancel()
+        activePrewarmJob = null
     }
 }

@@ -101,15 +101,8 @@ fn app_options(port: u16, configured: bool) -> GithubAppOptions {
 
 fn app_host_config(backend: Arc<MockScopedBackend>, app: GithubAppOptions) -> ForgeHostConfig {
     ForgeHostConfig {
-        service: Some(ForgeService::with_credentials(backend)),
-        pr_driver: Some(MockPrDriver::new()),
-        poll: ForgePollCadence {
-            open_interval: Duration::from_secs(600),
-            checks_pending_interval: Duration::from_secs(600),
-            merged_interval: Duration::from_secs(600),
-        },
         github_app: Some(app),
-        ..Default::default()
+        ..backend.slow_config()
     }
 }
 
@@ -122,34 +115,13 @@ fn app_frame(id: &str, action: &str, host: Option<&str>) -> Value {
     frame
 }
 
-fn pr_get(id: &str, cwd: &str) -> Value {
-    json!({
-        "type": "pull_request_get", "reqId": id, "clientRequestId": id, "cwd": cwd,
-        "pullRequest": {"host": "github.com", "repository": "owner/repo", "number": 42},
-        "includeDetail": true, "refresh": true,
-    })
-}
-
 #[tokio::test]
 async fn github_app_sign_in_serves_reads_and_signs_out() {
     let (_repo_dir, _bare, work) = init_repo_with_origin();
-    run_git(
-        &work,
-        &[
-            "remote",
-            "set-url",
-            "origin",
-            "git@github.com:owner/repo.git",
-        ],
-    );
+    set_origin(&work, "git@github.com:owner/repo.git");
     let data = tempfile::tempdir().unwrap();
     let port = fake_github().await;
-    let backend = Arc::new(MockScopedBackend {
-        calls: AtomicUsize::new(0),
-        involvements: Mutex::new(Vec::new()),
-        detail: Mutex::new(sample_detail(PullRequestChecksState::Passing, "success")),
-        expected_token: APP_TOKEN.into(),
-    });
+    let backend = MockScopedBackend::new(APP_TOKEN);
     let (host, mut ws, server) = start_ws_host_with_config(
         data.path(),
         Some(app_host_config(backend.clone(), app_options(port, true))),
@@ -158,8 +130,7 @@ async fn github_app_sign_in_serves_reads_and_signs_out() {
     let _thread = start_thread(&host, &work).await;
     let cwd = work.to_string_lossy().into_owned();
 
-    send_json(&mut ws, app_frame("status", "status", None)).await;
-    let status = recv_until(&mut ws, |v| v["reqId"] == "status").await;
+    let status = reply_to(&mut ws, app_frame("status", "status", None)).await;
     assert_eq!(status["ok"], true, "{status}");
     assert_eq!(status["value"]["forgeGithubApp"]["configured"], true);
     assert_eq!(
@@ -168,21 +139,18 @@ async fn github_app_sign_in_serves_reads_and_signs_out() {
     );
 
     // Not signed in yet: no stored credential and no CLI login in this test host.
-    send_json(&mut ws, pr_get("before", &cwd)).await;
-    let before = recv_until(&mut ws, |v| v["reqId"] == "before").await;
+    let before = reply_to(&mut ws, pr_get("before", &cwd)).await;
     assert_eq!(before["ok"], false, "{before}");
 
     // A host outside the allowlist is refused before any network call.
-    send_json(
+    let other = reply_to(
         &mut ws,
         app_frame("other", "start", Some("ghe.example.com")),
     )
     .await;
-    let other = recv_until(&mut ws, |v| v["reqId"] == "other").await;
     assert_eq!(other["error"]["reason"], "invalid_request", "{other}");
 
-    send_json(&mut ws, app_frame("start", "start", Some("github.com"))).await;
-    let started = recv_until(&mut ws, |v| v["reqId"] == "start").await;
+    let started = reply_to(&mut ws, app_frame("start", "start", Some("github.com"))).await;
     let pending = &started["value"]["forgeGithubApp"]["hosts"][0];
     assert_eq!(pending["state"], "pending", "{started}");
     assert_eq!(pending["prompt"]["userCode"], "WDJB-MJHT");
@@ -192,8 +160,7 @@ async fn github_app_sign_in_serves_reads_and_signs_out() {
     let mut signed_in = Value::Null;
     for i in 0..200 {
         let id = format!("poll-{i}");
-        send_json(&mut ws, app_frame(&id, "status", None)).await;
-        let reply = recv_until(&mut ws, |v| v["reqId"] == id.as_str()).await;
+        let reply = reply_to(&mut ws, app_frame(&id, "status", None)).await;
         if reply["value"]["forgeGithubApp"]["hosts"][0]["state"] == "signedIn" {
             signed_in = reply;
             break;
@@ -206,21 +173,18 @@ async fn github_app_sign_in_serves_reads_and_signs_out() {
     assert!(!signed_in.to_string().contains(APP_TOKEN));
 
     // Lane F's lookup step 1 now serves the App token to the PR read.
-    send_json(&mut ws, pr_get("after", &cwd)).await;
-    let after = recv_until(&mut ws, |v| v["reqId"] == "after").await;
+    let after = reply_to(&mut ws, pr_get("after", &cwd)).await;
     assert_eq!(after["ok"], true, "{after}");
     assert_eq!(after["value"]["pullRequestDetail"]["headSha"], "deadbeef");
     assert!(backend.calls.load(Ordering::SeqCst) >= 1);
 
-    send_json(&mut ws, app_frame("out", "signOut", Some("github.com"))).await;
-    let out = recv_until(&mut ws, |v| v["reqId"] == "out").await;
+    let out = reply_to(&mut ws, app_frame("out", "signOut", Some("github.com"))).await;
     assert_eq!(
         out["value"]["forgeGithubApp"]["hosts"][0]["state"], "signedOut",
         "{out}"
     );
     let calls = backend.calls.load(Ordering::SeqCst);
-    send_json(&mut ws, pr_get("signed-out", &cwd)).await;
-    let refused = recv_until(&mut ws, |v| v["reqId"] == "signed-out").await;
+    let refused = reply_to(&mut ws, pr_get("signed-out", &cwd)).await;
     assert_eq!(refused["ok"], false, "{refused}");
     assert_eq!(backend.calls.load(Ordering::SeqCst), calls);
 
@@ -239,19 +203,13 @@ async fn github_app_sign_in_serves_reads_and_signs_out() {
 async fn github_app_sign_in_without_an_app_is_hidden_with_a_reason() {
     let data = tempfile::tempdir().unwrap();
     let port = fake_github().await;
-    let backend = Arc::new(MockScopedBackend {
-        calls: AtomicUsize::new(0),
-        involvements: Mutex::new(Vec::new()),
-        detail: Mutex::new(sample_detail(PullRequestChecksState::Passing, "success")),
-        expected_token: APP_TOKEN.into(),
-    });
+    let backend = MockScopedBackend::new(APP_TOKEN);
     let (host, mut ws, server) = start_ws_host_with_config(
         data.path(),
         Some(app_host_config(backend, app_options(port, false))),
     )
     .await;
-    send_json(&mut ws, app_frame("status", "status", None)).await;
-    let status = recv_until(&mut ws, |v| v["reqId"] == "status").await;
+    let status = reply_to(&mut ws, app_frame("status", "status", None)).await;
     assert_eq!(
         status["value"]["forgeGithubApp"]["configured"], false,
         "{status}"

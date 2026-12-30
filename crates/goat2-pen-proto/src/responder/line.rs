@@ -1,14 +1,8 @@
-//! Message 1's payload line exactly as the initiator wrote it, for a node that must read it as Go does.
-//!
-//! [`read_message1`](super::read_message1) keeps only the payload the phone's `SessionPayload` decoded (exact member
-//! names, an error on a repeated member); Go's `respond` hands the line to `decodeLine` (`encoding/json`: names matched
-//! case-insensitively, the last repeated member wins) and to `rekeyOf` (`session.go:498-508`). [`payload_line`]
-//! decrypts the line again from message 1 so admission can read it as Go does (P1-A-D3, devlog X-2 decision 8): Noise
-//! `IK` (`IKpsk2` for a join) up to message 1's payload, the same steps as `ResponderHandshake::read_message1`, with
-//! this module's BLAKE2s and HKDF. It is only called after `read_message1` accepted the message, so every check that
-//! fails here failed there too; a failure closes 4400 all the same.
-//!
-//! Owner: lane P2-2b (wire). Ports the message 1 half of `pen/internal/session/session.go:483-508`.
+//! Recover the original message 1 line after [`read_message1`](super::read_message1) succeeds.
+//! `SessionPayload` requires exact, unique fields. Go's `decodeLine` folds case and takes the
+//! last duplicate, and `rekeyOf` also needs the raw line (`session.go:498-508`).
+//! [`payload_line`] repeats Noise IK (IKpsk2 for joins) through payload decryption
+//! (`pen/internal/session/session.go:483-508`). Failure still closes 4400.
 
 use chacha20poly1305::{AeadInOut, ChaCha20Poly1305, KeyInit, Nonce};
 use zeroize::Zeroizing;
@@ -36,8 +30,7 @@ fn mix_hash(h: &mut [u8; 32], data: &[u8]) {
     *h = blake2s(&[h.as_slice(), data]);
 }
 
-/// The plaintext of message 1's payload (the JSON line and its newline), as `session.go:498`'s `hs.ReadMessage` returns
-/// it. The line holds the initiator's credentials, so it is wiped when dropped.
+/// `hs.ReadMessage` plaintext including LF (`session.go:498`). Wipe on drop because it holds credentials.
 pub fn payload_line(
     policy: &ResponderPolicy,
     local: &PenIdentity,

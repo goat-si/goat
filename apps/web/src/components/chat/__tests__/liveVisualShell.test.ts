@@ -24,14 +24,31 @@ import {
   buildLiveVisualShellHtml,
 } from "~/lib/liveVisual/liveVisualShellDocument.ts";
 
+function readWorkspaceFile(relativeFromHere: string) {
+  return readFileSync(fileURLToPath(new URL(relativeFromHere, import.meta.url)), "utf8");
+}
+
+function makeListeners() {
+  const listeners = new Map<string, Array<(event: unknown) => void>>();
+  return {
+    addEventListener(type: string, fn: (event: unknown) => void) {
+      const list = listeners.get(type) ?? [];
+      list.push(fn);
+      listeners.set(type, list);
+    },
+    dispatch(type: string, event: unknown) {
+      for (const fn of listeners.get(type) ?? []) fn(event);
+    },
+  };
+}
+
 class FakeMessagePort {
-  private readonly listeners = new Map<string, Array<(event: { data: unknown }) => void>>();
+  private readonly events = makeListeners();
   readonly sent: unknown[] = [];
 
+  // The bootstrap captures this method from MessagePort.prototype.
   addEventListener(type: string, listener: (event: { data: unknown }) => void) {
-    const list = this.listeners.get(type) ?? [];
-    list.push(listener);
-    this.listeners.set(type, list);
+    this.events.addEventListener(type, (data) => listener({ data }));
   }
 
   start() {}
@@ -41,9 +58,7 @@ class FakeMessagePort {
   }
 
   emit(data: unknown) {
-    for (const listener of this.listeners.get("message") ?? []) {
-      listener({ data });
-    }
+    this.events.dispatch("message", data);
   }
 }
 
@@ -76,9 +91,22 @@ class FakeCustomEvent {
   }
 }
 
+function runLiveBootstrap(context: Record<string, unknown>) {
+  const script = /<script>([\s\S]*?)<\/script>/.exec(GOAT_LIVE_VISUAL_BOOTSTRAP_HTML)?.[1];
+  expect(script).toBeDefined();
+  NodeVM.runInNewContext(script!, {
+    ...context,
+    history: { state: null, replaceState: () => {} },
+    MessagePort: FakeMessagePort,
+    MessageEvent: FakeMessageEvent,
+    CustomEvent: FakeCustomEvent,
+    setTimeout: () => 0,
+  });
+}
+
 function bootLiveShellVm() {
-  const listeners = new Map<string, Array<(event: unknown) => void>>();
-  const docListeners = new Map<string, Array<(event: unknown) => void>>();
+  const windowEvents = makeListeners();
+  const documentEvents = makeListeners();
   const attrs = new Map<string, string>();
   const classes = new Set<string>();
   const intervalRawCalls: unknown[][] = [];
@@ -94,11 +122,7 @@ function bootLiveShellVm() {
       intervalRawCalls.push(args);
       return intervalRawCalls.length;
     },
-    addEventListener: (type: string, fn: (event: unknown) => void) => {
-      const list = listeners.get(type) ?? [];
-      list.push(fn);
-      listeners.set(type, list);
-    },
+    addEventListener: windowEvents.addEventListener,
     removeEventListener: () => {},
     dispatchEvent: () => true,
   };
@@ -128,17 +152,11 @@ function bootLiveShellVm() {
     body: { scrollHeight: 200 },
     getElementById: (id: string) =>
       id === "goat-theme" ? styleEl : id === "section-1" ? sectionEl : id === "hash" ? hashEl : null,
-    addEventListener: (type: string, fn: (event: unknown) => void) => {
-      const list = docListeners.get(type) ?? [];
-      list.push(fn);
-      docListeners.set(type, list);
-    },
+    addEventListener: documentEvents.addEventListener,
     images: [],
   };
 
-  const script = /<script>([\s\S]*?)<\/script>/.exec(GOAT_LIVE_VISUAL_BOOTSTRAP_HTML)?.[1];
-  expect(script).toBeDefined();
-  NodeVM.runInNewContext(script!, {
+  runLiveBootstrap({
     window: windowObj,
     document: documentObj,
     location: {
@@ -148,21 +166,9 @@ function bootLiveShellVm() {
       pathname: "/live-visual-shell.html",
       search: "",
     },
-    history: { state: null, replaceState: () => {} },
-    MessagePort: FakeMessagePort,
-    MessageEvent: FakeMessageEvent,
-    CustomEvent: FakeCustomEvent,
     URL,
     TextEncoder,
-    setTimeout: () => 0,
   });
-
-  const dispatch = (type: string, event: unknown) => {
-    for (const fn of listeners.get(type) ?? []) fn(event);
-  };
-  const dispatchDoc = (type: string, event: unknown) => {
-    for (const fn of docListeners.get(type) ?? []) fn(event);
-  };
 
   return {
     windowObj,
@@ -174,7 +180,7 @@ function bootLiveShellVm() {
       const port = new FakeMessagePort();
       const ev = new FakeMessageEvent({ type: GOAT_VIZ_HANDSHAKE_TYPE }, [port], parent) as FakeMessageEvent & { origin?: string };
       ev.origin = origin;
-      dispatch("message", ev);
+      windowEvents.dispatch("message", ev);
       return port;
     },
     clickLink: (href: string, options: { isTrusted?: boolean; button?: number; eventType?: "click" | "auxclick" } = {}) => {
@@ -198,7 +204,7 @@ function bootLiveShellVm() {
           this.defaultPrevented = true;
         },
       };
-      dispatchDoc(options.eventType ?? "click", event);
+      documentEvents.dispatch(event.type, event);
       return { defaultPrevented: event.defaultPrevented, linkAttrs };
     },
   };
@@ -312,18 +318,12 @@ describe("liveVisualShell (dedicated live-only shell)", () => {
   });
 
   it("keeps the lockdown script the host includes byte-identical to the shared snippet", () => {
-    const hostCopy = readFileSync(
-      fileURLToPath(new URL("../../../../../../crates/goat2-host-assets/src/assets/sandbox_lockdown.js", import.meta.url)),
-      "utf8",
-    );
+    const hostCopy = readWorkspaceFile("../../../../../../crates/goat2-host-assets/src/assets/sandbox_lockdown.js");
     expect(hostCopy).toBe(SANDBOX_EGRESS_LOCKDOWN_SNIPPET);
   });
 
   it("keeps public/live-visual-shell.html byte-identical to buildLiveVisualShellHtml and enforces cross-file HTTP CSP SSOT + _headers detach", () => {
-    const publicShell = readFileSync(
-      fileURLToPath(new URL("../../../../public/live-visual-shell.html", import.meta.url)),
-      "utf8",
-    );
+    const publicShell = readWorkspaceFile("../../../../public/live-visual-shell.html");
     expect(publicShell).toBe(buildLiveVisualShellHtml());
     expect(buildLiveVisualShellUrl(undefined, { compact: true })).toBe(`${LIVE_VISUAL_SHELL_PATH}?compact=1`);
 
@@ -335,10 +335,7 @@ describe("liveVisualShell (dedicated live-only shell)", () => {
     );
 
     // 1. Cloudflare Pages _headers must detach /* CSP with `! Content-Security-Policy` before setting shell CSP.
-    const headersFile = readFileSync(
-      fileURLToPath(new URL("../../../../public/_headers", import.meta.url)),
-      "utf8",
-    );
+    const headersFile = readWorkspaceFile("../../../../public/_headers");
     const shellBlockMatch = /\/live-visual-shell\.html\r?\n((?:[ \t]+[^\r\n]+\r?\n?)*)/.exec(headersFile);
     expect(shellBlockMatch).not.toBeNull();
     const shellBlockLines = (shellBlockMatch?.[1] ?? "")
@@ -351,18 +348,12 @@ describe("liveVisualShell (dedicated live-only shell)", () => {
     expect(cspIdx).toBe(detachIdx + 1);
 
     // 2. apps/web/vite.config.ts dev middleware must emit the exact same LIVE_VISUAL_SHELL_CSP.
-    const viteConfigSrc = readFileSync(
-      fileURLToPath(new URL("../../../../vite.config.ts", import.meta.url)),
-      "utf8",
-    );
+    const viteConfigSrc = readWorkspaceFile("../../../../vite.config.ts");
     const viteCspMatch = /const LIVE_VISUAL_SHELL_CSP\s*=\s*"([^"]+)"/.exec(viteConfigSrc);
     expect(viteCspMatch?.[1]).toBe(LIVE_VISUAL_SHELL_CSP);
 
     // 3. apps/desktop/src/electron/ElectronProtocol.ts must emit the exact same HTTP CSP.
-    const electronProtocolSrc = readFileSync(
-      fileURLToPath(new URL("../../../../../desktop/src/electron/ElectronProtocol.ts", import.meta.url)),
-      "utf8",
-    );
+    const electronProtocolSrc = readWorkspaceFile("../../../../../desktop/src/electron/ElectronProtocol.ts");
     const electronFnMatch = /export function makeLiveVisualShellContentSecurityPolicy\(\): string \{\s*return \[([\s\S]*?)\]\.join\("; "\);/.exec(
       electronProtocolSrc,
     );
@@ -443,9 +434,7 @@ describe("liveVisualShell (dedicated live-only shell)", () => {
     };
     windowObj.window = windowObj;
 
-    const script = /<script>([\s\S]*?)<\/script>/.exec(GOAT_LIVE_VISUAL_BOOTSTRAP_HTML)?.[1];
-    expect(script).toBeDefined();
-    NodeVM.runInNewContext(script!, {
+    runLiveBootstrap({
       window: windowObj,
       navigator: windowObj.navigator,
       document: {
@@ -458,11 +447,6 @@ describe("liveVisualShell (dedicated live-only shell)", () => {
         images: [],
       },
       location: { hash: "", pathname: "/", search: "" },
-      history: { state: null, replaceState: () => {} },
-      MessagePort: FakeMessagePort,
-      MessageEvent: FakeMessageEvent,
-      CustomEvent: FakeCustomEvent,
-      setTimeout: () => 0,
     });
 
     expect(windowObj.RTCPeerConnection).toBeUndefined();

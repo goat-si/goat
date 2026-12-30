@@ -5,14 +5,6 @@ package si.goat.mobile.features.richcontent.chart
  * `@goat2/shared/chartJson` (`packages/shared/src/chartJson.ts`).
  */
 
-const val CHART_JSON_MAX_BYTES: Int = 64 * 1024
-const val MAX_SERIES: Int = 12
-const val MAX_POINTS: Int = 500
-const val MAX_TOTAL_PRIMITIVES: Int = 2400
-const val MAX_PIE_SLICES: Int = 24
-const val MAX_TITLE_CHARS: Int = 120
-const val MAX_LABEL_CHARS: Int = 48
-
 val CHART_COLOR_TOKENS: List<String> = listOf(
     "--chart-1",
     "--chart-2",

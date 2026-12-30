@@ -20,10 +20,7 @@ use goat2_contracts::sealed_push::{
 };
 use goat2_host_kit::push::config::PushRelayConfig;
 use serde::Serialize;
-use std::{
-    sync::Arc,
-    time::{Duration, SystemTime, UNIX_EPOCH},
-};
+use std::{sync::Arc, time::Duration};
 
 const ATTEMPTS: u32 = 3;
 /// Longest request id carried in a sealed payload; a longer one still names its alert through the structural key.
@@ -82,11 +79,7 @@ struct Plain {
 }
 
 pub(super) fn now_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis()
-        .min(i64::MAX as u128) as i64
+    goat2_host_kit::primitives::now_ms_i64()
 }
 
 pub(super) fn retry_after(headers: &reqwest::header::HeaderMap) -> Duration {

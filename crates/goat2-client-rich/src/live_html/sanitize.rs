@@ -5,6 +5,7 @@
 //! to defeat nested tag/attribute splice payloads.
 
 use super::LiveHtmlRenderMode;
+use super::scripts::is_chart_library_url;
 
 const MAX_SANITIZE_PASSES: usize = 4;
 
@@ -60,8 +61,11 @@ fn is_attr_name_char(ch: char) -> bool {
 }
 
 fn is_forbidden_element(name: &str, strip_script_surface: bool, is_svg: bool) -> bool {
-    matches!(name, "iframe" | "object")
-        || (strip_script_surface && name == "script")
+    // A browser that runs scripts never shows the last three, but it reads them as raw text, so markup could hide in them.
+    matches!(
+        name,
+        "iframe" | "object" | "noscript" | "noembed" | "noframes"
+    ) || (strip_script_surface && name == "script")
         || (is_svg && name == "foreignobject")
 }
 
@@ -115,7 +119,7 @@ fn sanitize_once(input: &str, strip_script_surface: bool, is_svg: bool) -> Strin
                 continue;
             }
             if strip_script_surface && chars[i] == '<' && starts_tag(&chars, i) {
-                // Only a stylesheet reaches here. The CSS escape means the same in a string or URL.
+                // Only a stylesheet or an `<xmp>` reaches here. The CSS escape means the same in a string or URL.
                 out.push_str("\\3C ");
                 i += 1;
                 continue;
@@ -252,7 +256,13 @@ fn sanitize_once(input: &str, strip_script_surface: bool, is_svg: bool) -> Strin
                 break;
             }
 
-            if is_forbidden_element(&folded_name, strip_script_surface, is_svg) {
+            let is_chart_library = folded_name == "script"
+                && attrs.iter().any(|a| {
+                    a.folded_name == "src"
+                        && a.raw_value.as_deref().is_some_and(is_chart_library_url)
+                });
+            if is_chart_library || is_forbidden_element(&folded_name, strip_script_surface, is_svg)
+            {
                 if !self_closing {
                     skip_until = Some(folded_name);
                 }
@@ -283,6 +293,8 @@ fn sanitize_once(input: &str, strip_script_surface: bool, is_svg: bool) -> Strin
                     // Only treat HTML `<style>` as raw text; inside `<svg>`/`<math>` foreign content,
                     // browsers parse `<style>` in Data state so child tags must be tokenized and stripped.
                     raw_text_until = Some("style");
+                } else if folded_name == "xmp" && !is_svg && foreign_depth == 0 {
+                    raw_text_until = Some("xmp");
                 } else if folded_name == "textarea" && !is_svg && foreign_depth == 0 {
                     raw_text_until = Some("textarea");
                 } else if folded_name == "title" && !is_svg && foreign_depth == 0 {
@@ -481,8 +493,20 @@ fn write_reconstructed_tag(
         {
             continue;
         }
+        if matches!(
+            attr.folded_name.as_str(),
+            "href" | "xlink:href" | "src" | "action" | "formaction"
+        ) && attr.raw_value.as_deref().is_some_and(is_script_url)
+        {
+            continue;
+        }
         out.push(' ');
-        out.push_str(&attr.raw_name);
+        if attr.folded_name == "shadowrootmode" {
+            // The frame guard of the lockdown attaches the root itself, so that it can see into it.
+            out.push_str("shadowrootmodx");
+        } else {
+            out.push_str(&attr.raw_name);
+        }
         ends_unquoted = attr.raw_value.is_some() && attr.quote.is_none();
         if let Some(val) = &attr.raw_value {
             // The same value to a browser, but it can never be read as a tag.
@@ -506,20 +530,27 @@ fn write_reconstructed_tag(
     }
 }
 
-fn is_dangerous_svg_link_value(raw_value: &str) -> bool {
-    let decoded = decode_html_entities(raw_value);
-    let normalized: String = decoded
+fn normalized_url(raw_value: &str) -> String {
+    decode_html_entities(raw_value)
         .chars()
         .filter(|&c| (c as u32) > 0x20 && !c.is_whitespace())
         .map(fold_char)
-        .collect();
+        .collect()
+}
+
+fn is_script_url(raw_value: &str) -> bool {
+    let url = normalized_url(raw_value);
+    url.starts_with("javascript:") || url.starts_with("vbscript:")
+}
+
+fn is_dangerous_svg_link_value(raw_value: &str) -> bool {
+    let normalized = normalized_url(raw_value);
 
     if normalized.is_empty() || normalized.starts_with('#') {
         return false;
     }
     if normalized.starts_with("//")
-        || normalized.starts_with("javascript:")
-        || normalized.starts_with("vbscript:")
+        || is_script_url(raw_value)
         || normalized.starts_with("data:text/html")
         || normalized.starts_with("data:image/svg")
         || normalized.starts_with("http:")

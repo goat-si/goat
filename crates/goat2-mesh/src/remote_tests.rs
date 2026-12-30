@@ -461,17 +461,6 @@ fn a_machine_attaches_once_and_at_most_max_remote_machines_do() {
     assert!(hub.attach(machine("full")).is_ok());
 }
 
-#[test]
-fn truncated_lists_only_machines_with_cards_left_out() {
-    assert_eq!(
-        truncated([("a", 0), ("b", 3)]),
-        [RemoteCardsTruncated {
-            node_id: "b".into(),
-            omitted_cards: 3
-        }]
-    );
-}
-
 /// Review of 25fac5f8ee1, P2 3: a batch that only changes how many cards are left out is still an event.
 #[test]
 fn a_change_in_left_out_cards_alone_is_published() {

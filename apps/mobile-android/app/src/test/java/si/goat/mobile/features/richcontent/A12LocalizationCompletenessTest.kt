@@ -114,24 +114,6 @@ class A12LocalizationCompletenessTest {
         return result
     }
 
-    private fun parseLaneA12Strings(roots: List<Element>): LinkedHashMap<String, String> {
-        val result = LinkedHashMap<String, String>()
-        for (root in roots) {
-            val children = root.childNodes
-            for (i in 0 until children.length) {
-                val node = children.item(i)
-                if (node.nodeType == Node.ELEMENT_NODE && node.nodeName == "string") {
-                    val el = node as Element
-                    val name = el.getAttribute("name")
-                    if (REQUIRED_A12_DOMAIN_PREFIXES.any { name.startsWith(it) }) {
-                        result[name] = el.textContent
-                    }
-                }
-            }
-        }
-        return result
-    }
-
     private fun parseFormatSpecifiers(value: String): Pair<List<String>, List<String>> {
         val specifiers = mutableListOf<String>()
         val invalid = mutableListOf<String>()
@@ -251,42 +233,4 @@ class A12LocalizationCompletenessTest {
         }
     }
 
-    @Test
-    fun laneA12StringsBlockCoversAllDomainsAndMatchesAcrossAllNineLocales() {
-        val resDir = resolveResDir()
-        val defaultA12 = parseLaneA12Strings(parseLocaleXmlFiles(resDir, "values"))
-        assertTrue(
-            "Expected >= 250 Lane A12 string keys in values strings XML, found ${defaultA12.size}",
-            defaultA12.size >= 250,
-        )
-        for (prefix in REQUIRED_A12_DOMAIN_PREFIXES) {
-            assertTrue(
-                "Lane A12 strings block missing domain prefix '$prefix'",
-                defaultA12.keys.any { it.startsWith(prefix) },
-            )
-        }
-
-        for (localeDir in REQUIRED_LOCALE_DIRS) {
-            val localeA12 = parseLaneA12Strings(parseLocaleXmlFiles(resDir, localeDir))
-            assertEquals(
-                "$localeDir/strings.xml Lane A12 string keys must match values/strings.xml",
-                defaultA12.keys,
-                localeA12.keys,
-            )
-            for ((key, enValue) in defaultA12) {
-                val expectedSpecs = parseFormatSpecifiers(enValue).first.sorted()
-                val localeValue = localeA12.getValue(key)
-                val (specs, invalid) = parseFormatSpecifiers(localeValue)
-                assertTrue(
-                    "$localeDir key '$key' invalid format tokens $invalid in '$localeValue'",
-                    invalid.isEmpty(),
-                )
-                assertEquals(
-                    "$localeDir key '$key' format specifiers $specs != $expectedSpecs",
-                    expectedSpecs,
-                    specs.sorted(),
-                )
-            }
-        }
-    }
 }

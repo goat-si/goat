@@ -1,12 +1,10 @@
-// A remote thread's read state lives on the machine that owns it (mark_read with its machine), so the person's
-// desktop, phone and reloads all see the same read state. When that machine cannot take the read right now (offline,
-// or an older GOAT 2 without remote read state), the read stays on this device, the person is told once per machine,
-// and the read is sent again until the machine has it.
+// The owning machine shares reads across devices.
+// Keep unsynced reads locally and warn once per machine and failure kind.
 import { MARK_READ_MANY_MAX } from "@goat2/contracts-rs";
 import { sendReadMarkBatch } from "@goat2/client/read-marks";
 import type { CommandBody, CommandResult } from "../host/wire.ts";
 import type { ThreadCard } from "../host/wire.ts";
-import { changedCardKeys, isPublishedReplacement } from "../host/cardRevisions.ts";
+import { changedCardKeys, isPublishedReplacement } from "@goat2/client/card-sync";
 import { webT } from "../i18n/index.ts";
 
 export type RemoteReadFailure = "pending" | "local_only" | "failed";
@@ -31,17 +29,13 @@ interface RemoteReadCard {
 /** Refusals that will not change by trying again (the thread is gone, the frame or the person is refused). */
 const REFUSED_CODES: ReadonlySet<string> = new Set(["not_found", "invalid_request", "invalid_argument", "permission_denied"]);
 
-/**
- * Why a remote mark_read did not land: kept here (an older machine), a refusal, or else retried later. Anything not a
- * definite refusal is retried, timeouts and unknown outcomes included (mark_read is idempotent).
- */
+/** Idempotent mark_read makes timeouts and unknown outcomes safe to retry. */
 export function classifyRemoteReadFailure(error: NonNullable<CommandResult["error"]> | undefined): RemoteReadFailure {
   if (!error) return "pending";
   if (error.reason === "remote_outdated") return "local_only";
   return REFUSED_CODES.has(error.code) ? "failed" : "pending";
 }
 
-/** The command that carries a machine's batch, as RemoteReadSync names it. */
 const batchOf = (nodeId: string) => "batch:" + nodeId;
 
 export function remoteReadNotice(failure: RemoteReadFailure, machineName: string): string {
@@ -55,13 +49,8 @@ export function remoteReadNotice(failure: RemoteReadFailure, machineName: string
   }
 }
 
-/**
- * Which remote reads still need sending, by the thread's store key and the read position this device has for it: a
- * read is pending until its machine confirmed that position. One send at a time per thread and at most
- * MAX_REMOTE_READS_IN_FLIGHT in all; after a machine could not be reached, none of its reads is tried for
- * REMOTE_READ_RETRY_MS. A machine too old for remote read marks is not asked again this session, and a read the
- * machine refused is not sent again at that position.
- */
+/** Allow one send per thread within the global command limit. Back off the whole unreachable machine,
+ * skip outdated machines for the session and never retry a refused position. */
 export class RemoteReadSync {
   private readonly confirmed = new Map<string, number>();
   private readonly refused = new Map<string, number>();
@@ -86,7 +75,6 @@ export class RemoteReadSync {
     return failed === undefined || now - failed >= REMOTE_READ_RETRY_MS;
   }
 
-  /** How many more commands may start now. */
   room(): number {
     return Math.max(0, MAX_REMOTE_READS_IN_FLIGHT - new Set(this.sending.values()).size);
   }
@@ -95,7 +83,6 @@ export class RemoteReadSync {
     this.sending.set(key, command);
   }
 
-  /** Whether this machine's reads may go as one batch. */
   batches(nodeId: string): boolean {
     return !this.unbatched.has(nodeId);
   }
@@ -124,8 +111,12 @@ export class RemoteReadSync {
   /** Records a failure; returns the notice to show, once per machine and kind. */
   failed(key: string, machine: { readonly nodeId: string; readonly name: string }, failure: RemoteReadFailure, now: number, seq: number): string | null {
     this.sending.delete(key);
-    this.failedAt.set(key, now);
-    if (failure === "pending") this.machineFailedAt.set(machine.nodeId, now);
+    if (failure === "pending") {
+      this.failedAt.set(key, now);
+      this.machineFailedAt.set(machine.nodeId, now);
+    } else {
+      this.failedAt.delete(key);
+    }
     if (failure === "local_only") this.outdated.add(machine.nodeId);
     if (failure === "failed") this.refused.set(key, Math.max(seq, this.refused.get(key) ?? -1));
     const tag = machine.nodeId + ":" + failure;
@@ -151,7 +142,6 @@ const REMOTE_BATCH_TIMEOUT_MS = 40_000;
 /** Shown once when this device's own host is too old to forward remote read marks. */
 export const hostWithoutRemoteReadsNotice = () => webT("thread.read.hostOld");
 
-/** Sends one remote read mark (the position this device read) to the machine that owns the thread. */
 export function sendRemoteRead(
   client: RemoteReadClient,
   sync: RemoteReadSync,
@@ -191,7 +181,6 @@ class RemoteReadPick<C extends RemoteReadCard> {
     this.room = sync.room();
   }
 
-  /** No later read can go either. */
   full(): boolean { return this.room === 0 && !this.batch; }
 
   add(key: string, card: C, nodeId: string, seq: number): void {
@@ -206,7 +195,6 @@ class RemoteReadPick<C extends RemoteReadCard> {
   }
 }
 
-/** The picked reads as commands: one machine's reads together where it takes a batch, else one each. */
 export function remoteReadCommands<C extends RemoteReadCard>(reads: ReadonlyArray<PendingRemoteRead<C>>, sync: RemoteReadSync, batch: boolean): Array<Array<PendingRemoteRead<C>>> {
   const commands = new Map<string, Array<PendingRemoteRead<C>>>();
   for (const read of reads) {

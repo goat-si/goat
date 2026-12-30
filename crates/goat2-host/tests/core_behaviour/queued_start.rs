@@ -5,19 +5,6 @@
 use super::*;
 use goat2_contracts::{InputId, RunId};
 
-async fn stop(t: &T, id: &ThreadId, key: &str) {
-    t.host
-        .command(ClientFrame::StopThread {
-            machine: None,
-            req_id: format!("r-{key}"),
-            client_request_id: key.into(),
-            thread_id: id.clone(),
-            expected_run_id: None,
-        })
-        .await
-        .unwrap();
-}
-
 async fn queue(t: &T, id: &ThreadId, key: &str) -> InputId {
     send(t, id, key, key, InputMode::Followup)
         .await
@@ -87,25 +74,15 @@ async fn a_stopped_thread_starts_the_selected_queued_input_alone_and_stays_held(
 async fn a_queued_start_needs_a_stop_hold_and_a_still_queued_input() {
     let t = setup(manual()).await;
     // Idle without a Stop hold: refused before the input is even looked at.
-    let idle = start_user_thread(&t, "qs-idle", Some("first")).await;
-    eventually("running", || running(&t, &idle)).await;
+    let idle = t.start_running("qs-idle", "first", "running").await;
     let first = InputId::new(turns(&t, &idle)[0][0].clone());
     t.fake.finish_turn(&idle, "done");
     eventually("idle", || count(&t, &idle, "run.finished") == 1).await;
     assert_eq!(start(&t, &idle, &first).await, Err("thread_running"));
     // Cancelled while stopped.
     let (id, [a, _, _]) = stopped_with_three(&t, "qs-cancel").await;
-    t.host
-        .command(ClientFrame::CancelQueued {
-            machine: None,
-            req_id: "r".into(),
-            client_request_id: "qs-cancel-x".into(),
-            thread_id: id.clone(),
-            input_id: a.clone(),
-            expected_queue_revision: None,
-        })
-        .await
-        .unwrap();
+    t.command_ok(cancel_frame(id.clone(), "r", "qs-cancel-x", a.clone()))
+        .await;
     assert_eq!(start(&t, &id, &a).await, Err("not_queued"));
     assert_eq!(turns(&t, &id).len(), 1);
 }
@@ -136,10 +113,8 @@ async fn a_fenced_thread_refuses_a_queued_start_first() {
     let id = start_user_thread(&t, "qs-fence", None).await;
     *fail_type.lock().unwrap() = Some("run.started");
     let a = t
-        .host
-        .command(send_frame(&id, "qs-fence-1", InputMode::Followup))
+        .command_ok(send_frame(&id, "qs-fence-1", InputMode::Followup))
         .await
-        .unwrap()
         .input_id
         .unwrap();
     tokio::time::sleep(Duration::from_millis(200)).await;
@@ -148,17 +123,13 @@ async fn a_fenced_thread_refuses_a_queued_start_first() {
 }
 
 async fn cancel(t: &T, id: &ThreadId, input: &InputId, key: &str) {
-    t.host
-        .command(ClientFrame::CancelQueued {
-            machine: None,
-            req_id: format!("r-{key}"),
-            client_request_id: key.into(),
-            thread_id: id.clone(),
-            input_id: input.clone(),
-            expected_queue_revision: None,
-        })
-        .await
-        .unwrap();
+    t.command_ok(cancel_frame(
+        id.clone(),
+        format!("r-{key}"),
+        key,
+        input.clone(),
+    ))
+    .await;
 }
 
 /// A stopped thread whose only run slot another thread holds: a queued start of `b` is accepted

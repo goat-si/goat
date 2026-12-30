@@ -1,42 +1,35 @@
 //! Wave 21-R R2 regressions reachable through the Wave 20-R API: thread links, dotted app ids, turn card ids and
 //! titles, and search scores. The tests that keep something as text or out of a list guard what already held.
 
+use super::context_serializer::derived_input;
 use super::tests::base_fold_node;
 use super::*;
 
 fn thread_record(mention_id: &str, thread_id: &str, title: &str) -> ComposerContextRecordInput {
+    let kind = ComposerContextRecordKind::Thread;
     ComposerContextRecordInput {
-        kind: ComposerContextRecordKind::Thread,
-        mention_id: mention_id.to_owned(),
-        primary_id: thread_id.to_owned(),
-        secondary_id: None,
         label: Some(title.to_owned()),
-        secondary_label: None,
-        url: None,
-        browser_instance_id: None,
-        machine_node_id: None,
-        machine_name: None,
-        bot_id: None,
-        bot_name: None,
-        always_attach: false,
+        ..derived_input(kind, thread_id.to_owned(), mention_id.to_owned())
     }
 }
 
-fn send(text: &str, records: &[ComposerContextRecordInput]) -> PreparedComposerMessage {
-    prepare_composer_message_for_send(
-        ComposerSendPath::SendInput,
-        text,
-        records,
-        ComposerSendSerializeOptions::default(),
-    )
-    .unwrap()
+pub(super) fn send_on(
+    path: ComposerSendPath,
+    text: &str,
+    records: &[ComposerContextRecordInput],
+) -> PreparedComposerMessage {
+    prepare_composer_message_for_send(path, text, records, Default::default()).unwrap()
+}
+
+pub(super) fn send(text: &str, records: &[ComposerContextRecordInput]) -> PreparedComposerMessage {
+    send_on(ComposerSendPath::SendInput, text, records)
 }
 
 fn records_of(prepared: &PreparedComposerMessage) -> serde_json::Value {
     serde_json::from_str(&prepared.context_records_json).unwrap()
 }
 
-fn tool_item(tool: &str, input: &str, output: &str) -> TurnThreadItemInput {
+pub(super) fn tool_item(tool: &str, input: &str, output: &str) -> TurnThreadItemInput {
     TurnThreadItemInput {
         run_id: Some("run".to_owned()),
         item_id: "item".to_owned(),
@@ -49,15 +42,13 @@ fn tool_item(tool: &str, input: &str, output: &str) -> TurnThreadItemInput {
     }
 }
 
-fn mention_at_end(text: &str) -> Option<ComposerTriggerMatch> {
+pub(super) fn mention_at_end(text: &str) -> Option<ComposerTriggerMatch> {
     detect_composer_trigger(
         text,
         text.encode_utf16().count() as u32,
         ComposerSurface::Thread,
     )
 }
-
-// ---- Links ----
 
 #[test]
 fn thread_links_become_thread_records() {
@@ -165,15 +156,6 @@ fn dotted_and_encoded_app_links_become_app_records() {
 }
 
 #[test]
-fn an_app_link_may_leave_a_path_unescaped() {
-    let prepared = send("[Editor](goat-context://v1/app//opt/editor.desktop)", &[]);
-    assert_eq!(
-        records_of(&prepared)[0]["appBundleId"],
-        "/opt/editor.desktop"
-    );
-}
-
-#[test]
 fn an_app_link_without_a_readable_id_stays_text() {
     let text = "[Gone](goat-context://v1/app/app_1) [Bad](goat-context://v1/app/%zz)";
     let prepared = send(text, &[]);
@@ -197,8 +179,6 @@ fn a_long_korean_title_is_still_a_link() {
     let prepared = send(&format!("[{title}](goat-thread://v1/thr_a)"), &[]);
     assert_eq!(records_of(&prepared)[0]["title"], title);
 }
-
-// ---- Mentions and triggers ----
 
 #[test]
 fn mention_queries_accept_thread_links() {
@@ -236,46 +216,6 @@ fn long_app_ids_and_thread_links_keep_the_trigger_open() {
     assert_eq!(mention_at_end(&format!("@app:{}", "a".repeat(600))), None);
 }
 
-// ---- Turn cards ----
-
-#[test]
-fn an_async_task_result_gets_a_card() {
-    let targets = collect_turn_thread_targets(&[tool_item(
-        "goat_call",
-        r#"{"path":"task.create","args":{"title":"Audit"}}"#,
-        r#"{"status":"ok","value":{"started":{"childThreadId":"thr_c"},"taskId":"thr_c","childThreadId":"thr_c"}}"#,
-    )]);
-    assert_eq!(targets.len(), 1);
-    assert_eq!(targets[0].thread_id, "thr_c");
-    assert_eq!(targets[0].title.as_deref(), Some("Audit"));
-    assert!(targets[0].is_subagent);
-}
-
-#[test]
-fn each_created_thread_keeps_its_title() {
-    let targets = collect_turn_thread_targets(&[tool_item(
-        "goat_create_threads",
-        r#"{"title":"Shared"}"#,
-        r#"{"threads":[{"threadId":"a","title":"One"},{"threadId":"b"}]}"#,
-    )]);
-    assert_eq!(targets[0].title.as_deref(), Some("One"));
-    assert_eq!(targets[1].title, None);
-}
-
-// ---- Scores ----
-
-#[test]
-fn scores_match_the_shared_search_ranking() {
-    let score = |query: &str, text: &str| score_composer_text(query, text, &[], None, 0.0);
-    assert_eq!(score("fix", "-fix"), Some(0.82)); // boundary at 1: 4 + 2 + 1 = 7
-    assert_eq!(score("fix", "a-fix"), Some(0.62)); // boundary at 2: 4 + 4 + 2 = 10
-    let far = "the quick brown fox jumps over";
-    let near = |got: Option<f64>, want: f64| got.is_some_and(|g| (g - want).abs() < 1e-9);
-    assert!(near(score("over", far), 0.29)); // boundary at 26: 4 + 52 + 26 = 82
-    assert!(near(score("ver", far), 0.25)); // contains at 27: 10 + 54 + 27 = 91, at the floor
-    assert!(near(score("ac", "abc"), 0.475)); // fuzzy: gap 1 * 3 + span 1 + length 1 = 5
-}
-
 #[test]
 fn decomposed_hangul_matches_composed_text() {
     let decomposed = "\u{1112}\u{1161}\u{11ab}\u{1100}\u{1173}\u{11af}.txt"; // 한글.txt as macOS names it
@@ -288,21 +228,6 @@ fn decomposed_hangul_matches_composed_text() {
         Some(0.84)
     );
 }
-
-#[test]
-fn fold_keeps_subagents_out_of_every_list() {
-    let owner = base_fold_node("owner", "local", 10);
-    let mut sub = base_fold_node("sub", "local", 9);
-    sub.classification.parent_thread_id = Some("owner".to_owned());
-    sub.classification.lineage_relationship = Some("subagent".to_owned());
-    sub.is_running = true;
-    let fold = fold_nested_thread_tree(&[owner, sub], ThreadFoldOptions::default());
-    assert_eq!(fold.root_scoped_ids, vec!["local:owner"]);
-    assert!(fold.nested_children.is_empty());
-    assert!(fold.summaries.is_empty());
-    assert_eq!(fold.hidden_subagent_ids, vec!["local:sub"]);
-}
-// ---- New API: link options and serializers ----
 
 const MINTED: &str = "thr_0123456789abcdef0123456789abcdef";
 
@@ -474,59 +399,6 @@ fn written_links_read_back_as_the_same_target() {
     assert_eq!(serialize_composer_app_link("x", "a\u{7}b"), None);
 }
 
-// ---- New API: turn card labels ----
-
-#[test]
-fn cards_carry_the_model_and_provider_of_calls() {
-    let labels = |tool: &str, input: &str, output: &str| {
-        collect_turn_thread_targets(&[tool_item(tool, input, output)])
-            .into_iter()
-            .map(|t| (t.model_label, t.provider_label))
-            .collect::<Vec<_>>()
-    };
-    let pair = |m: &str, p: &str| (Some(m.to_owned()), Some(p.to_owned()));
-
-    // What actually ran wins over what was asked for.
-    assert_eq!(
-        labels(
-            "task.create",
-            r#"{"target":{"model":"asked","providerInstanceId":"asked"}}"#,
-            r#"{"childThreadId":"a","started":{"childThreadId":"a","model":"ran","providerInstanceId":"codex"}}"#
-        ),
-        vec![pair("ran", "codex")]
-    );
-    assert_eq!(
-        labels(
-            "goat_call",
-            r#"{"path":"thread.launch","args":"{\"modelSelection\":{\"instanceId\":\"claudeAgent\",\"model\":\"opus\"}}"}"#,
-            r#"{"threadId":"a"}"#
-        ),
-        vec![pair("opus", "claudeAgent")]
-    );
-    assert_eq!(
-        labels(
-            "thread.launch",
-            r#"{"model":"m","provider":"codex"}"#,
-            r#"{"threadId":"a"}"#
-        ),
-        vec![pair("m", "codex")]
-    );
-    // Rows take their own request, and the shared one when rows were dropped.
-    let input = r#"{"model":"shared","threads":[{"modelSelection":{"model":"m1","instanceId":"p1"}},{"title":"b"}]}"#;
-    assert_eq!(
-        labels(
-            "create_threads",
-            input,
-            r#"{"threads":[{"threadId":"a"},{"threadId":"b"}]}"#
-        ),
-        vec![pair("m1", "p1"), (Some("shared".to_owned()), None)]
-    );
-    assert_eq!(
-        labels("create_threads", input, r#"{"threads":[{"threadId":"b"}]}"#),
-        vec![(Some("shared".to_owned()), None)]
-    );
-}
-
 fn created(node: Option<&str>, name: Option<&str>) -> TurnThreadItemInput {
     TurnThreadItemInput {
         run_id: Some("run".to_owned()),
@@ -628,8 +500,6 @@ fn unplaced_mentions_keep_the_machine_either_names() {
     );
 }
 
-// ---- New API: launch fold ----
-
 fn launched(id: &str, by: &str, updated_at_ms: i64) -> ThreadFoldNodeInput {
     let mut node = base_fold_node(id, "local", updated_at_ms);
     node.classification.launched_by_kind = Some("launch".to_owned());
@@ -647,97 +517,6 @@ fn unfolded(parent: &str, total: u32, running: u32, attention: u32) -> LaunchUnf
 }
 
 #[test]
-fn fold_counts_children_that_keep_their_own_row() {
-    let owner = base_fold_node("owner", "local", 100);
-    let folded = launched("folded", "owner", 90);
-    let mut pinned = launched("pinned", "owner", 80);
-    pinned.classification.is_pinned = true;
-    pinned.is_running = true;
-    let mut detached = launched("detached", "owner", 70);
-    detached.classification.organized_parent_mode = OrganizedParentMode::Detached;
-    detached.has_pending_input = true;
-    // Launched by a hidden subagent: counted for the row that stands in for it.
-    let mut hidden = base_fold_node("hidden", "local", 60);
-    hidden.classification.parent_thread_id = Some("owner".to_owned());
-    let mut via_hidden = launched("via-hidden", "hidden", 50);
-    via_hidden.classification.is_pinned = true;
-
-    let fold = fold_nested_thread_tree(
-        &[owner, folded, pinned, detached, hidden, via_hidden],
-        ThreadFoldOptions::default(),
-    );
-    assert_eq!(
-        fold.root_scoped_ids,
-        vec![
-            "local:owner",
-            "local:pinned",
-            "local:detached",
-            "local:via-hidden"
-        ]
-    );
-    assert_eq!(fold.unfolded_by_parent, vec![unfolded("owner", 3, 1, 1)]);
-    assert!(fold.unfolded_escaped_by_parent.is_empty());
-    assert!(fold.escaped_children.is_empty());
-
-    // The host counts all four launches; the group shows the one that is folded.
-    let host = HostChildCounts {
-        total: 4,
-        running: 1,
-        needs_you: 1,
-    };
-    let group =
-        summarize_mixed_fold_with_unfolded(&fold.summaries[0], host, &fold.unfolded_by_parent[0]);
-    assert_eq!(group.summary_text, "1 thread");
-    let stale = summarize_mixed_fold_with_unfolded(
-        &fold.summaries[0],
-        HostChildCounts::default(),
-        &fold.unfolded_by_parent[0],
-    );
-    assert_eq!(stale.total_count, 1);
-}
-
-#[test]
-fn fold_reports_children_that_escape_a_snoozed_or_settled_parent() {
-    let mut snoozed = base_fold_node("snoozed", "local", 100);
-    snoozed.is_snoozed = true;
-    let mut running = launched("running", "snoozed", 90);
-    running.is_running = true;
-    let quiet = launched("quiet", "snoozed", 80);
-    let mut settled = base_fold_node("settled", "local", 70);
-    settled.is_settled = true;
-    let done = launched("done", "settled", 60);
-
-    let fold = fold_nested_thread_tree(
-        &[snoozed, running, quiet, settled, done],
-        ThreadFoldOptions::default(),
-    );
-    assert_eq!(fold.nested_children.len(), 1);
-    assert_eq!(fold.nested_children[0].scoped_id, "local:quiet");
-    let escaped = |id: &str, parent: &str, state, lift| EscapedLaunchChild {
-        scoped_id: format!("local:{id}"),
-        parent_scoped_id: format!("local:{parent}"),
-        kind: ThreadChildKind::LaunchedSubthread,
-        state,
-        lift,
-    };
-    assert_eq!(
-        fold.escaped_children,
-        vec![
-            escaped(
-                "running",
-                "snoozed",
-                LaunchChildState::Working,
-                Some(LaunchLift::Working)
-            ),
-            escaped("done", "settled", LaunchChildState::Finished, None),
-        ]
-    );
-    let counts = vec![unfolded("settled", 1, 0, 0), unfolded("snoozed", 1, 1, 0)];
-    assert_eq!(fold.unfolded_escaped_by_parent, counts);
-    assert_eq!(fold.unfolded_by_parent, counts);
-}
-
-#[test]
 fn threads_on_a_launch_loop_are_unfolded_but_not_escaped() {
     let fold = fold_nested_thread_tree(
         &[launched("a", "b", 2), launched("b", "a", 1)],
@@ -751,76 +530,6 @@ fn threads_on_a_launch_loop_are_unfolded_but_not_escaped() {
     );
 }
 
-// ---- New API: weighted fields and ranking ----
-
-fn field(text: &str, weight: f64) -> WeightedSearchField {
-    WeightedSearchField {
-        text: text.to_owned(),
-        weight,
-    }
-}
-
-#[test]
-fn every_weighted_field_can_match() {
-    let score = |query: &str, secondary: &[WeightedSearchField]| {
-        score_composer_fields(query, "Thread", &["alias".to_owned()], secondary)
-    };
-    let fields = [field("goat repo", 0.6), field("Mac Studio", 0.5)];
-    assert_eq!(score("goat", &fields), Some(0.92 * 0.6));
-    assert_eq!(score("mac", &fields), Some(0.92 * 0.5));
-    assert_eq!(score("alias", &fields), Some(0.96));
-    // Words may match in different fields.
-    assert_eq!(
-        score("goat mac", &fields),
-        Some((0.92 * 0.6 + 0.92 * 0.5) / 2.0 * 0.94)
-    );
-    assert_eq!(score("goat zzz", &fields), None);
-    assert_eq!(score("  ", &fields), Some(0.5));
-    // The best field counts, in any order.
-    assert_eq!(
-        score("mac", &[field("Mac", 0.2), field("Mac", 0.7)]),
-        Some(0.7)
-    );
-    for weight in [0.0, -1.0, f64::NAN, f64::INFINITY] {
-        assert_eq!(score("mac", &[field("Mac", weight)]), None);
-    }
-}
-
-#[test]
-fn ranking_orders_by_match_then_prior_then_sort_key() {
-    let row = |id: &str, primary: &str, prior: f64, sort_key: Option<&str>| ComposerRankCandidate {
-        id: id.to_owned(),
-        primary: primary.to_owned(),
-        aliases: Vec::new(),
-        secondary: vec![field("shared words", 0.5)],
-        prior,
-        sort_key: sort_key.map(str::to_owned),
-    };
-    let ranked = rank_composer_candidates(
-        "goat",
-        &[
-            row("prefix", "goat two", 6.0, None),
-            row("none", "zebra", 30.0, None),
-            row("exact", "goat", 1.0, None),
-            row("tie-b", "goat x", 6.0, Some("b")),
-            row("tie-a", "goat y", 6.0, Some("a")),
-            row("odd", "goat z", f64::NAN, None),
-        ],
-    );
-    let order: Vec<(&str, u32)> = ranked.iter().map(|r| (r.id.as_str(), r.index)).collect();
-    assert_eq!(
-        order,
-        vec![
-            ("exact", 2),
-            ("tie-a", 4),
-            ("tie-b", 3),
-            ("prefix", 0),
-            ("odd", 5)
-        ]
-    );
-    assert_eq!(ranked[0].score, 101.0);
-}
-
 #[test]
 fn latin_marks_fold_to_their_letters() {
     for (query, text) in [
@@ -832,93 +541,265 @@ fn latin_marks_fold_to_their_letters() {
     }
 }
 
-// ---- Bot cross-thread cards ----
-
-#[test]
-fn send_cards_name_the_bot_and_preview_from_the_row_or_the_result() {
-    let row = r#"{"threadId":"thr_b","messageId":"in_1","threads":[{"threadId":"thr_b","messageId":"in_1","title":"GOAT","threadKind":"bot","botId":"bot_1","botName":"GOAT","messagePreview":"Ship it"}]}"#;
-    let result = r#"{"status":"ok","value":{"threadId":"thr_b","inputId":"in_1","title":"GOAT","targetKind":"bot","targetBotId":"bot_1","targetBotName":"GOAT","messagePreview":"Ship it"}}"#;
-    for (output, omitted) in [(row, true), (result, false)] {
-        let mut item = tool_item("goat_call", r#"{"path":"thread.send"}"#, output);
-        item.output_omitted = omitted;
-        let cards = collect_turn_thread_targets(&[item]);
-        assert_eq!(cards.len(), 1, "{output}");
-        assert_eq!(cards[0].via, TurnThreadCardVia::Send);
-        assert_eq!(cards[0].target_bot_id.as_deref(), Some("bot_1"));
-        assert_eq!(cards[0].target_bot_name.as_deref(), Some("GOAT"));
-        assert!(cards[0].target_is_bot);
-        assert_eq!(cards[0].message_preview.as_deref(), Some("Ship it"));
-        assert_eq!(cards[0].placed, !omitted);
+pub(super) fn record(
+    kind: ComposerContextRecordKind,
+    id: &str,
+    label: &str,
+) -> ComposerContextRecordInput {
+    ComposerContextRecordInput {
+        kind,
+        ..thread_record("m1", id, label)
     }
 }
 
 #[test]
-fn a_thread_a_bot_only_started_is_not_a_bot() {
-    let output = r#"{"threadId":"thr_w","threads":[{"threadId":"thr_w","threadKind":"worker","botId":"bot_1","botName":"GOAT"}]}"#;
-    let cards = collect_turn_thread_targets(&[tool_item("thread.send", "{}", output)]);
-    assert!(!cards[0].target_is_bot);
-    assert_eq!(cards[0].target_bot_id, None);
-    assert_eq!(cards[0].target_bot_name, None);
+fn every_kind_reads_back_from_json_and_from_its_reference() {
+    use ComposerContextRecordKind::{App, Bot, Tab, Thread, Window};
+    let window = ComposerContextRecordInput {
+        secondary_id: Some("com.a(b)".to_owned()),
+        secondary_label: Some("편집기 [1]".to_owned()),
+        ..record(Window, "w:42", "메모 · 초안")
+    };
+    let remote = ComposerContextRecordInput {
+        machine_node_id: Some("node-1".to_owned()),
+        machine_name: Some("서재 Mac 🚀".to_owned()),
+        bot_id: Some("bot_1".to_owned()),
+        bot_name: Some("셔플".to_owned()),
+        ..record(Thread, "thr_a", "C:\\x [\\_] 🚀")
+    };
+    let tab = ComposerContextRecordInput {
+        url: Some("https://e.x/a (1)?q=한".to_owned()),
+        secondary_id: Some("env".to_owned()),
+        browser_instance_id: Some("b1".to_owned()),
+        ..record(Tab, "t1", "Docs `v2`")
+    };
+    let rows = [
+        (
+            window,
+            "[@편집기 &#91;1&#93; · 메모 · 초안](app:com.a%28b%29:w%3A42)",
+        ),
+        (
+            remote,
+            "[Bot: C:\\\\x &#91;\\\\_&#93; 🚀](thread:node-1:thr_a)",
+        ),
+        (
+            record(App, "/opt/에디터", "에디터"),
+            "[@에디터](app:%2Fopt%2F%EC%97%90%EB%94%94%ED%84%B0)",
+        ),
+        (tab, "[Docs 'v2'](https://e.x/a%20%281%29?q=한)"),
+        (bot_recipient_context_record("bot_1", "셔플"), "@셔플"),
+    ];
+    for (row, reference) in rows {
+        let json = encode_context_records(std::slice::from_ref(&row)).unwrap();
+        assert_eq!(validate_context_records(&json), Ok(1), "{json}");
+        assert_eq!(
+            decode_context_records(&json).unwrap(),
+            std::slice::from_ref(&row)
+        );
+        assert_eq!(format_context_reference(&row).unwrap(), reference);
+        if row.kind != Bot {
+            let by_id = send("[x](goat-context://v1/app/m1)", std::slice::from_ref(&row));
+            assert_eq!(
+                (by_id.text.as_str(), by_id.context_records_json),
+                (reference, json)
+            );
+        }
+        if matches!(row.kind, Tab | Bot) {
+            continue;
+        }
+        let read = context_draft_links(reference).remove(0).record.unwrap();
+        assert_eq!((read.kind, &read.primary_id), (row.kind, &row.primary_id));
+        assert_eq!(
+            (&read.label, &read.secondary_label),
+            (&row.label, &row.secondary_label)
+        );
+        assert_eq!(
+            (&read.secondary_id, &read.machine_node_id),
+            (&row.secondary_id, &row.machine_node_id)
+        );
+        let sent = send(reference, &[]);
+        assert_eq!(
+            (sent.text.as_str(), sent.context_record_count),
+            (reference, 1)
+        );
+        assert_eq!(send(reference, &[row]).text, reference);
+    }
 }
 
 #[test]
-fn send_previews_prefer_the_hosts_and_fall_back_to_the_call() {
-    let preview = |input: &str, output: &str| {
-        collect_turn_thread_targets(&[tool_item("thread.send", input, output)])[0]
-            .message_preview
-            .clone()
-    };
-    let older = r#"{"threadId":"a"}"#;
+fn record_lists_reject_or_drop_what_the_host_refuses() {
+    let app = |i: usize| format!(r#"{{"kind":"app","mentionId":"m{i}","appBundleId":"a{i}"}}"#);
+    let bot = r#"{"kind":"bot","mentionId":"b","botId":"1"}"#;
+    let list = |rows: &[String]| format!("[{}]", rows.join(","));
+    let many = list(&(0..33).map(app).collect::<Vec<_>>());
+    let too_many = ComposerContextError::TooManyRecords { count: 33, max: 32 };
+    assert_eq!(validate_context_records(&many), Err(too_many));
+    assert_eq!(decode_context_records(&many).unwrap().len(), 32);
+    let bots = list(&[bot.to_owned(), bot.replace("1", "2")]);
     assert_eq!(
-        preview(r#"{"text":"one\n two"}"#, older).as_deref(),
-        Some("one two")
+        validate_context_records(&bots),
+        Err(ComposerContextError::MultipleBotTargets)
     );
     assert_eq!(
-        preview(r#"{"message":"alias"}"#, older).as_deref(),
-        Some("alias")
+        validate_context_records(&list(&[bot.to_owned(), app(0)])),
+        Ok(2)
     );
-    assert_eq!(preview("{}", older), None);
-    assert_eq!(
-        preview(
-            r#"{"text":"key hunter2"}"#,
-            r#"{"threadId":"a","messagePreview":"key [REDACTED]"}"#
-        )
-        .as_deref(),
-        Some("key [REDACTED]")
-    );
-    let long = format!(r#"{{"text":"{}"}}"#, "한글🐐 ".repeat(200));
-    let cut = preview(&long, older).unwrap();
-    assert!(cut.chars().count() <= goat2_contracts::MESSAGE_PREVIEW_MAX_CHARS);
-    assert!(cut.ends_with('…'));
-
-    // Two messages to one thread are one card with the later text. A launch has no preview.
-    let send = |text: &str| {
-        tool_item(
-            "thread.send",
-            "{}",
-            &format!(r#"{{"threadId":"a","messagePreview":"{text}"}}"#),
-        )
-    };
-    let cards = collect_turn_thread_targets(&[send("first"), send("second")]);
-    assert_eq!(cards.len(), 1);
-    assert_eq!(cards[0].message_preview.as_deref(), Some("second"));
-    let launch = tool_item("thread.launch", r#"{"text":"brief"}"#, older);
-    assert_eq!(
-        collect_turn_thread_targets(&[launch])[0].message_preview,
-        None
-    );
+    let shared = list(&[bot.replace("\"b\"", "\"m0\""), app(0)]);
+    assert_eq!(validate_context_records(&shared), Ok(2));
+    for bad in [
+        r#"{"kind":"bot","mentionId":"m","botId":" "}"#,
+        r#"{"kind":"terminal","mentionId":"m"}"#,
+        r#"{"kind":"app","mentionId":"m"}"#,
+        r#"{"kind":"app","mentionId":"m","appBundleId":" "}"#,
+        r#"{"kind":"thread","mentionId":"m","threadId":"t","machine":{"nodeId":"no de","name":"N"}}"#,
+    ] {
+        assert!(
+            validate_context_records(&list(&[bad.to_owned()])).is_err(),
+            "{bad}"
+        );
+        let kept = decode_context_records(&list(&[bad.to_owned(), app(1)])).unwrap();
+        assert_eq!(kept.len(), 1, "{bad}");
+    }
+    for text in ["", "{}", "[1", "null"] {
+        assert!(decode_context_records(text).is_err(), "{text}");
+    }
 }
 
 #[test]
-fn a_thread_mention_picked_as_a_bot_keeps_the_bot() {
-    let text = "Ask [GOAT](goat-context://v1/thread/thread_1)";
-    let mut record = thread_record("thread_1", "thr_bot", "GOAT");
-    record.bot_id = Some("bot_1".to_owned());
-    record.bot_name = Some("GOAT".to_owned());
-    let wire = records_of(&send(text, &[record]));
-    assert_eq!(wire[0]["kind"], "thread");
-    assert_eq!(wire[0]["botId"], "bot_1");
-    assert_eq!(wire[0]["botName"], "GOAT");
-    let plain = records_of(&send(text, &[thread_record("thread_1", "thr_bot", "GOAT")]));
-    assert_eq!(plain[0].get("botId"), None);
+fn sent_text_follows_the_rules_both_phones_had() {
+    use ComposerContextRecordKind::{App, Tab};
+    let bad_node = ComposerContextRecordInput {
+        machine_node_id: Some("no\nde".to_owned()),
+        ..thread_record("t", "thr_a", "T")
+    };
+    let safari = record(App, "com.apple.Safari", "Safari");
+    let kept = |text: &'static str| (text, None, text, 0);
+    let rows = [
+        (
+            "[E](goat-context://v1/app//opt/e.app)",
+            None,
+            "[@E](app:%2Fopt%2Fe.app)",
+            1,
+        ),
+        (
+            "[`fix` it](goat-thread://v1/thr_a)",
+            None,
+            "[Thread: 'fix' it](thread:thr_a)",
+            1,
+        ),
+        (
+            "[Bot: Ops](thread:thr_a)",
+            None,
+            "[Bot: Ops](thread:thr_a)",
+            1,
+        ),
+        (
+            "[x](goat-thread://v1/thr_a)",
+            Some(bad_node),
+            "[x](goat-thread://v1/thr_a)",
+            0,
+        ),
+        (
+            "[@Safari](goat-context://v1/app/com.apple.Safari)",
+            None,
+            "[@Safari](app:com.apple.Safari)",
+            1,
+        ),
+        ("[Docs](goat-context://v1/tab/m1)", None, "Docs", 0),
+        (
+            "[Docs](goat-context://v1/tab/m1)",
+            Some(record(Tab, "t1", " ")),
+            "Docs",
+            1,
+        ),
+        (
+            "[L](goat-context://v1/window/m1)",
+            Some(record(App, &"가".repeat(3000), "L")),
+            "[L](goat-context://v1/window/m1)",
+            0,
+        ),
+        kept("[a](thread:thr_a) [b](app:com.b)"),
+        kept("[@L](app:https://e.x) [@M](app:a:)"),
+        kept("[Thread: x](thread:a%2Fb) [Thread: y](thread:n%20o:c)"),
+        kept("`[@S](app:s)` [@x ` y](app:s) `"),
+    ];
+    for (text, known, expected, count) in rows {
+        let sent = send(text, known.as_slice());
+        assert_eq!(
+            (sent.text.as_str(), sent.context_record_count),
+            (expected, count)
+        );
+    }
+
+    let mut other = safari.clone();
+    other.mention_id = "m2".to_owned();
+    let twice = "[a](goat-context://v1/app/m1) [b](goat-context://v1/app/m2)";
+    assert_eq!(send(twice, &[safari, other]).context_record_count, 1);
+
+    let gone =
+        "[A](goat-context://v1/app/app_1) [B](goat-context://v1/x/%zz) [C](goat-context://v2)";
+    assert_eq!(
+        send_on(ComposerSendPath::StartThread, gone, &[]).text,
+        "A B C"
+    );
+    assert_eq!(send(gone, &[]).text, gone);
+
+    // The recipient of a bot message stays when the limit drops other records.
+    let mut full: Vec<_> = (0..40)
+        .map(|i| record(App, &format!("a{i}"), "A"))
+        .collect();
+    full.push(bot_recipient_context_record("bot_1", "Ops"));
+    full.iter_mut().for_each(|r| r.always_attach = true);
+    let sent = send_on(ComposerSendPath::GoatBotSend, "hi", &full);
+    assert_eq!(
+        (sent.context_record_count, sent.bot_target_id.as_deref()),
+        (32, Some("bot_1"))
+    );
+    assert!(sent.context_records_json.contains(r#""kind":"bot""#));
+    assert_eq!(sent.stripped_record_count, 9);
+
+    let once = send("[go](capability:browser) 한글", &[]).text;
+    assert_eq!(send(&once, &[]).text, once);
+    let block = "<goat_context version=\"1\">\n<context kind=\"bot\" id=\"b\">\nx\n</context>\n</goat_context>";
+    let joined = send(&format!("[@Phone](capability:phone)\n\n{block}"), &[]).text;
+    assert_eq!(joined.matches("<goat_context").count(), 1);
+    assert!(joined.contains("id=\"b\"") && joined.contains("id=\"capability_phone\""));
+}
+
+#[test]
+fn draft_helpers_count_utf16_and_leave_quoted_text_alone() {
+    let text = "🚀 `코드` [@Phone](capability:phone) [창](goat-context://v1/thread/thread_1)";
+    assert_eq!(closed_code_ranges_utf16(text), [(3, 7)]);
+    let links = context_draft_links(text);
+    assert_eq!(
+        (links[0].range_start_utf16, links[0].range_end_utf16),
+        (8, 34)
+    );
+    assert_eq!(links[0].capability, Some(ComposerCapabilityKind::Phone));
+    assert_eq!(links[1].record.as_ref().unwrap().mention_id, "thread_1");
+    assert_eq!(context_plain_text(text), "🚀 `코드` @Phone 창");
+
+    let apps = ["Code", "Code Insiders"].map(|n| record(ComposerContextRecordKind::App, n, n));
+    let plain = "@code insiders와 @Code에서 (@BROWSER) `@phone` [a @phone](http://x) a@phone !@phone @browser.com @phones";
+    assert_eq!(
+        link_plain_mentions(plain, &apps),
+        "[@Code Insiders](app:Code%20Insiders)와 [@Code](app:Code)에서 ([@Browser](capability:browser)) `@phone` [a @phone](http://x) a@phone !@phone @browser.com @phones"
+    );
+
+    assert_eq!(context_mention_id("tab", "t_1"), "tab_t_1");
+    assert_ne!(
+        context_mention_id("tab", "탭/1"),
+        context_mention_id("tab", "창/1")
+    );
+    let id = context_mention_id("tab", &"가".repeat(500));
+    let link = serialize_composer_tab_link("[a]", &id).unwrap();
+    assert_eq!(context_draft_links(&link)[0].label, "[a]");
+    assert_eq!(serialize_composer_tab_link("a", "b c"), None);
+
+    let app = app_context_id("com.apple.Safari").unwrap();
+    assert_eq!(
+        app_id_of_context_id(&app).as_deref(),
+        Some("com.apple.Safari")
+    );
+    assert_eq!(app_context_id(&"a".repeat(62)), None);
 }

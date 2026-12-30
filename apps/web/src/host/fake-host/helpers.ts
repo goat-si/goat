@@ -83,7 +83,7 @@ export function redactAuthResponse(r: AuthResponse): AuthResponse {
 export function redactFrame(frame: ClientFrame): ClientFrame {
   if (frame.type === "terminal_input") return { ...frame, data: "<redacted>" };
   if (frame.type === "provider_auth_respond") return { ...frame, response: redactAuthResponse(frame.response) };
-  // A secret answer keeps only its kind (save, save_login, save_card, decline, reference).
+  // A secret answer keeps only its kind (save, save_login, save_card, use_saved_card, decline, reference).
   if (frame.type === "answer_secret_request") return { ...frame, answer: { type: frame.answer.type } as typeof frame.answer };
   if (frame.type === "set_provider_instance") {
     // Environment values are secrets and config values can be home paths: names only.
@@ -102,7 +102,8 @@ export function redactFrame(frame: ClientFrame): ClientFrame {
         : { ...frame.server, headers: redactEntries(frame.server.headers) };
     return { ...frame, server };
   }
-  if (frame.type === "create_secret" || frame.type === "rotate_secret") return { ...frame, value: "<redacted>" };
+  if (frame.type === "create_secret" || frame.type === "rotate_secret" || frame.type === "hold_composer_secret" || frame.type === "scrub_thread_secret") return { ...frame, value: "<redacted>" };
+  if (frame.type === "unlock_vault" && frame.passphrase !== undefined) return { ...frame, passphrase: "<redacted>" };
   if (frame.type === "bot_channel" && frame.request.op === "upsert_sidecar_slot" && frame.request.slot.bearerToken !== undefined) {
     return { ...frame, request: { ...frame.request, slot: { ...frame.request.slot, bearerToken: "<redacted>" } } };
   }

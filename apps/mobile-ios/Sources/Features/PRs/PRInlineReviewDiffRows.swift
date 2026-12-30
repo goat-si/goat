@@ -7,7 +7,7 @@ struct PRInlineReviewDiffRow: Identifiable, Equatable {
         case fileHeader(DiffFileSummaryItem, isFirst: Bool)
         case annotation(ReviewInlineAnnotation)
         case hunkHeader(String)
-        case line(path: String, index: Int, line: DiffLineItem)
+        case line(path: String, index: Int, line: DiffLineItem, highlights: [Range<Int>] = [])
     }
 
     let id: String
@@ -46,9 +46,11 @@ struct PRInlineReviewDiffInput: Equatable {
                 let context = hunk.heading?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 let header = context.isEmpty ? hunk.header : "\(hunk.header) \(context)"
                 rows.append(.init(id: "\(fileID)::hunk\(hunkOffset)", content: .hunkHeader(header)))
-                for line in hunk.lines {
+                let hunkWordHighlights = ReviewWordDiff.hunkHighlights(lines: hunk.lines)
+                for (lineOffset, line) in hunk.lines.enumerated() {
                     let lineID = PRInlineReviewDiffContent.lineAnchorID(path: path, lineIndex: index) + suffix
-                    rows.append(.init(id: lineID, content: .line(path: path, index: index, line: line)))
+                    let highlights = hunkWordHighlights[lineOffset] ?? []
+                    rows.append(.init(id: lineID, content: .line(path: path, index: index, line: line, highlights: highlights)))
                     for (position, note) in (notes.byLineIndex[index] ?? []).enumerated() {
                         rows.append(.init(id: "\(lineID)::note\(position)", content: .annotation(note)))
                     }

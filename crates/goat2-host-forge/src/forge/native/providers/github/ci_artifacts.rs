@@ -1,7 +1,5 @@
-//! pr.build_artifacts: the build artifacts of a pull request's workflow runs, and a look into one.
-//!
-//! Read-only. An archive is downloaded into memory within a size limit, checked by the workspace's
-//! ZIP inspector and never written to disk. Its signed download address is not logged or returned.
+//! `pr.build_artifacts` inspects size-limited workflow ZIPs in memory only. Never log or return
+//! the signed download URL.
 
 use super::super::transport::{Ctx, Rest, raw_failure};
 use super::super::{api, mapping::Key};
@@ -212,8 +210,7 @@ async fn download(
     })
 }
 
-/// Refuses an end record that names too many entries, or that is not in the plain (not ZIP64) form.
-/// Checked before the ZIP reader allocates anything for them.
+/// Reject ZIP64 or excessive entry counts before the ZIP reader allocates space.
 fn check_directory(bytes: &[u8]) -> Result<(), &'static str> {
     const END: &[u8] = b"PK\x05\x06";
     const ZIP64_LOCATOR: &[u8] = b"PK\x06\x07";

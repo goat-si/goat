@@ -1,5 +1,6 @@
 package si.goat.mobile
 
+import si.goat.mobile.testsupport.LinkedSecretStore
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -14,7 +15,6 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -32,17 +32,13 @@ import si.goat.mobile.core.transport.LiveGoatCoreClientReconnect
 import si.goat.mobile.core.ffi.NativeChangeKind
 import si.goat.mobile.core.ffi.NativeClientChange
 import si.goat.mobile.core.ffi.NativeShellCardRecord
-import si.goat.mobile.core.transport.PairingLinkParser
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.core.ffi.PenPairingHttpResponse
-import si.goat.mobile.features.threads.ThreadMessageKind
 import si.goat.mobile.core.ffi.UniFFINativeClientParsers
 import si.goat.mobile.features.pairing.pairing.PenPairingOutcome
 import si.goat.mobile.features.pairing.pairing.PenPairingRequest
 import si.goat.mobile.features.pairing.pairing.PenPairingView
 import si.goat.mobile.core.storage.SecureSecretStore
-import java.io.ByteArrayOutputStream
-import java.nio.charset.StandardCharsets
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -73,17 +69,6 @@ class M3IntAndroidRound5FixesTest {
         GoatCoreLog.testSink = null
     }
 
-    private class RecordingSecretStore : SecureSecretStore {
-        val entries = LinkedHashMap<String, String>()
-        override fun contains(key: String): Boolean = entries.containsKey(key)
-        override fun getString(key: String): String? = entries[key]
-        override fun putString(key: String, value: String): Boolean {
-            entries[key] = value
-            return true
-        }
-        override fun remove(key: String): Boolean = entries.remove(key) != null
-    }
-
     data class FakeRichText(val text: String)
     data class FakeNodeKind(val text: FakeRichText)
     data class FakeNode(val kind: FakeNodeKind)
@@ -109,7 +94,7 @@ class M3IntAndroidRound5FixesTest {
         val client = LiveGoatCoreClient(
             penChannel = PenChannel.DEV,
             bridge = bridge,
-            secretStore = RecordingSecretStore(),
+            secretStore = LinkedSecretStore(),
             ioDispatcher = dispatcher,
             clockMs = { 1_766_112_510_000L },
         )
@@ -131,7 +116,7 @@ class M3IntAndroidRound5FixesTest {
     @Test
     fun security_supersededPairingCallsPairCloseStoresNothingAndOpensNoSocket() = runBlocking {
         val bridge = FakeNativeClientBridge()
-        val secretStore = RecordingSecretStore()
+        val secretStore = LinkedSecretStore()
         val attempt1Polling = CountDownLatch(1)
         val releaseAttempt1 = CountDownLatch(1)
         val attempt1Polls = AtomicInteger(0)
@@ -500,7 +485,7 @@ class M3IntAndroidRound5FixesTest {
         val client = LiveGoatCoreClient(
             penChannel = PenChannel.DEV,
             bridge = bridge,
-            secretStore = RecordingSecretStore(),
+            secretStore = LinkedSecretStore(),
             ioDispatcher = dispatcher,
             clockMs = { 1_766_112_510_000L },
         )
@@ -516,28 +501,5 @@ class M3IntAndroidRound5FixesTest {
             ),
         )
         return client
-    }
-
-    private fun buildPenQrV2Link(seed: Int): String {
-        val out = ByteArrayOutputStream()
-        out.write(2)
-        out.write(ByteArray(16) { (seed + it).toByte() })
-        out.write(ByteArray(32) { (seed + 16 + it).toByte() })
-        out.write(ByteArray(32) { (seed + 48 + it).toByte() })
-        val expiresAt = 1_766_112_510L + 600L
-        out.write(((expiresAt ushr 24) and 0xFF).toInt())
-        out.write(((expiresAt ushr 16) and 0xFF).toInt())
-        out.write(((expiresAt ushr 8) and 0xFF).toInt())
-        out.write((expiresAt and 0xFF).toInt())
-        val relay = "wss://158-180-76-7.sslip.io".toByteArray(StandardCharsets.US_ASCII)
-        out.write(1)
-        out.write(relay.size)
-        out.write(relay)
-        out.write(1)
-        out.write(4)
-        out.write(byteArrayOf(100, 64, 1, (seed and 0xFF).toByte()))
-        out.write((47021 ushr 8) and 0xFF)
-        out.write(47021 and 0xFF)
-        return "goat2-dev://pair?pen=${PairingLinkParser.encodeBase64Url(out.toByteArray())}"
     }
 }

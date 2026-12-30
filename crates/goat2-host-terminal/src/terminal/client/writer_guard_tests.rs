@@ -231,6 +231,17 @@ async fn connect_rejects_oversize_hello_line() {
     }
 }
 
+fn dispatch_data(client: &HcClient, channel: u32, payload: Vec<u8>) {
+    dispatch(
+        &client.inner,
+        frame::Frame {
+            channel,
+            kind: frame::DATA,
+            payload,
+        },
+    );
+}
+
 #[tokio::test]
 async fn dispatch_bounds_early_buffer_prunes_dead_streams_and_shut_clears_early() {
     let (_reader, writer_half) = tokio::io::duplex(64);
@@ -238,14 +249,7 @@ async fn dispatch_bounds_early_buffer_prunes_dead_streams_and_shut_clears_early(
 
     // 1. Flooding an unattached channel in state.early must be capped and mark overflow.
     for i in 0..500u32 {
-        dispatch(
-            &client.inner,
-            frame::Frame {
-                channel: 99,
-                kind: frame::DATA,
-                payload: format!("chunk-{i}").into_bytes(),
-            },
-        );
+        dispatch_data(&client, 99, format!("chunk-{i}").into_bytes());
     }
     {
         let state = client.inner.state.lock().unwrap();
@@ -272,22 +276,8 @@ async fn dispatch_bounds_early_buffer_prunes_dead_streams_and_shut_clears_early(
     // 2. Dropping a stream receiver must prune its dead sender on next dispatch and not leak into early.
     let rx42 = client.open_stream(42);
     drop(rx42);
-    dispatch(
-        &client.inner,
-        frame::Frame {
-            channel: 42,
-            kind: frame::DATA,
-            payload: b"after-drop-1".to_vec(),
-        },
-    );
-    dispatch(
-        &client.inner,
-        frame::Frame {
-            channel: 42,
-            kind: frame::DATA,
-            payload: b"after-drop-2".to_vec(),
-        },
-    );
+    dispatch_data(&client, 42, b"after-drop-1".to_vec());
+    dispatch_data(&client, 42, b"after-drop-2".to_vec());
     {
         let state = client.inner.state.lock().unwrap();
         assert!(
@@ -301,14 +291,7 @@ async fn dispatch_bounds_early_buffer_prunes_dead_streams_and_shut_clears_early(
     }
 
     // 3. shut() must clear state.early.
-    dispatch(
-        &client.inner,
-        frame::Frame {
-            channel: 77,
-            kind: frame::DATA,
-            payload: b"orphan-early".to_vec(),
-        },
-    );
+    dispatch_data(&client, 77, b"orphan-early".to_vec());
     shut(&client.inner);
     {
         let state = client.inner.state.lock().unwrap();
@@ -360,14 +343,7 @@ async fn dispatch_caps_early_channels_and_bytes_and_open_stream_prunes_dead_send
 
     // 1. Byte cap per unattached channel triggers early_buffer_overflow even with few frames.
     for _ in 0..3 {
-        dispatch(
-            &client.inner,
-            frame::Frame {
-                channel: 500,
-                kind: frame::DATA,
-                payload: vec![b'x'; 1024 * 1024],
-            },
-        );
+        dispatch_data(&client, 500, vec![b'x'; 1024 * 1024]);
     }
     let mut rx500 = client.open_stream(500);
     assert!(matches!(
@@ -378,14 +354,7 @@ async fn dispatch_caps_early_channels_and_bytes_and_open_stream_prunes_dead_send
 
     // 2. Total unattached channel count is bounded by MAX_EARLY_CHANNELS.
     for ch in 1000..1100u32 {
-        dispatch(
-            &client.inner,
-            frame::Frame {
-                channel: ch,
-                kind: frame::DATA,
-                payload: b"hi".to_vec(),
-            },
-        );
+        dispatch_data(&client, ch, b"hi".to_vec());
     }
     {
         let state = client.inner.state.lock().unwrap();

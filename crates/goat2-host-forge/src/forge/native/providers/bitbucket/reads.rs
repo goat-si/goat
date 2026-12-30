@@ -16,18 +16,7 @@ const DIFF_MAX_BYTES: usize = 8 * 1024 * 1024;
 pub(super) const ACTIONS: [&str; 2] = ["merge", "close"];
 const VERDICTS: [&str; 3] = ["comment", "approve", "request-changes"];
 
-/// JavaScript's `encodeURIComponent`.
-pub(super) fn encode_component(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
-    for byte in value.bytes() {
-        if byte.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&byte) {
-            out.push(byte as char);
-        } else {
-            out.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    out
-}
+pub(super) use super::super::shared::uri::encode_component;
 
 /// A `workspace/slug` repository's API path (v1 `repositorySegments`).
 pub(super) struct Repo {
@@ -104,7 +93,6 @@ pub(super) fn change_request(pull_request: &PullRequest) -> ChangeRequest {
     }
 }
 
-/// The activity a timeline starts from.
 pub(super) struct Activity {
     pub comments: Vec<Value>,
     pub comments_truncated: bool,
@@ -291,9 +279,8 @@ impl Api {
         Ok((response.body, response.truncated))
     }
 
-    /// v1 provider `getChangeRequest`. v1 read its five parts concurrently: every first page went
-    /// out in this order, and continuation pages followed their own first page's answer. Reading
-    /// the first pages in order and the continuations after keeps that request order.
+    /// Preserve v1 `getChangeRequest` order by requesting all five initial parts before
+    /// following pagination links.
     pub(super) async fn detail(
         &self,
         bound: &Bound<'_>,

@@ -20,11 +20,7 @@ export interface MediaRevealFrameProps {
   readonly "data-markdown-copy"?: string | undefined;
 }
 
-/**
- * Inline-safe (`<span>`) media loading and reveal container that reserves exact aspect ratio
- * (zero CLS), gates its stepped compositor-only shimmer through `observeVisibleAnimation`,
- * supports static partial blur previews, and snaps instantly under reduced motion.
- */
+/** Reserve the aspect ratio to prevent layout shifts and animate the shimmer only while visible. */
 export function MediaRevealFrame({
   phase,
   aspectRatio,

@@ -97,6 +97,19 @@ describe("attachEarlierHistoryPrefetch", () => {
     expect(load).toHaveBeenCalledTimes(2);
   });
 
+  it("re-arms after a bare page advances progressKey even when oldestEntryId does not change", () => {
+    const { load, scrollTo, setGate } = harness({ progressKey: "seq:600" } as Partial<EarlierHistoryGate>);
+    scrollTo(200);
+    setGate({ loading: true });
+    runFrame();
+    runFrame();
+    expect(load).toHaveBeenCalledTimes(1);
+    // Page landed containing only hidden internal logs: oldestEntryId stays "e-1", but oldest loaded seq moved to 550.
+    setGate({ loading: false, oldestEntryId: "e-1", progressKey: "seq:550" } as Partial<EarlierHistoryGate>);
+    scrollTo(120);
+    expect(load).toHaveBeenCalledTimes(2);
+  });
+
   it("hears only upward navigations: never an opening, a downward wheel, a touch alone or a command", () => {
     const { load, scrollTo } = harness();
     scrollTo(100, { source: "command", releasesFollow: true });

@@ -49,7 +49,7 @@ enum SentSecretReferences {
 
     private static func tokens(in text: String) -> [Token] {
         guard text.contains("[secret:") || text.contains("vault:") else { return [] }
-        let code = ComposerContextSerializer.closedCodeRanges(in: text)
+        let code = ComposerContextWire.codeRanges(in: text)
         var found: [Token] = [], cursor = text.startIndex
         // Each marker is searched again only after it was passed, so many tokens stay cheap.
         var secret = text.range(of: "[secret:"), vault = text.range(of: "vault:")

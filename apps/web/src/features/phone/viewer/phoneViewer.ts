@@ -74,10 +74,7 @@ export function createPhoneViewer(options: {
   readonly model?: DeviceModelSource | null;
   readonly accessory?: DeviceAccessorySource | null;
   readonly foldAngle?: number | null;
-  /**
-   * Uploads a GPU snapshot into the source canvas's web frame renderer (frame.ts presentCanvasRgbaSnapshot); true when it
-   * did. Without it, or when it returns false, the snapshot is drawn through the source canvas's 2D context.
-   */
+  /** A missing or unsuccessful GPU upload falls back to the source canvas's 2D context. */
   readonly presentRgbaSnapshot?: (canvas: HTMLCanvasElement, pixels: Uint8Array, width: number, height: number, flipY: boolean) => boolean;
 }): PhoneViewer {
   const renderer = new WebGLRenderer({

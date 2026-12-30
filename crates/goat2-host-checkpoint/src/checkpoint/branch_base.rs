@@ -1,15 +1,8 @@
-//! The base a branch is compared with in the Changes tab's `branch` scope (lane P3-D), ported from
-//! v1 apps/server/src/vcs/GitVcsDriverCore.ts @ 916b5ccc1b2: `resolveComparisonBaseRef` (:1168-1186),
-//! `resolveTrackedRemoteBaseRef` (:1188-1203), `resolveBaseBranchForNoUpstream` (:1205-1315, with
-//! `allowRemoteOfCurrent`), `findPrimaryRemoteName` (:1056-1063), `resolveDefaultBranchName` /
-//! primaryDefaultBranch.ts:6-26 and `resolveReviewMergeBase` (:2729-2771); config keys from
-//! gitBranchBaseKeys.ts (`branch.<b>.goat2-merge-base`, legacy `t3-merge-base` and `gh-merge-base`) and
-//! their `-ref` companions. One git call per question, run as the checkpoint git runner does.
+//! Resolve the Changes tab's branch base and merge base from local refs and tracking config.
 use std::path::Path;
 
 use super::git::Git;
 
-/// v1 `DEFAULT_BASE_BRANCH_CANDIDATES` (GitVcsDriverCore.ts:205).
 const DEFAULT_BASE_BRANCH_CANDIDATES: [&str; 2] = ["main", "master"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -18,8 +11,7 @@ struct Base {
     comparison_ref: String,
 }
 
-/// Where the branch scope compares from: the base's name (`None`: none found, so HEAD, as v1) and
-/// the commit to diff from (`None`: HEAD).
+/// Missing base name or commit falls back to HEAD.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MergeBase {
     pub base_ref: Option<String>,
@@ -69,7 +61,7 @@ async fn remote_branch_exists(cwd: &Path, remote: &str, name: &str) -> bool {
     .await
 }
 
-/// v1 `resolveComparisonBaseRef`: a full ref, or `remote/branch` read as a remote ref.
+/// Interpret `remote/branch` as a remote ref.
 async fn comparison_base_ref(cwd: &Path, base_ref: &str) -> Option<Base> {
     let comparison_ref =
         if base_ref.starts_with("refs/heads/") || base_ref.starts_with("refs/remotes/") {
@@ -87,7 +79,7 @@ async fn comparison_base_ref(cwd: &Path, base_ref: &str) -> Option<Base> {
         })
 }
 
-/// v1 `resolveTrackedRemoteBaseRef`: the branch's upstream, when it is a remote branch.
+/// Return the upstream only if it is a remote branch.
 async fn tracked_remote_base_ref(cwd: &Path, ref_name: &str) -> Option<Base> {
     let full = stdout_line(
         cwd,
@@ -105,7 +97,7 @@ async fn tracked_remote_base_ref(cwd: &Path, ref_name: &str) -> Option<Base> {
     })
 }
 
-/// v1 `findPrimaryRemoteName`: `origin` when it exists, else the first remote git lists.
+/// Prefer `origin`, then Git's first remote.
 pub(super) async fn primary_remote(cwd: &Path) -> Option<String> {
     let out = Git::new(cwd, ["remote"]).allow_nonzero().run().await.ok()?;
     if out.code != 0 {
@@ -124,7 +116,6 @@ pub(super) async fn primary_remote(cwd: &Path) -> Option<String> {
     names.into_iter().next()
 }
 
-/// v1 `resolveDefaultBranchName` (`remoteHeadRefArgs`, `parseDefaultBranchFromRemoteHeadRef`).
 async fn remote_default_branch(cwd: &Path, remote: &str) -> Option<String> {
     let full = stdout_line(
         cwd,
@@ -141,8 +132,7 @@ async fn remote_default_branch(cwd: &Path, remote: &str) -> Option<String> {
     (!name.is_empty() && name != "HEAD").then(|| name.to_owned())
 }
 
-/// The recorded base of a branch and its full ref. Both come from one generation of keys, so a ref
-/// left by an earlier build never overrides a newer base.
+/// Pair base and ref from the same generation of config keys.
 async fn recorded_base(cwd: &Path, branch: &str) -> (Option<String>, Option<String>) {
     for key in ["goat2-merge-base", "t3-merge-base"] {
         let base = config(cwd, &format!("branch.{branch}.{key}")).await;
@@ -154,7 +144,6 @@ async fn recorded_base(cwd: &Path, branch: &str) -> (Option<String>, Option<Stri
     (None, None)
 }
 
-/// v1 `resolveBaseBranchForNoUpstream` with `allowRemoteOfCurrent: true` (the review path).
 async fn base_for_branch(cwd: &Path, ref_name: &str) -> Option<Base> {
     let (recorded, configured_ref) = recorded_base(cwd, ref_name).await;
     if let Some(configured) = configured_ref
@@ -261,8 +250,7 @@ async fn base_for_branch(cwd: &Path, ref_name: &str) -> Option<Base> {
     None
 }
 
-/// The folder's branch (`None` on a detached HEAD); an unborn branch has its name. The full ref with
-/// `refs/heads/` stripped, as v1 reads it: `--short` prints `heads/x` when a tag is also named `x` (review r1).
+/// Strip `refs/heads/` directly because `--short` adds `heads/` on a tag collision.
 pub async fn head_branch(cwd: &Path) -> Option<String> {
     stdout_line(cwd, &["symbolic-ref", "--quiet", "HEAD"])
         .await
@@ -270,8 +258,7 @@ pub async fn head_branch(cwd: &Path) -> Option<String> {
         .filter(|b| !b.is_empty())
 }
 
-/// v1 `resolveReviewMergeBase`: an explicit base (as the client named it) or the branch's base,
-/// then `git merge-base`; no base means HEAD. Err: the message the list shows.
+/// Diff from the explicit or configured base's merge base, falling back to HEAD.
 pub async fn review_merge_base(
     cwd: &Path,
     branch: Option<&str>,
@@ -297,7 +284,6 @@ pub async fn review_merge_base(
                 }),
             }
         }
-        // v1 readBranchChangeTotals: a branch renamed after HEAD was read has no base.
         None => match branch {
             Some(branch) if branch_exists(cwd, branch).await => base_for_branch(cwd, branch).await,
             _ => None,

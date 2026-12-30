@@ -45,6 +45,62 @@ const feedKey = (machine: MachineRef | null) => machine?.nodeId ?? "";
 const emptyView = (client: HostClient, nodeId: string): AccountView =>
   nodeId === "" && typeof client.watchSettings === "function" ? UNKNOWN_ACCOUNT_VIEW : NO_ACCOUNT_VIEW;
 
+function stringListEqual(a: readonly string[], b: readonly string[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+function stringRecordEqual(a: Readonly<Record<string, string>>, b: Readonly<Record<string, string>>): boolean {
+  if (a === b) return true;
+  const keys = Object.keys(a);
+  if (keys.length !== Object.keys(b).length) return false;
+  for (const k of keys) if (!Object.prototype.hasOwnProperty.call(b, k) || a[k] !== b[k]) return false;
+  return true;
+}
+
+function stringListRecordEqual(
+  a: Readonly<Record<string, readonly string[]>>,
+  b: Readonly<Record<string, readonly string[]>>,
+): boolean {
+  if (a === b) return true;
+  const keys = Object.keys(a);
+  if (keys.length !== Object.keys(b).length) return false;
+  for (const k of keys) {
+    const av = a[k];
+    const bv = b[k];
+    if (av === undefined || bv === undefined || !stringListEqual(av, bv)) return false;
+  }
+  return true;
+}
+
+function accountPolicyEqual(a: AccountPolicy | undefined, b: AccountPolicy | undefined): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.automaticAccountSwitching === b.automaticAccountSwitching &&
+    a.excludeApiKeysFromAutoSwitch === b.excludeApiKeysFromAutoSwitch &&
+    a.codexAllowExtraCredits === b.codexAllowExtraCredits &&
+    a.claudeOAuthUsageChecks === b.claudeOAuthUsageChecks &&
+    a.runningSessionSwitchPolicy === b.runningSessionSwitchPolicy
+  );
+}
+
+function accountViewEqual(a: AccountView, b: AccountView): boolean {
+  if (a === b) return true;
+  if (a.unknown !== b.unknown) return false;
+  if (!stringListEqual(a.order, b.order)) return false;
+  if (a.accounts === b.accounts) return true;
+  if (!a.accounts || !b.accounts) return false;
+  return (
+    stringRecordEqual(a.accounts.defaults, b.accounts.defaults) &&
+    stringListRecordEqual(a.accounts.order, b.accounts.order) &&
+    stringListRecordEqual(a.accounts.paused, b.accounts.paused) &&
+    accountPolicyEqual(a.accounts.policy, b.accounts.policy)
+  );
+}
+
 function subscribeView(client: HostClient, machine: MachineRef | null, notify: () => void): () => void {
   const byMachine = feeds.get(client) ?? new Map<string, Feed>();
   feeds.set(client, byMachine);
@@ -65,16 +121,24 @@ function subscribeView(client: HostClient, machine: MachineRef | null, notify: (
       const read = keeps ? readAccountSettings(settings) : null;
       const next: AccountView = { order: settings.providerOrder ?? [], accounts: read && { ...read.prefs, policy: read.policy } };
       // Most settings frames change something else, and must not render every chip.
-      if (JSON.stringify(next) === JSON.stringify(opened.view)) return;
+      if (accountViewEqual(next, opened.view)) return;
       opened.view = next;
       for (const listener of [...opened.listeners]) listener();
     };
     const take = (next: HostSettings | null) => { settings = next ?? settings; update(); };
+    // multiAccountSettings is a host_status flag: watch host_status directly on real HostClient instead of waking at
+    // 60Hz on every streaming text_append via client.subscribe (keep subscribe fallback for minimal test doubles).
+    const stopStatus =
+      typeof client.watchHostStatus === "function"
+        ? client.watchHostStatus(() => update())
+        : typeof client.subscribe === "function"
+          ? client.subscribe(update)
+          : null;
     const stops = [
       machine
         ? typeof client.watchMachineSettings === "function" ? client.watchMachineSettings(machine, (state) => take(state.status === "live" ? state.settings : null)) : null
         : typeof client.watchSettings === "function" ? client.watchSettings(take) : null,
-      typeof client.subscribe === "function" ? client.subscribe(update) : null,
+      stopStatus,
     ];
     opened.stop = () => { for (const stop of stops) stop?.(); };
   }

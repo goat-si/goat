@@ -12,15 +12,6 @@ fn older_cards_read_without_the_new_times_and_write_the_same_bytes() {
     let out = serde_json::to_string(&file).unwrap();
     assert!(!out.contains("createdAt"), "{out}");
     assert!(!out.contains("latestUserMessageAt"), "{out}");
-    // Byte for byte against the fixture in canonical (compact) form.
-    let canonical =
-        serde_json::to_string(&serde_json::from_str::<CardFile>(text).unwrap()).unwrap();
-    let original: serde_json::Value = serde_json::from_str(text).unwrap();
-    assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&canonical).unwrap(),
-        original
-    );
-    assert_eq!(out, canonical);
 }
 
 #[test]

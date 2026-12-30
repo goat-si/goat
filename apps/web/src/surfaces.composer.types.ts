@@ -8,9 +8,7 @@ export type ComposerUploadItem = { id: string; type: "image" | "file"; name: str
 export type ComposerUploads = { available: boolean; add: (files: File[]) => void; addSnapShot?: (result: Extract<import("./env.d.ts").DesktopSnapShotCaptureResult, { readonly ok: true }>) => void; addPastedText?: (input: { readonly pasteChipId: string; readonly fileName: string; readonly text: string }) => string | null; remove: (id: string) => void; removeByPasteChipId?: (pasteChipId: string) => void; retry: (id: string) => void; clearSent: (sentAttachmentIds?: ReadonlyArray<string>, sentPasteChipIds?: ReadonlyArray<string>) => void; readyPasteChipIdsFor?: (sentAttachments: ReadonlyArray<import("@goat2/contracts-rs").ChatAttachmentInput>) => ReadonlySet<string>; items: ComposerUploadItem[]; attachments: import("@goat2/contracts-rs").ChatAttachmentInput[]; pending: boolean; hasFailed: boolean; sendInFlight?: boolean; beginSend?: () => (() => void) | null };
 export declare function useComposerAttachmentUploads(input: { threadId: string | null; machine?: import("@goat2/contracts-rs").MachineRef | null | undefined; draftKey?: string | null | undefined; anyThread?: boolean }): ComposerUploads;
 
-/** One open request as the dock reads it: a request.opened line (with its time). */
 export type V1DockRequest = import("@goat2/contracts-rs").RequestOpened & { readonly at?: string };
-/** What the dock sends back: resolve_request's outcome with answers / optionId. */
 export type V1DockResolve = { readonly requestId: string } & (
   | { readonly outcome: "answered"; readonly answers: Record<string, string | string[]> }
   | { readonly outcome: "answered"; readonly text: string }
@@ -18,11 +16,7 @@ export type V1DockResolve = { readonly requestId: string } & (
   | { readonly outcome: "resend" | "dropped" }
   | { readonly outcome: "accept" | "acceptForSession" | "acceptAlways" | "decline" | "cancel" }
 );
-/**
- * The needs-you dock (lane F, structure/70): GOAT 2's open requests in the composer's top drawer with v1's panels
- * (ComposerPendingApprovalPanel / Actions, ComposerPendingUserInputPanel, ComposerPrimaryActions). Render drawer inside
- * the composer frame and the returned element inside a V1Boundary.
- */
+/** Place the request drawer inside the composer frame and wrap the returned element in a V1Boundary. */
 export declare function useV1RequestDock(input: {
   readonly threadId: string | null;
   /** Target machine for remote thread commands (answer_secret_request, handoff_take_over, stop_thread). */
@@ -48,7 +42,6 @@ export declare function useV1RequestDock(input: {
   readonly botName?: string;
   /** Opens Settings > Computer use directly from the permission-needed dock card. */
   readonly onOpenComputerUseSettings?: () => void;
-  /** Optional locale override for Computer Use dock copy. */
   readonly locale?: CuaLocale;
   /** List every open request in place of the pager; an arrival is marked and never takes the composer. */
   readonly pendingList?: boolean;
@@ -75,7 +68,6 @@ export declare function useV1RequestDock(input: {
   readonly activeRequestId: string | null;
 };
 
-/** Thread context payload dropped onto V1ThreadComposer via pointer drag or HTML5 drag-and-drop (W5-S3). */
 export interface V1DroppedThreadContextRef {
   readonly threadId: string;
   readonly title?: string | undefined;
@@ -136,9 +128,7 @@ export declare const V1ThreadComposer: ComponentType<{
   readonly pinnedSkills?: ReadonlyArray<import("./composer/pinnedSkills.ts").PinnedSkill> | undefined;
   readonly folderDropRemote?: boolean | undefined;
   readonly workspaceCwd?: string | null | undefined;
-  /** W5-S3: Target identity key for v1 pointer-based thread context drag-and-drop. */
   readonly dropTargetKey?: string | undefined;
-  /** W5-S3: Called when one or more threads are dropped onto the composer surface. */
   readonly onDropThreadContext?: ((refs: ReadonlyArray<V1DroppedThreadContextRef>) => void) | null | undefined;
   /** The new thread's toolbar under the composer (v1 context strip). */
   readonly contextStrip?: ReactNode;
@@ -187,7 +177,6 @@ export declare const V1ThreadComposerBannerStack: ComponentType<{
   readonly usageLimit?: import("@goat2/client").UsageLimitRecovery | null;
   readonly onRetryUsageLimit?: (runId: string | null) => Promise<string | null>;
   readonly onDismissUsageLimit?: (requestId: string | null) => Promise<string | null>;
-  /** Opens the composer's model picker. */
   readonly onChangeModel?: () => void;
   readonly attachedAbove?: ReactNode;
   readonly hideBackgroundWorkBanner?: boolean | undefined;
@@ -214,13 +203,6 @@ export declare const V1QueuedMessagesBanner: ComponentType<{
   readonly queueHeld?: boolean | undefined;
   readonly queueRevision?: number | undefined;
 }>;
-
-/** Collects active direct same-machine child thread targets for stopping pending background subagents. */
-export declare function deriveStopAgentsTargetsForChildren(
-  parentThreadId: string,
-  cards: Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>,
-  parentScope?: import("@goat2/contracts-rs").ThreadCard | { readonly nodeId: string } | null,
-): ReadonlyArray<import("@goat2/contracts-rs").StopAgentTarget>;
 
 /** Whether provider work an idle turn left running holds the turn open (GOAT 1 backgroundWorkHoldsCompletion over the
  * background-work banner's tasks). The turn stays parked at idle: the banner shows the work, the timeline no live row. */
@@ -267,10 +249,8 @@ export declare function createV1ThreadChipInsertion(
 /** Expands composer capability markdown chips into GOAT 1 `<goat_context version="1">` payloads. */
 export declare function expandV1CapabilityChipsForSend(text: string): string;
 
-/** Collapses projected capability payloads back into editable composer capability markdown chips. */
 export declare function collapseV1CapabilityContextForDraft(text: string): string;
 
-/** Collapsed pasted-text `.txt` chip stored alongside a composer draft (W5-S1). */
 export interface V1LargePasteChip {
   readonly id: string;
   readonly text: string;
@@ -285,7 +265,6 @@ export interface V1LargePasteChip {
   readonly canInlineUnwrap: boolean;
 }
 
-/** Persistent stashed prompt entry (W5-S1). */
 export interface V1PromptStashEntry {
   readonly id: string;
   readonly createdAt: string;
@@ -296,7 +275,6 @@ export interface V1PromptStashEntry {
 /** Trigger kinds detected in the composer (@/#/$//, W5-S2). */
 export type V1ComposerTriggerKind = "path" | "pull-request" | "slash-command" | "skill";
 
-/** Trigger match anchored in the TipTap editor document (W5-S2). */
 export interface V1ComposerTriggerMatch {
   readonly kind: V1ComposerTriggerKind;
   readonly query: string;
@@ -307,13 +285,11 @@ export interface V1ComposerTriggerMatch {
   readonly hasTrailingSpace: boolean;
 }
 
-/** Trigger lifecycle event emitted by V1ComposerEditor (W5-S2). */
 export interface V1ComposerTriggerEditorEvent {
   readonly type: "edit" | "caret" | "reset";
   readonly trigger: V1ComposerTriggerMatch | null;
 }
 
-/** Inline chip payload accepted by V1ComposerEditorHandle.replaceTriggerWithChip (W5-S2). */
 export type V1ComposerChipInsertion =
   | { readonly type: "composer-mention"; readonly attrs: { readonly path: string; readonly pathKind: "file" | "directory"; readonly label: string; readonly source: string } }
   | { readonly type: "composer-skill"; readonly attrs: { readonly name: string; readonly label: string; readonly source: string } }
@@ -324,7 +300,6 @@ export type V1ComposerChipInsertion =
   | { readonly type: "composer-app"; readonly attrs: { readonly bundleId: string; readonly name: string; readonly bundlePath?: string | undefined; readonly iconUrl?: string | undefined; readonly windowId: string; readonly windowTitle: string; readonly label: string; readonly source: string } }
   | { readonly type: "composer-capability"; readonly attrs: { readonly capability: "browser" | "computer-use" | "phone"; readonly contextId: "capability_browser" | "capability_computer-use" | "capability_phone"; readonly label: "Browser" | "Computer" | "Phone"; readonly source: string } };
 
-/** 7-source unified composer skill catalog classification (G37 + D-2026-12-01-Q). */
 export type V1ComposerSkillSourceKind =
   | "workspace"
   | "goat"
@@ -371,7 +346,6 @@ export interface V1ProviderSlashCommand {
   readonly input?: { readonly hint: string } | undefined;
 }
 
-/** Suggestion item rendered by V1ComposerTriggerMenu (W5-S2 + Web-S2/S3 + G37). */
 export type V1ComposerTriggerItem =
   | { readonly id: "capability_browser" | "capability_computer-use" | "capability_phone"; readonly kind: "capability"; readonly category: "Capabilities" | "Recent"; readonly capability: "browser" | "computer-use" | "phone"; readonly label: "Browser" | "Computer" | "Phone"; readonly description: string }
   | { readonly id: string; readonly kind: "path"; readonly category: "Files & folders" | "Recent"; readonly path: string; readonly pathKind: "file" | "directory"; readonly label: string; readonly description: string }
@@ -390,7 +364,6 @@ export type V1ComposerTriggerItem =
   | { readonly id: string; readonly kind: "issue"; readonly category: "Issues"; readonly number: number; readonly title: string; readonly url: string; readonly state: "open" | "closed"; readonly label: string; readonly description: string }
   | { readonly id: string; readonly kind: "pull-request"; readonly category: "Pull requests"; readonly number: number; readonly title: string; readonly url: string; readonly state?: "open" | "draft" | "merged" | "closed"; readonly label: string; readonly description: string };
 
-/** Imperative handle exposed by V1ComposerEditor (TipTap rich composer core, W5-S1/W5-S2/W5-S3). */
 export interface V1ComposerEditorHandle {
   readonly focus: () => void;
   readonly focusAtEnd: () => void;
@@ -410,7 +383,6 @@ export interface V1ComposerEditorHandle {
 export declare function addComposerFolders(input: { readonly folders: ReadonlyArray<File>; readonly editor: V1ComposerEditorHandle | null | undefined; readonly remote?: boolean | undefined }): void;
 export declare function notifyFileAttachmentsUnavailable(reason?: string | null): void;
 
-/** TipTap rich composer editor component (W5-S1/W5-S2/W5-S3). */
 export declare const V1ComposerEditor: import("react").ForwardRefExoticComponent<
   {
     readonly value: string;
@@ -531,7 +503,6 @@ export declare function useV1ProviderCommands(entry: import("@goat2/contracts-rs
   readonly refresh: () => void;
 };
 
-/** Prompt Stash badge, drawer menu, and footer stash button (W5-S1). */
 export declare const V1ComposerStashBadge: ComponentType<{
   readonly count: number;
   readonly menuOpen: boolean;
@@ -545,7 +516,6 @@ export declare const V1ComposerStashMenu: ComponentType<{
   readonly onClose: () => void;
 }>;
 
-/** Unified thread composer state hook (draft persistence, large pastes, ArrowUp/Down history, Prompt Stash; W5-S1). */
 export declare function useV1ThreadComposerState(input: {
   readonly threadId: string | null;
   readonly draftKey?: string | null;

@@ -8,17 +8,13 @@ const generationKey = "goat2.session-generation.v1";
 const digest = (parts: readonly unknown[]) => bytesToHex(sha256(new TextEncoder().encode(JSON.stringify(parts))));
 /** `host` names the host's UI fence (uiHostKey); equality is decided by endpoint and account only. */
 let verified: { endpoint: string; account: string; host: string } | null = null;
-/**
- * The owner of what a person keeps who uses the desktop app without signing in: no account's digest can equal it. The
- * host said itself that nobody is signed in, and the person chose to go on like that (syncHostAccount).
- */
+/** This sentinel cannot match an account digest. Local use requires both a signed-out host reply and user consent. */
 const LOCAL_USE = "local-use";
 /** The endpoint whose own answer was that nobody is signed in. */
 let signedOutEndpoint: string | null = null;
 /** The host refused the verified owner's token, which may only be out of date (hostRefusal.ts): nobody is confirmed. */
 let suspected = false;
 let blocked = false;
-/** This window has heard something about its account since it loaded (hostAccountAnswered). */
 let answered = false;
 /** Hosts this renderer already fenced after a signed-out account answer, so repeated answers do not write again. */
 const fencedHosts = new Set<string>();
@@ -49,20 +45,16 @@ export function confirmHostAccount(config: { baseUrl: string; token: string }, a
   answered = true;
 }
 
-/**
- * True once the host confirmed an account, said that nobody is signed in or refused this device, or a sign-in was started
- * in this window. While listeners hear the first confirmed account it is still false: what was typed before is theirs.
- */
+/** A host answer, refusal or sign-in attempt sets this flag. It stays false during the first confirmation
+ * so listeners can assign text typed before that reply to the confirmed owner. */
 export function hostAccountAnswered(): boolean {
   return answered;
 }
 
 const endpointDigest = (url: string, credential: string) => digest([new URL(url).origin.replace(/^ws/, "http"), credential]);
 
-/**
- * The verified owner's token was refused and may be out of date. The owner has no scope until the next answer: the same
- * account keeps its generation and gets its scope back, anything else ends it as usual (confirmHostAccount).
- */
+/** A stale token can cause refusal. Suspend scope until the host replies again.
+ * The same account regains its scope and generation. An owner change ends both. */
 export function suspectHostAccount(url: string, credential: string): void {
   const endpoint = endpointDigest(url, credential);
   // Whatever this process said before, it has to say again.
@@ -91,14 +83,9 @@ function hostKeyOf(baseUrl: string): string {
 const uiFenceKey = (host: string) => `goat2.ui-fence.v1.${digest([host])}`;
 const hostFence = (host: string) => localStorage.getItem(uiFenceKey(host)) ?? "";
 
-/**
- * The host's own "no account is signed in" answer, read with a credential, to a renderer with no verified owner (say,
- * the first one after an app restart: the person may have signed out while it was closed) fences that host's storage
- * and UI scopes, so signing in again starts fresh, as a sign-out seen by a running renderer does. A refused or missing
- * credential (401/403, a reloaded ?host= page whose token was scrubbed) says nothing about the account and fences
- * nothing. Only that host's scopes move: the origin-wide generation, which other tabs' owners on other hosts depend on,
- * is left alone. A marker that cannot be written refuses storage instead.
- */
+/** With no verified owner, fence this host's storage and UI only when it confirms sign-out with a valid token.
+ * Missing or refused credentials prove nothing. Keep the origin-wide generation for other tabs' hosts.
+ * Block storage if the fence cannot be written. */
 function fenceSignedOutHost(config: { baseUrl: string; token: string }) {
   if ((verified !== null && verified.account !== LOCAL_USE) || !config.token) return;
   const host = hostKeyOf(config.baseUrl);
@@ -123,13 +110,9 @@ export function hostStorageScope(desktop: boolean, url: string | null, credentia
   } catch { return null; }
 }
 
-/**
- * The owner scope of UI state (rail, pins, layout: main.tsx's UiStore). It needs the same verified owner as
- * hostStorageScope but leaves out the credential, which the host makes anew on every server start. A desktop window
- * only ever talks to its own app's host, which its app origin already names, so the host URL (its port) is left out
- * too; a ?host= page keeps one scope per host origin. Sign-out and account changes still rotate the generation, and a
- * signed-out account answer to a renderer with no owner yet moves that host's fence (fenceSignedOutHost).
- */
+/** Verify the owner with the current credential, then omit rotating tokens and desktop ports from the UI key
+ * so settings survive restarts. Browser hosts retain separate origins. Sign-out and account changes rotate
+ * the generation, while a signed-out reply without a verified owner moves only this host's fence. */
 export function hostUiScope(desktop: boolean, url: string | null, credential: string | null): string | null {
   if (!verified || !hostStorageScope(desktop, url, credential) || !url) return null;
   if (verified.account === LOCAL_USE) return localUseScope();
@@ -143,10 +126,7 @@ export function hostUiScope(desktop: boolean, url: string | null, credential: st
   } catch { return null; }
 }
 
-/**
- * The one place of this app's signed-out use, for whoever opens the app on this computer account without signing in. A
- * sign-in or sign-out moves neither it nor what is in it: the generation and the fence are about accounts.
- */
+/** Signed-out desktop use shares one scope per app origin, independent of account generations and fences. */
 export function localUseScope(): string {
   return digest(["goat2-local-use-v1", location.origin]);
 }
@@ -154,11 +134,8 @@ export function localUseScope(): string {
 /** The UI scope of each verified local client (set by HostProvider, read by ui-state/sessionUiStore.ts). */
 export const hostUiScopes = new WeakMap<object, string>();
 
-/**
- * The owner a desktop client's drafts and waiting messages belong to: its hostUiScope, which the same verified account
- * keeps when its host restarts with a new token or port. Only HostProvider sets it, for a client whose account the host
- * confirmed. Cards, the sealed queue and the prompt history stay under the credential's own storageScope.
- */
+/** HostProvider binds verified desktop drafts and waiting messages to the UI scope across token and port changes.
+ * Cards, sealed queues and prompt history remain scoped to the credential. */
 export const hostOwnerScopes = new WeakMap<object, string>();
 
 /** The scope of a client's drafts. A ?host= page, the hosted browser and an unverified client keep their storageScope. */

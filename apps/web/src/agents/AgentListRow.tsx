@@ -1,35 +1,8 @@
 import type { ReactNode } from 'react'
 import { V1AgentTimeLabel } from '../surfaces.ts'
-import { HintTooltip } from '../HintTooltip.tsx'
 import { useWebT, type WebTranslationKey } from '../i18n/index.ts'
-import { AgentAvatar, NeedsYouDot } from './AgentAvatar'
-import { agentName, agentTask } from './agentTitle'
+import { NeedsYouDot } from './AgentAvatar'
 import type { AgentEntry } from './model'
-import type { BotProfile, ServerProviderEntry } from '@goat2/contracts-rs'
-
-export function AgentListRow({ agent, onOpen, provider, bot, index = 0 }: {
-  agent: AgentEntry
-  onOpen?: (agent: AgentEntry) => void
-  provider?: ServerProviderEntry | null
-  bot?: BotProfile | null
-  index?: number
-}) {
-  const t = useWebT()
-  const name = agentName(agent, index)
-  const task = agentTask(agent.task)
-  const tooltip = [agent.model, agent.effort].filter(Boolean).join(' · ')
-  const content = <><span className="block truncate font-medium text-foreground">{name}</span>{task && <span className="block truncate text-xs text-muted-foreground">{task}</span>}</>
-  const uses = tooltip ? t('agents.row.uses', { model: tooltip }) : undefined
-  return (
-    <HintTooltip label={uses}>
-      <div data-agent-row={agent.key} className="flex min-w-0 items-center gap-2 rounded-lg px-2 py-1 text-sm text-muted-foreground">
-        <AgentAvatar agent={agent} provider={provider ?? null} bot={bot ?? null} />
-        {onOpen && (agent.canOpen || agent.canOpenDetail) ? <button type="button" aria-label={t('agents.row.open')} aria-description={uses} className="min-w-0 flex-1 rounded-sm text-left outline-none focus-visible:ring-1 focus-visible:ring-ring" onClick={() => onOpen(agent)}>{content}</button> : <span className="min-w-0 flex-1">{content}</span>}
-        <AgentRowStatus agent={agent} />
-      </div>
-    </HintTooltip>
-  )
-}
 
 function rowStatusKey(agent: AgentEntry): WebTranslationKey {
   if (agent.needsYou) return 'agents.row.status.waiting'

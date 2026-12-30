@@ -1,3 +1,5 @@
+use super::context_serializer::derived_input;
+use super::gap_tests::{mention_at_end, record, send, send_on, tool_item};
 use super::*;
 
 fn base_class_input(id: &str) -> ThreadChildClassificationInput {
@@ -37,6 +39,42 @@ pub(super) fn base_fold_node(id: &str, machine: &str, updated_at_ms: i64) -> Thr
     }
 }
 
+fn command(name: &str, description: &str) -> ProviderSlashCommandInput {
+    ProviderSlashCommandInput {
+        name: name.to_owned(),
+        description: description.to_owned(),
+    }
+}
+
+fn on_run(run: &str, mut items: Vec<TurnThreadItemInput>) -> Vec<TurnThreadItemInput> {
+    for (index, item) in items.iter_mut().enumerate() {
+        item.run_id = Some(run.to_owned());
+        item.item_id = format!("i{index}");
+    }
+    items
+}
+
+fn pass(text: &str) -> ComposerSlashRoute {
+    let text = text.to_owned();
+    ComposerSlashRoute::PassThrough { text }
+}
+
+fn labels_of(query: &str, context: &ComposerSlashContext) -> Vec<String> {
+    let menu = build_slash_command_menu(query, context);
+    menu.into_iter().map(|item| item.label).collect()
+}
+
+fn has_label(menu: &[String], label: &&str) -> bool {
+    menu.iter().any(|item| item == label)
+}
+
+fn machine(node_id: &str, name: &str) -> KnownMachineEntry {
+    KnownMachineEntry {
+        node_id: node_id.to_owned(),
+        name: name.to_owned(),
+    }
+}
+
 fn base_slash_ctx(surface: ComposerSurface) -> ComposerSlashContext {
     ComposerSlashContext {
         surface,
@@ -55,18 +93,9 @@ fn base_slash_ctx(surface: ComposerSurface) -> ComposerSlashContext {
         has_compactable_conversation: true,
         provider_driver: Some("codex".to_owned()),
         provider_commands: vec![
-            ProviderSlashCommandInput {
-                name: "compact".to_owned(),
-                description: "Compact conversation".to_owned(),
-            },
-            ProviderSlashCommandInput {
-                name: "goal".to_owned(),
-                description: "Run autonomous goal loop".to_owned(),
-            },
-            ProviderSlashCommandInput {
-                name: "fork".to_owned(),
-                description: "Provider fork".to_owned(),
-            },
+            command("compact", "Compact conversation"),
+            command("goal", "Run autonomous goal loop"),
+            command("fork", "Provider fork"),
         ],
         skills: vec![
             SlashSkillInput {
@@ -83,86 +112,6 @@ fn base_slash_ctx(surface: ComposerSurface) -> ComposerSlashContext {
             },
         ],
     }
-}
-
-// ============================================================================
-// R-20C: Classifier, Nested Tree Fold, Mixed Summaries, TurnThreadCards
-// ============================================================================
-
-#[test]
-fn classifies_root_sidechat_subagent_and_launched_subthread() {
-    // 1. Root
-    let root = classify_thread_child(&base_class_input("t-root"));
-    assert_eq!(root.kind, ThreadChildKind::Root);
-    assert_eq!(root.subagent_origin, None);
-    assert!(!root.folds_under_launcher_row);
-    assert!(!root.hidden_from_top_level_list);
-
-    // 2. SideChat wins even if parent or launchedBy is set
-    let mut sc = base_class_input("t-side");
-    sc.side_chat_of = Some("t-root".to_owned());
-    sc.parent_thread_id = Some("t-root".to_owned());
-    let sc_res = classify_thread_child(&sc);
-    assert_eq!(sc_res.kind, ThreadChildKind::SideChat);
-    assert!(sc_res.hidden_from_top_level_list);
-    assert!(!sc_res.folds_under_launcher_row);
-
-    // 3. Local parent subagent beats launchedBy (`cardShell.test.ts:42`)
-    let mut local_sub = base_class_input("t-sub");
-    local_sub.parent_thread_id = Some("t-root".to_owned());
-    local_sub.launched_by_kind = Some("launch".to_owned());
-    local_sub.launched_by_via = Some("thread_launch".to_owned());
-    local_sub.launched_by_thread_id = Some("t-root".to_owned());
-    let local_res = classify_thread_child(&local_sub);
-    assert_eq!(local_res.kind, ThreadChildKind::Subagent);
-    assert_eq!(local_res.subagent_origin, Some(SubagentOrigin::LocalParent));
-    assert!(local_res.hidden_from_top_level_list);
-    assert!(!local_res.folds_under_launcher_row);
-
-    // 4. Remote delegate_task subagent (`parent == null && via == delegate_task`)
-    let mut remote_sub = base_class_input("t-rsub");
-    remote_sub.launched_by_kind = Some("launch".to_owned());
-    remote_sub.launched_by_via = Some("delegate_task".to_owned());
-    remote_sub.launched_by_thread_id = Some("t-root".to_owned());
-    remote_sub.launched_by_environment_id = Some("mac-studio".to_owned());
-    let remote_res = classify_thread_child(&remote_sub);
-    assert_eq!(remote_res.kind, ThreadChildKind::Subagent);
-    assert_eq!(
-        remote_res.subagent_origin,
-        Some(SubagentOrigin::RemoteDelegated)
-    );
-    assert!(remote_res.is_remote_delegated);
-    assert!(remote_res.folds_under_launcher_row);
-
-    // 5. Provider-native subagent
-    let mut native_sub = base_class_input("t-native");
-    native_sub.is_provider_native = true;
-    let native_res = classify_thread_child(&native_sub);
-    assert_eq!(native_res.kind, ThreadChildKind::Subagent);
-    assert_eq!(
-        native_res.subagent_origin,
-        Some(SubagentOrigin::ProviderNative)
-    );
-
-    // 6. Lineage subagent
-    let mut lin_sub = base_class_input("t-lin");
-    lin_sub.lineage_relationship = Some("Subagent".to_owned());
-    let lin_res = classify_thread_child(&lin_sub);
-    assert_eq!(lin_res.kind, ThreadChildKind::Subagent);
-    assert_eq!(
-        lin_res.subagent_origin,
-        Some(SubagentOrigin::LineageSubagent)
-    );
-
-    // 7. Launched subthread (`launchedBy.kind == launch && via != delegate_task`)
-    let mut launched = base_class_input("t-launch");
-    launched.launched_by_kind = Some("launch".to_owned());
-    launched.launched_by_via = Some("thread_launch".to_owned());
-    launched.launched_by_thread_id = Some("t-root".to_owned());
-    let launch_res = classify_thread_child(&launched);
-    assert_eq!(launch_res.kind, ThreadChildKind::LaunchedSubthread);
-    assert!(launch_res.folds_under_launcher_row);
-    assert!(!launch_res.hidden_from_top_level_list);
 }
 
 #[test]
@@ -235,88 +184,28 @@ fn fold_tree_bridges_hidden_subagent_counts_mixed_fold_and_breaks_cycles() {
 }
 
 #[test]
-fn fold_tree_caps_visual_indent_at_four_and_escapes_snoozed_launcher() {
-    // 6-level deep chain
-    let mut chain = Vec::new();
-    for i in 0..=6 {
-        let mut node = base_fold_node(&format!("d{i}"), "local", 100 - i as i64);
-        if i > 0 {
-            node.classification.organized_parent_mode = OrganizedParentMode::Parent;
-            node.classification.organized_parent_thread_id = Some(format!("d{}", i - 1));
-        }
-        chain.push(node);
-    }
-    let res = fold_nested_thread_tree(&chain, ThreadFoldOptions::default());
-    assert_eq!(res.nested_children.len(), 6);
-    assert_eq!(res.nested_children[5].depth, 6);
-    assert_eq!(res.nested_children[5].visual_indent_depth, 4);
-
-    // Snoozed parent releases running child
-    let mut snoozed_parent = base_fold_node("p-snooze", "local", 100);
-    snoozed_parent.is_snoozed = true;
-    let mut running_child = base_fold_node("c-run", "local", 99);
-    running_child.classification.launched_by_kind = Some("launch".to_owned());
-    running_child.classification.launched_by_thread_id = Some("p-snooze".to_owned());
-    running_child.is_running = true;
-    let escaped = fold_nested_thread_tree(
-        &[snoozed_parent, running_child],
-        ThreadFoldOptions::default(),
-    );
-    assert_eq!(
-        escaped.root_scoped_ids,
-        vec!["local:p-snooze", "local:c-run"]
-    );
-    assert!(escaped.nested_children.is_empty());
-}
-
-#[test]
 fn turn_thread_cards_deduplicates_merges_and_resolves_machines() {
-    let items = vec![
-        TurnThreadItemInput {
-            run_id: Some("run-1".to_owned()),
-            item_id: "i1".to_owned(),
-            item_type: "thread_created".to_owned(),
-            status: None,
-            tool_name: None,
-            input_json: None,
-            output_json: None,
-            output_omitted: false,
-            target_thread_id: Some("thr-a".to_owned()),
-            title: Some("Worker A".to_owned()),
-            ..Default::default()
-        },
-        TurnThreadItemInput {
-            run_id: Some("run-1".to_owned()),
-            item_id: "i2".to_owned(),
-            item_type: "dynamic_tool".to_owned(),
-            status: Some("completed".to_owned()),
-            tool_name: Some("mcp__goat__goat_call".to_owned()),
-            input_json: Some(r#"{"path":"task.create","args":{"title":"Worker A"}}"#.to_owned()),
-            output_json: Some(
-                r#"{"status":"ok","value":{"threadId":"thr-a","peerNodeId":"peer-b","host":"Mac Studio"}}"#
-                    .to_owned(),
+    let items = on_run(
+        "run-1",
+        vec![
+            TurnThreadItemInput {
+                item_type: "thread_created".to_owned(),
+                target_thread_id: Some("thr-a".to_owned()),
+                title: Some("Worker A".to_owned()),
+                ..Default::default()
+            },
+            tool_item(
+                "mcp__goat__goat_call",
+                r#"{"path":"task.create","args":{"title":"Worker A"}}"#,
+                r#"{"status":"ok","value":{"threadId":"thr-a","peerNodeId":"peer-b","host":"Mac Studio"}}"#,
             ),
-            output_omitted: false,
-            target_thread_id: None,
-            title: None,
-            ..Default::default()
-        },
-        TurnThreadItemInput {
-            run_id: Some("run-1".to_owned()),
-            item_id: "i3".to_owned(),
-            item_type: "dynamic_tool".to_owned(),
-            status: Some("completed".to_owned()),
-            tool_name: Some("goat_thread_send".to_owned()),
-            input_json: Some(r#"{"threadId":"thr-a"}"#.to_owned()),
-            output_json: Some(
-                r#"{"threadId":"thr-a","peerNodeId":"peer-b","host":"Mac Studio"}"#.to_owned(),
+            tool_item(
+                "goat_thread_send",
+                r#"{"threadId":"thr-a"}"#,
+                r#"{"threadId":"thr-a","peerNodeId":"peer-b","host":"Mac Studio"}"#,
             ),
-            output_omitted: false,
-            target_thread_id: None,
-            title: None,
-            ..Default::default()
-        },
-    ];
+        ],
+    );
 
     let targets = collect_turn_thread_targets(&items);
     assert_eq!(targets.len(), 1);
@@ -327,47 +216,24 @@ fn turn_thread_cards_deduplicates_merges_and_resolves_machines() {
     assert_eq!(targets[0].node_id.as_deref(), Some("peer-b"));
 
     let known = vec![
-        KnownMachineEntry {
-            node_id: "peer-a".to_owned(),
-            name: "Laptop".to_owned(),
-        },
-        KnownMachineEntry {
-            node_id: "peer-b".to_owned(),
-            name: "Mac Studio".to_owned(),
-        },
-        KnownMachineEntry {
-            node_id: "peer-c".to_owned(),
-            name: "Mac Studio".to_owned(),
-        },
+        machine("peer-a", "Laptop"),
+        machine("peer-b", "Mac Studio"),
+        machine("peer-c", "Mac Studio"),
     ];
-    let exact = lookup_turn_thread_card_place(
-        "thr-a",
-        Some("Mac Studio"),
-        Some("peer-b"),
-        Some("peer-a"),
-        &known,
-        None,
-    );
+    let place = |node_id| {
+        let (host, local) = (Some("Mac Studio"), Some("peer-a"));
+        lookup_turn_thread_card_place("thr-a", host, node_id, local, &known, None)
+    };
+    let exact = place(Some("peer-b"));
     assert!(!exact.ambiguous);
     assert_eq!(exact.machine_node_id.as_deref(), Some("peer-b"));
     assert_eq!(exact.thread_id, "goat2-remote:peer-b:thr-a");
 
     // Duplicate machine name with no node_id fails closed (`ambiguous = true`).
-    let ambig = lookup_turn_thread_card_place(
-        "thr-a",
-        Some("Mac Studio"),
-        None,
-        Some("peer-a"),
-        &known,
-        None,
-    );
+    let ambig = place(None);
     assert!(ambig.ambiguous);
     assert_eq!(ambig.machine_node_id, None);
 }
-
-// ============================================================================
-// R-20D: Triggers (UTF-16 safe), Slash Menu & Router, Context Serializer
-// ============================================================================
 
 #[test]
 fn trigger_parser_handles_utf16_emoji_korean_currency_code_and_prefixes() {
@@ -382,7 +248,6 @@ fn trigger_parser_handles_utf16_emoji_korean_currency_code_and_prefixes() {
     assert_eq!(m.range_start_utf16, 6);
     assert_eq!(m.range_end_utf16, cursor_utf16);
 
-    // Replace cleanly with file link (UTF-16 safe)
     let replaced = replace_trigger_range_cleanly(
         text,
         m.range_start_utf16,
@@ -397,11 +262,9 @@ fn trigger_parser_handles_utf16_emoji_korean_currency_code_and_prefixes() {
         replaced.text.encode_utf16().count() as u32
     );
 
-    // Currency amounts must NOT trigger `$` skill menu
     for money in ["$5", "$10k", "$9.99", "($5)", "€100", "$1e3", "$.50", "$!"] {
-        let end = money.encode_utf16().count() as u32;
         assert_eq!(
-            detect_composer_trigger(money, end, ComposerSurface::Thread),
+            mention_at_end(money),
             None,
             "expected no skill trigger for {money}"
         );
@@ -409,7 +272,7 @@ fn trigger_parser_handles_utf16_emoji_korean_currency_code_and_prefixes() {
 
     // Valid `$` skill triggers (including paren boundary and Unicode currency symbol)
     let s1 = "Run ($cxc-loop";
-    let sm = detect_composer_trigger(s1, s1.len() as u32, ComposerSurface::Thread).unwrap();
+    let sm = mention_at_end(s1).unwrap();
     assert_eq!(sm.kind, ComposerTriggerKind::Skill);
     assert_eq!(sm.query, "cxc-loop");
 
@@ -421,10 +284,7 @@ fn trigger_parser_handles_utf16_emoji_korean_currency_code_and_prefixes() {
         None
     );
     let fenced = "> ```rust\n> @file:a";
-    assert_eq!(
-        detect_composer_trigger(fenced, fenced.len() as u32, ComposerSurface::Thread),
-        None
-    );
+    assert_eq!(mention_at_end(fenced), None);
 
     // Bare `@` never fetches CUA apps; `@app:` and `@q` do.
     assert!(!should_fetch_computer_use_targets(""));
@@ -432,12 +292,9 @@ fn trigger_parser_handles_utf16_emoji_korean_currency_code_and_prefixes() {
     assert!(should_fetch_computer_use_targets("app:"));
     assert!(should_fetch_computer_use_targets("safari"));
 
-    // `#` works on Thread, suppressed on BotChat
     let pr = "Fix (#123";
     assert_eq!(
-        detect_composer_trigger(pr, pr.len() as u32, ComposerSurface::Thread)
-            .unwrap()
-            .kind,
+        mention_at_end(pr).unwrap().kind,
         ComposerTriggerKind::PullRequest
     );
     assert_eq!(
@@ -445,7 +302,6 @@ fn trigger_parser_handles_utf16_emoji_korean_currency_code_and_prefixes() {
         None
     );
 
-    // Path words suppress `/`
     assert_eq!(
         detect_composer_trigger("/usr/bin", 4, ComposerSurface::Thread),
         None
@@ -466,21 +322,15 @@ fn slash_menu_and_router_handle_builtins_provider_skills_sidechat_and_botchat() 
     // Provider `/fork` is deduplicated because GOAT reserves `/fork`
     assert_eq!(labels.iter().filter(|&&l| l == "/fork").count(), 1);
 
-    // `/sk` surfaces all skills
     let sk = build_slash_command_menu("sk", &thread_ctx);
     assert!(sk.iter().any(|i| i.label == "/skill:cxc-loop"));
     assert!(sk.iter().any(|i| i.label == "/skill:goat:deploy"));
 
     // SideChat gates out `/side`, `/btw`, `/fork`, `/clear` (fixes W5-P0-8!)
     let side_ctx = base_slash_ctx(ComposerSurface::SideChat);
-    let side_labels: Vec<String> = build_slash_command_menu("", &side_ctx)
-        .into_iter()
-        .map(|i| i.label)
-        .collect();
-    assert!(!side_labels.contains(&"/side".to_owned()));
-    assert!(!side_labels.contains(&"/btw".to_owned()));
-    assert!(!side_labels.contains(&"/fork".to_owned()));
-    assert!(!side_labels.contains(&"/clear".to_owned()));
+    let side_labels = labels_of("", &side_ctx);
+    let hidden = ["/side", "/btw", "/fork", "/clear"];
+    assert!(!hidden.iter().any(|label| has_label(&side_labels, label)));
 
     // Typed send-intercept router handles `/side`, `/btw`, `/skill:<name>`, and SideChat gating
     assert_eq!(
@@ -498,15 +348,11 @@ fn slash_menu_and_router_handle_builtins_provider_skills_sidechat_and_botchat() 
     // Inside SideChat, `/side` is NOT intercepted as nested side chat
     assert_eq!(
         route_submitted_slash_command("/side nested", &side_ctx),
-        ComposerSlashRoute::PassThrough {
-            text: "/side nested".to_owned()
-        }
+        pass("/side nested")
     );
     assert_eq!(
         route_submitted_slash_command("/skill:cxc-loop run tests", &thread_ctx),
-        ComposerSlashRoute::PassThrough {
-            text: "$cxc-loop run tests".to_owned()
-        }
+        pass("$cxc-loop run tests")
     );
     assert_eq!(
         route_submitted_slash_command("/clear", &thread_ctx),
@@ -523,10 +369,7 @@ fn slash_menu_and_router_handle_builtins_provider_skills_sidechat_and_botchat() 
 
     // BotChat excludes coding-only provider commands (`/compact`, `/side`, etc.)
     let bot_ctx = base_slash_ctx(ComposerSurface::BotChat);
-    let bot_labels: Vec<String> = build_slash_command_menu("", &bot_ctx)
-        .into_iter()
-        .map(|i| i.label)
-        .collect();
+    let bot_labels = labels_of("", &bot_ctx);
     assert!(bot_labels.contains(&"/clear".to_owned()));
     assert!(bot_labels.contains(&"/model".to_owned()));
     assert!(bot_labels.contains(&"/goal".to_owned()));
@@ -541,64 +384,24 @@ fn context_serializer_fixes_phone_uri_validates_records_and_roundtrips_envelope(
         "goat-context://v1/phone-capability/capability_phone"
     );
 
-    // Draft with Phone + Browser + referenced remote Thread + orphaned App + Bot target
     let draft = "Use [@Phone](capability:phone) and [Browser](goat-context://v1/capability/capability_browser) with [Studio](goat-context://v1/thread/thr_1)";
     let records = vec![
         ComposerContextRecordInput {
-            kind: ComposerContextRecordKind::Thread,
-            mention_id: "thr_1".to_owned(),
-            primary_id: "thread-abc".to_owned(),
-            secondary_id: None,
             label: Some("Studio\nPlan".to_owned()),
-            secondary_label: None,
-            url: None,
-            browser_instance_id: None,
             machine_node_id: Some("mac-studio".to_owned()),
             machine_name: Some("Mac Studio".to_owned()),
-            bot_id: None,
-            bot_name: None,
-            always_attach: false,
+            ..derived_input(
+                ComposerContextRecordKind::Thread,
+                "thread-abc".to_owned(),
+                "thr_1".to_owned(),
+            )
         },
-        ComposerContextRecordInput {
-            kind: ComposerContextRecordKind::App,
-            mention_id: "orphan_app".to_owned(),
-            primary_id: "com.apple.Safari".to_owned(),
-            secondary_id: None,
-            label: Some("Safari".to_owned()),
-            secondary_label: None,
-            url: None,
-            browser_instance_id: None,
-            machine_node_id: None,
-            machine_name: None,
-            bot_id: None,
-            bot_name: None,
-            always_attach: false,
-        },
-        ComposerContextRecordInput {
-            kind: ComposerContextRecordKind::Bot,
-            mention_id: "bot_target".to_owned(),
-            primary_id: "bot_shuffle".to_owned(),
-            secondary_id: None,
-            label: Some("셔플".to_owned()),
-            secondary_label: None,
-            url: None,
-            browser_instance_id: None,
-            machine_node_id: None,
-            machine_name: None,
-            bot_id: None,
-            bot_name: None,
-            always_attach: true,
-        },
+        record(ComposerContextRecordKind::App, "com.apple.Safari", "Safari"),
+        bot_recipient_context_record("bot_shuffle", "셔플"),
     ];
 
     // On StartThread: orphan stripped + bot stripped (illegal on StartThread)
-    let prepared_start = prepare_composer_message_for_send(
-        ComposerSendPath::StartThread,
-        draft,
-        &records,
-        ComposerSendSerializeOptions::default(),
-    )
-    .unwrap();
+    let prepared_start = send_on(ComposerSendPath::StartThread, draft, &records);
     assert_eq!(prepared_start.stripped_record_count, 2);
     assert_eq!(prepared_start.context_record_count, 1);
     assert!(prepared_start.has_remote_thread_context);
@@ -614,45 +417,24 @@ fn context_serializer_fixes_phone_uri_validates_records_and_roundtrips_envelope(
             ComposerCapabilityKind::Browser
         ]
     );
-    assert!(
-        prepared_start
-            .text
-            .contains("[Capability: Phone; ref=capability_phone]")
+    let (sent, block) = prepared_start.text.split_once("\n\n").unwrap();
+    assert_eq!(
+        sent,
+        "Use [Capability: Phone; ref=capability_phone] and [Capability: Browser; ref=capability_browser] with [Thread: Studio Plan](thread:mac-studio:thread-abc)"
     );
-    assert!(prepared_start.text.contains("<goat_context version=\"1\">"));
-    assert!(
-        prepared_start
-            .text
-            .contains("[Thread: Studio Plan](thread:mac-studio:thread-abc)")
+    assert!(block.starts_with("<goat_context version=\"1\">\n<context kind=\"capability\""));
+    assert_eq!(
+        extract_goat_context_for_display(&prepared_start.text)
+            .unwrap()
+            .text,
+        "Use [Phone](goat-context://v1/phone-capability/capability_phone) and [Browser](goat-context://v1/capability/capability_browser) with [Thread: Studio Plan](thread:mac-studio:thread-abc)"
+    );
+    assert_eq!(
+        collapse_goat_context_for_draft(&prepared_start.text),
+        "Use [@Phone](capability:phone) and [@Browser](capability:browser) with [Thread: Studio Plan](thread:mac-studio:thread-abc)"
     );
 
-    // Display extraction restores canonical `goat-context://v1/phone-capability/capability_phone`
-    let extracted = extract_goat_context_for_display(&prepared_start.text).unwrap();
-    assert!(
-        extracted
-            .text
-            .contains("[Phone](goat-context://v1/phone-capability/capability_phone)")
-    );
-    assert!(
-        extracted
-            .text
-            .contains("[Browser](goat-context://v1/capability/capability_browser)")
-    );
-    assert!(!extracted.text.contains("<goat_context"));
-
-    // Draft collapse restores editable markdown chips
-    let collapsed = collapse_goat_context_for_draft(&prepared_start.text);
-    assert!(collapsed.contains("[@Phone](capability:phone)"));
-    assert!(collapsed.contains("[@Browser](capability:browser)"));
-
-    // On GoatBotSend: Bot record is preserved and routed
-    let prepared_bot = prepare_composer_message_for_send(
-        ComposerSendPath::GoatBotSend,
-        "Hello",
-        &records[2..3],
-        ComposerSendSerializeOptions::default(),
-    )
-    .unwrap();
+    let prepared_bot = send_on(ComposerSendPath::GoatBotSend, "Hello", &records[2..3]);
     assert_eq!(prepared_bot.bot_target_id.as_deref(), Some("bot_shuffle"));
     assert_eq!(prepared_bot.context_record_count, 1);
     assert!(
@@ -661,7 +443,6 @@ fn context_serializer_fixes_phone_uri_validates_records_and_roundtrips_envelope(
             .contains("\"kind\":\"bot\"")
     );
 
-    // Code block chips are NOT expanded
     let code_text = "```\n[@Phone](capability:phone)\n```";
     assert_eq!(expand_capability_chips_for_send(code_text), code_text);
 }
@@ -701,86 +482,59 @@ fn cgate_r1_regressions_p0_p1_p2_all_covered() {
     assert!(!ldel_cls.folds_under_launcher_row);
 
     // [P1-3] Canonical /mcp aliases, goat_call {resource, verb, arguments}, and OpenCode 2 prefix
-    let targets = collect_turn_thread_targets(&[
-        TurnThreadItemInput {
-            run_id: Some("r-mcp".to_owned()),
-            item_id: "i1".to_owned(),
-            item_type: "dynamic_tool".to_owned(),
-            status: Some("completed".to_owned()),
-            tool_name: Some("mcp__goat-direct__goat_task_create".to_owned()),
-            input_json: Some(r#"{"title":"Direct Task"}"#.to_owned()),
-            output_json: Some(r#"{"threadId":"t-1"}"#.to_owned()),
-            output_omitted: false,
-            target_thread_id: None,
-            title: None,
-            ..Default::default()
-        },
-        TurnThreadItemInput {
-            run_id: Some("r-mcp".to_owned()),
-            item_id: "i2".to_owned(),
-            item_type: "dynamic_tool".to_owned(),
-            status: Some("completed".to_owned()),
-            tool_name: Some("goat-thr123_goat_thread_create_many".to_owned()),
-            input_json: None,
-            output_json: Some(r#"{"threads":[{"threadId":"t-2"},{"threadId":"t-3"}]}"#.to_owned()),
-            output_omitted: false,
-            target_thread_id: None,
-            title: None,
-            ..Default::default()
-        },
-        TurnThreadItemInput {
-            run_id: Some("r-mcp".to_owned()),
-            item_id: "i3".to_owned(),
-            item_type: "dynamic_tool".to_owned(),
-            status: Some("completed".to_owned()),
-            tool_name: Some("goat.call".to_owned()),
-            input_json: Some(
-                r#"{"resource":"thread","verb":"launch","arguments":{"title":"RV"}}"#.to_owned(),
+    let targets = collect_turn_thread_targets(&on_run(
+        "r-mcp",
+        vec![
+            tool_item(
+                "mcp__goat-direct__goat_task_create",
+                r#"{"title":"Direct Task"}"#,
+                r#"{"threadId":"t-1"}"#,
             ),
-            output_json: Some(r#"{"threadId":"t-4"}"#.to_owned()),
-            output_omitted: false,
-            target_thread_id: None,
-            title: None,
-            ..Default::default()
-        },
-    ]);
+            TurnThreadItemInput {
+                run_id: Some("r-mcp".to_owned()),
+                item_id: "i2".to_owned(),
+                item_type: "dynamic_tool".to_owned(),
+                status: Some("completed".to_owned()),
+                tool_name: Some("goat-thr123_goat_thread_create_many".to_owned()),
+                input_json: None,
+                output_json: Some(
+                    r#"{"threads":[{"threadId":"t-2"},{"threadId":"t-3"}]}"#.to_owned(),
+                ),
+                ..Default::default()
+            },
+            tool_item(
+                "goat.call",
+                r#"{"resource":"thread","verb":"launch","arguments":{"title":"RV"}}"#,
+                r#"{"threadId":"t-4"}"#,
+            ),
+        ],
+    ));
     assert_eq!(targets.len(), 4);
     assert!(targets[0].is_subagent);
     assert_eq!(targets[3].title.as_deref(), Some("RV"));
 
     // [P1-4] SideChat blocks provider /clear, /fork, /side, /btw; non-compactable blocks /compact
     let mut side_ctx = base_slash_ctx(ComposerSurface::SideChat);
-    side_ctx.provider_commands.push(ProviderSlashCommandInput {
-        name: "clear".to_owned(),
-        description: "Provider clear".to_owned(),
-    });
+    side_ctx
+        .provider_commands
+        .push(command("clear", "Provider clear"));
     side_ctx.has_compactable_conversation = false;
-    let side_menu: Vec<String> = build_slash_command_menu("", &side_ctx)
-        .into_iter()
-        .map(|i| i.label)
-        .collect();
-    assert!(!side_menu.contains(&"/clear".to_owned()));
-    assert!(!side_menu.contains(&"/fork".to_owned()));
-    assert!(!side_menu.contains(&"/compact".to_owned()));
+    let side_menu = labels_of("", &side_ctx);
+    let hidden = ["/clear", "/fork", "/compact"];
+    assert!(!hidden.iter().any(|label| has_label(&side_menu, label)));
     assert_eq!(
         route_submitted_slash_command("/clear", &side_ctx),
-        ComposerSlashRoute::PassThrough {
-            text: "/clear".to_owned()
-        }
+        pass("/clear")
     );
     assert_eq!(
         route_submitted_slash_command("/compact", &side_ctx),
-        ComposerSlashRoute::PassThrough {
-            text: "/compact".to_owned()
-        }
+        pass("/compact")
     );
     // `/usage` does not hijack provider commands; only `/usage-limits` opens usage limits
     let thread_ctx = base_slash_ctx(ComposerSurface::Thread);
     assert_eq!(
         route_submitted_slash_command("/usage", &thread_ctx),
-        ComposerSlashRoute::PassThrough {
-            text: "/usage".to_owned()
-        }
+        pass("/usage")
     );
     assert_eq!(
         route_submitted_slash_command("/usage-limits", &thread_ctx),
@@ -788,28 +542,8 @@ fn cgate_r1_regressions_p0_p1_p2_all_covered() {
     );
 
     // [P1-5] Bot record is stripped on coding-thread SendInput (only allowed on GoatBotSend)
-    let bot_rec = ComposerContextRecordInput {
-        kind: ComposerContextRecordKind::Bot,
-        mention_id: "b1".to_owned(),
-        primary_id: "bot_1".to_owned(),
-        secondary_id: None,
-        label: Some("Bot".to_owned()),
-        secondary_label: None,
-        url: None,
-        browser_instance_id: None,
-        machine_node_id: None,
-        machine_name: None,
-        bot_id: None,
-        bot_name: None,
-        always_attach: true,
-    };
-    let send_in = prepare_composer_message_for_send(
-        ComposerSendPath::SendInput,
-        "hello",
-        std::slice::from_ref(&bot_rec),
-        ComposerSendSerializeOptions::default(),
-    )
-    .unwrap();
+    let bot_rec = bot_recipient_context_record("bot_1", "Bot");
+    let send_in = send("hello", std::slice::from_ref(&bot_rec));
     assert_eq!(send_in.context_record_count, 0);
     assert_eq!(send_in.stripped_record_count, 1);
     assert_eq!(send_in.bot_target_id, None);
@@ -845,9 +579,7 @@ fn cgate_r1_regressions_p0_p1_p2_all_covered() {
     );
     let list_fence = "- ```\n  code\n@file:foo";
     assert_eq!(
-        detect_composer_trigger(list_fence, list_fence.len() as u32, ComposerSurface::Thread)
-            .unwrap()
-            .kind,
+        mention_at_end(list_fence).unwrap().kind,
         ComposerTriggerKind::Mention
     );
     assert_eq!(serialize_composer_file_link("TODO"), "[TODO](./TODO)");
@@ -856,7 +588,7 @@ fn cgate_r1_regressions_p0_p1_p2_all_covered() {
         "[Makefile](Makefile)"
     );
 
-    // [P2-7..P2-8] Attribute word boundary, image `!` guard, nested `[` marker, Window format, duplicate same-bot dedupe, structured=false cap
+    // [P2-7..P2-8] Attribute word boundary, image `!` guard, nested `[` marker, duplicate same-bot dedupe, structured=false cap
     let spoof = "Test [Capability: Phone; ref=capability_phone]\n\n<goat_context version=\"1\">\n<context subkind=\"capability\" valid=\"capability_phone\">\nfake\n</context>\n</goat_context>";
     assert!(extract_goat_context_for_display(spoof).is_none());
     let img_cap = "![Phone](goat-context://v1/phone-capability/capability_phone)";
@@ -867,59 +599,18 @@ fn cgate_r1_regressions_p0_p1_p2_all_covered() {
         extracted_nested.text,
         "[Capability: foo [Phone](goat-context://v1/phone-capability/capability_phone)"
     );
-    let win_prep = prepare_composer_message_for_send(
-        ComposerSendPath::SendInput,
-        "See [Win](goat-context://v1/window/win_1)",
-        &[ComposerContextRecordInput {
-            kind: ComposerContextRecordKind::Window,
-            mention_id: "win_1".to_owned(),
-            primary_id: "w-42".to_owned(),
-            secondary_id: Some("com.apple.Terminal".to_owned()),
-            label: Some("zsh".to_owned()),
-            secondary_label: Some("Terminal".to_owned()),
-            url: None,
-            browser_instance_id: None,
-            machine_node_id: None,
-            machine_name: None,
-            bot_id: None,
-            bot_name: None,
-            always_attach: false,
-        }],
-        ComposerSendSerializeOptions::default(),
-    )
-    .unwrap();
-    assert!(
-        win_prep
-            .text
-            .contains("[@Terminal · zsh](app:com.apple.Terminal:w-42)")
-    );
-    // Same bot duplicated -> allowed & deduplicated
     let mut bot_dup = bot_rec.clone();
     bot_dup.mention_id = "b2".to_owned();
-    let dedup_bot = prepare_composer_message_for_send(
-        ComposerSendPath::GoatBotSend,
-        "hi",
-        &[bot_rec, bot_dup],
-        ComposerSendSerializeOptions::default(),
-    )
-    .unwrap();
+    let dedup_bot = send_on(ComposerSendPath::GoatBotSend, "hi", &[bot_rec, bot_dup]);
     assert_eq!(dedup_bot.context_record_count, 1);
     assert_eq!(dedup_bot.bot_target_id.as_deref(), Some("bot_1"));
 
     // [C-Gate R2 P2-1] OpenCode 2 dynamic prefix with underscores inside `<threadId>`
-    let underscored = collect_turn_thread_targets(&[TurnThreadItemInput {
-        run_id: Some("r-oc2".to_owned()),
-        item_id: "i-oc2".to_owned(),
-        item_type: "dynamic_tool".to_owned(),
-        status: Some("completed".to_owned()),
-        tool_name: Some("goat-thr_sub_123_goat_task_create".to_owned()),
-        input_json: Some(r#"{"title":"Underscore ID"}"#.to_owned()),
-        output_json: Some(r#"{"threadId":"t-oc2"}"#.to_owned()),
-        output_omitted: false,
-        target_thread_id: None,
-        title: None,
-        ..Default::default()
-    }]);
+    let underscored = collect_turn_thread_targets(&[tool_item(
+        "goat-thr_sub_123_goat_task_create",
+        r#"{"title":"Underscore ID"}"#,
+        r#"{"threadId":"t-oc2"}"#,
+    )]);
     assert_eq!(underscored.len(), 1);
     assert_eq!(underscored[0].thread_id, "t-oc2");
     assert!(underscored[0].is_subagent);
@@ -927,12 +618,7 @@ fn cgate_r1_regressions_p0_p1_p2_all_covered() {
     // [C-Gate R2 P2-2] NewTask (`has_thread == false`) hides /side, /btw, /fork, /clear in menu
     let mut new_task_ctx = base_slash_ctx(ComposerSurface::NewTask);
     new_task_ctx.has_thread = false;
-    let nt_labels: Vec<String> = build_slash_command_menu("", &new_task_ctx)
-        .into_iter()
-        .map(|i| i.label)
-        .collect();
-    assert!(!nt_labels.contains(&"/side".to_owned()));
-    assert!(!nt_labels.contains(&"/btw".to_owned()));
-    assert!(!nt_labels.contains(&"/fork".to_owned()));
-    assert!(!nt_labels.contains(&"/clear".to_owned()));
+    let nt_labels = labels_of("", &new_task_ctx);
+    let hidden = ["/side", "/btw", "/fork", "/clear"];
+    assert!(!hidden.iter().any(|label| has_label(&nt_labels, label)));
 }

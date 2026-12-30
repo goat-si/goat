@@ -5,7 +5,6 @@ import { isHostedBrowserOrigin, useHostedWorkspaceStore } from "../hosted/hosted
 import { HostedTempSessionBanner } from "../hosted/HostedTempSessionBanner.tsx";
 import { HostedConnectionPill, HostedHostSwitcher, HostedUpdatePill, PrimaryHubOfflineBanner } from "../hosted/HostedConnectionPill.tsx";
 
-/** The hosted top-bar cluster before a mode's own actions: update pill, host switcher and connection pill. */
 export function HostedTopBarActions({ actions }: { actions: ReactNode }) {
   const bar = useHostedWorkspaceStore(useShallow((snapshot) => ({
     hosts: snapshot.hosts,
@@ -30,7 +29,6 @@ export function HostedTopBarActions({ actions }: { actions: ReactNode }) {
   );
 }
 
-/** The primary-hub-offline banner of a ready hosted session, reading the hosts it lists. */
 export function HostedPrimaryHubOfflineBanner() {
   const hub = useHostedWorkspaceStore(useShallow((snapshot) => ({ hosts: snapshot.hosts, activeNodeId: snapshot.activeNodeId, retrying: snapshot.retrying })));
   return <PrimaryHubOfflineBanner hosts={hub.hosts} activeNodeId={hub.activeNodeId} retrying={hub.retrying} />;

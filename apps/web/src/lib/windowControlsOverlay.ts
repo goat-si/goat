@@ -55,10 +55,7 @@ function getWindowControlsOverlay(): WindowControlsOverlayLike | null {
   return (navigator as NavigatorWithWindowControlsOverlay).windowControlsOverlay ?? null;
 }
 
-/**
- * True only in macOS Electron (`hiddenInset` native traffic lights on the top-left).
- * Never true on Web browsers, Windows Electron, or Linux Electron.
- */
+/** Only macOS Electron reserves the top left for native hiddenInset buttons. */
 export function isMacDesktop(): boolean {
   if (!isElectronRenderer()) {
     return false;
@@ -247,11 +244,8 @@ export function macTrafficLightClearance(metrics: MacTitlebarMetrics = FALLBACK_
   return metrics.buttonsRightEdge + MAC_TRAFFIC_LIGHT_GAP;
 }
 
-/**
- * Left edge of the sidebar toggle in CSS px. The traffic lights stay put in window points while the page zooms, so a
- * fixed CSS offset slides under them when zoomed out (91 CSS px at 80% is 72.8 pt, left of the green button's 76 pt).
- * Dividing the clearance by the zoom and rounding up keeps controlsLeft * zoom >= clearance at every zoom.
- */
+/** Traffic lights stay fixed in window points.
+ * Divide clearance by page zoom and round up so the toggle never overlaps them. */
 export function resolveMacTitlebarControlsLeft(input: {
   readonly metrics?: MacTitlebarMetrics | null | undefined;
   readonly zoomFactor?: number | undefined;

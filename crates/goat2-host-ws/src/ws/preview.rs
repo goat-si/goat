@@ -1,4 +1,4 @@
-//! Preview frames: the per-subscription frame slot, the preview relay and the cancellable frame write.
+//! Preview frames: the per-subscription frame slot and the preview relay.
 
 use super::*;
 
@@ -41,8 +41,8 @@ impl std::fmt::Debug for PreviewFrameSlot {
 
 /// Starts a live preview frame subscription of this host's own computer-use window for
 /// `thread_id` on `tx` (a person's UI socket here, or a peer's `/mesh/panel_stream` for a person on
-/// another machine): latest-only slot, JPEGs dropped or cancelled when the control-state generation
-/// changes (Pause, Private, Stop, Revoke). Answers bad_frame or Unsupported itself; Some only when
+/// another machine): latest-only slot, queued JPEGs dropped when the control-state generation changes
+/// (Pause, Private, Stop, Revoke). Answers bad_frame or Unsupported itself; Some only when
 /// a subscription runs.
 // discipline-allow: suppression-reason moved unchanged from ws/mod.rs (PART_HOT W3 slice 4); the arguments are the feed inputs.
 #[allow(clippy::too_many_arguments)]
@@ -166,8 +166,8 @@ pub(super) fn subscribe_preview_frames(
 
 /// The person's side of a remote thread's live preview (H6): the owner gates and captures; this
 /// host keeps its own latest-only slot whose gate closes on every refusal the owner sends, so a
-/// JPEG still queued or mid-write here when the owner pauses, goes private or stops is dropped
-/// or cancelled exactly as a local one would be.
+/// JPEG still queued here when the owner pauses, goes private or stops is dropped exactly as a
+/// local one would be.
 pub(super) struct PreviewRelay {
     pub(super) signal: Arc<crate::cua::live_frames::LiveStateSignal>,
     pub(super) slot: Arc<PreviewFrameSlot>,
@@ -181,7 +181,7 @@ impl PreviewRelay {
     }
 
     /// The stream to the thread's machine is gone (or silent): wipe whatever picture is shown or
-    /// pending here, cancelling one mid-write.
+    /// pending here.
     pub(super) fn fail_closed(&self, tx: &Tx) {
         self.put(tx, self.slot.private_frame.clone());
     }
@@ -203,53 +203,6 @@ impl PreviewRelay {
                 },
             );
         }
-    }
-}
-
-pub(super) enum WriteCancel {
-    Relay(tokio::time::Instant),
-    PreviewGate(Arc<crate::cua::live_frames::LiveStateSignal>, u64),
-}
-
-/// Resolves once the preview control-state generation moves past `expected_gen`.
-pub(super) async fn preview_gate_closed(
-    signal: &crate::cua::live_frames::LiveStateSignal,
-    expected_gen: u64,
-) {
-    loop {
-        let notified = signal.notified();
-        tokio::pin!(notified);
-        notified.as_mut().enable();
-        if signal.generation() != expected_gen {
-            return;
-        }
-        notified.await;
-    }
-}
-
-pub(super) async fn write_frame_with_cancel<S, E>(
-    sink: &mut S,
-    text: String,
-    cancel: Option<WriteCancel>,
-) -> Result<(), ()>
-where
-    S: futures_util::Sink<Message, Error = E> + Unpin,
-{
-    match cancel {
-        // Expiry wins every poll (biased): a write that becomes ready after the
-        // deadline is abandoned with the connection, never completed late.
-        Some(WriteCancel::Relay(deadline)) => tokio::select! { biased;
-            _ = tokio::time::sleep_until(deadline) => Err(()),
-            sent = sink.send(Message::Text(text.into())) => sent.map_err(|_| ()),
-        },
-        // Gate revocation wins every poll (biased): a backpressured JPEG write whose control-state
-        // generation bumps mid-send is abandoned immediately rather than finishing after Stop,
-        // Pause, Private, or Revoke.
-        Some(WriteCancel::PreviewGate(signal, expected_gen)) => tokio::select! { biased;
-            () = preview_gate_closed(&signal, expected_gen) => Err(()),
-            sent = sink.send(Message::Text(text.into())) => sent.map_err(|_| ()),
-        },
-        None => sink.send(Message::Text(text.into())).await.map_err(|_| ()),
     }
 }
 
@@ -315,9 +268,10 @@ impl PreviewFrameSlot {
         }
     }
 
-    pub(super) fn take_admitted(
-        self: &Arc<Self>,
-    ) -> Option<(String, Option<WriteCancel>, Option<PreviewWriteCommit>)> {
+    /// The frame to write now. This is the last check of a JPEG's gate: once the socket has a frame it
+    /// holds all of it, so giving up on it would cost the viewer the whole connection. A picture that a
+    /// change overtakes from here on is finished, and the news of the change is written after it.
+    pub(super) fn take_admitted(self: &Arc<Self>) -> Option<(String, Option<PreviewWriteCommit>)> {
         let (frame, gate_gen, undelivered_private, private_epoch) = {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             st.enqueued = false;
@@ -341,7 +295,6 @@ impl PreviewFrameSlot {
                     .map(within_frame_cap)?;
                 return Some((
                     text,
-                    None,
                     Some(PreviewWriteCommit {
                         slot: self.clone(),
                         private_epoch,
@@ -351,8 +304,6 @@ impl PreviewFrameSlot {
             return None;
         }
         let text = serde_json::to_string(&frame).ok().map(within_frame_cap)?;
-        let cancel =
-            is_pixels.then(|| WriteCancel::PreviewGate(self.state_signal.clone(), gate_gen));
         let commit =
             (undelivered_private && (is_pixels || Self::is_private_refusal(&frame))).then(|| {
                 PreviewWriteCommit {
@@ -360,6 +311,6 @@ impl PreviewFrameSlot {
                     private_epoch,
                 }
             });
-        Some((text, cancel, commit))
+        Some((text, commit))
     }
 }

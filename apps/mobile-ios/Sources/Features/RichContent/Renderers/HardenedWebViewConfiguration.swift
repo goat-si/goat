@@ -39,40 +39,19 @@ func makeHardenedConfiguration(
     controller.add(proxy, contentWorld: .defaultClient, name: LiveHtmlSecurityPolicy.mcpAppHandlerName)
     controller.add(proxy, contentWorld: .defaultClient, name: LiveHtmlSecurityPolicy.runtimeErrorHandlerName)
 
-    if mode != .svg {
-        controller.addUserScript(
-            WKUserScript(
-                source: LiveHtmlDocumentBuilder.pageWorldEgressLockdownScript,
-                injectionTime: .atDocumentStart,
-                forMainFrameOnly: true,
-                in: .page
-            )
-        )
+    var scripts: [(LiveHtmlCoreScript, WKUserScriptInjectionTime, WKContentWorld)] = []
+    if mode != .svg { scripts.append((.lockdown, .atDocumentStart, .page)) }
+    if isDocument { scripts.append((.earlyErrors(secret: bridgeSecret), .atDocumentStart, .defaultClient)) }
+    // The isolated bridge also works for a static `.svg`, where page scripts are disabled.
+    scripts.append((.isolatedBridge(secret: bridgeSecret, relayAppMessages: mode == .mcpApp), .atDocumentEnd, .defaultClient))
+    configuration.userContentController = controller
+    for (script, time, world) in scripts {
+        guard let source = RustRichContentBridge.liveHtmlScript(script).text else {
+            coordinator.refuseToLoad()
+            return configuration
+        }
+        controller.addUserScript(WKUserScript(source: source, injectionTime: time, forMainFrameOnly: true, in: world))
     }
-
-    if isDocument {
-        controller.addUserScript(
-            WKUserScript(
-                source: LiveHtmlDocumentBuilder.buildEarlyErrorScript(bridgeSecret: bridgeSecret),
-                injectionTime: .atDocumentStart,
-                forMainFrameOnly: true,
-                in: .defaultClient
-            )
-        )
-    }
-
-    // Isolated observer script runs in `.defaultClient` (works even for static `.svg` where page scripts are disabled).
-    controller.addUserScript(
-        WKUserScript(
-            source: LiveHtmlDocumentBuilder.buildIsolatedBridgeScript(
-                bridgeSecret: bridgeSecret,
-                enableMcpRelay: mode == .mcpApp
-            ),
-            injectionTime: .atDocumentEnd,
-            forMainFrameOnly: true,
-            in: .defaultClient
-        )
-    )
 
     // Install external-network blocking rule list BEFORE initial load for all inline fragment documents.
     // Asset-backed URI loads (`sourceURL != nil`) rely on exact-URI navigation allowlist + CSP instead of blanket `^https?://.*` blocking.
@@ -82,13 +61,11 @@ func makeHardenedConfiguration(
         coordinator.markContentRulesReadyWithoutNetworkBlock()
     }
 
-    configuration.userContentController = controller
     return configuration
 }
 
 @MainActor
 func cleanupHardenedWebView(_ webView: WKWebView, coordinator: LiveHtmlWebViewCoordinator) {
-    coordinator.mcpChannel?.detach(id: coordinator.mcpAttachmentID)
     let controller = webView.configuration.userContentController
     controller.removeScriptMessageHandler(forName: LiveHtmlSecurityPolicy.heightHandlerName, contentWorld: .defaultClient)
     controller.removeScriptMessageHandler(forName: LiveHtmlSecurityPolicy.readyHandlerName, contentWorld: .defaultClient)

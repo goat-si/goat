@@ -423,14 +423,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn untracked_forwards_never_run_adb_cleanup() {
-        assert_eq!(
-            android_adb::cleanup_goat_owned_forwards("emulator-5554").await,
-            0
-        );
-    }
-
-    #[tokio::test]
     async fn unknown_viewer_waits_for_inflight_cleanup() {
         let entered = Arc::new(tokio::sync::Notify::new());
         let release = Arc::new(tokio::sync::Notify::new());

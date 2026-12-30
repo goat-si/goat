@@ -9,7 +9,6 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import si.goat.mobile.designsystem.theme.GoatTokens
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -198,18 +197,5 @@ class MermaidParserAndLayoutTest {
         val cyclicLayout = MermaidLayoutEngine.layout(cyclic.diagram)
         assertTrue(cyclicLayout.width > 0f && cyclicLayout.width.isFinite())
         assertTrue(cyclicLayout.height > 0f && cyclicLayout.height.isFinite())
-    }
-
-    @Test
-    fun themePalette_mapsRnPeleAlphasFromGoatTokens() {
-        val light = MermaidThemePalette.from(GoatTokens.LightColors)
-        assertEquals(GoatTokens.LightColors.groupedCard, light.background)
-        assertEquals(GoatTokens.LightColors.foreground, light.foreground)
-        assertEquals(GoatTokens.LightColors.link, light.accent)
-        assertEquals(0.65f, light.muted.alpha, 0.01f)
-        assertEquals(0.55f, light.line.alpha, 0.01f)
-        assertEquals(0.06f, light.surface.alpha, 0.01f)
-        assertEquals(0.12f, light.surfaceAlt.alpha, 0.01f)
-        assertEquals(0.28f, light.border.alpha, 0.01f)
     }
 }

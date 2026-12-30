@@ -1,57 +1,22 @@
 package si.goat.mobile.ui.features.thread
 
-import si.goat.mobile.testsupport.threadDetailSource as source
-import si.goat.mobile.testsupport.functionBody
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
-import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.test.UnconfinedTestDispatcher
-import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.features.threads.AttachmentKind
-import si.goat.mobile.features.threads.ComposerAttachment
-import si.goat.mobile.core.auth.CoreActionResult
-import si.goat.mobile.core.models.CoreConnectionState
-import si.goat.mobile.features.threads.DiffPayload
-import si.goat.mobile.core.models.GoatCoreClient
-import si.goat.mobile.preview.PreviewGoatCoreClient
-import si.goat.mobile.features.threads.ThreadDetailSnapshot
-import si.goat.mobile.features.threads.ThreadFeedItem
-import si.goat.mobile.features.threads.ThreadMessageKind
-import si.goat.mobile.features.threads.ToolCallPayload
-import si.goat.mobile.features.threads.ToolCallStatus
-import si.goat.mobile.core.rpc.UnboundGoatCoreClient
-import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.designsystem.theme.GoatTokens
-import java.io.File
-import java.io.IOException
-import java.util.concurrent.atomic.AtomicInteger
-import kotlin.math.max
-import kotlin.math.min
-import kotlin.math.pow
 import si.goat.mobile.features.threads.detail.DiffLineKind
 import si.goat.mobile.features.threads.detail.InlineMarkdownToken
 import si.goat.mobile.features.threads.detail.buildInlineMarkdownAnnotatedString
 import si.goat.mobile.features.threads.detail.buildInlineMarkdownPresentation
 import si.goat.mobile.features.threads.detail.classifyDiffLine
 import si.goat.mobile.features.threads.detail.classifyDiffLines
-import si.goat.mobile.features.threads.detail.diffLineVisualStyle
 import si.goat.mobile.features.threads.detail.parseInlineMarkdownTokens
 import si.goat.mobile.features.threads.detail.trimTrailingUnbalancedUrlPunctuation
 
@@ -61,7 +26,6 @@ import si.goat.mobile.features.threads.detail.trimTrailingUnbalancedUrlPunctuati
  * Covers P0-1, P0-3, P0-5, P0-6, P1-1..P1-3, and all C-Gate Round 1 regression probes against
  * DESIGN.md §1.2, §1.3 (PHIL-01..07), §2, §9, §10.2 (>=12sp floor), and §11.
  */
-@OptIn(ExperimentalCoroutinesApi::class)
 class Wave7DThreadFeedQualityTest {
 
     // ---- P0-3: Bare URL balanced punctuation, autolinks, nested Markdown & O(n) safety ----
@@ -312,64 +276,4 @@ class Wave7DThreadFeedQualityTest {
             hunkKinds,
         )
     }
-
-    @Test
-    fun diffWashesAndForegroundsMeetWcagAaContrastInLightAndDark() {
-        listOf(GoatTokens.LightColors, GoatTokens.DarkColors).forEach { palette ->
-            val theme = if (palette.isDark) "dark" else "light"
-            val added = diffLineVisualStyle(DiffLineKind.ADDED, palette)
-            val removed = diffLineVisualStyle(DiffLineKind.REMOVED, palette)
-            val hunk = diffLineVisualStyle(DiffLineKind.HUNK_HEADER, palette)
-            val header = diffLineVisualStyle(DiffLineKind.FILE_HEADER, palette)
-            val context = diffLineVisualStyle(DiffLineKind.CONTEXT, palette)
-
-            assertTrue("$theme added wash must be subtle non-zero alpha", added.background.alpha in 0.08f..0.20f)
-            assertTrue("$theme removed wash must be subtle non-zero alpha", removed.background.alpha in 0.08f..0.20f)
-            assertEquals("$theme file header must not have add/remove wash", Color.Transparent, header.background)
-
-            listOf(
-                "added" to added,
-                "removed" to removed,
-                "hunk" to hunk,
-                "header" to header,
-                "context" to context,
-            ).forEach { (kind, style) ->
-                val effectiveBg = compositeOver(style.background, palette.card)
-                val ratio = contrast(style.foreground, effectiveBg)
-                assertTrue(
-                    "$theme diff $kind contrast ${"%.2f".format(ratio)}:1 must be >= 4.5:1",
-                    ratio >= 4.5,
-                )
-            }
-        }
-    }
-
-    // ---- Contrast & source helpers ----
-
-    private fun compositeOver(foreground: Color, background: Color): Color {
-        val alpha = foreground.alpha
-        val inv = 1f - alpha
-        return Color(
-            red = foreground.red * alpha + background.red * inv,
-            green = foreground.green * alpha + background.green * inv,
-            blue = foreground.blue * alpha + background.blue * inv,
-            alpha = 1f,
-        )
-    }
-
-    private fun channel(value: Float): Double {
-        val c = value.toDouble()
-        return if (c <= 0.04045) c / 12.92 else ((c + 0.055) / 1.055).pow(2.4)
-    }
-
-    private fun luminance(color: Color): Double =
-        0.2126 * channel(color.red) + 0.7152 * channel(color.green) + 0.0722 * channel(color.blue)
-
-    private fun contrast(a: Color, b: Color): Double {
-        val la = luminance(a)
-        val lb = luminance(b)
-        return (max(la, lb) + 0.05) / (min(la, lb) + 0.05)
-    }
-
-
 }

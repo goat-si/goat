@@ -22,6 +22,7 @@ import si.goat.mobile.features.threads.ThreadListItemMetadata
 import si.goat.mobile.features.threads.ThreadListStatus
 import si.goat.mobile.features.threads.ThreadSideChat
 import si.goat.mobile.features.threads.ThreadSideChats
+import si.goat.mobile.features.threads.archivedSideChatIds
 
 /** Finds the side chat a main thread goes back to, over the live connections. */
 internal class LiveSideChats(private val runtime: LiveGoatCoreClientRuntime) {
@@ -51,12 +52,16 @@ internal class LiveSideChats(private val runtime: LiveGoatCoreClientRuntime) {
             val main = mainThread(threadKey)
             readShown(main)
             val sides = held(main)
-            val shown = if (sides.isEmpty()) null else DirectSideChatsUniFfi.shown(
-                main.threadId, main.environmentId, sides.values.map { it.card }, lastOpened[main.compositeId]?.id,
+            if (sides.isEmpty()) return@map ThreadSideChats()
+            val cards = sides.values.map { it.card }
+            val shown = DirectSideChatsUniFfi.shown(
+                main.threadId, main.environmentId, cards, lastOpened[main.compositeId]?.id,
             )
-            if (shown == null) ThreadSideChats() else ThreadSideChats(
-                shown.ids.mapNotNull { sides[it] }.map { ThreadSideChat(it.thread, it.card.state) }, shown.state,
-            )
+            val archivedIds = archivedSideChatIds(main.threadId, main.environmentId, cards)
+            val openChats = shown?.ids?.mapNotNull { sides[it] }?.map { ThreadSideChat(it.thread, it.card.state) }.orEmpty()
+            val archivedChats = archivedIds.mapNotNull { sides[it] }.map { ThreadSideChat(it.thread, it.card.state) }
+            if (openChats.isEmpty() && archivedChats.isEmpty()) ThreadSideChats()
+            else ThreadSideChats(openChats, shown?.state ?: RustSideChatState.IDLE, archivedChats)
         }.distinctUntilChanged().flowOn(runtime.ioDispatcher)
 
     /** Once for each list the computer sends, and only when it counts threads under this one. Their cards arrive as a change of the list. */

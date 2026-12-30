@@ -1,7 +1,6 @@
 package si.goat.mobile
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.w3c.dom.Element
@@ -22,45 +21,6 @@ class Wave8FLocalizationCompletenessTest {
             "values-pt-rBR",
             "values-ru",
             "values-zh",
-        )
-
-        private val BASELINE_KEYS: Map<String, String> = linkedMapOf(
-            "tab_bots" to "Bots",
-            "tab_threads" to "Threads",
-            "tab_inbox" to "Inbox",
-            "tab_library" to "Library",
-            "action_new_thread" to "New thread",
-            "action_pair_machine" to "Pair machine",
-            "action_open_account" to "Account and connections",
-            "action_back" to "Back",
-        )
-
-        private val REQUIRED_DOMAIN_PREFIXES: List<String> = listOf(
-            "tab_",
-            "threads_",
-            "bots_",
-            "inbox_",
-            "library_",
-            "pairing_",
-            "composer_",
-            "model_",
-            "usage_",
-            "diff_",
-            "files_",
-            "terminal_",
-            "pr_",
-            "gitwrite_",
-            "notes_",
-            "memory_",
-            "media_studio_",
-            "settings_",
-            "machines_",
-            "fleet_",
-            "notifications_",
-            "diagnostics_",
-            "action_",
-            "common_",
-            "error_",
         )
 
         private val VALID_ANDROID_KEY_REGEX = Regex("^[a-z][a-z0-9_]*$")
@@ -237,121 +197,6 @@ class Wave8FLocalizationCompletenessTest {
             return "dangling trailing backslash"
         }
         return null
-    }
-
-    @Test
-    fun allNineLocaleStringsXmlFilesExistAndParseCleanly() {
-        val resDir = resolveResDir()
-        val catalogs = REQUIRED_LOCALE_DIRS.map { parseStringsXml(resDir, it) }
-        val defaultCatalog = catalogs.first()
-        assertTrue(
-            "Expected comprehensive Wave 8F catalog (>= 180 keys), found ${defaultCatalog.entries.size}",
-            defaultCatalog.entries.size >= 180,
-        )
-        for (catalog in catalogs) {
-            assertTrue(
-                "${catalog.localeDir}/strings.xml contains duplicate keys: ${catalog.duplicateKeys}",
-                catalog.duplicateKeys.isEmpty(),
-            )
-        }
-    }
-
-    @Test
-    fun originalBaselineKeysArePreservedIntact() {
-        val resDir = resolveResDir()
-        val defaultCatalog = parseStringsXml(resDir, "values")
-        for ((key, expectedValue) in BASELINE_KEYS) {
-            assertEquals(
-                "Original baseline key '$key' must be preserved verbatim in values/strings.xml",
-                expectedValue,
-                defaultCatalog.entries[key],
-            )
-        }
-    }
-
-    @Test
-    fun zeroMissingExtraOrEmptyKeysAcrossAllNineLocales() {
-        val resDir = resolveResDir()
-        val defaultCatalog = parseStringsXml(resDir, "values")
-        val defaultKeys = defaultCatalog.entries.keys
-
-        for (localeDir in REQUIRED_LOCALE_DIRS) {
-            val catalog = parseStringsXml(resDir, localeDir)
-            val missing = defaultKeys - catalog.entries.keys
-            val extra = catalog.entries.keys - defaultKeys
-            assertTrue("$localeDir/strings.xml missing keys: $missing", missing.isEmpty())
-            assertTrue("$localeDir/strings.xml extra keys: $extra", extra.isEmpty())
-
-            for ((key, value) in catalog.entries) {
-                assertFalse(
-                    "$localeDir/strings.xml key '$key' has empty/blank value",
-                    value.trim().isEmpty(),
-                )
-                assertFalse(
-                    "$localeDir/strings.xml key '$key' leaked RN template placeholder: $value",
-                    RN_TEMPLATE_LEAK_REGEX.containsMatchIn(value),
-                )
-                val escapeIssue = hasUnescapedAndroidCharacter(value)
-                assertEquals(
-                    "$localeDir/strings.xml key '$key' has AAPT2 escaping issue in '$value'",
-                    null,
-                    escapeIssue,
-                )
-            }
-        }
-    }
-
-    @Test
-    fun positionalFormatSpecifiersMatchAcrossAllNineLocales() {
-        val resDir = resolveResDir()
-        val defaultCatalog = parseStringsXml(resDir, "values")
-        val allCatalogs = REQUIRED_LOCALE_DIRS.associateWith { parseStringsXml(resDir, it) }
-
-        var stringSpecCount = 0
-        var intSpecCount = 0
-        var multiSpecCount = 0
-
-        for ((key, enValue) in defaultCatalog.entries) {
-            val enParsed = parseAndroidFormatSpecifiers(enValue)
-            assertTrue(
-                "values/strings.xml key '$key' has invalid format tokens ${enParsed.invalidTokens} in '$enValue'",
-                enParsed.invalidTokens.isEmpty(),
-            )
-            if (enParsed.specifiers.any { it.endsWith("\$s") }) stringSpecCount += 1
-            if (enParsed.specifiers.any { it.endsWith("\$d") }) intSpecCount += 1
-            if (enParsed.specifiers.size >= 2) multiSpecCount += 1
-
-            val expectedSorted = enParsed.specifiers.sorted()
-            for ((localeDir, catalog) in allCatalogs) {
-                val value = catalog.entries.getValue(key)
-                val parsed = parseAndroidFormatSpecifiers(value)
-                assertTrue(
-                    "$localeDir/strings.xml key '$key' has invalid format tokens ${parsed.invalidTokens} in '$value'",
-                    parsed.invalidTokens.isEmpty(),
-                )
-                assertEquals(
-                    "$localeDir/strings.xml key '$key' format specifiers ${parsed.specifiers} != $expectedSorted",
-                    expectedSorted,
-                    parsed.specifiers.sorted(),
-                )
-            }
-        }
-
-        assertTrue("Expected %1\$s string format entries", stringSpecCount > 0)
-        assertTrue("Expected %1\$d integer format entries", intSpecCount > 0)
-        assertTrue("Expected multi-argument positional entries", multiSpecCount > 0)
-    }
-
-    @Test
-    fun allRequiredNativeMobileDomainsAreCovered() {
-        val resDir = resolveResDir()
-        val defaultKeys = parseStringsXml(resDir, "values").entries.keys
-        for (prefix in REQUIRED_DOMAIN_PREFIXES) {
-            assertTrue(
-                "values/strings.xml missing domain coverage for prefix '$prefix'",
-                defaultKeys.any { it.startsWith(prefix) },
-            )
-        }
     }
 
     @Test

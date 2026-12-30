@@ -1,6 +1,5 @@
 import type { SettingsSearchEntrySpec } from "./settingsSearch.ts";
 
-// The General page's Composer section in Settings search (settingsSearch.ts defines each entry).
 export const COMPOSER_SETTINGS_SEARCH_SPECS: ReadonlyArray<SettingsSearchEntrySpec> = [
   {
     id: "general-default-machine",

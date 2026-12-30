@@ -145,7 +145,6 @@ function FailedThreads({ failed, onOpenThread }: { readonly failed: ReadonlyArra
 function Header({ client, job, projectName, onOpenThread }: { readonly client: JobsHost; readonly job: ExternalJob; readonly projectName: string | null; readonly onOpenThread: (key: string) => void }) {
   const t = useWebT();
   const [busy, setBusy] = useState(false);
-  /** What the last action could not do. It stays here, beside the button to press again. */
   const [problem, setProblem] = useState<JobOutcome | null>(null);
   /** The last stop left threads out: Stop stays to try again, also when no other thread runs. */
   const [unstopped, setUnstopped] = useState(false);

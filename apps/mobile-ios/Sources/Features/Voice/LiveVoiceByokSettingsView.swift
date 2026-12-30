@@ -193,7 +193,7 @@ public struct LiveVoiceByokSettingsView: View {
                 Text(rowError).font(GoatTokens.Typography.caption).foregroundStyle(palette.danger.color)
             }
 
-            if !voices.isEmpty {
+            if !voices.isEmpty || (entry.provider == .elevenlabs && (entry.ready || !activeVoice.isEmpty)) {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
                         Text(GoatL10n.sourceText("Voice", locale: language)).font(GoatTokens.Typography.badge).foregroundStyle(palette.foregroundMuted.color)
@@ -206,6 +206,13 @@ public struct LiveVoiceByokSettingsView: View {
                                 .buttonStyle(.plain)
                                 .disabled(viewModel.isBusy)
                         }
+                    }
+                    if entry.provider == .elevenlabs {
+                        ElevenLabsVoiceField(saved: activeVoice) { id in
+                            Task { await viewModel.selectVoice(provider: .elevenlabs, voiceID: id) }
+                        }
+                        .disabled(viewModel.isBusy)
+                        .id(viewModel.environmentID)
                     }
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
@@ -237,5 +244,32 @@ public struct LiveVoiceByokSettingsView: View {
         .buttonStyle(.plain)
         .disabled(disabled)
         .accessibilityAddTraits(selected ? [.isSelected] : [])
+    }
+}
+
+struct ElevenLabsVoiceField: View {
+    let saved: String
+    let save: (String) -> Void
+    @State private var draft: String?
+
+    var body: some View {
+        HStack {
+            TextField(GoatL10n.sourceText("Voice") + " ID", text: Binding(
+                get: { draft ?? saved }, set: { draft = $0 }
+            ))
+            .autocorrectionDisabled()
+            #if os(iOS)
+            .textInputAutocapitalization(.never)
+            #endif
+            .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+            if let draft, draft != saved {
+                Button(GoatL10n.sourceText("Save")) {
+                    save(draft.trimmingCharacters(in: .whitespacesAndNewlines))
+                }
+                .buttonStyle(.plain)
+                .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+            }
+        }
+        .onChange(of: saved) { draft = nil }
     }
 }

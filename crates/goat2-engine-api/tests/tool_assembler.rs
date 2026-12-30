@@ -7,17 +7,16 @@ use goat2_engine_api::tool_assembler::{
 };
 use serde_json::json;
 
-#[derive(Default)]
 struct StubDispatchJournal {
     statuses: HashMap<String, JournalDispatchStatus>,
-    default_status: Option<JournalDispatchStatus>,
+    default_status: JournalDispatchStatus,
 }
 
 impl StubDispatchJournal {
     fn with_default(status: JournalDispatchStatus) -> Self {
         Self {
             statuses: HashMap::new(),
-            default_status: Some(status),
+            default_status: status,
         }
     }
 
@@ -31,8 +30,7 @@ impl DispatchJournal for StubDispatchJournal {
         self.statuses
             .get(call_id)
             .copied()
-            .or(self.default_status)
-            .unwrap_or(JournalDispatchStatus::NotFound)
+            .unwrap_or(self.default_status)
     }
 }
 
@@ -219,6 +217,16 @@ fn rejects_invalid_json_missing_required_fields_and_type_mismatches_at_input_end
     ));
 }
 
+fn admit_bash(assembler: &mut StreamingToolCallAssembler, id: &str, arguments: &str) {
+    assembler
+        .begin_call(id, "bash", ToolInputSchema::any_object())
+        .expect("begin bash call");
+    assembler
+        .push_input_delta(id, arguments)
+        .expect("bash input");
+    assembler.finish_input(id).expect("admit bash call");
+}
+
 #[test]
 fn two_way_interruption_triage_is_exact_and_fail_closed() {
     let mut assembler = StreamingToolCallAssembler::default();
@@ -232,32 +240,14 @@ fn two_way_interruption_triage_is_exact_and_fail_closed() {
         .expect("delta a");
 
     // call-b: admitted, journal proves NOT dispatched -> NotExecuted
-    assembler
-        .begin_call("call-b", "bash", ToolInputSchema::any_object())
-        .expect("begin b");
-    assembler
-        .push_input_delta("call-b", r#"{"cmd":"ls"}"#)
-        .expect("delta b");
-    assembler.finish_input("call-b").expect("admit b");
+    admit_bash(&mut assembler, "call-b", r#"{"cmd":"ls"}"#);
 
     // call-c: admitted, journal returns Unknown -> fail closed UnknownExecutionState
-    assembler
-        .begin_call("call-c", "bash", ToolInputSchema::any_object())
-        .expect("begin c");
-    assembler
-        .push_input_delta("call-c", r#"{"cmd":"deploy"}"#)
-        .expect("delta c");
-    assembler.finish_input("call-c").expect("admit c");
+    admit_bash(&mut assembler, "call-c", r#"{"cmd":"deploy"}"#);
 
     // call-d: dispatched (already sent to tool host) -> ALWAYS UnknownExecutionState
     // even if journal erroneously claims ProvenNotDispatched!
-    assembler
-        .begin_call("call-d", "bash", ToolInputSchema::any_object())
-        .expect("begin d");
-    assembler
-        .push_input_delta("call-d", r#"{"cmd":"migrate"}"#)
-        .expect("delta d");
-    assembler.finish_input("call-d").expect("admit d");
+    admit_bash(&mut assembler, "call-d", r#"{"cmd":"migrate"}"#);
     assembler.mark_dispatched("call-d").expect("dispatch d");
 
     // call-e: buffering, but journal says Dispatched -> defense-in-depth fail closed
@@ -550,13 +540,7 @@ fn enforces_aggregate_buffer_cap_invalid_utf8_trailing_garbage_and_reset() {
 #[test]
 fn dispatched_call_replayed_after_interrupt_and_reset_is_refused() {
     let mut assembler = StreamingToolCallAssembler::default();
-    assembler
-        .begin_call("call-x", "bash", ToolInputSchema::any_object())
-        .expect("begin x");
-    assembler
-        .push_input_delta("call-x", r#"{"cmd":"deploy"}"#)
-        .expect("delta x");
-    assembler.finish_input("call-x").expect("admit x");
+    admit_bash(&mut assembler, "call-x", r#"{"cmd":"deploy"}"#);
     assembler.mark_dispatched("call-x").expect("dispatch x");
 
     // A reset cannot silently drop an unsettled (dispatched) call.

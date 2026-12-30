@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
+import { baseGitStatus, createGitRoot, flush, makePort } from "./testing/forgePortTestHarness.ts";
+import type { Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ClientFrame, GitStatusResult, HostFrame } from "@goat2/contracts-rs";
 import { HostClient } from "../host/client.ts";
@@ -14,75 +15,18 @@ import {
   writeWorkspaceFile,
 } from "../files/hostFiles.ts";
 import { installForgePort, notifyWorkspaceMutation, type ForgePort } from "./forgePort.ts";
-import { GIT_STATUS_RETRY_DELAYS_MS, V1GitActionsControl } from "./V1GitActionsControl.tsx";
+import {
+  GIT_STATUS_RETRY_DELAYS_MS,
+  V1GitActionsControl,
+  type V1GitActionsControlProps,
+} from "./V1GitActionsControl.tsx";
 import { __resetNewThreadDraftForTests, setNewThreadWorkspace } from "../newThreadDraft.ts";
-
-function baseGitStatus(insertions = 100, deletions = 2): GitStatusResult {
-  return {
-    isRepo: true,
-    refName: "goat2_live_parity",
-    isDefaultRef: false,
-    hasUpstream: true,
-    hasPrimaryRemote: true,
-    aheadCount: 1,
-    behindCount: 0,
-    aheadOfDefaultCount: 1,
-    hasWorkingTreeChanges: insertions > 0 || deletions > 0,
-    workingTree: {
-      rootPath: "/repo",
-      files: [{ path: "apps/web/src/App.tsx", insertions, deletions }],
-      insertions,
-      deletions,
-    },
-    pr: null,
-  };
-}
-
-function makePort(getGitStatus: ForgePort["getGitStatus"]): ForgePort {
-  return {
-    isEnabled: () => true,
-    getVersion: () => 1,
-    subscribe: () => () => {},
-    getGitStatus,
-    initGit: async () => { throw new Error("not used"); },
-    runGitAction: async (input) => ({
-      action: input.action,
-      branch: { status: "skipped_not_requested" },
-      commit: { status: "created", commitSha: "abc1234", subject: "test" },
-      push: { status: "skipped_not_requested" },
-      pr: { status: "skipped_not_requested" },
-    }),
-    getThreadPullRequest: async () => ({ pullRequest: null }),
-    getPullRequest: async () => {
-      throw new Error("unused");
-    },
-    subscribePullRequest: () => () => {},
-  };
-}
 
 let container: HTMLDivElement;
 let root: Root;
 
 beforeEach(() => {
-  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-  if (typeof window.matchMedia !== "function") {
-    Object.defineProperty(window, "matchMedia", {
-      writable: true,
-      value: () => ({
-        matches: false,
-        media: "",
-        onchange: null,
-        addListener: () => {},
-        removeListener: () => {},
-        addEventListener: () => {},
-        removeEventListener: () => {},
-        dispatchEvent: () => false,
-      }),
-    });
-  }
-  container = document.createElement("div");
-  document.body.append(container);
-  root = createRoot(container);
+  ({ container, root } = createGitRoot());
 });
 
 afterEach(() => {
@@ -94,11 +38,84 @@ afterEach(() => {
   __resetNewThreadDraftForTests();
 });
 
-async function flush() {
-  await act(async () => {
-    await Promise.resolve();
-    await Promise.resolve();
-  });
+function actionButton(label: string) {
+  return [...container.querySelectorAll("button")].find((item) => item.textContent?.trim() === label);
+}
+
+function draftPanel(gitCwd: string): V1GitActionsControlProps {
+  return { draftId: "goat2-new-thread", activeThreadRef: { threadId: "goat2-new-thread" }, gitCwd };
+}
+
+function actionsView(props: V1GitActionsControlProps, client?: HostClient) {
+  const control = (
+    <V1Boundary>
+      <V1GitActionsControl displayMode="panel" {...props} />
+    </V1Boundary>
+  );
+  return client ? (
+    <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
+      {control}
+    </HostProvider>
+  ) : control;
+}
+
+async function renderActions(props: V1GitActionsControlProps, client?: HostClient) {
+  await act(async () => root.render(actionsView(props, client)));
+  await flush();
+}
+
+function openGitHost({ clearOnUnsubscribe = false } = {}) {
+  const sent: ClientFrame[] = [];
+  const listeners: {
+    frame?: (frame: HostFrame) => void;
+    state?: (state: ConnectionState) => void;
+  } = {};
+  const transport: Transport = {
+    state: "closed",
+    send(frame) {
+      sent.push(frame);
+    },
+    onFrame(cb) {
+      listeners.frame = cb;
+      return () => {
+        if (clearOnUnsubscribe) delete listeners.frame;
+      };
+    },
+    onState(cb) {
+      listeners.state = cb;
+      return () => {
+        if (clearOnUnsubscribe) delete listeners.state;
+      };
+    },
+    close() {},
+  };
+  const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+  listeners.state?.("open");
+  const emit = (frame: HostFrame) => listeners.frame?.(frame);
+  return { client, sent, emit };
+}
+
+async function advertiseForge(subs: ClientFrame[], emit: (frame: HostFrame) => void) {
+  for (const sub of subs) {
+    if (sub.type === "subscribe_host_status") {
+      await act(async () => emit({ type: "host_status", subId: sub.subId, forge: true } as unknown as HostFrame));
+    }
+  }
+}
+
+async function renderLivePanel(props: V1GitActionsControlProps, options?: { clearOnUnsubscribe: boolean }) {
+  const host = openGitHost(options);
+  await act(async () => root.render(actionsView(props, host.client)));
+  await advertiseForge(host.sent.filter((frame) => frame.type === "subscribe_host_status"), host.emit);
+
+  async function answerStatus(request: ClientFrame | undefined, gitStatus: GitStatusResult) {
+    if (request?.type !== "git_status") throw new Error("Expected a pending git_status request");
+    await act(async () => {
+      host.emit({ type: "command_result", reqId: request.reqId, ok: true, value: { gitStatus } });
+    });
+    await flush();
+  }
+  return { ...host, answerStatus };
 }
 
 describe("V1GitActionsControl ChangesAction and live refresh", () => {
@@ -106,9 +123,8 @@ describe("V1GitActionsControl ChangesAction and live refresh", () => {
     const base = makePort(async () => ({ ...baseGitStatus(0, 0), aheadCount: 0, behindCount: 1 }));
     const pullGit = vi.fn(async () => ({ status: "pulled" as const, refName: "main", upstreamRef: "origin/main" }));
     installForgePort({ ...base, supportsGitPull: () => true, pullGit });
-    await act(async () => root.render(<V1Boundary><V1GitActionsControl threadId="t1" gitCwd="/repo" displayMode="panel" /></V1Boundary>));
-    await flush();
-    const button = [...container.querySelectorAll("button")].find((item) => item.textContent?.trim() === "Pull");
+    await renderActions({ threadId: "t1", gitCwd: "/repo" });
+    const button = actionButton("Pull");
     expect(button).toBeDefined();
     await act(async () => { button!.click(); });
     await flush();
@@ -118,9 +134,8 @@ describe("V1GitActionsControl ChangesAction and live refresh", () => {
     installForgePort(makePort(async () => ({ ...baseGitStatus(), behindCount: 1 })));
     let listener: ((status: { gitTextGeneration?: boolean } | null) => void) | undefined;
     const client = { setDocumentHidden: () => {}, getSnapshot: () => ({ state: { cards: {} } }), watchHostStatus: (callback: typeof listener) => { listener = callback; return () => {}; } } as unknown as HostClient;
-    await act(async () => root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><V1Boundary><V1GitActionsControl gitCwd="/repo" displayMode="panel" /></V1Boundary></HostProvider>));
-    await flush();
-    const button = [...container.querySelectorAll("button")].find((item) => item.textContent?.trim() === "Commit");
+    await renderActions({ gitCwd: "/repo" }, client);
+    const button = actionButton("Commit");
     await act(async () => button!.click());
     const message = document.body.querySelector('textarea[aria-label="Commit message"]') as HTMLTextAreaElement;
     expect(message.placeholder).toBe("Describe your changes");
@@ -141,7 +156,7 @@ describe("V1GitActionsControl ChangesAction and live refresh", () => {
     await flush();
     expect(read).toHaveBeenCalledWith(expect.objectContaining({ cwd: "/repo", ...(draft ? {} : { threadId: "real-thread" }) }));
     if (draft) expect(read.mock.calls[0]?.[0].threadId).toBeUndefined();
-    const button = [...container.querySelectorAll("button")].find((item) => item.textContent?.trim() === "Commit");
+    const button = actionButton("Commit");
     expect(button).toBeDefined();
     await act(async () => { button!.click(); });
     await flush();
@@ -170,9 +185,8 @@ describe("V1GitActionsControl ChangesAction and live refresh", () => {
     installForgePort({ ...base, runGitAction: action });
     // Text generation ready: the Commit quick action runs directly (without it, it opens the message dialog).
     const client = { setDocumentHidden: () => {}, getSnapshot: () => ({ state: { cards: {} } }), watchHostStatus: (callback: (status: { gitTextGeneration?: boolean }) => void) => { callback({ gitTextGeneration: true }); return () => {}; } } as unknown as HostClient;
-    await act(async () => root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><V1Boundary><V1GitActionsControl threadId="t1" gitCwd="/repo" displayMode="panel" /></V1Boundary></HostProvider>));
-    await flush();
-    const button = [...container.querySelectorAll("button")].find((item) => item.textContent?.trim() === "Commit");
+    await renderActions({ threadId: "t1", gitCwd: "/repo" }, client);
+    const button = actionButton("Commit");
     expect(button).toBeDefined();
     await act(async () => { button!.click(); button!.click(); });
     expect(action).toHaveBeenCalledTimes(1);
@@ -187,11 +201,8 @@ describe("V1GitActionsControl ChangesAction and live refresh", () => {
     const base = makePort(async () => ({ ...baseGitStatus(), behindCount: 1 }));
     const action = vi.fn(base.runGitAction);
     installForgePort({ ...base, runGitAction: action });
-    await act(async () => root.render(<V1Boundary><V1GitActionsControl
-      activeThreadRef={{ threadId: "goat2-new-thread" }} draftId="goat2-new-thread"
-      gitCwd="/repo" displayMode="panel" /></V1Boundary>));
-    await flush();
-    const button = [...container.querySelectorAll("button")].find((item) => item.textContent?.trim() === "Commit");
+    await renderActions(draftPanel("/repo"));
+    const button = actionButton("Commit");
     expect(button?.getAttribute("aria-disabled")).toBe("true");
     expect(button?.getAttribute("aria-label")).toMatch(/start.*worktree thread.*before changing git/i);
     await act(async () => { button?.click(); });
@@ -200,8 +211,7 @@ describe("V1GitActionsControl ChangesAction and live refresh", () => {
 
   it("offers initialization for a non-repository folder", async () => {
     installForgePort(makePort(async () => ({ ...baseGitStatus(), isRepo: false })));
-    await act(async () => root.render(<V1Boundary><V1GitActionsControl threadId="t1" gitCwd="/plain" displayMode="panel" /></V1Boundary>));
-    await flush();
+    await renderActions({ threadId: "t1", gitCwd: "/plain" });
     expect(container.textContent).toContain("Initialize Git");
   });
 
@@ -209,8 +219,7 @@ describe("V1GitActionsControl ChangesAction and live refresh", () => {
     const read = vi.fn().mockRejectedValueOnce(new Error("status refused")).mockResolvedValue(baseGitStatus());
     const onStatusChange = vi.fn();
     installForgePort(makePort(read));
-    await act(async () => root.render(<V1Boundary><V1GitActionsControl threadId="t1" gitCwd="/plain" displayMode="panel" compact={compact} onStatusChange={onStatusChange} /></V1Boundary>));
-    await flush();
+    await renderActions({ threadId: "t1", gitCwd: "/plain", compact, onStatusChange });
     expect(container.querySelector('[role="alert"]')?.textContent).toContain("status refused");
     expect(container.textContent).toContain("Retry");
     expect(onStatusChange).toHaveBeenLastCalledWith(expect.objectContaining({ enabled: true, error: "status refused", pending: false }));
@@ -231,25 +240,16 @@ describe("V1GitActionsControl ChangesAction and live refresh", () => {
   });
 
   it("shows an invalid host response through the real forge port", async () => {
-    const sent: ClientFrame[] = [];
-    let frameCb: ((frame: HostFrame) => void) | null = null;
-    let stateCb: ((state: ConnectionState) => void) | null = null;
-    const transport: Transport = {
-      state: "closed", send(frame) { sent.push(frame); },
-      onFrame(cb) { frameCb = cb; return () => {}; },
-      onState(cb) { stateCb = cb; return () => {}; }, close() {},
-    };
-    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
-    (stateCb as ((state: ConnectionState) => void) | null)?.("open");
-    await act(async () => root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><V1Boundary><V1GitActionsControl threadId="t1" gitCwd="/missing-status" displayMode="panel" /></V1Boundary></HostProvider>));
+    const { client, sent, emit } = openGitHost();
+    await act(async () => root.render(actionsView({ threadId: "t1", gitCwd: "/missing-status" }, client)));
     const subs = sent.filter((frame) => frame.type === "subscribe_host_status");
     expect(subs.length).toBeGreaterThan(0);
-    for (const sub of subs) {
-      if (sub.type === "subscribe_host_status") await act(async () => { (frameCb as ((frame: HostFrame) => void) | null)?.({ type: "host_status", subId: sub.subId, forge: true } as unknown as HostFrame); });
-    }
+    await advertiseForge(subs, emit);
     const request = sent.find((frame) => frame.type === "git_status");
     expect(request?.type).toBe("git_status");
-    if (request?.type === "git_status") await act(async () => { (frameCb as ((frame: HostFrame) => void) | null)?.({ type: "command_result", reqId: request.reqId, ok: true, value: {} } as unknown as HostFrame); });
+    if (request?.type === "git_status") {
+      await act(async () => emit({ type: "command_result", reqId: request.reqId, ok: true, value: {} }));
+    }
     await flush();
     expect(container.querySelector('[role="alert"]')?.textContent).toContain("Invalid git_status response from host.");
   });
@@ -257,19 +257,8 @@ describe("V1GitActionsControl ChangesAction and live refresh", () => {
     const onOpenChanges = vi.fn();
     installForgePort(makePort(async () => baseGitStatus(100, 2)));
 
-    await act(async () => {
-      root.render(
-        <V1Boundary>
-          <V1GitActionsControl
-            threadId="t1"
-            gitCwd="/repo-changes-action"
-            displayMode="toolbar"
-            onOpenChanges={onOpenChanges}
-          />
-        </V1Boundary>,
-      );
-    });
-    await flush();
+    const props = { threadId: "t1", gitCwd: "/repo-changes-action", onOpenChanges };
+    await renderActions({ ...props, displayMode: "toolbar" });
 
     const toolbarBtn = container.querySelector<HTMLButtonElement>("[data-changes-action]");
     expect(toolbarBtn).not.toBeNull();
@@ -282,19 +271,7 @@ describe("V1GitActionsControl ChangesAction and live refresh", () => {
     });
     expect(onOpenChanges).toHaveBeenCalledTimes(1);
 
-    await act(async () => {
-      root.render(
-        <V1Boundary>
-          <V1GitActionsControl
-            threadId="t1"
-            gitCwd="/repo-changes-action"
-            displayMode="panel"
-            onOpenChanges={onOpenChanges}
-          />
-        </V1Boundary>,
-      );
-    });
-    await flush();
+    await renderActions({ ...props, displayMode: "panel" });
 
     const panelBtn = container.querySelector<HTMLButtonElement>("[data-changes-action]");
     expect(panelBtn).not.toBeNull();
@@ -309,30 +286,7 @@ describe("V1GitActionsControl ChangesAction and live refresh", () => {
 
   it("refreshes git_status live on workspaceMutationId, writeWorkspaceFile, and debounced workspace_changed", async () => {
     vi.useFakeTimers();
-    const sent: ClientFrame[] = [];
-    let frameCb: ((frame: HostFrame) => void) | null = null;
-    let stateCb: ((state: ConnectionState) => void) | null = null;
-    const transport: Transport = {
-      state: "closed",
-      send(frame) {
-        sent.push(frame);
-      },
-      onFrame(cb) {
-        frameCb = cb;
-        return () => {
-          frameCb = null;
-        };
-      },
-      onState(cb) {
-        stateCb = cb;
-        return () => {
-          stateCb = null;
-        };
-      },
-      close() {},
-    };
-    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
-    (stateCb as ((state: ConnectionState) => void) | null)?.("open");
+    const { client, sent, emit } = openGitHost({ clearOnUnsubscribe: true });
     setGoat2FilesClient(client);
 
     let insertions = 10;
@@ -347,34 +301,23 @@ describe("V1GitActionsControl ChangesAction and live refresh", () => {
     );
 
     const cwd = "/repo-live-git-actions";
-    const renderWithMutation = (mutationId: string) => (
-      <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
-        <V1Boundary>
-          <V1GitActionsControl
-            threadId="t1"
-            gitCwd={cwd}
-            displayMode="toolbar"
-            workspaceMutationId={mutationId}
-            onOpenChanges={() => {}}
-          />
-        </V1Boundary>
-      </HostProvider>
-    );
+    const renderWithMutation = (workspaceMutationId: string) =>
+      renderActions({
+        threadId: "t1",
+        gitCwd: cwd,
+        displayMode: "toolbar",
+        workspaceMutationId,
+        onOpenChanges: () => {},
+      }, client);
 
-    await act(async () => {
-      root.render(renderWithMutation("1:run-1"));
-    });
-    await flush();
+    await renderWithMutation("1:run-1");
     expect(localCalls).toBe(1);
     expect(prCalls).toBe(1);
     expect(container.querySelector("[data-changes-action]")?.textContent).toContain("+10");
 
     // 1. workspaceMutationId bump refreshes local git_status and re-checks PR lookup (host-cached 60s)
     insertions = 25;
-    await act(async () => {
-      root.render(renderWithMutation("2:run-1"));
-    });
-    await flush();
+    await renderWithMutation("2:run-1");
     expect(localCalls).toBe(2);
     expect(prCalls).toBe(2);
     expect(container.querySelector("[data-changes-action]")?.textContent).toContain("+25");
@@ -385,18 +328,8 @@ describe("V1GitActionsControl ChangesAction and live refresh", () => {
     const writeFrame = sent.find((f) => f.type === "workspace_write_file");
     expect(writeFrame).toBeDefined();
     if (writeFrame?.type === "workspace_write_file") {
-      (frameCb as ((frame: HostFrame) => void) | null)?.({
-        type: "command_result",
-        reqId: writeFrame.reqId,
-        ok: true,
-        value: {
-          workspaceFileWritten: {
-            relativePath: "README.md",
-            version: "v2",
-            bytes: 7,
-          },
-        },
-      } as unknown as HostFrame);
+      const workspaceFileWritten = { relativePath: "README.md", version: "v2", bytes: 7 };
+      emit({ type: "command_result", reqId: writeFrame.reqId, ok: true, value: { workspaceFileWritten } });
     }
     await act(async () => {
       await writePromise;
@@ -412,8 +345,8 @@ describe("V1GitActionsControl ChangesAction and live refresh", () => {
     expect(wsSub).toBeDefined();
     if (wsSub?.type === "subscribe_workspace") {
       await act(async () => {
-        (frameCb as ((frame: HostFrame) => void) | null)?.({ type: "workspace_changed", subId: wsSub.subId, directories: [""] } as unknown as HostFrame);
-        (frameCb as ((frame: HostFrame) => void) | null)?.({ type: "workspace_changed", subId: wsSub.subId, directories: [""] } as unknown as HostFrame);
+        emit({ type: "workspace_changed", subId: wsSub.subId, directories: [""] });
+        emit({ type: "workspace_changed", subId: wsSub.subId, directories: [""] });
         vi.advanceTimersByTime(WORKSPACE_MUTATION_DEBOUNCE_MS);
       });
     }
@@ -425,50 +358,8 @@ describe("V1GitActionsControl ChangesAction and live refresh", () => {
 
   it("shows loading during a slow cold-start git_status (>15s) and fills in automatically with no Retry or duplicate request", async () => {
     vi.useFakeTimers();
-    const sent: ClientFrame[] = [];
-    let frameCb: ((frame: HostFrame) => void) | null = null;
-    let stateCb: ((state: ConnectionState) => void) | null = null;
-    const transport: Transport = {
-      state: "closed",
-      send(frame) {
-        sent.push(frame);
-      },
-      onFrame(cb) {
-        frameCb = cb;
-        return () => {};
-      },
-      onState(cb) {
-        stateCb = cb;
-        return () => {};
-      },
-      close() {},
-    };
-    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
-    (stateCb as ((state: ConnectionState) => void) | null)?.("open");
-
     const onStatusChange = vi.fn();
-    await act(async () => {
-      root.render(
-        <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
-          <V1Boundary>
-            <V1GitActionsControl
-              draftId="goat2-new-thread"
-              activeThreadRef={{ threadId: "goat2-new-thread" }}
-              gitCwd="/slow-repo"
-              displayMode="panel"
-              onStatusChange={onStatusChange}
-            />
-          </V1Boundary>
-        </HostProvider>,
-      );
-    });
-    for (const sub of sent.filter((frame) => frame.type === "subscribe_host_status")) {
-      if (sub.type === "subscribe_host_status") {
-        await act(async () => {
-          (frameCb as ((frame: HostFrame) => void) | null)?.({ type: "host_status", subId: sub.subId, forge: true } as unknown as HostFrame);
-        });
-      }
-    }
+    const { client, sent, answerStatus } = await renderLivePanel({ ...draftPanel("/slow-repo"), onStatusChange });
     const firstReq = sent.find((frame) => frame.type === "git_status");
     expect(firstReq?.type).toBe("git_status");
 
@@ -484,17 +375,7 @@ describe("V1GitActionsControl ChangesAction and live refresh", () => {
     expect(sent.filter((frame) => frame.type === "git_status")).toHaveLength(1);
 
     // Late host answer resolves the original pending read and fills in automatically without Retry.
-    await act(async () => {
-      if (firstReq?.type === "git_status") {
-        (frameCb as ((frame: HostFrame) => void) | null)?.({
-          type: "command_result",
-          reqId: firstReq.reqId,
-          ok: true,
-          value: { gitStatus: baseGitStatus(12, 3) },
-        } as unknown as HostFrame);
-      }
-    });
-    await flush();
+    await answerStatus(firstReq, baseGitStatus(12, 3));
 
     expect(container.querySelector("[data-git-status-loading]")).toBeNull();
     expect(container.querySelector('[role="alert"]')).toBeNull();
@@ -511,60 +392,19 @@ describe("V1GitActionsControl ChangesAction and live refresh", () => {
 
   it("retries quietly with backoff on retryable host errors and shows a read-specific message if retries exhaust", async () => {
     vi.useFakeTimers();
-    const sent: ClientFrame[] = [];
-    let frameCb: ((frame: HostFrame) => void) | null = null;
-    let stateCb: ((state: ConnectionState) => void) | null = null;
-    const transport: Transport = {
-      state: "closed",
-      send(frame) {
-        sent.push(frame);
-      },
-      onFrame(cb) {
-        frameCb = cb;
-        return () => {};
-      },
-      onState(cb) {
-        stateCb = cb;
-        return () => {};
-      },
-      close() {},
-    };
-    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
-    (stateCb as ((state: ConnectionState) => void) | null)?.("open");
-
-    await act(async () => {
-      root.render(
-        <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
-          <V1Boundary>
-            <V1GitActionsControl
-              draftId="goat2-new-thread"
-              activeThreadRef={{ threadId: "goat2-new-thread" }}
-              gitCwd="/timeout-repo"
-              displayMode="panel"
-            />
-          </V1Boundary>
-        </HostProvider>,
-      );
-    });
-    for (const sub of sent.filter((frame) => frame.type === "subscribe_host_status")) {
-      if (sub.type === "subscribe_host_status") {
-        await act(async () => {
-          (frameCb as ((frame: HostFrame) => void) | null)?.({ type: "host_status", subId: sub.subId, forge: true } as unknown as HostFrame);
-        });
-      }
-    }
+    const { client, sent, emit, answerStatus } = await renderLivePanel(draftPanel("/timeout-repo"));
 
     const failLatestWithHostTimeout = async () => {
       const req = sent.findLast((frame) => frame.type === "git_status");
       expect(req?.type).toBe("git_status");
       if (req?.type === "git_status") {
         await act(async () => {
-          (frameCb as ((frame: HostFrame) => void) | null)?.({
+          emit({
             type: "command_result",
             reqId: req.reqId,
             ok: false,
             error: { code: "timeout", reason: "timeout", message: "git timed out", retryable: true },
-          } as unknown as HostFrame);
+          });
         });
       }
       await flush();
@@ -592,17 +432,7 @@ describe("V1GitActionsControl ChangesAction and live refresh", () => {
       [...container.querySelectorAll("button")].find((b) => b.textContent === "Retry")?.click();
     });
     const manualReq = sent.findLast((frame) => frame.type === "git_status");
-    if (manualReq?.type === "git_status") {
-      await act(async () => {
-        (frameCb as ((frame: HostFrame) => void) | null)?.({
-          type: "command_result",
-          reqId: manualReq.reqId,
-          ok: true,
-          value: { gitStatus: baseGitStatus(5, 1) },
-        } as unknown as HostFrame);
-      });
-    }
-    await flush();
+    await answerStatus(manualReq, baseGitStatus(5, 1));
     expect(container.querySelector('[role="alert"]')).toBeNull();
     expect(container.querySelector("[data-changes-action]")?.textContent).toContain("+5");
     client.close();
@@ -610,65 +440,16 @@ describe("V1GitActionsControl ChangesAction and live refresh", () => {
 
   it("renders local actions and Changes immediately while PR lookup is delayed 20s, showing inline spinner with zero vertical PR row shift", async () => {
     vi.useFakeTimers();
-    const sent: ClientFrame[] = [];
-    let frameCb: ((frame: HostFrame) => void) | null = null;
-    let stateCb: ((state: ConnectionState) => void) | null = null;
-    const transport: Transport = {
-      state: "closed",
-      send(frame) {
-        sent.push(frame);
-      },
-      onFrame(cb) {
-        frameCb = cb;
-        return () => {};
-      },
-      onState(cb) {
-        stateCb = cb;
-        return () => {};
-      },
-      close() {},
-    };
-    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
-    (stateCb as ((state: ConnectionState) => void) | null)?.("open");
-
     const onStatusChange = vi.fn();
-    await act(async () => {
-      root.render(
-        <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
-          <V1Boundary>
-            <V1GitActionsControl
-              draftId="goat2-new-thread"
-              activeThreadRef={{ threadId: "goat2-new-thread" }}
-              gitCwd="/delayed-gh-repo"
-              displayMode="panel"
-              onStatusChange={onStatusChange}
-            />
-          </V1Boundary>
-        </HostProvider>,
-      );
+    const { client, sent, answerStatus } = await renderLivePanel({
+      ...draftPanel("/delayed-gh-repo"),
+      onStatusChange,
     });
-    for (const sub of sent.filter((frame) => frame.type === "subscribe_host_status")) {
-      if (sub.type === "subscribe_host_status") {
-        await act(async () => {
-          (frameCb as ((frame: HostFrame) => void) | null)?.({ type: "host_status", subId: sub.subId, forge: true } as unknown as HostFrame);
-        });
-      }
-    }
 
     // Step 1: local git_status(includePr: false) is sent first and answers immediately.
     const localReq = sent.find((frame) => frame.type === "git_status");
     expect(localReq).toMatchObject({ type: "git_status", cwd: "/delayed-gh-repo", includePr: false });
-    if (localReq?.type === "git_status") {
-      await act(async () => {
-        (frameCb as ((frame: HostFrame) => void) | null)?.({
-          type: "command_result",
-          reqId: localReq.reqId,
-          ok: true,
-          value: { gitStatus: baseGitStatus(14, 3) },
-        } as unknown as HostFrame);
-      });
-    }
-    await flush();
+    await answerStatus(localReq, baseGitStatus(14, 3));
 
     // Local actions and Changes counts render immediately; quiet inline PR spinner mounts inside Changes row with zero extra PR row.
     expect(container.querySelector("[data-git-status-loading]")).toBeNull();
@@ -712,17 +493,7 @@ describe("V1GitActionsControl ChangesAction and live refresh", () => {
       updatedAt: "2026-12-03T01:00:00Z",
       syncedAt: "2026-12-03T01:00:00Z",
     };
-    if (prReq?.type === "git_status") {
-      await act(async () => {
-        (frameCb as ((frame: HostFrame) => void) | null)?.({
-          type: "command_result",
-          reqId: prReq.reqId,
-          ok: true,
-          value: { gitStatus: { ...baseGitStatus(14, 3), pr } },
-        } as unknown as HostFrame);
-      });
-    }
-    await flush();
+    await answerStatus(prReq, { ...baseGitStatus(14, 3), pr });
     expect(container.querySelector("[data-git-pr-loading]")).toBeNull();
     expect(container.querySelector("[data-git-pr-row]")?.textContent).toContain("#7712: Local-first git status");
     expect(container.textContent).toContain("Commit & push");
@@ -734,62 +505,11 @@ describe("V1GitActionsControl ChangesAction and live refresh", () => {
 
   it("retries PR lookup quietly and keeps local section intact when PR lookup fails permanently", async () => {
     vi.useFakeTimers();
-    const sent: ClientFrame[] = [];
-    let frameCb: ((frame: HostFrame) => void) | null = null;
-    let stateCb: ((state: ConnectionState) => void) | null = null;
-    const transport: Transport = {
-      state: "closed",
-      send(frame) {
-        sent.push(frame);
-      },
-      onFrame(cb) {
-        frameCb = cb;
-        return () => {};
-      },
-      onState(cb) {
-        stateCb = cb;
-        return () => {};
-      },
-      close() {},
-    };
-    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
-    (stateCb as ((state: ConnectionState) => void) | null)?.("open");
-
-    await act(async () => {
-      root.render(
-        <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
-          <V1Boundary>
-            <V1GitActionsControl
-              draftId="goat2-new-thread"
-              activeThreadRef={{ threadId: "goat2-new-thread" }}
-              gitCwd="/failing-gh-repo"
-              displayMode="panel"
-            />
-          </V1Boundary>
-        </HostProvider>,
-      );
-    });
-    for (const sub of sent.filter((frame) => frame.type === "subscribe_host_status")) {
-      if (sub.type === "subscribe_host_status") {
-        await act(async () => {
-          (frameCb as ((frame: HostFrame) => void) | null)?.({ type: "host_status", subId: sub.subId, forge: true } as unknown as HostFrame);
-        });
-      }
-    }
+    const { client, sent, emit, answerStatus } = await renderLivePanel(draftPanel("/failing-gh-repo"));
 
     const localReq = sent.find((frame) => frame.type === "git_status" && frame.includePr === false);
     expect(localReq).toBeDefined();
-    if (localReq?.type === "git_status") {
-      await act(async () => {
-        (frameCb as ((frame: HostFrame) => void) | null)?.({
-          type: "command_result",
-          reqId: localReq.reqId,
-          ok: true,
-          value: { gitStatus: baseGitStatus(7, 1) },
-        } as unknown as HostFrame);
-      });
-    }
-    await flush();
+    await answerStatus(localReq, baseGitStatus(7, 1));
 
     // Fail PR lookup across initial attempt + every quiet backoff retry with retryable rate_limited/timeout errors.
     for (const delay of GIT_STATUS_RETRY_DELAYS_MS) {
@@ -797,7 +517,7 @@ describe("V1GitActionsControl ChangesAction and live refresh", () => {
       expect(prReq?.type).toBe("git_status");
       if (prReq?.type === "git_status") {
         await act(async () => {
-          (frameCb as ((frame: HostFrame) => void) | null)?.({
+          emit({
             type: "command_result",
             reqId: prReq.reqId,
             ok: false,
@@ -818,12 +538,12 @@ describe("V1GitActionsControl ChangesAction and live refresh", () => {
     const finalPrReq = sent.findLast((frame) => frame.type === "git_status" && frame.includePr === true);
     if (finalPrReq?.type === "git_status") {
       await act(async () => {
-        (frameCb as ((frame: HostFrame) => void) | null)?.({
+        emit({
           type: "command_result",
           reqId: finalPrReq.reqId,
           ok: false,
           error: { code: "unavailable", reason: "gh_not_logged_in", message: "gh not logged in", retryable: false },
-        } as unknown as HostFrame);
+        });
       });
     }
     await flush();
@@ -840,51 +560,10 @@ describe("V1GitActionsControl ChangesAction and live refresh", () => {
   });
 
   it("starts a fresh git_status flight and re-checks PR state after a workspace mutation", async () => {
-    const sent: ClientFrame[] = [];
-    let frameCb: ((frame: HostFrame) => void) | null = null;
-    let stateCb: ((state: ConnectionState) => void) | null = null;
-    const transport: Transport = {
-      state: "closed",
-      send(frame) {
-        sent.push(frame);
-      },
-      onFrame(cb) {
-        frameCb = cb;
-        return () => {
-          frameCb = null;
-        };
-      },
-      onState(cb) {
-        stateCb = cb;
-        return () => {
-          stateCb = null;
-        };
-      },
-      close() {},
-    };
-    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
-    (stateCb as ((state: ConnectionState) => void) | null)?.("open");
-
-    await act(async () => {
-      root.render(
-        <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
-          <V1Boundary>
-            <V1GitActionsControl
-              threadId="t-mut-fresh"
-              gitCwd="/mut-burst-repo"
-              displayMode="panel"
-            />
-          </V1Boundary>
-        </HostProvider>,
-      );
-    });
-    for (const sub of sent.filter((frame) => frame.type === "subscribe_host_status")) {
-      if (sub.type === "subscribe_host_status") {
-        await act(async () => {
-          (frameCb as ((frame: HostFrame) => void) | null)?.({ type: "host_status", subId: sub.subId, forge: true } as unknown as HostFrame);
-        });
-      }
-    }
+    const { client, sent, answerStatus } = await renderLivePanel(
+      { threadId: "t-mut-fresh", gitCwd: "/mut-burst-repo" },
+      { clearOnUnsubscribe: true },
+    );
 
     // First local git_status is still in flight when a workspace mutation arrives.
     const firstLocal = sent.filter((f) => f.type === "git_status" && f.includePr === false);
@@ -898,47 +577,17 @@ describe("V1GitActionsControl ChangesAction and live refresh", () => {
 
     // Resolve the second (fresh) local read -> PR lookup fires with threadId.
     const secondLocal = afterBurstLocal[1];
-    if (secondLocal?.type === "git_status") {
-      await act(async () => {
-        (frameCb as ((frame: HostFrame) => void) | null)?.({
-          type: "command_result",
-          reqId: secondLocal.reqId,
-          ok: true,
-          value: { gitStatus: baseGitStatus(2, 0) },
-        } as unknown as HostFrame);
-      });
-    }
-    await flush();
+    await answerStatus(secondLocal, baseGitStatus(2, 0));
     const firstPr = sent.filter((f) => f.type === "git_status" && f.includePr === true);
     expect(firstPr).toHaveLength(1);
-    if (firstPr[0]?.type === "git_status") {
-      await act(async () => {
-        (frameCb as ((frame: HostFrame) => void) | null)?.({
-          type: "command_result",
-          reqId: (firstPr[0] as Extract<ClientFrame, { type: "git_status" }>).reqId,
-          ok: true,
-          value: { gitStatus: baseGitStatus(2, 0) },
-        } as unknown as HostFrame);
-      });
-    }
-    await flush();
+    await answerStatus(firstPr[0], baseGitStatus(2, 0));
 
     // Another workspace mutation (e.g. external `gh pr create`) must re-check includePr: true.
     await act(async () => {
       notifyWorkspaceMutation("/mut-burst-repo");
     });
     const thirdLocal = sent.filter((f) => f.type === "git_status" && f.includePr === false).at(-1);
-    if (thirdLocal?.type === "git_status") {
-      await act(async () => {
-        (frameCb as ((frame: HostFrame) => void) | null)?.({
-          type: "command_result",
-          reqId: thirdLocal.reqId,
-          ok: true,
-          value: { gitStatus: baseGitStatus(2, 0) },
-        } as unknown as HostFrame);
-      });
-    }
-    await flush();
+    await answerStatus(thirdLocal, baseGitStatus(2, 0));
     const secondPr = sent.filter((f) => f.type === "git_status" && f.includePr === true);
     expect(secondPr).toHaveLength(2);
     client.close();

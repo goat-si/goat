@@ -1,7 +1,5 @@
-//! The pure core of applying one pull request read to its watch: rebuild a waiting update from its
-//! base, advance the cursor, collect what changed under the person's policy and compose the update
-//! text (or drop an update whose change went away). Moved out of goat2-host-core
-//! core/pr_watch.rs `apply` (Wave F); the host keeps the lock, the file and the card refresh.
+//! Rebuild pending updates from their base, advance the cursor and drop changes that disappeared.
+//! The host handles locking, persistence and card refresh.
 
 use crate::forge::protocol::PullRequestActivity;
 use goat2_contracts::{PullRequestDetail, PullRequestState, PullRequestWatchPolicy};
@@ -23,9 +21,8 @@ pub enum Applied {
     Changed,
 }
 
-/// Applies one read (`detail`, the activity when it was read completely, the workflow approvals
-/// count) to `watch`. `policy` is read once, after the cursor advanced; `card_updated_at` (the
-/// thread card's `updated_at`) only when the policy limits conflict notices to recent threads.
+/// Apply detail, complete activity and approval count. Read policy once after advancing the
+/// cursor and consult card age only for recency-limited conflict notices.
 pub fn next_update(
     watch: &mut Watch,
     detail: &PullRequestDetail,
@@ -226,10 +223,8 @@ pub fn next_update(
         return Ok(Applied::Changed);
     };
     let ended = terminal || exhausted;
-    // Persist a fresh ID with the pending wake; replay after a crash keeps that same ID.
-    // Progress wakes are tagged `pr-watch:progress:` so the actor sets `background_wake`
-    // (v1 `latestRunBackgroundWake`) only on non-terminal wakes. A waiting update whose text did
-    // not change keeps its ID.
+    // Reuse persisted IDs on crash replay or unchanged text. Only nonterminal wakes use
+    // `pr-watch:progress:` to set `background_wake` (v1 `latestRunBackgroundWake`).
     let (id, since_ms) = match replacing {
         Some((_, since_ms, id, old_text)) if old_text == text && !ended => (id, since_ms),
         other => (

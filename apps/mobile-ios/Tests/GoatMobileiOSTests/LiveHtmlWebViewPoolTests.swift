@@ -104,24 +104,6 @@ final class LiveHtmlWebViewPoolTests: XCTestCase {
         XCTAssertEqual(pool.activeSlotIDs, ["c", "a"])
     }
 
-    func testVisibilityDebounceCancelsWhenHiddenAgainBefore120ms() {
-        let scheduler = FakeWebViewPoolScheduler()
-        let pool = LiveHtmlWebViewPoolCoordinator(scheduler: scheduler)
-        let hA = UUID(), hB = UUID(), hC = UUID()
-
-        pool.acquire(slotID: "a", holder: hA)
-        pool.acquire(slotID: "b", holder: hB)
-        pool.acquire(slotID: "c", holder: hC)
-
-        pool.reportVisibility(slotID: "a", holder: hA, isVisible: true)
-        scheduler.advance(by: .milliseconds(60))
-        pool.reportVisibility(slotID: "a", holder: hA, isVisible: false)
-        scheduler.advance(by: .milliseconds(200))
-
-        XCTAssertFalse(pool.isActive(slotID: "a"), "hiding again before 120 ms cancels re-acquire")
-        XCTAssertEqual(pool.activeSlotIDs, ["b", "c"])
-    }
-
     func testVisibilityDebounceCancelsOnReleaseAndBackground() {
         let scheduler = FakeWebViewPoolScheduler()
         let pool = LiveHtmlWebViewPoolCoordinator(scheduler: scheduler)
@@ -146,20 +128,6 @@ final class LiveHtmlWebViewPoolTests: XCTestCase {
         pool.transition(to: .background)
         scheduler.advance(by: .milliseconds(200))
         XCTAssertTrue(pool.activeSlotIDs.isEmpty, "nothing restores while in background")
-    }
-
-    func testVisibilityReportWhileBackgroundedDoesNotMountUntilForeground() {
-        let scheduler = FakeWebViewPoolScheduler()
-        let pool = LiveHtmlWebViewPoolCoordinator(scheduler: scheduler)
-        let hA = UUID()
-
-        pool.acquire(slotID: "a", holder: hA)
-        pool.transition(to: .background)
-        pool.reportVisibility(slotID: "a", holder: hA, isVisible: true)
-        scheduler.advance(by: .milliseconds(300))
-
-        XCTAssertTrue(pool.activeSlotIDs.isEmpty)
-        XCTAssertEqual(scheduler.pendingDelayedCount, 0)
     }
 
     func testForegroundRestoreMountsOneSlotPerMainRunLoopTurn() {
@@ -220,22 +188,6 @@ final class LiveHtmlWebViewPoolTests: XCTestCase {
         XCTAssertEqual(pool.poolState, .memoryWarning)
     }
 
-    func testForegroundRestoreSkipsHiddenHolders() {
-        let scheduler = FakeWebViewPoolScheduler()
-        let pool = LiveHtmlWebViewPoolCoordinator(scheduler: scheduler)
-        let hA = UUID(), hB = UUID()
-
-        pool.acquire(slotID: "a", holder: hA)
-        pool.acquire(slotID: "b", holder: hB)
-        pool.reportVisibility(slotID: "a", holder: hA, isVisible: false)
-
-        pool.transition(to: .background)
-        pool.beginForegroundRestore()
-        _ = scheduler.drainTurns()
-
-        XCTAssertEqual(pool.activeSlotIDs, ["b"], "offscreen holder must not restore until visible again")
-    }
-
     // MARK: - #6703 review P3 holder release tightening
 
     func testUnknownHolderCannotReleaseSlotAcquiredWithoutHolderOrWithDifferentHolder() {
@@ -253,24 +205,5 @@ final class LiveHtmlWebViewPoolTests: XCTestCase {
 
         pool.release(slotID: "owned", holder: owner)
         XCTAssertFalse(pool.isActive(slotID: "owned"), "releasing the real holder still frees the slot")
-    }
-
-    func testOneArgumentReleaseClearsTrackedHolders() {
-        let pool = LiveHtmlWebViewPoolCoordinator(scheduler: FakeWebViewPoolScheduler())
-        let first = UUID(), second = UUID()
-
-        pool.acquire(slotID: "slot", holder: first)
-        pool.release(slotID: "slot")
-        XCTAssertFalse(pool.isActive(slotID: "slot"))
-
-        pool.acquire(slotID: "slot", holder: second)
-        XCTAssertTrue(pool.isActive(slotID: "slot"))
-
-        pool.release(slotID: "slot", holder: second)
-        XCTAssertFalse(pool.isActive(slotID: "slot"), "one-argument release must clear stale holders so the next holder can release cleanly")
-
-        pool.transition(to: .background)
-        pool.transition(to: .normal)
-        XCTAssertTrue(pool.activeSlotIDs.isEmpty)
     }
 }

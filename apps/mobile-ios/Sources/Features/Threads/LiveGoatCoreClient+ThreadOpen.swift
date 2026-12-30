@@ -226,6 +226,7 @@ extension LiveGoatCoreClient: ThreadOpenClient {
         let target = try resolveReadPageTarget(threadID: threadID, machineID: machineID)
         claimSurface(target)
         guard let socketID = lock.withLock({ socketIDByEnv[target.transportEnvironmentID] }) else {
+            _ = explicitDialPairedMachineIfNeeded(environmentID: target.transportEnvironmentID)
             let page = mergeLatestPageParsedWithHistoryCache(scoped: target.cacheScopedID, pageJSON: nil)
             return try await openPage(target, threadID: threadID, machineID: machineID, page: page, isFromHost: false)
         }
@@ -438,6 +439,87 @@ extension LiveGoatCoreClient: ThreadOpenClient {
             )
             // Else a failure of the reopened thread, before it caught up again, would look like another thread's.
             connectionRecovery.forgetThread(environmentID: environmentID, key: key)
+        }
+    }
+
+    // MARK: Explicit demand dialing & cold-wake inbox sync
+
+    /// Explicitly dials a paired (including non-home) machine when opened from a push tap, thread open,
+    /// or lock-screen notification action. Respects disabled overrides, revocations, and in-flight dials.
+    @discardableResult
+    func explicitDialPairedMachineIfNeeded(environmentID: String) -> Bool {
+        _ = retryMachineHydrationIfNeeded()
+        let resolvedEnv = pairedEnvironmentID(forPushMachine: environmentID)
+        let candidate: PersistedPairedMachineRecord? = lock.withLock {
+            let envID: String
+            if pairedMachines[resolvedEnv] != nil {
+                envID = resolvedEnv
+            } else if let peerHub = frames.catalog.fleetPeer(nodeID: resolvedEnv)?.transportEnvironmentID,
+                      pairedMachines[peerHub] != nil {
+                envID = peerHub
+            } else {
+                return nil
+            }
+            guard socketIDByEnv[envID] == nil,
+                  pendingSocketIDByEnv[envID] == nil,
+                  !revokedEnvIDs.contains(envID) else { return nil }
+            return pairedMachines[envID]
+        }
+        guard let candidate else { return false }
+        guard !machineStore.currentOverrides().isDisabled(candidate.environmentID) else { return false }
+        return (try? dialOnce(candidate)) != nil
+    }
+
+    /// Dials unless another action is dialing this machine or already did.
+    func dialOnce(_ machine: PersistedPairedMachineRecord) throws {
+        let state = connectionRecovery, envID = machine.environmentID
+        guard state.claimExplicitDial(environmentID: envID) else { return }
+        defer { state.endExplicitDial(environmentID: envID) }
+        guard lock.withLock({ socketIDByEnv[envID] == nil && pendingSocketIDByEnv[envID] == nil }) else { return }
+        try connectMachineSocket(machine, demand: .explicitDirect)
+    }
+
+    enum ExplicitConnection { case ready, offline, unproven }
+
+    /// Ensures a paired machine (or hub carrying a fleet peer) is attached before a lock-screen action runs.
+    func ensureConnectedForExplicitTarget(_ environmentID: String, timeout: Duration) async -> ExplicitConnection {
+        _ = retryMachineHydrationIfNeeded()
+        let resolvedEnv = pairedEnvironmentID(forPushMachine: environmentID)
+        let transportEnv: String = lock.withLock {
+            if pairedMachines[resolvedEnv] != nil { return resolvedEnv }
+            if let peerHub = frames.catalog.fleetPeer(nodeID: resolvedEnv)?.transportEnvironmentID { return peerHub }
+            return resolvedEnv
+        }
+        guard !lock.withLock({ revokedEnvIDs.contains(transportEnv) }) else { return .offline }
+        let deadline = ContinuousClock.now + timeout
+        guard await provesKeptSocket(environmentID: transportEnv, budget: timeout) else { return .unproven }
+        if isAttached(environmentID: transportEnv) { return .ready }
+        _ = explicitDialPairedMachineIfNeeded(environmentID: transportEnv)
+        // Asked together: a dial that ends between two questions would look like none.
+        guard connectionRecovery.isDialingExplicitly(environmentID: transportEnv)
+            || lock.withLock({ socketIDByEnv[transportEnv] != nil || pendingSocketIDByEnv[transportEnv] != nil }) else { return .offline }
+        while !isAttached(environmentID: transportEnv), ContinuousClock.now < deadline, !Task.isCancelled {
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        return isAttached(environmentID: transportEnv) ? .ready : .offline
+    }
+
+    /// Requests a fresh `subscribe_inbox` snapshot when a cold-woken lock-screen approval has no cached item yet.
+    func refreshFreshInboxIfNeeded(environmentID: String, requestID: String, timeout: Duration = .seconds(5)) async {
+        let alreadyListed = frames.liveInboxItems(environmentID: environmentID).contains { item in
+            item.id == requestID || item.id.hasSuffix(":\(requestID)")
+        }
+        guard !alreadyListed, let socketID = try? requireAttachedSocket(for: environmentID) else { return }
+        let subID = InboxClientMemory.freshListPrefix + UUID().uuidString
+        let memory = InboxClientMemory.of(frames)
+        func send(_ frame: [String: Any]) throws {
+            try bridge.sendRawText(socketID: socketID, text: LiveGoatCoreClientProjections.encodeJSON(frame))
+        }
+        guard (try? send(["type": "subscribe_inbox", "subId": subID, "acceptParts": true])) != nil else { return }
+        defer { try? send(["type": "unsubscribe", "subId": subID]) }
+        let deadline = ContinuousClock.now + timeout
+        while !memory.takeFreshList(subID), ContinuousClock.now < deadline, !Task.isCancelled {
+            try? await Task.sleep(for: .milliseconds(50))
         }
     }
 

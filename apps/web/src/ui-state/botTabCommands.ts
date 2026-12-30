@@ -1,7 +1,5 @@
-// Bot chat tab commands (#6310): the botTab.* keybindings reach the tab bar that is on screen through here, the way
-// modelPicker.toggle reaches the active model chip. The shown bot's BotChatTabBar registers while it is mounted; the
-// newest registration wins. A handler returns false when the command has nothing to act on (the first chat never
-// closes, nothing closed to reopen, one tab only), so the shortcut dispatcher can leave the key to the next owner.
+// The newest mounted bar gets first claim.
+// Return false when the action is unavailable so another shortcut can handle the key.
 import type { BotTabKeybindingCommand } from "@goat2/contracts";
 
 /** "export" has no keybinding: the inspector asks for it. */
@@ -19,7 +17,6 @@ export const BOT_TAB_COMMAND_OF: Readonly<Record<BotTabKeybindingCommand, BotTab
 
 const handlers: BotTabCommandHandler[] = [];
 
-/** Registers the mounted tab bar; the returned function unregisters it. */
 export function registerBotTabCommands(handler: BotTabCommandHandler): () => void {
   handlers.push(handler);
   return () => {

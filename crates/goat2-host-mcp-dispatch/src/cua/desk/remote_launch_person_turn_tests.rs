@@ -11,8 +11,8 @@ mod remote_launch_person_turn {
     use crate::cua::engine::CuaAppEngine;
     use crate::screen::app_port::{AppCallCtx, AppEngine, AppLimits, AppMethod};
     use goat2_contracts::{
-        EngineConfig, InputMode, LaunchLineage, LaunchLineageKind, LaunchLineageVia,
-        ModelSelection, ProjectText, ProviderInstanceId, RuntimeMode,
+        EngineConfig, InputMode, LaunchLineage, LaunchLineageKind, LaunchLineageVia, ProjectText,
+        RuntimeMode,
     };
     use std::sync::Arc;
 
@@ -29,50 +29,11 @@ mod remote_launch_person_turn {
 
     impl Harness {
         async fn open() -> Self {
-            use crate::core::HostOptions;
-            use crate::engine::fake::{FakeEngine, FakeScript};
-            use crate::stall::StallRecorder;
-            use crate::store::LaneAStore;
-            let dir = tempfile::tempdir().unwrap();
-            let (store, _) = LaneAStore::open(dir.path()).unwrap();
-            let desk = Arc::new(HostDesk::default());
-            let mut opts = HostOptions::new(
-                dir.path().to_path_buf(),
-                1,
-                "token".into(),
-                dir.path().display().to_string(),
-            );
-            opts.cua_desk = Some(desk.clone());
-            opts.plan_mode_enabled = true;
-            let codex = FakeEngine::new(FakeScript {
-                auto_finish: false,
-                ..FakeScript::default()
-            });
-            codex.set_supports_plan_mode(true);
-            codex.set_probe(Ok(serde_json::from_value(serde_json::json!({
-                "installed": true,
-                "version": "1.0.0",
-                "status": "ready",
-                "auth": {"status": "authenticated", "type": "chatgpt"},
-                "models": [],
-                "checkedAt": "2026-12-14T00:00:00Z"
-            }))
-            .unwrap()));
-            let host = Host::open(
-                opts,
-                Arc::new(store),
-                Arc::new(codex.clone()),
-                StallRecorder::open(dir.path()).unwrap(),
+            let (dir, desk, codex, host) = open_desk_host(
+                true,
+                Some(("r-prov-5976", "refresh-prov-5976", "2026-12-14T00:00:00Z")),
             )
-            .unwrap();
-            host.start(&[]).await.unwrap();
-            host.command(Self::cmd(serde_json::json!({
-                "type": "refresh_providers",
-                "reqId": "r-prov-5976",
-                "clientRequestId": "refresh-prov-5976"
-            })))
-            .await
-            .unwrap();
+            .await;
             let engine = CuaAppEngine::new(None, None, desk.clone());
             Harness {
                 host,
@@ -83,23 +44,12 @@ mod remote_launch_person_turn {
             }
         }
 
-        fn cmd(v: serde_json::Value) -> crate::api::Command {
-            serde_json::from_value(v).unwrap()
-        }
-
         fn engine_cfg(&self, mode: RuntimeMode) -> EngineConfig {
-            EngineConfig {
-                additional_workspace_roots: None,
-                interaction_mode: None,
-                provider_instance_id: "codex".into(),
-                model_selection: ModelSelection {
-                    instance_id: ProviderInstanceId::new("codex"),
-                    model: "m".into(),
-                    options: None,
-                },
-                runtime_mode: mode,
-                cwd: self._dir.path().display().to_string(),
-            }
+            crate::mcp::extra_dispatch::test_support::codex_engine(
+                "m",
+                mode,
+                self._dir.path().display().to_string(),
+            )
         }
 
         fn create_remote_launched_thread(
@@ -142,22 +92,10 @@ mod remote_launch_person_turn {
             crate::core::commands::ask(&self.host, thread, |tx| {
                 Msg::Input(
                     NewInput {
-                        caller_run: None,
                         from: InputSource::User,
                         created_by: Some(Actor::Agent),
-                        sender_thread_id: None,
                         creation_source: Some(CreationSource::Mcp),
-                        text: "initial remote launch task".into(),
-                        attachments: Vec::new(),
-                        context_records: Vec::new(),
-                        mode: None,
-                        client_request_id: key,
-                        kind: None,
-                        source: None,
-                        request_hash: None,
-                        target_boundary: None,
-                        model_override: None,
-                        quoted_message: None, trigger: None,
+                        ..NewInput::system("initial remote launch task".into(), key)
                     },
                     tx,
                 )
@@ -170,22 +108,10 @@ mod remote_launch_person_turn {
             crate::core::commands::ask(&self.host, thread, |tx| {
                 Msg::Input(
                     NewInput {
-                        caller_run: None,
-                        from: InputSource::System,
                         created_by: Some(Actor::Agent),
-                        sender_thread_id: None,
                         creation_source: Some(CreationSource::Mcp),
-                        text: "remote thread.send payload".into(),
-                        attachments: Vec::new(),
-                        context_records: Vec::new(),
                         mode,
-                        client_request_id: key.to_owned(),
-                        kind: None,
-                        source: None,
-                        request_hash: None,
-                        target_boundary: None,
-                        model_override: None,
-                        quoted_message: None, trigger: None,
+                        ..NewInput::system("remote thread.send payload".into(), key.to_owned())
                     },
                     tx,
                 )
@@ -198,22 +124,8 @@ mod remote_launch_person_turn {
             crate::core::commands::ask(&self.host, thread, |tx| {
                 Msg::Wake(
                     NewInput {
-                        caller_run: None,
-                        from: InputSource::System,
-                        created_by: None,
-                        sender_thread_id: None,
-                        creation_source: None,
-                        text: "PR checks updated".into(),
-                        attachments: Vec::new(),
-                        context_records: Vec::new(),
                         mode,
-                        client_request_id: key.to_owned(),
-                        kind: None,
-                        source: None,
-                        request_hash: None,
-                        target_boundary: None,
-                        model_override: None,
-                        quoted_message: None, trigger: None,
+                        ..NewInput::system("PR checks updated".into(), key.to_owned())
                     },
                     tx,
                 )
@@ -224,7 +136,7 @@ mod remote_launch_person_turn {
 
         async fn person_says(&self, thread: &ThreadId, key: &str, text: &str, mode: &str) {
             self.host
-                .command(Self::cmd(serde_json::json!({
+                .command(desk_command(serde_json::json!({
                     "type": "send_input",
                     "reqId": format!("in-{key}"),
                     "clientRequestId": key,
@@ -237,88 +149,29 @@ mod remote_launch_person_turn {
         }
 
         async fn caller(&self, thread: &ThreadId, not: Option<&RunId>) -> Caller {
-            let host = self.host.clone();
-            tokio::time::timeout(std::time::Duration::from_secs(10), async {
-                loop {
-                    if let Some(rt) = host.runtime_of(thread)
-                        && let Some(run_id) = rt.active_run
-                        && Some(&run_id) != not
-                        && let Some(card) = host.store().card(thread)
-                    {
-                        let lines = host.store().read_after(thread, 0).unwrap();
-                        if lines.iter().any(
-                            |l| matches!(&l.event, LogEvent::RunStarted(s) if s.run_id == run_id),
-                        ) {
-                            return Caller {
-                                thread_id: thread.clone(),
-                                run_id,
-                                process_generation: 1,
-                                kind: card.kind,
-                            };
-                        }
-                    }
-                    // discipline-allow: test-fixed-sleep polling host state in test
-                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-                }
-            })
-            .await
-            .unwrap_or_else(|_| {
-                let lines = self.host.store().read_after(thread, 0).unwrap();
-                let tail: Vec<String> = lines
-                    .iter()
-                    .rev()
-                    .take(12)
-                    .map(|l| format!("{:?}", l.event).chars().take(200).collect())
-                    .collect();
-                panic!(
-                    "no active run on {thread} (not {not:?}); runtime={:?}; tail={tail:#?}",
-                    self.host.runtime_of(thread)
-                )
-            })
-        }
-
-        async fn until(&self, what: &str, mut ok: impl FnMut(&Host) -> bool) {
-            let host = self.host.clone();
-            tokio::time::timeout(std::time::Duration::from_secs(10), async {
-                loop {
-                    if ok(&host) {
-                        return;
-                    }
-                    // discipline-allow: test-fixed-sleep polling host state in test
-                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-                }
-            })
-            .await
-            .unwrap_or_else(|_| panic!("timed out waiting for {what}"));
+            active_desk_caller(&self.host, thread, not)
+                .await
+                .unwrap_or_else(|_| {
+                    let lines = self.host.store().read_after(thread, 0).unwrap();
+                    let tail: Vec<String> = lines
+                        .iter()
+                        .rev()
+                        .take(12)
+                        .map(|l| format!("{:?}", l.event).chars().take(200).collect())
+                        .collect();
+                    panic!(
+                        "no active run on {thread} (not {not:?}); runtime={:?}; tail={tail:#?}",
+                        self.host.runtime_of(thread)
+                    )
+                })
         }
 
         async fn finish(&self, thread: &ThreadId, caller: &Caller) {
             assert!(self.codex.finish_turn(thread, "done"), "finish {thread}");
             let run = caller.run_id.clone();
-            self.until("run finished", |host| {
+            until(&self.host, "run finished", |host| {
                 host.runtime_of(thread)
                     .is_none_or(|rt| rt.active_run.as_ref() != Some(&run))
-            })
-            .await;
-        }
-
-        async fn steered(&self, thread: &ThreadId, run: &RunId, key: &str) {
-            self.until("steer accepted", |host| {
-                let lines = host.store().read_after(thread, 0).unwrap();
-                let Some(id) = lines.iter().find_map(|l| match &l.event {
-                    LogEvent::InputAccepted(i) if i.client_request_id == key => {
-                        Some(i.input_id.clone())
-                    }
-                    _ => None,
-                }) else {
-                    return false;
-                };
-                lines.iter().any(|l| {
-                    matches!(&l.event, LogEvent::InputDelivered(d)
-                        if d.input_id == id
-                            && &d.run_id == run
-                            && d.outcome == goat2_contracts::DeliveryOutcome::Accepted)
-                })
             })
             .await;
         }
@@ -503,8 +356,13 @@ mod remote_launch_person_turn {
             Some(InputMode::Steer),
         )
         .await;
-        h.steered(&tid, &human_run.run_id, "background-wait:checks:batch-2")
-            .await;
+        wait_for_steer(
+            &h.host,
+            &tid,
+            &human_run.run_id,
+            "background-wait:checks:batch-2",
+        )
+        .await;
         assert!(h.desk.full_access_run(&tid, &human_run.run_id).await);
         assert_eq!(
             h.launch_app_code(&human_run, "com.example.notepad").await,
@@ -536,7 +394,7 @@ mod remote_launch_person_turn {
             .unwrap();
         let deny_req = request_id(&tid, &human_run.run_id, "com.example.denied");
         h.host
-            .command(Harness::cmd(serde_json::json!({
+            .command(desk_command(serde_json::json!({
                 "type": "resolve_request",
                 "reqId": "res-deny-5976",
                 "clientRequestId": "res-deny-5976",
@@ -559,7 +417,8 @@ mod remote_launch_person_turn {
             Some(InputMode::Steer),
         )
         .await;
-        h.steered(
+        wait_for_steer(
+            &h.host,
             &tid,
             &human_run.run_id,
             "remote:mbp-hub:thr_hub_origin_1:send:call-1",
@@ -578,7 +437,7 @@ mod remote_launch_person_turn {
 
         // 9. Downgrading the Pen-2 thread to ApprovalRequired revokes its local child immediately.
         h.host
-            .command(Harness::cmd(serde_json::json!({
+            .command(desk_command(serde_json::json!({
                 "type": "change_thread",
                 "reqId": "downgrade-5976",
                 "clientRequestId": "downgrade-5976",
@@ -640,7 +499,7 @@ mod remote_launch_person_turn {
             let host = h.host.clone();
             let thread = tid.clone();
             async move {
-                host.command(Harness::cmd(serde_json::json!({
+                host.command(desk_command(serde_json::json!({
                     "type": "send_input",
                     "reqId": "in-steer-5976",
                     "clientRequestId": "person-steer-5976",
@@ -652,7 +511,7 @@ mod remote_launch_person_turn {
             }
         });
         let run1 = turn1.run_id.clone();
-        h.until("steer in flight", |host| {
+        until(&h.host, "steer in flight", |host| {
             host.store()
                 .read_after(&tid, 0)
                 .unwrap()
@@ -667,7 +526,7 @@ mod remote_launch_person_turn {
         );
         hold.release();
         send_task.await.unwrap().unwrap();
-        h.steered(&tid, &turn1.run_id, "person-steer-5976").await;
+        wait_for_steer(&h.host, &tid, &turn1.run_id, "person-steer-5976").await;
 
         // Now Turn 1 is person-driven: apps AND foreground (even over the open card!) admit.
         assert!(h.desk.full_access_run(&tid, &turn1.run_id).await);
@@ -795,7 +654,7 @@ mod remote_launch_person_turn {
             RuntimeMode::FullAccess,
         );
         h.host
-            .command(Harness::cmd(serde_json::json!({
+            .command(desk_command(serde_json::json!({
                 "type": "change_thread",
                 "reqId": "plan-5976",
                 "clientRequestId": "plan-5976",
@@ -832,7 +691,7 @@ mod remote_launch_person_turn {
             }
         };
         h.host
-            .command(Harness::cmd(serde_json::json!({
+            .command(desk_command(serde_json::json!({
                 "type": "resolve_request",
                 "reqId": "res-fg-deny-5976",
                 "clientRequestId": "res-fg-deny-5976",
@@ -849,8 +708,13 @@ mod remote_launch_person_turn {
             "steer",
         )
         .await;
-        h.steered(&fg_deny_tid, &fg_turn.run_id, "person-steer-fg-deny")
-            .await;
+        wait_for_steer(
+            &h.host,
+            &fg_deny_tid,
+            &fg_turn.run_id,
+            "person-steer-fg-deny",
+        )
+        .await;
         assert!(h.desk.full_access_run(&fg_deny_tid, &fg_turn.run_id).await);
         assert!(
             h.desk

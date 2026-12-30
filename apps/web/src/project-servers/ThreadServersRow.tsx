@@ -1,4 +1,3 @@
-// Thread details: one row while a server of the thread's project runs. It leads to the project's servers.
 import { isActiveProjectServer } from "@goat2/client";
 import { ThreadDetailsControl } from "../components/chat/ThreadDetailsControl";
 import { THREAD_DETAILS_PANEL_ICON_CLASS, THREAD_DETAILS_PANEL_LABEL_CLASS } from "../components/chat/threadDetailsPanelStyles";

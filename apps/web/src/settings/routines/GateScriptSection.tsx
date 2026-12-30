@@ -215,7 +215,6 @@ export interface DraftGateScriptSectionProps {
 
 export type GateScriptSectionProps = RoutineGateScriptSectionProps | DraftGateScriptSectionProps;
 
-/** What a test decided, and what the agent would read. */
 function GateTestResult({ tested }: { readonly tested: GateScriptTest }) {
   const t = useWebT();
   const verdict = tested.outcome === "proceed"
@@ -274,7 +273,6 @@ function RoutineGateScriptSection({ routineId, gateScript, gateTimeoutMs, onSave
     setExpanded((value) => !value);
   };
 
-  /** What the editor holds, or null after saying what is wrong with it. */
   const checkedInput = (): GateScriptTestInput | null => {
     const trimmed = command.trim();
     const timeout = parseGateTimeoutSecondsToMs(timeoutSeconds);

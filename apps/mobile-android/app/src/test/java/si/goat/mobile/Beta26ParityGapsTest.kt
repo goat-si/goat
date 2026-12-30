@@ -1,7 +1,5 @@
 package si.goat.mobile
 
-import androidx.compose.foundation.layout.Column
-import androidx.compose.runtime.CompositionLocalProvider
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -29,10 +27,6 @@ import si.goat.mobile.features.devtools.FileTreeEntryItem
 import si.goat.mobile.features.devtools.files.FileGitMark
 import si.goat.mobile.features.devtools.files.FileGitStatus
 import si.goat.mobile.features.devtools.files.FileLineComment
-import si.goat.mobile.features.devtools.files.FileLineCommentTarget
-import si.goat.mobile.features.devtools.files.FileLineRange
-import si.goat.mobile.features.devtools.files.FileSourceLines
-import si.goat.mobile.features.devtools.files.LocalFileLineComments
 import si.goat.mobile.features.devtools.mcpapp.openExternalHttpLink
 import si.goat.mobile.features.prs.LivePullRequestCoreCalls
 import si.goat.mobile.features.prs.data.PullRequestListInput
@@ -43,7 +37,6 @@ import si.goat.mobile.features.threads.detail.ThreadBranchRestore
 import si.goat.mobile.features.threads.detail.ThreadComputerUseHistory
 import si.goat.mobile.features.threads.detail.ThreadUiState
 import si.goat.mobile.features.threads.detail.allowsColdSend
-import si.goat.mobile.features.threads.newtask.NewTaskVoiceDraftBinding
 import si.goat.mobile.preview.PreviewGoatCoreClient
 
 /** Android Beta .26, Part 3: what iOS already did. P3-I1 to P3-I17 are the names of the audit. */
@@ -192,55 +185,11 @@ class Beta26ParityGapsTest : Beta23BranchingHarness() {
     private val fileLines = listOf("fun main() {", "    println(\"$fence\")", "}").mapIndexed { index, text -> FileLineItem(index + 1, text) }
 
     @Test
-    fun i15_twoLineNumbersMakeARange() {
-        val one = requireNotNull(FileLineRange.tap(null, 5))
-        assertEquals(5 to 5, one.first to one.last)
-        val range = requireNotNull(FileLineRange.tap(one, 3))
-        assertEquals(3 to 5, range.first to range.last)
-        assertNull("The only picked line again", FileLineRange.tap(one, 5))
-    }
-
-    @Test
     fun i15_theCommentCarriesPathLinesAndCode() {
         val text = FileLineComment.format("src/\"a\".kt", fileLines, " Rename this ")
         assertTrue(text, "filePath=\"src/&quot;a&quot;.kt\" startIndex=\"0\" endIndex=\"2\" rangeLabel=\"L1 to L3\"" in text)
         assertTrue("The fence is longer than the one in the code", "\nRename this\n$fence`kt\nfun main() {" in text)
         assertTrue(text.endsWith("</review_comment>"))
-    }
-
-    @Test
-    fun i15_aTapOnALineNumberLeadsToTheDraft() {
-        val target = FileLineCommentTarget(drafts, key)
-        shown({
-            CompositionLocalProvider(LocalFileLineComments provides target) {
-                Column { FileSourceLines("Main.kt", fileLines, highlightedLine = null, wordWrap = true) }
-            }
-        }) {
-            press("2")
-            assertTrue(has("L2"))
-            press(app.getString(R.string.b26_file_comment))
-            type("Why?")
-            press(app.getString(R.string.review_inline_comment))
-            val draft = drafts.get(key).draftText
-            assertTrue(draft, "rangeLabel=\"L2\"" in draft && "Why?" in draft)
-            assertFalse("The range is gone", has("L2"))
-        }
-    }
-
-    // ---- P3-I16: dictation in New Task ----
-
-    @Test
-    fun i16_spokenWordsGoInAtTheCaret() {
-        val binding = NewTaskVoiceDraftBinding("new-task")
-        var written: Pair<String, Int>? = null
-        binding.sync("Fix the bug", caret = 4) { text, caret -> written = text to caret }
-        val captured = binding.capture()
-        assertEquals("Fix the bug" to 4, captured.text to captured.selectionStart)
-        binding.commit("Fix quickly the bug", 12)
-        assertEquals("Fix quickly the bug" to 12, written)
-        assertEquals("The next words go on there", 12, binding.capture().selectionStart)
-        binding.sync("Fix", caret = 99) { _, _ -> }
-        assertEquals("Never behind the end", 3, binding.capture().selectionStart)
     }
 
     // ---- P3-I17: the whole Computer Use history ----

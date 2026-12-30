@@ -109,7 +109,7 @@ internal class LiveGoatBotFullService(
     @Volatile private var lastSnapshot: GoatBotFullSnapshot? = null
     private val modelSelectGeneration = AtomicLong(0L)
 
-    private val readMarks = LiveGoatBotReadMarks(runtime, ::freshCid)
+    private val readMarks = LiveGoatBotReadMarks(runtime)
 
     private fun freshCid(): String = "crq-${UUID.randomUUID()}"
 

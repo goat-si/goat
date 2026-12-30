@@ -1,17 +1,11 @@
 //! Test fakes for the device seam (`host::DeviceHost`): an in-process fake `expo-device-hub`
-//! and `FakeDeviceHost`, which starts it the way `LocalDeviceHost` starts the real process
-//! (hub on `ensure_ready`, stopped by `stop_hub` / `shutdown`).
-//!
-//! Compiled for this crate's tests and, with the `test-support` feature, for goat2-host tests. Each fake binds its
-//! loopback listener before the call that starts it returns, so a test never arms a deadline against a fake that
-//! has not started yet (AGENTS.md, tests with a fake child and a short deadline).
+//! and `FakeDeviceHost`, which starts it the way `LocalDeviceHost` starts the real process.
 
 use std::convert::Infallible;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex as StdMutex};
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use async_trait::async_trait;
 use axum::body::{Body, Bytes};
 use axum::extract::ws::{Message as WsMsg, WebSocketUpgrade};
 use axum::extract::{Path as AxumPath, Request, State};
@@ -21,372 +15,24 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde_json::{Value, json};
-use tokio::sync::{Mutex as AsyncMutex, oneshot, watch};
-use tokio::task::JoinHandle;
 
 #[cfg(test)]
 #[cfg(feature = "native-rust-ios")]
 pub mod bridge_phone;
+mod fake_host;
 mod faults;
+mod hub_state;
 
-pub use faults::FakeAndroidTools;
-
-use super::android_tools::AndroidTools;
-use super::host::{DeviceHost, HostPhaseFn};
-use super::local_host::LocalHostReady;
-use super::toolchain::{DeviceHelperPaths, DeviceToolKind};
-use super::{
-    DeviceConfigureInput, DeviceError, DeviceHostDiagnostics, DeviceHostKind, DeviceHostStatus,
-    DeviceHostSummary, DevicePlatform, DevicePlatformAvailability, DeviceService,
-    LOCAL_DEVICE_HOST_ID, LOCAL_DEVICE_HOST_LABEL,
+pub use fake_host::{
+    FakeDeviceHost, disable_device_support, enable_device_support, usb_control_default_off,
 };
+pub use faults::FakeAndroidTools;
+pub use hub_state::{FakeHubDevice, FakeHubLog, FakeHubState, fake_png, real_png};
+
+use super::DevicePlatform;
 
 /// Interval between MJPEG parts on the fake hub's `stream.mjpeg` route.
 pub const FAKE_MJPEG_FRAME_INTERVAL: Duration = Duration::from_millis(20);
-
-/// A loopback axum server that stops (graceful shutdown, then abort) when dropped.
-struct FakeServer {
-    origin: String,
-    shutdown: Option<oneshot::Sender<()>>,
-    task: JoinHandle<()>,
-}
-
-impl FakeServer {
-    async fn bind(app: Router) -> std::io::Result<Self> {
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
-        let addr = listener.local_addr()?;
-        let (shutdown, shutdown_rx) = oneshot::channel::<()>();
-        let task = tokio::spawn(async move {
-            let _ = axum::serve(listener, app)
-                .with_graceful_shutdown(async move {
-                    let _ = shutdown_rx.await;
-                })
-                .await;
-        });
-        Ok(Self {
-            origin: format!("http://{addr}"),
-            shutdown: Some(shutdown),
-            task,
-        })
-    }
-}
-
-impl Drop for FakeServer {
-    fn drop(&mut self) {
-        if let Some(tx) = self.shutdown.take() {
-            let _ = tx.send(());
-        }
-        self.task.abort();
-    }
-}
-
-fn fake_start_error(what: &str, err: std::io::Error) -> DeviceError {
-    DeviceError::host_unavailable(
-        LOCAL_DEVICE_HOST_ID,
-        format!("Fake {what} could not bind a loopback port: {err}"),
-    )
-}
-
-/// One device the fake hub lists.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FakeHubDevice {
-    pub id: String,
-    pub name: String,
-    pub version: String,
-    pub platform: DevicePlatform,
-    pub booted: bool,
-    pub physical: bool,
-}
-
-impl FakeHubDevice {
-    /// A shut-down iOS Simulator.
-    pub fn ios(id: &str, name: &str) -> Self {
-        Self {
-            id: id.to_owned(),
-            name: name.to_owned(),
-            version: "iOS 26.0".to_owned(),
-            platform: DevicePlatform::Ios,
-            booted: false,
-            physical: false,
-        }
-    }
-
-    /// A shut-down Android emulator.
-    pub fn android(id: &str, name: &str) -> Self {
-        Self {
-            id: id.to_owned(),
-            name: name.to_owned(),
-            version: "Android 15".to_owned(),
-            platform: DevicePlatform::Android,
-            booted: false,
-            physical: false,
-        }
-    }
-
-    pub fn booted(mut self) -> Self {
-        self.booted = true;
-        self
-    }
-
-    pub fn physical(mut self) -> Self {
-        self.physical = true;
-        self
-    }
-
-    fn to_hub_json(&self) -> Value {
-        json!({
-            "id": self.id,
-            "name": self.name,
-            "version": self.version,
-            "platform": self.platform.as_str(),
-            "booted": self.booted,
-            "physical": self.physical,
-        })
-    }
-}
-
-/// Requests the fake hub received, in arrival order.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct FakeHubLog {
-    /// `METHOD path?query` of every request, as the hub received it.
-    pub requests: Vec<String>,
-    pub boots: Vec<String>,
-    pub attaches: Vec<String>,
-    pub shutdowns: Vec<String>,
-    pub screenshots: Vec<String>,
-    pub mjpeg_streams: Vec<String>,
-    /// `(udid, sessionId)` of each WebRTC offer.
-    pub webrtc_offers: Vec<(String, String)>,
-    /// `(udid, sessionId)` of each WebRTC close.
-    pub webrtc_closes: Vec<(String, String)>,
-    /// Requests that reached the hub carrying `Authorization`, `Cookie` or a `wsTicket` query parameter.
-    pub leaked_credentials: usize,
-    /// `(path?query, message)` of every message the hub's input sockets received: text as sent,
-    /// binary as `bin:<first byte hex>:<rest as UTF-8>` (serve-sim's tagged JSON).
-    pub ws_inputs: Vec<(String, String)>,
-}
-
-/// State of the fake `expo-device-hub`; outlives hub restarts so tests can read what it saw.
-pub struct FakeHubState {
-    devices: StdMutex<Vec<FakeHubDevice>>,
-    log: StdMutex<FakeHubLog>,
-    active_streams: AtomicUsize,
-    frames_sent: AtomicUsize,
-    stop: StdMutex<watch::Sender<bool>>,
-    /// When set, an Android shutdown request is logged and then held this long before it answers.
-    android_shutdown_hold_ms: std::sync::atomic::AtomicU64,
-    /// When set, the screenshot routes answer these bytes instead of [fake_png].
-    screenshot: StdMutex<Option<Vec<u8>>>,
-    /// The screen config (tag `0x82`) a serve-sim helper socket reports before it admits input.
-    sim_screen: StdMutex<Value>,
-    before_input_upgrade: StdMutex<Option<Box<dyn FnOnce() + Send>>>,
-    /// When set, input sockets drop the connection on a close without answering it.
-    reset_on_close: std::sync::atomic::AtomicBool,
-    /// When set, every boot request is logged and then refused.
-    fail_boots: std::sync::atomic::AtomicBool,
-    /// When set, a boot request answers ok but the device stays stopped (someone stopped it at once).
-    boots_leave_stopped: std::sync::atomic::AtomicBool,
-    fail_android_list: std::sync::atomic::AtomicBool,
-    /// When set, the hub cannot list simulators.
-    fail_simulator_list: std::sync::atomic::AtomicBool,
-}
-
-impl FakeHubState {
-    fn new(devices: Vec<FakeHubDevice>) -> Arc<Self> {
-        Arc::new(Self {
-            devices: StdMutex::new(devices),
-            log: StdMutex::new(FakeHubLog::default()),
-            active_streams: AtomicUsize::new(0),
-            frames_sent: AtomicUsize::new(0),
-            stop: StdMutex::new(watch::channel(false).0),
-            android_shutdown_hold_ms: std::sync::atomic::AtomicU64::new(0),
-            screenshot: StdMutex::new(None),
-            sim_screen: StdMutex::new(
-                json!({ "width": 390, "height": 844, "orientation": "portrait" }),
-            ),
-            before_input_upgrade: StdMutex::new(None),
-            reset_on_close: std::sync::atomic::AtomicBool::new(false),
-            fail_boots: std::sync::atomic::AtomicBool::new(false),
-            boots_leave_stopped: std::sync::atomic::AtomicBool::new(false),
-            fail_android_list: std::sync::atomic::AtomicBool::new(false),
-            fail_simulator_list: std::sync::atomic::AtomicBool::new(false),
-        })
-    }
-
-    /// Every later listing answers without simulators, with the hub's simctl failure.
-    pub fn fail_simulator_list(&self, fail: bool) {
-        self.fail_simulator_list.store(fail, Ordering::SeqCst);
-    }
-
-    /// Every later boot request is refused (a boot that fails).
-    pub fn fail_boots(&self, fail: bool) {
-        self.fail_boots.store(fail, Ordering::SeqCst);
-    }
-
-    /// Every later boot answers ok while the device stays stopped.
-    pub fn boots_leave_stopped(&self, stopped: bool) {
-        self.boots_leave_stopped.store(stopped, Ordering::SeqCst);
-    }
-
-    /// Run once after the relay has been admitted but before its input socket can send.
-    pub fn before_next_input_upgrade(&self, hook: impl FnOnce() + Send + 'static) {
-        *self
-            .before_input_upgrade
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Box::new(hook));
-    }
-
-    /// Input sockets drop the connection on a close without answering it (a hub that died).
-    pub fn reset_input_sockets_on_close(&self, reset: bool) {
-        self.reset_on_close.store(reset, Ordering::SeqCst);
-    }
-
-    /// Every later serve-sim helper socket reports this screen config (orientation,
-    /// `inputUnavailable`).
-    pub fn set_sim_screen(&self, config: Value) {
-        *self.sim_screen.lock().unwrap_or_else(|p| p.into_inner()) = config;
-    }
-
-    /// Every later screenshot answers `bytes` (e.g. a decodable PNG from [real_png]).
-    pub fn set_screenshot(&self, bytes: Vec<u8>) {
-        *self.screenshot.lock().unwrap_or_else(|p| p.into_inner()) = Some(bytes);
-    }
-
-    /// Holds every later Android shutdown request for `ms` after logging it, so a test can
-    /// cancel a close while its shutdown is in flight.
-    pub fn hold_android_shutdowns(&self, ms: u64) {
-        self.android_shutdown_hold_ms.store(ms, Ordering::SeqCst);
-    }
-
-    pub fn log(&self) -> FakeHubLog {
-        self.log.lock().unwrap_or_else(|p| p.into_inner()).clone()
-    }
-
-    pub fn devices(&self) -> Vec<FakeHubDevice> {
-        self.devices
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone()
-    }
-
-    /// Unplugs `id` from the fake hub's list (a phone that left adb); returns whether it was listed.
-    pub fn remove_device(&self, id: &str) -> bool {
-        let mut devices = self.devices.lock().unwrap_or_else(|p| p.into_inner());
-        let before = devices.len();
-        devices.retain(|d| d.id != id);
-        devices.len() != before
-    }
-
-    /// Plugs `device` into the fake hub's list (a phone that joined adb).
-    pub fn add_device(&self, device: FakeHubDevice) {
-        self.devices
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .push(device);
-    }
-
-    /// MJPEG responses the hub is still writing (a proxied stream that was cut drops to zero).
-    pub fn active_streams(&self) -> usize {
-        self.active_streams.load(Ordering::SeqCst)
-    }
-
-    /// MJPEG parts the hub has produced so far, over all streams. Each part carries `fake-jpeg-<seq>` with this
-    /// hub-wide sequence number, so a part with `seq >= frames_sent()` read at some moment was produced after it.
-    pub fn frames_sent(&self) -> usize {
-        self.frames_sent.load(Ordering::SeqCst)
-    }
-
-    fn record(&self, f: impl FnOnce(&mut FakeHubLog)) {
-        f(&mut self.log.lock().unwrap_or_else(|p| p.into_inner()));
-    }
-
-    fn set_booted(&self, id: &str, booted: bool) -> bool {
-        let mut devices = self.devices.lock().unwrap_or_else(|p| p.into_inner());
-        let Some(dev) = devices.iter_mut().find(|d| d.id == id) else {
-            return false;
-        };
-        dev.booted = booted;
-        true
-    }
-
-    /// Simulates an Android emulator killed outside GOAT (`adb emu kill`, window closed): the running
-    /// serial disappears and the AVD is listed again under its name, shut down. Nothing is logged as
-    /// a GOAT shutdown.
-    pub fn simulate_external_emulator_exit(&self, serial: &str) -> bool {
-        let mut devices = self.devices.lock().unwrap_or_else(|p| p.into_inner());
-        let Some(dev) = devices
-            .iter_mut()
-            .find(|d| d.id == serial && d.platform == DevicePlatform::Android)
-        else {
-            return false;
-        };
-        dev.booted = false;
-        dev.id = dev.name.clone();
-        true
-    }
-
-    fn restart_streams(&self) {
-        *self.stop.lock().unwrap_or_else(|p| p.into_inner()) = watch::channel(false).0;
-    }
-
-    fn stop_streams(&self) {
-        let _ = self
-            .stop
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .send(true);
-    }
-}
-
-/// Smallest PNG header `operations::extract_png` accepts (IHDR + IEND).
-pub fn fake_png(width: u32, height: u32) -> Vec<u8> {
-    let mut out = vec![137, 80, 78, 71, 13, 10, 26, 10];
-    out.extend_from_slice(&13u32.to_be_bytes());
-    out.extend_from_slice(b"IHDR");
-    out.extend_from_slice(&width.to_be_bytes());
-    out.extend_from_slice(&height.to_be_bytes());
-    out.extend_from_slice(&[8, 6, 0, 0, 0]);
-    out.extend_from_slice(&0u32.to_be_bytes());
-    out.extend_from_slice(&0u32.to_be_bytes());
-    out.extend_from_slice(b"IEND");
-    out.extend_from_slice(&0u32.to_be_bytes());
-    out
-}
-
-/// A decodable `width` x `height` PNG filled with one colour, with a `tEXt` chunk carrying
-/// `text` before `IEND` (metadata a relay must not pass on).
-pub fn real_png(width: u32, height: u32, text: &str) -> Vec<u8> {
-    let image = image::RgbaImage::from_pixel(width, height, image::Rgba([20, 120, 220, 255]));
-    let mut out = std::io::Cursor::new(Vec::new());
-    image
-        .write_to(&mut out, image::ImageFormat::Png)
-        .expect("encode fake PNG");
-    let mut png = out.into_inner();
-    let iend = png.len() - 12;
-    let mut chunk = Vec::new();
-    let body = [b"Comment\0".as_slice(), text.as_bytes()].concat();
-    chunk.extend_from_slice(&(body.len() as u32).to_be_bytes());
-    let typed = [b"tEXt".as_slice(), &body].concat();
-    chunk.extend_from_slice(&typed);
-    chunk.extend_from_slice(&png_crc32(&typed).to_be_bytes());
-    png.splice(iend..iend, chunk);
-    png
-}
-
-fn png_crc32(bytes: &[u8]) -> u32 {
-    let mut crc = 0xFFFF_FFFFu32;
-    for byte in bytes {
-        crc ^= u32::from(*byte);
-        for _ in 0..8 {
-            crc = if crc & 1 == 1 {
-                (crc >> 1) ^ 0xEDB8_8320
-            } else {
-                crc >> 1
-            };
-        }
-    }
-    !crc
-}
 
 fn fake_hub_router(state: Arc<FakeHubState>) -> Router {
     Router::new()
@@ -404,15 +50,13 @@ fn fake_hub_router(state: Arc<FakeHubState>) -> Router {
         .route("/vendor/serve-emu/api/devices", get(hub_list))
         .route(
             "/vendor/serve-emu/api/stream-settings",
-            get(|| async { Json(json!({ "transport": "webrtc" })) })
-                .post(|Json(body): Json<Value>| async move { Json(json!({ "ok": true, "settings": body })) }),
+            get(|| async { Json(json!({ "transport": "webrtc" })) }).post(
+                |Json(body): Json<Value>| async move { Json(json!({ "ok": true, "settings": body })) },
+            ),
         )
         .route("/vendor/serve-emu/webrtc/offer", post(hub_emu_offer))
         .route("/vendor/serve-emu/webrtc/close", post(hub_emu_close))
-        .route(
-            "/vendor/serve-sim/helper/{udid}/stream.avcc",
-            get(hub_avcc),
-        )
+        .route("/vendor/serve-sim/helper/{udid}/stream.avcc", get(hub_avcc))
         .route(
             "/vendor/serve-sim/helper/{udid}/stream.mjpeg",
             get(hub_mjpeg),
@@ -561,14 +205,7 @@ async fn hub_shutdown(
 }
 
 async fn hub_screenshot(State(state): State<Arc<FakeHubState>>, uri: axum::http::Uri) -> Response {
-    let device = uri
-        .query()
-        .and_then(|q| {
-            url::form_urlencoded::parse(q.as_bytes())
-                .find(|(k, _)| k == "device")
-                .map(|(_, v)| v.into_owned())
-        })
-        .unwrap_or_default();
+    let device = query_device_param(&uri);
     state.record(|log| log.screenshots.push(device));
     let bytes = state
         .screenshot
@@ -684,9 +321,6 @@ async fn hub_ws_echo(ws: WebSocketUpgrade) -> Response {
     })
 }
 
-/// serve-sim's helper socket and serve-emu's socket: echo like [hub_ws_echo] and record every
-/// message. A serve-sim helper socket opened for a `device` first reports its screen (tag
-/// `0x82`) and admits input (tag `0x83`), as the real helper does once it is running.
 async fn hub_input_ws(
     State(state): State<Arc<FakeHubState>>,
     uri: axum::http::Uri,
@@ -732,7 +366,6 @@ async fn hub_input_ws(
                     };
                     (seen, WsMsg::Binary(bytes))
                 }
-                // Answer the close, as a WebSocket server does, after every message before it.
                 WsMsg::Close(_) => {
                     if !state.reset_on_close.load(Ordering::SeqCst) {
                         let _ = futures_util::SinkExt::close(&mut socket).await;
@@ -749,7 +382,6 @@ async fn hub_input_ws(
     })
 }
 
-/// Counts one live MJPEG response; dropped with the response body.
 struct StreamGuard(Arc<FakeHubState>);
 
 impl Drop for StreamGuard {
@@ -797,211 +429,4 @@ async fn hub_mjpeg(
         Body::from_stream(frames),
     )
         .into_response()
-}
-
-/// `DeviceHost` backed by the in-process fake hub (no Node.js, no simulator).
-pub struct FakeDeviceHost {
-    http: reqwest::Client,
-    ios_available: bool,
-    android_available: bool,
-    hub_state: Arc<FakeHubState>,
-    hub: AsyncMutex<Option<FakeServer>>,
-    hub_starts: AtomicUsize,
-    hub_stops: AtomicUsize,
-    hub_start_attempts: AtomicUsize,
-    hub_start_fails: std::sync::atomic::AtomicBool,
-    android: FakeAndroidTools,
-}
-
-impl FakeDeviceHost {
-    /// A host whose iOS platform is available and whose hub lists `devices`.
-    pub fn new(devices: Vec<FakeHubDevice>) -> Arc<Self> {
-        Arc::new(Self::build(devices, true))
-    }
-
-    /// A host without an available iOS platform (as on a machine without Xcode).
-    pub fn without_ios() -> Arc<Self> {
-        Arc::new(Self::build(Vec::new(), false))
-    }
-
-    pub fn with_android(devices: Vec<FakeHubDevice>) -> Arc<Self> {
-        let mut host = Self::build(devices, true);
-        host.android_available = true;
-        Arc::new(host)
-    }
-
-    fn build(devices: Vec<FakeHubDevice>, ios_available: bool) -> Self {
-        let hub_state = FakeHubState::new(devices);
-        Self {
-            android: FakeAndroidTools::new(hub_state.clone()),
-            http: reqwest::Client::builder()
-                .no_proxy()
-                .build()
-                .unwrap_or_else(|_| reqwest::Client::new()),
-            ios_available,
-            android_available: false,
-            hub_state,
-            hub: AsyncMutex::new(None),
-            hub_starts: AtomicUsize::new(0),
-            hub_stops: AtomicUsize::new(0),
-            hub_start_attempts: AtomicUsize::new(0),
-            hub_start_fails: std::sync::atomic::AtomicBool::new(false),
-        }
-    }
-
-    pub fn hub(&self) -> &FakeHubState {
-        &self.hub_state
-    }
-
-    /// How many times the fake hub was started (a running hub is reused).
-    pub fn hub_starts(&self) -> usize {
-        self.hub_starts.load(Ordering::SeqCst)
-    }
-
-    /// How many times the fake hub was stopped (idle reclamation or shutdown).
-    pub fn hub_stops(&self) -> usize {
-        self.hub_stops.load(Ordering::SeqCst)
-    }
-}
-
-#[async_trait]
-impl DeviceHost for FakeDeviceHost {
-    fn http(&self) -> &reqwest::Client {
-        &self.http
-    }
-
-    fn diagnostics(&self) -> DeviceHostDiagnostics {
-        DeviceHostDiagnostics {
-            xcrun_available: self.ios_available,
-            node_available: true,
-            node_path: None,
-            platforms: vec![
-                self.platform_availability(DevicePlatform::Ios),
-                self.platform_availability(DevicePlatform::Android),
-            ],
-            detail: None,
-        }
-    }
-
-    fn platform_availability(&self, platform: DevicePlatform) -> DevicePlatformAvailability {
-        let available = match platform {
-            DevicePlatform::Ios => self.ios_available,
-            DevicePlatform::Android => self.android_available,
-        };
-        DevicePlatformAvailability {
-            platform,
-            available,
-            reason: (!available).then(|| format!("{platform} is off on the fake device host.")),
-        }
-    }
-
-    async fn summary(&self) -> DeviceHostSummary {
-        DeviceHostSummary {
-            id: LOCAL_DEVICE_HOST_ID.to_owned(),
-            kind: DeviceHostKind::Local,
-            label: LOCAL_DEVICE_HOST_LABEL.to_owned(),
-            platforms: vec![
-                self.platform_availability(DevicePlatform::Ios),
-                self.platform_availability(DevicePlatform::Android),
-            ],
-            tools: None,
-            tool_inspection_error: None,
-            hub_installed: true,
-            agent_device_installed: false,
-        }
-    }
-
-    async fn hub_origin(&self) -> Option<String> {
-        self.hub.lock().await.as_ref().map(|s| s.origin.clone())
-    }
-
-    async fn ensure_ready(&self, on_phase: HostPhaseFn<'_>) -> Result<LocalHostReady, DeviceError> {
-        let mut hub = self.hub.lock().await;
-        if hub.is_none() {
-            on_phase(DeviceHostStatus::Starting, None);
-            self.hub_start_attempts.fetch_add(1, Ordering::SeqCst);
-            if self.hub_start_fails.load(Ordering::SeqCst) {
-                return Err(DeviceError::host_unavailable(
-                    LOCAL_DEVICE_HOST_ID,
-                    "Fake device hub refused to start.",
-                ));
-            }
-            self.hub_state.restart_streams();
-            let server = FakeServer::bind(fake_hub_router(self.hub_state.clone()))
-                .await
-                .map_err(|err| fake_start_error("device hub", err))?;
-            self.hub_starts.fetch_add(1, Ordering::SeqCst);
-            *hub = Some(server);
-        }
-        Ok(LocalHostReady {
-            origin: hub.as_ref().map(|s| s.origin.clone()).unwrap_or_default(),
-            node_path: None,
-            helpers: DeviceHelperPaths::default(),
-        })
-    }
-
-    async fn stop_hub(&self) {
-        if self.hub.lock().await.take().is_some() {
-            self.hub_state.stop_streams();
-            self.hub_stops.fetch_add(1, Ordering::SeqCst);
-        }
-    }
-
-    async fn shutdown(&self) {
-        if self.hub.lock().await.take().is_some() {
-            self.hub_state.stop_streams();
-            self.hub_stops.fetch_add(1, Ordering::SeqCst);
-        }
-    }
-
-    async fn install_tool(&self, _tool: DeviceToolKind) -> Result<(), DeviceError> {
-        Ok(())
-    }
-
-    fn android_tools(&self) -> &dyn AndroidTools {
-        &self.android
-    }
-}
-
-/// Turn device support on for `service` (onboarding done, agent access as given). `DeviceService::configure` lists
-/// devices afterwards, so a `FakeDeviceHost` hub is running and its devices are in the state when this returns.
-/// Saves device settings in `data_dir` with the USB control default off (as after a config file that
-/// could not be read): physical phones then start read-only until a person grants control. Tests of the
-/// manual grant and revoke steps start here; the default itself is tested in `physical_control_tests`.
-pub fn usb_control_default_off(data_dir: &std::path::Path) {
-    let dir = data_dir.join("device");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("config.json"), r#"{"usbControlDefault":false}"#).unwrap();
-}
-
-pub async fn enable_device_support(service: &DeviceService, agent_access: bool) {
-    let state = service
-        .configure(DeviceConfigureInput {
-            enabled: Some(true),
-            agent_access_enabled: Some(agent_access),
-            onboarding_completed: Some(true),
-            ..Default::default()
-        })
-        .await
-        .expect("configure device support");
-    assert_eq!(
-        state.host_status,
-        DeviceHostStatus::Ready,
-        "fake device host did not become ready: {:?}",
-        state.host_status_detail
-    );
-}
-
-/// Turn device support (and agent device access) off for `service`, as a person's opt-out does. Device support is
-/// on by default, so tests of the disabled contract call this first.
-pub async fn disable_device_support(service: &DeviceService) {
-    let state = service
-        .configure(DeviceConfigureInput {
-            enabled: Some(false),
-            agent_access_enabled: Some(false),
-            ..Default::default()
-        })
-        .await
-        .expect("configure device support off");
-    assert_eq!(state.host_status, DeviceHostStatus::Disabled);
 }

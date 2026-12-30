@@ -63,7 +63,6 @@ export interface LiveTranscriptProps {
   /** The call's wire. On v2 the host owns the transcript and replays it on a scope change, so this page cannot tell
    * which lines belong to the current target: no inline correction there. */
   readonly protocol?: 1 | 2 | undefined;
-  /** Whether the call still runs (the empty state invites speech only then). */
   readonly active: boolean;
   readonly summary: LiveTimelineSummary;
   readonly onPreviewThread: (threadId: string, anchor: HTMLElement) => void;
@@ -76,7 +75,6 @@ export function LiveTranscript({ visualState, muted, assistantName, canType, pro
   const canCorrect = canType && active && protocol !== 2;
   const stickRef = useRef<StickToBottom | null>(null);
   const [scroll, setScroll] = useState({ following: true, missed: false });
-  // Mount-once ref callback: one ResizeObserver, one passive scroll listener, no effect.
   const [attachScroller] = useState(() => (node: HTMLDivElement | null) => {
     const content = node?.firstElementChild;
     if (!node || !(content instanceof HTMLElement)) return;

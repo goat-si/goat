@@ -1,4 +1,3 @@
-// Settings › Voice: live host speech capability & installed model status + local dictation preferences.
 import type { LiveVoiceCapabilitiesSnapshot, LiveVoiceTransportKind } from "@goat2/contracts-rs";
 import { useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
 import "../i18n/groups/settings.ts";

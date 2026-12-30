@@ -9,6 +9,7 @@
 
 mod child_types;
 mod composer_types;
+mod context_wire;
 mod skill_types;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -17,11 +18,8 @@ use goat2_client_core::composer_subagent as core;
 
 pub use child_types::*;
 pub use composer_types::*;
+pub use context_wire::*;
 pub use skill_types::*;
-
-// ============================================================================
-// Sync-Only Panic-Contained UniFFI Exports (R-20C)
-// ============================================================================
 
 #[uniffi::export]
 pub fn classify_thread_child(
@@ -164,10 +162,6 @@ pub fn lookup_turn_thread_card_place(
         unknown_host: None,
     })
 }
-
-// ============================================================================
-// Sync-Only Panic-Contained UniFFI Exports (R-20D)
-// ============================================================================
 
 #[uniffi::export]
 pub fn composer_detect_canonical_trigger(

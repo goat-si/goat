@@ -5,6 +5,7 @@ import androidx.compose.runtime.remember
 import java.util.UUID
 import org.json.JSONObject
 import si.goat.mobile.core.auth.CoreActionResult
+import si.goat.mobile.core.ffi.DirectThreadListPartitionUniFfi
 import si.goat.mobile.core.models.BotSummary
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.models.ThreadSummary
@@ -30,12 +31,9 @@ internal fun threadsHiddenUnderBots(
     metadataByThreadId: Map<String, ThreadListItemMetadata>,
     bots: List<BotSummary>,
     showBotThreads: Boolean = false,
-): Set<String> = ThreadsBotVisibility.unlistedThreadIds(
-    threads = threads,
-    metaMap = metadataByThreadId,
-    knownBotSessions = ThreadsBotVisibility.knownBotSessionKeys(bots),
-    folded = ThreadsBotVisibility.collectRunningBotCodingThreads(threads, metadataByThreadId, null, emptyMap()),
-    showBotThreads = showBotThreads,
+    nowEpochMs: Long = System.currentTimeMillis(),
+): Set<String> = DirectThreadListPartitionUniFfi.threadIdsHiddenByBots(
+    threads.map { listThread(it, metadataByThreadId[it.id]) }, bots.map(::listBot), showBotThreads, nowEpochMs,
 )
 
 /** Finds the threads that a thread can move under. Built once per picker, because it indexes the whole list. */

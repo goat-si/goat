@@ -1,5 +1,5 @@
 // Desktop bundles and the Rust release updater use the same stable and nightly tag grammar.
-import { compareSemverVersions, parseSemver } from "./updates/semver.ts";
+import { compareSemverVersions, parseSemver } from "@goat2/client/semver";
 
 const COMPONENT = "(?:0|[1-9][0-9]*)";
 const RELEASE_TAG = new RegExp(`^goat2-v(${COMPONENT}\\.${COMPONENT}\\.${COMPONENT})(?:-nightly\\.(?:[0-9]{8}\\.)?${COMPONENT})?$`, "u");

@@ -31,7 +31,8 @@ import {
   type SensitiveAliases,
 } from "./evaluateGuardAliases.ts";
 import { callsConstructor, callsFunction, definesEvalMethod, reachesGuardedSink, takesOnlyArithmetic } from "./evaluateGuardSinks.ts";
-import { constBracketKey, readsHostWholesale, usesBlockedApi } from "./evaluateGuardHostAccess.ts";
+import { constBracketKey, findHostValues, readsHostWholesale, usesBlockedApi } from "./evaluateGuardHostAccess.ts";
+import { bindsHostKey, BLOCKED_GLOBAL_PROPS, BLOCKED_PERF_METHODS, destructuresKnownHost } from "./evaluateGuardPatterns.ts";
 import { tokenizeJsForCookieGuard, type EvalTok } from "./evaluateGuardTokenizer.ts";
 
 export type EvaluateGuardVerdict =
@@ -50,18 +51,6 @@ const BLOCKED_GLOBALS: ReadonlySet<string> = new Set([
   "sessionStorage",
   "indexedDB",
   "caches",
-]);
-const BLOCKED_GLOBAL_PROPS: ReadonlySet<string> = new Set([
-  "cookieStore",
-  "localStorage",
-  "sessionStorage",
-  "indexedDB",
-  "caches",
-]);
-const BLOCKED_PERF_METHODS: ReadonlySet<string> = new Set([
-  "getEntries",
-  "getEntriesByType",
-  "getEntriesByName",
 ]);
 const CREDENTIALS_SET: ReadonlySet<string> = new Set(["credentials"]);
 const BLOCKED_REFLECT_PROPS: ReadonlySet<string> = new Set([
@@ -95,8 +84,6 @@ const GET_OWN_PROP_DESC_METHODS: ReadonlySet<string> = new Set(["getOwnPropertyD
 const GET_OWN_PROP_DESCS_METHODS: ReadonlySet<string> = new Set(["getOwnPropertyDescriptors"]);
 /** Code-running globals reached by name through a member or a constant key (`window['ev'+'al']`). */
 const CODE_SINK_KEYS: ReadonlySet<string> = new Set(["eval", "Function", "setTimeout", "setInterval", "execScript"]);
-/** Globals that run text or hide a host, refused when a pattern takes them off a window (`const { eval: e } = window`). */
-const HIDDEN_GLOBALS: ReadonlySet<string> = new Set(["eval", "Function", "Proxy"]);
 /** String literals are read as code this many levels deep (`eval("eval('document.cookie')")`), every string whatever it holds. */
 const MAX_STRING_DEPTH = 2;
 /** How many levels of regular-expression bodies are read as code (a body's own regular expressions are the second); deeper is refused. */
@@ -602,7 +589,12 @@ function checkAliases(tokens: ReadonlyArray<EvalTok>, depth: number, hostAccess:
   };
 
   const namesHost = (sensitive[tokens.length] ?? 0) > 0;
-  if (hostAccess && (reachesGuardedSink(tokens, aliases) || readsHostWholesale(tokens, aliases, namesHost))) return { blocked: true, reason: SINK_BLOCK_REASON };
+  if (hostAccess) {
+    if (reachesGuardedSink(tokens, aliases)) return { blocked: true, reason: SINK_BLOCK_REASON };
+    const hosts = findHostValues(tokens, aliases);
+    if (readsHostWholesale(tokens, hosts, namesHost)) return { blocked: true, reason: SINK_BLOCK_REASON };
+    if (bindsHostKey(tokens, aliases, hosts)) return { blocked: true, reason: COOKIE_BLOCK_REASON };
+  }
 
   for (let i = 0; i < tokens.length; i += 1) {
     const tok = tokens[i] as EvalTok;
@@ -892,45 +884,7 @@ function checkAliases(tokens: ReadonlyArray<EvalTok>, depth: number, hostAccess:
     }
 
     // 13. Object destructuring: const { cookie } = document/alias, const { localStorage } = window/alias, etc.
-    // Only a pattern followed by "=" is scanned, so nested object literals are never rescanned.
-    const patternEnd = tok.kind === "lBrace" ? findMatchingDelimEnd(tokens, i, "lBrace", "rBrace") : -1;
-    if (patternEnd !== -1 && tokens[patternEnd]?.kind === "eq") {
-      let sawCookie = false;
-      let sawGlobalBlocked = false;
-      let sawCredentials = false;
-      let sawPerf = false;
-      let sawDynamicOrRest = false;
-      const j = patternEnd - 1;
-      for (let p = i + 1; p < j; p += 1) {
-        const cur = tokens[p] as EvalTok;
-        if (cur.kind === "lBracket") {
-          const bEnd = findMatchingBracketEnd(tokens, p);
-          if (bEnd === -1 || !(bEnd === p + 3 && tokens[p + 1]?.kind === "str")) {
-            sawDynamicOrRest = true;
-          }
-        } else if (cur.kind === "dot" && tokens[p + 1]?.kind === "dot" && tokens[p + 2]?.kind === "dot") {
-          sawDynamicOrRest = true;
-        } else if (cur.kind === "ident" || cur.kind === "str") {
-          if (cur.value === "cookie") sawCookie = true;
-          if (BLOCKED_GLOBAL_PROPS.has(cur.value) || HIDDEN_GLOBALS.has(cur.value)) sawGlobalBlocked = true;
-          if (cur.value === "credentials") sawCredentials = true;
-          if (BLOCKED_PERF_METHODS.has(cur.value)) sawPerf = true;
-        }
-      }
-      const rhsKind = classifyExprAt(tokens, j + 2, aliases);
-      if (rhsKind === "doc" && (sawCookie || sawDynamicOrRest)) {
-        return { blocked: true, reason: COOKIE_BLOCK_REASON };
-      }
-      if (rhsKind === "global" && (sawGlobalBlocked || sawDynamicOrRest)) {
-        return { blocked: true, reason: COOKIE_BLOCK_REASON };
-      }
-      if (rhsKind === "nav" && (sawCredentials || sawDynamicOrRest)) {
-        return { blocked: true, reason: COOKIE_BLOCK_REASON };
-      }
-      if (rhsKind === "perf" && (sawPerf || sawDynamicOrRest)) {
-        return { blocked: true, reason: COOKIE_BLOCK_REASON };
-      }
-    }
+    if (tok.kind === "lBrace" && destructuresKnownHost(tokens, i, aliases)) return { blocked: true, reason: COOKIE_BLOCK_REASON };
   }
   // Nesting deeper than MAX_HOST_NESTING classified groups was not fully analyzed: refuse it.
   if (aliases.tooDeep) return { blocked: true, reason: COOKIE_BLOCK_REASON };

@@ -13,14 +13,14 @@ use serde_json::{Value, json};
 
 #[cfg(unix)]
 use crate::{
-    ActionEffect, CommandTarget, CommandVerdict, Goat2PhoneAdapter, ScrollDirection,
-    ScrollMovement, ScrollUntilVisibleOptions, SidecarConfig, SidecarTransport,
+    ActionEffect, CommandTarget, CommandVerdict, ScrollDirection, ScrollMovement,
+    ScrollUntilVisibleOptions, SidecarConfig, SidecarTransport, test_sidecar::Fake,
 };
 use crate::{
     DenylistPolicyGuard, PhoneCommand, PhoneError, SIDECAR_STDERR_RING_BYTES, StderrRingBuffer,
     WIN32_ERROR_ACCESS_DENIED, WIN32_ERROR_FILE_NOT_FOUND, WIN32_ERROR_PIPE_BUSY,
     classify_windows_pipe_error, command_payload_fingerprint, derive_windows_pipe_name,
-    detect_sensitive_surface_leak, idempotency_key, is_transient_busy_code, recovery_next_step,
+    detect_sensitive_surface_leak, idempotency_key, is_transient_busy_code,
 };
 
 #[test]
@@ -245,76 +245,11 @@ fn windows_named_pipe_derivation_and_error_classification_are_deterministic() {
 }
 
 #[test]
-fn transient_busy_codes_and_playbook_guidance_are_deterministic() {
+fn transient_busy_codes_ignore_case_and_exclude_transport_errors() {
     assert!(is_transient_busy_code("uiautomation_busy"));
     assert!(is_transient_busy_code("UIAUTOMATION_BUSY"));
     assert!(is_transient_busy_code("device_busy"));
     assert!(!is_transient_busy_code("transport_error"));
-
-    for code in [
-        "uiautomation_busy",
-        "operation_id_conflict",
-        "ambiguous_selector",
-        "no_focused_field",
-        "sensitive_window_visible",
-        "recents_sensitive_preview",
-        "sensitive_notification_shade",
-        "secure_overlay_detected",
-        "coord_space_uncalibrated",
-        "scroll_not_found",
-    ] {
-        assert!(
-            recovery_next_step(code).is_some(),
-            "missing recovery playbook hint for {code}"
-        );
-    }
-}
-
-#[cfg(unix)]
-async fn spawn_mock_sidecar<F>(
-    handler: F,
-) -> (
-    tempfile::TempDir,
-    std::path::PathBuf,
-    tokio::task::JoinHandle<()>,
-)
-where
-    F: Fn(&str, &Value) -> Value + Send + Sync + 'static,
-{
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-    use tokio::net::UnixListener;
-
-    let dir = tempfile::tempdir().unwrap();
-    let sock_path = dir.path().join("daemon.sock");
-    let listener = UnixListener::bind(&sock_path).unwrap();
-    let handler = Arc::new(handler);
-    let task = tokio::spawn(async move {
-        while let Ok((stream, _)) = listener.accept().await {
-            let h = Arc::clone(&handler);
-            tokio::spawn(async move {
-                let (read_half, mut write_half) = stream.into_split();
-                let mut reader = BufReader::new(read_half);
-                let mut line = String::new();
-                if let Ok(n) = reader.read_line(&mut line).await
-                    && n > 0
-                    && let Ok(req) = serde_json::from_str::<Value>(&line)
-                {
-                    let id = req.get("id").cloned().unwrap_or(Value::Null);
-                    let method = req.get("method").and_then(Value::as_str).unwrap_or("");
-                    let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
-                    let mut resp = h(method, &params);
-                    if let Some(obj) = resp.as_object_mut() {
-                        obj.insert("id".to_owned(), id);
-                    }
-                    let mut out = serde_json::to_vec(&resp).unwrap();
-                    out.push(b'\n');
-                    let _ = write_half.write_all(&out).await;
-                    let _ = write_half.flush().await;
-                }
-            });
-        }
-    });
-    (dir, sock_path, task)
 }
 
 #[cfg(unix)]
@@ -322,7 +257,7 @@ where
 async fn uiautomation_busy_maps_to_not_sent_without_taint_and_never_consumes_idempotency_key() {
     let act_calls = Arc::new(AtomicUsize::new(0));
     let act_calls_ref = Arc::clone(&act_calls);
-    let (_dir, sock_path, server) = spawn_mock_sidecar(move |method, _params| match method {
+    let fake = Fake::new(move |method, _params| match method {
         "status" => json!({
             "ok": true,
             "result": {
@@ -371,10 +306,8 @@ async fn uiautomation_busy_maps_to_not_sent_without_taint_and_never_consumes_ide
             }
         }
         _ => json!({ "ok": false, "error": { "code": "method_not_found", "message": "unknown" } }),
-    })
-    .await;
-
-    let adapter = Goat2PhoneAdapter::with_sidecar_socket(&sock_path);
+    });
+    let adapter = &fake.adapter;
     let target = CommandTarget::with_epoch("dev-1", 1).with_command_id("op-retry-1");
     let cmd = PhoneCommand::Button {
         button: "home".to_owned(),
@@ -428,7 +361,6 @@ async fn uiautomation_busy_maps_to_not_sent_without_taint_and_never_consumes_ide
         .await;
     assert_eq!(unknown.effect, ActionEffect::Unknown);
     assert!(adapter.is_tainted("dev-1").await.unwrap());
-    server.abort();
 }
 
 #[cfg(unix)]
@@ -441,7 +373,7 @@ async fn probe_foreground_tap_point_scroll_pinch_and_rotate_wire_through_sidecar
     let probe_ref = Arc::clone(&probe_calls);
     let tp_ref = Arc::clone(&tap_point_calls);
 
-    let (_dir, sock_path, server) = spawn_mock_sidecar(move |method, params| match method {
+    let fake = Fake::new(move |method, params| match method {
         "status" => json!({
             "ok": true,
             "result": {
@@ -524,10 +456,8 @@ async fn probe_foreground_tap_point_scroll_pinch_and_rotate_wire_through_sidecar
             }
         }),
         _ => json!({ "ok": false, "error": { "code": "method_not_found", "message": "unknown" } }),
-    })
-    .await;
-
-    let adapter = Goat2PhoneAdapter::with_sidecar_socket(&sock_path);
+    });
+    let adapter = &fake.adapter;
     let target = CommandTarget::with_epoch("dev-1", 1);
 
     // 1. Atomic tap_point uses probe_foreground fast path (0 full AX observe calls!).
@@ -589,8 +519,6 @@ async fn probe_foreground_tap_point_scroll_pinch_and_rotate_wire_through_sidecar
     // tap_point (with atomicSwipeSecureScreening) and scroll_until_visible used the attested
     // probe_foreground fast path.
     assert_eq!(observe_calls.load(Ordering::SeqCst), 2);
-
-    server.abort();
 }
 
 #[cfg(unix)]
@@ -699,7 +627,7 @@ async fn sidecar_observe_preserves_android_refusal_codes_and_honors_short_timeou
 
     let call_idx = Arc::new(AtomicUsize::new(0));
     let call_idx_srv = Arc::clone(&call_idx);
-    let (_dir, sock_path, task) = spawn_mock_sidecar(move |method, _params| {
+    let fake = Fake::new(move |method, _params| {
         assert_eq!(method, "observe");
         let n = call_idx_srv.fetch_add(1, Ordering::SeqCst);
         // A transition refusal is retried (#6580): the first observe makes 1 + 6 sidecar calls and
@@ -716,10 +644,8 @@ async fn sidecar_observe_preserves_android_refusal_codes_and_honors_short_timeou
                 "message": format!("simulated {code}"),
             }
         })
-    })
-    .await;
-
-    let adapter = Goat2PhoneAdapter::with_sidecar_socket(&sock_path);
+    });
+    let adapter = &fake.adapter;
     for expected in ["window_offscreen_transition", "uiautomation_connect_failed"] {
         let receipt = adapter.observe(CommandTarget::new("emulator-5554")).await;
         assert_eq!(receipt.verdict, CommandVerdict::Refused);
@@ -732,7 +658,7 @@ async fn sidecar_observe_preserves_android_refusal_codes_and_honors_short_timeou
             receipt.error_code
         );
     }
-    task.abort();
+    drop(fake);
 
     // Verify an explicit short timeout (< DEFAULT_RPC_TIMEOUT) is honored by both
     // observe_with_image and observe_background_with_identity without inflating to 45s.

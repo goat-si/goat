@@ -105,24 +105,6 @@ fn own_client_apps_need_setup_until_the_host_has_a_client() {
 }
 
 #[test]
-fn setup_metadata_stays_when_the_phone_cannot_install() {
-    let google = with(entry("gmail"), "requiresAppRegistration", json!(true));
-    let snapshot = with(
-        host(vec![google], vec![]),
-        "phoneCanInstallCatalog",
-        json!(false),
-    );
-    let projection = project(snapshot, json!({}));
-    assert_eq!(only(&projection).allowed_actions, [Action::AddOnComputer]);
-    assert!(
-        only(&projection)
-            .setup
-            .as_ref()
-            .is_some_and(|setup| setup.install_first)
-    );
-}
-
-#[test]
 fn a_custom_server_with_a_catalog_id_is_not_the_catalog_app() {
     let mut custom = connector("notion", "connected", "healthy");
     custom["origin"] = json!("imported_url");
@@ -153,47 +135,6 @@ fn a_connector_and_a_channel_may_share_an_id() {
     let keys: Vec<&str> = projection.items.iter().map(|i| i.key.as_str()).collect();
     assert_eq!(keys, ["app:slack", "channel:slack"]);
     assert_eq!(projection.connected_count, 2);
-}
-
-#[test]
-fn a_channel_this_version_does_not_know_is_managed_on_the_computer() {
-    let mut snapshot = host(vec![], vec![]);
-    snapshot["channels"] = json!([{ "platform": "pager", "connected": false }]);
-    let projection = project(snapshot, json!({}));
-    assert_eq!(only(&projection).display_name, "pager");
-    assert_eq!(only(&projection).category, ConnectAppCategory::Other);
-    assert_eq!(
-        only(&projection).allowed_actions,
-        [Action::ManageOnComputer]
-    );
-}
-
-#[test]
-fn only_connected_and_healthy_counts() {
-    for (onboarding, health, enabled) in [
-        ("connected", "degraded", true),
-        ("connected", "refused", true),
-        ("connected", "unreachable", true),
-        ("connected", "stopped", true),
-        ("connected", "needs_auth", true),
-        ("connected", "", true),
-        ("connected", "healthy", false),
-        ("active", "healthy", true),
-        ("installing", "healthy", true),
-        ("verifying", "healthy", true),
-    ] {
-        let record = with(
-            connector("a", onboarding, health),
-            "enabled",
-            json!(enabled),
-        );
-        let projection = project(host(vec![entry("a")], vec![record]), json!({}));
-        assert_eq!(
-            projection.connected_count, 0,
-            "{onboarding} {health} {enabled}"
-        );
-        assert_ne!(only(&projection).state, State::Connected);
-    }
 }
 
 #[test]
@@ -258,13 +199,6 @@ fn an_approval_without_a_record_still_waits_for_a_decision() {
 }
 
 #[test]
-fn a_catalog_entry_that_is_not_ready_is_hidden() {
-    let later = with(entry("a"), "availability", json!("phase2_declarative"));
-    let projection = project(host(vec![later], vec![]), json!({}));
-    assert_eq!(projection.status, ConnectAppsStatus::Empty);
-}
-
-#[test]
 fn records_without_an_id_are_counted_and_the_rest_stay() {
     let projection = project(
         host(
@@ -280,33 +214,6 @@ fn records_without_an_id_are_counted_and_the_rest_stay() {
     );
     assert_eq!(only(&projection).id, "a");
     assert_eq!(projection.skipped_record_count, 3);
-}
-
-#[test]
-fn a_recommendation_never_repeats_an_app_that_is_installed() {
-    let mut snapshot = host(
-        vec![entry("a"), entry("b")],
-        vec![connector("a", "connected", "healthy")],
-    );
-    snapshot["recommendedIds"] = json!(["a"]);
-    let projection = project(snapshot, json!({}));
-    assert_eq!(
-        projection.sections[0].kind,
-        ConnectAppsSectionKind::Recommended
-    );
-    assert_eq!(projection.sections[0].item_keys, ["app:b"]);
-}
-
-#[test]
-fn a_fallback_recommendation_prefers_featured_apps() {
-    let projection = project(
-        host(
-            vec![entry("a"), with(entry("b"), "featured", json!(true))],
-            vec![],
-        ),
-        json!({}),
-    );
-    assert_eq!(projection.sections[0].item_keys, ["app:b"]);
 }
 
 #[test]

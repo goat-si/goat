@@ -67,7 +67,8 @@ CROSS_BOUNDARY_PATH_CRATES: tuple[tuple[str, tuple[str, ...]], ...] = (
     # goat2-bot-face embeds the rig and replays the golden files, and the phone library carries both.
     ("packages/bot-face/rig/", ("goat2-bot-face", "goat2-client-ffi")),
     ("packages/bot-face/fixtures/", ("goat2-bot-face", "goat2-client-ffi")),
-    ("packages/secret-redaction/", ("goat2-secret-redaction",)),
+    ("packages/secret-redaction/", ("goat2-secret-redaction", "goat2-host-screen")),
+    ("packages/browser-core/", ("goat2-host-screen",)),
     ("apps/server/", ("goat2-host-device",)),
     ("pen/conformance-vectors/host/", (PEN_PROTO, PEN_STORE, PEN_NET, PEN_DISCOVERY)),
     # 01-03 and 05 pin the shared proto modules (goat2-pen-proto, re-exported by the phone transport), 04 the race
@@ -87,6 +88,8 @@ CROSS_BOUNDARY_PATH_CRATES: tuple[tuple[str, tuple[str, ...]], ...] = (
 # harness lives in goat2-client-ffi.
 PR_TEST_COMPANIONS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("goat2-mobile-transport", ("goat2-client-ffi",)),
+    # goat2-host-screen compares its fenced hosts with blocked_hosts.rs.
+    ("goat2-host-secrets", ("goat2-host-screen",)),
     # The tests of these crates run goat2-pen-rust as the live relay or daemon (goat2_pen_testkit::pen_binary, which
     # cargo metadata cannot show). goat2-pen-cli comes first: a crate added below for its harness does not pull its own.
     (PEN_CLI, ("goat2-mobile-transport", "goat2-client-ffi")),
@@ -106,6 +109,9 @@ PR_TEST_COMPANIONS: tuple[tuple[str, tuple[str, ...]], ...] = (
 # stream and login modules, which the phone's vector tests (goat2-mobile-transport tests/pen_conformance_vectors.rs)
 # and its FFI harness still pin. Its host-only modules and the host vectors do not reach the phone.
 PR_TEST_PATH_COMPANIONS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    # The address and label tables these read are checked where the host uses them.
+    ("crates/goat2-secret-redaction/src/network.rs", ("goat2-host-screen",)),
+    ("crates/goat2-secret-redaction/src/surfaces.rs", ("goat2-host-screen",)),
     ("crates/goat2-pen-proto/src/pen/", ("goat2-mobile-transport", "goat2-client-ffi")),
 )
 
@@ -332,6 +338,9 @@ def select_from_changed_paths(
                 matched_crate = True
                 break
         if matched_crate:
+            # The rich client compiles the GenUI source without the contract schema derives.
+            if path.startswith("crates/goat2-contracts/src/genui/") and "goat2-client-rich" in ws_names:
+                touched.add("goat2-client-rich")
             continue
 
         if path.startswith("crates/"):

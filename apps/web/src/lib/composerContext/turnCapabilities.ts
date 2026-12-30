@@ -48,7 +48,6 @@ export function appCapabilityContextRecord(app: CapabilityContextApp): Capabilit
   };
 }
 
-/** The capability a chip's context id names, or undefined for any other id. */
 export function turnCapabilityForContextId(contextId: string): TurnCapability | undefined {
   if (appIdForContextId(contextId) !== undefined) return "computer-use";
   return TURN_CAPABILITIES.find(
@@ -56,11 +55,7 @@ export function turnCapabilityForContextId(contextId: string): TurnCapability | 
   );
 }
 
-/**
- * The capability records a composer's text refers to. A capability chip carries nothing beyond
- * its id, so a client rebuilds the records from the text at send instead of keeping them in
- * the draft.
- */
+/** Chips store only IDs, so rebuild capability records from the text at send time. */
 export function capabilityContextRecordsInText(text: string): CapabilityContextRecord[] {
   const capabilities = new Set<TurnCapability>();
   const apps = new Map<string, CapabilityContextRecord>();

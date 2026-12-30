@@ -3,35 +3,11 @@ import XCTest
 @testable import GoatMobileiOSCore
 
 final class LiveTF2MachinesAndBotsTests: XCTestCase {
-    private static func buildSamplePenQrV2Base64URL(
-        nodeByte: UInt8,
-        pubByte: UInt8,
-        relay: String = "wss://158-180-76-7.sslip.io",
-        directIPv4: [UInt8] = [100, 64, 1, 9],
-        directPort: UInt16 = 47021,
-        expiresAt: UInt32 = UInt32(Date().timeIntervalSince1970) + 600
-    ) -> String {
-        var bytes: [UInt8] = [2] // v2
-        bytes.append(contentsOf: Array(repeating: nodeByte, count: 16))
-        bytes.append(contentsOf: Array(repeating: pubByte, count: 32))
-        bytes.append(contentsOf: Array(repeating: 0x33, count: 32))
-        bytes.append(UInt8((expiresAt >> 24) & 0xFF))
-        bytes.append(UInt8((expiresAt >> 16) & 0xFF))
-        bytes.append(UInt8((expiresAt >> 8) & 0xFF))
-        bytes.append(UInt8(expiresAt & 0xFF))
-        let relayASCII = Array(relay.utf8)
-        bytes.append(1)
-        bytes.append(UInt8(relayASCII.count))
-        bytes.append(contentsOf: relayASCII)
-        bytes.append(1)
-        bytes.append(4)
-        bytes.append(contentsOf: directIPv4)
-        bytes.append(UInt8((directPort >> 8) & 0xFF))
-        bytes.append(UInt8(directPort & 0xFF))
-        return Data(bytes).base64EncodedString()
-            .replacingOccurrences(of: "+", with: "-")
-            .replacingOccurrences(of: "/", with: "_")
-            .replacingOccurrences(of: "=", with: "")
+    private static func makePreviewClient() -> (LiveGoatCoreClient, FakeNativeClientBridge, NativePairedMachineStore) {
+        let bridge = FakeNativeClientBridge()
+        let store = NativePairedMachineStore(backend: InMemoryKeychainForRealHub())
+        let client = LiveGoatCoreClient(bridge: bridge, identity: .preview, machineStore: store, enableNetworkMonitor: false)
+        return (client, bridge, store)
     }
 
     private static func pairAndConnect(
@@ -51,7 +27,7 @@ final class LiveTF2MachinesAndBotsTests: XCTestCase {
                 bodyText: #"{"deviceId":"dev-\#(environmentID)","environmentId":"\#(environmentID)","label":"\#(label)"}"#
             )
         }
-        let qr = "goat2://pair?pen=\(Self.buildSamplePenQrV2Base64URL(nodeByte: nodeByte, pubByte: pubByte))"
+        let qr = "goat2://pair?pen=\(LiveTestFixtures.buildSamplePenQrV2Base64URL(nodeByte: nodeByte, pubByte: pubByte))"
         let machine = try await client.pairMachine(input: .pairingURI(qr))
         await client.waitForDrainIdle()
         let sock = try XCTUnwrap(bridge.openedSockets.last(where: { $0.socketID.contains(environmentID) })?.socketID)
@@ -67,9 +43,7 @@ final class LiveTF2MachinesAndBotsTests: XCTestCase {
     // MARK: - Bug 1a: Fleet peers in WorkspaceSnapshot, fleet_summary / fleet_delta, and routing
 
     func testFleetSnapshotMergesRemotePeersIntoWorkspaceSnapshotAndDedupesPairedHost() async throws {
-        let bridge = FakeNativeClientBridge()
-        let store = NativePairedMachineStore(backend: InMemoryKeychainForRealHub())
-        let client = LiveGoatCoreClient(bridge: bridge, identity: .preview, machineStore: store, enableNetworkMonitor: false)
+        let (client, bridge, store) = Self.makePreviewClient()
         bridge.rpcResponder = { method, _ in
             if method == "list_bots" { return (false, nil, "local_ui_only") }
             return (true, #"{"ok":true}"#, nil)
@@ -198,9 +172,7 @@ final class LiveTF2MachinesAndBotsTests: XCTestCase {
     }
 
     func testFleetSummaryAndFleetDeltaUpdateCountsMembershipAndIgnoreStaleSeq() async throws {
-        let bridge = FakeNativeClientBridge()
-        let store = NativePairedMachineStore(backend: InMemoryKeychainForRealHub())
-        let client = LiveGoatCoreClient(bridge: bridge, identity: .preview, machineStore: store, enableNetworkMonitor: false)
+        let (client, bridge, store) = Self.makePreviewClient()
         bridge.rpcResponder = { method, _ in
             if method == "list_bots" { return (false, nil, "local_ui_only") }
             return (true, #"{"ok":true}"#, nil)
@@ -316,9 +288,7 @@ final class LiveTF2MachinesAndBotsTests: XCTestCase {
     }
 
     func testCloudAccountAdmitsMultipleMachinesAndUpdatesExistingRecordWithoutRefusal() async throws {
-        let bridge = FakeNativeClientBridge()
-        let store = NativePairedMachineStore(backend: InMemoryKeychainForRealHub())
-        let client = LiveGoatCoreClient(bridge: bridge, identity: .preview, machineStore: store, enableNetworkMonitor: false)
+        let (client, bridge, store) = Self.makePreviewClient()
         bridge.rpcResponder = { _, _ in (false, nil, "local_ui_only") }
 
         let keyRef = "goat.native.cloud.identity.test-session"
@@ -367,9 +337,7 @@ final class LiveTF2MachinesAndBotsTests: XCTestCase {
 
     @MainActor
     func testHubStoreReportsDependentFleetPeersForChangeHubSafety() async throws {
-        let bridge = FakeNativeClientBridge()
-        let store = NativePairedMachineStore(backend: InMemoryKeychainForRealHub())
-        let client = LiveGoatCoreClient(bridge: bridge, identity: .preview, machineStore: store, enableNetworkMonitor: false)
+        let (client, bridge, _) = Self.makePreviewClient()
         bridge.rpcResponder = { _, _ in (false, nil, "local_ui_only") }
 
         let (_, hubSock) = try await Self.pairAndConnect(
@@ -393,9 +361,7 @@ final class LiveTF2MachinesAndBotsTests: XCTestCase {
     // MARK: - Bug 3: Live Bots via subscribe_cards + Remote Hub Pool Roster
 
     func testLiveBotsPopulatedFromSubscribeCardsEvenWhenListBotsIsRefused() async throws {
-        let bridge = FakeNativeClientBridge()
-        let store = NativePairedMachineStore(backend: InMemoryKeychainForRealHub())
-        let client = LiveGoatCoreClient(bridge: bridge, identity: .preview, machineStore: store, enableNetworkMonitor: false)
+        let (client, bridge, _) = Self.makePreviewClient()
 
         // Real paired phone policy (`phone_policy.rs:177`): local list_bots is ALWAYS LocalUiOnly!
         bridge.rpcResponder = { method, _ in
@@ -510,9 +476,7 @@ final class LiveTF2MachinesAndBotsTests: XCTestCase {
     }
 
     func testSecondaryHostPoolOwnerRelaysRemoteHubBotsViaMachineScopedListBots() async throws {
-        let bridge = FakeNativeClientBridge()
-        let store = NativePairedMachineStore(backend: InMemoryKeychainForRealHub())
-        let client = LiveGoatCoreClient(bridge: bridge, identity: .preview, machineStore: store, enableNetworkMonitor: false)
+        let (client, bridge, _) = Self.makePreviewClient()
 
         bridge.rpcResponder = { method, paramsJSON in
             if method == "list_bots" {
@@ -555,10 +519,23 @@ final class LiveTF2MachinesAndBotsTests: XCTestCase {
 
     // MARK: - Addendum: >32 Bot Chat Tabs (64+ uncapped tabs + bot_chat_tab open/close/reopen)
 
+    private static func makeBotTabsPayload(_ tabObjects: [[String: Any]]) -> [String: Any] {
+        [
+            "type": "bot_changed",
+            "subId": "c",
+            "bot": [
+                "botId": "goat",
+                "role": "main",
+                "name": "GOAT Bot",
+                "purpose": "Primary",
+                "sessionThreadId": "thr-main",
+                "chatTabs": tabObjects,
+            ],
+        ]
+    }
+
     func testBotChatTabsDecodeUncapped64PlusAndWireOpenCloseReopenRPCs() async throws {
-        let bridge = FakeNativeClientBridge()
-        let store = NativePairedMachineStore(backend: InMemoryKeychainForRealHub())
-        let client = LiveGoatCoreClient(bridge: bridge, identity: .preview, machineStore: store, enableNetworkMonitor: false)
+        let (client, bridge, _) = Self.makePreviewClient()
         bridge.rpcResponder = { method, paramsJSON in
             if method == "bot_chat_tab" {
                 let obj = LiveGoatCoreClientProjections.parseJSONObject(paramsJSON)
@@ -607,18 +584,7 @@ final class LiveTF2MachinesAndBotsTests: XCTestCase {
         tabObjects.append(["threadId": "thr-closed-1", "closedAt": "2026-12-20T01:00:00Z"])
         tabObjects.append(["threadId": "thr-closed-2", "closedAt": "2026-12-20T02:00:00Z"])
 
-        let botPayload: [String: Any] = [
-            "type": "bot_changed",
-            "subId": "c",
-            "bot": [
-                "botId": "goat",
-                "role": "main",
-                "name": "GOAT Bot",
-                "purpose": "Primary",
-                "sessionThreadId": "thr-main",
-                "chatTabs": tabObjects,
-            ],
-        ]
+        let botPayload = Self.makeBotTabsPayload(tabObjects)
         bridge.emitInboundFrame(
             environmentID: "env-tabs",
             socketID: sock,
@@ -670,9 +636,7 @@ final class LiveTF2MachinesAndBotsTests: XCTestCase {
     @MainActor
     func testBotChatSwitcherHandles64PlusTabsAndFleetPairUsesAddServerIntent() async throws {
         // 1. Live stack -> ClientGoatBotFullService -> GoatBotFullViewModel handles 65 chats cleanly (zero cap, selectable 65th tab).
-        let bridge = FakeNativeClientBridge()
-        let store = NativePairedMachineStore(backend: InMemoryKeychainForRealHub())
-        let live = LiveGoatCoreClient(bridge: bridge, identity: .preview, machineStore: store, enableNetworkMonitor: false)
+        let (live, bridge, _) = Self.makePreviewClient()
         bridge.rpcResponder = { method, _ in
             if method == "read_page" { return (true, #"{"lines":[]}"#, nil) }
             return (false, nil, "local_ui_only")
@@ -682,18 +646,7 @@ final class LiveTF2MachinesAndBotsTests: XCTestCase {
         )
         bridge.emitInboundFrame(environmentID: "env-switcher", socketID: sock, rawJSON: #"{"type":"host_status","subId":"hs","botChatTabs":true}"#)
         let tabObjects: [[String: Any]] = (1...64).map { ["threadId": "thr-tab-\($0)"] }
-        let botPayload: [String: Any] = [
-            "type": "bot_changed",
-            "subId": "c",
-            "bot": [
-                "botId": "goat",
-                "role": "main",
-                "name": "GOAT Bot",
-                "purpose": "Primary",
-                "sessionThreadId": "thr-main",
-                "chatTabs": tabObjects,
-            ],
-        ]
+        let botPayload = Self.makeBotTabsPayload(tabObjects)
         bridge.emitInboundFrame(environmentID: "env-switcher", socketID: sock, rawJSON: LiveGoatCoreClientProjections.encodeJSON(botPayload))
         bridge.emitInboundFrame(environmentID: "env-switcher", socketID: sock, rawJSON: #"{"type":"cards_caught_up","subId":"c"}"#)
         await live.waitForDrainIdle()
@@ -793,9 +746,7 @@ final class LiveTF2MachinesAndBotsTests: XCTestCase {
     }
 
     func testCGateP1P2Fixes_PoolRevisionRefreshClearanceCrossHostMainSortAndCloseSessionGuard() async throws {
-        let bridge = FakeNativeClientBridge()
-        let store = NativePairedMachineStore(backend: InMemoryKeychainForRealHub())
-        let client = LiveGoatCoreClient(bridge: bridge, identity: .preview, machineStore: store, enableNetworkMonitor: false)
+        let (client, bridge, _) = Self.makePreviewClient()
 
         final class RevisionBox: @unchecked Sendable {
             private let lock = NSLock()

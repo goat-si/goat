@@ -1,6 +1,4 @@
-//! Pure logic of the staged machine decommission (`machine.decommission`, #4437): option checks, the stage
-//! state machine of a [MachineDecommissionRecord], the wipe plan with its guardrails, and the power-off hook
-//! configuration. goat2-host-core runs the stages; the finalizer on the retired machine runs [execute_wipe].
+//! The host drives staged decommissioning. The retiring machine's finalizer runs [execute_wipe].
 
 use std::path::{Component, Path, PathBuf};
 
@@ -72,7 +70,6 @@ fn receipt(
     }
 }
 
-/// Whether `options` asks for `stage` at all.
 #[must_use]
 pub fn stage_enabled(o: &MachineDecommissionOptions, stage: MachineDecommissionStage) -> bool {
     match stage {
@@ -86,17 +83,13 @@ pub fn stage_enabled(o: &MachineDecommissionOptions, stage: MachineDecommissionS
     }
 }
 
-/// Whether the plan retires the machine: it stops its host, leaves the mesh or is forgotten by the fleet. Only such a
-/// plan detaches the machine's OpenCodex Child link and revokes its recorded Home links (a caches-only or
-/// power-off-only plan keeps them).
+/// Only retirement detaches OpenCodex Child links and revokes Home links.
 #[must_use]
 pub fn retires_machine(o: &MachineDecommissionOptions) -> bool {
     o.uninstall || o.leave_mesh || o.forget_across_fleet
 }
 
-/// The stage whose start runs the OpenCodex cleanup: the first enabled one of `uninstall_wipe`, `pen_leave` and
-/// `fleet_forget`, which is before the machine is asked to tear itself down or leave, or is forgotten. None for a record
-/// written before the cleanup existed or a plan that does not retire the machine.
+/// Clean up before the first retirement stage. Older records without the flag skip cleanup.
 #[must_use]
 pub fn opencodex_cleanup_stage(r: &MachineDecommissionRecord) -> Option<MachineDecommissionStage> {
     if r.opencodex_cleanup != Some(true) {
@@ -193,7 +186,6 @@ pub fn derive_state(r: &MachineDecommissionRecord) -> MachineDecommissionState {
     }
 }
 
-/// One stage outcome.
 #[derive(Debug, Clone, Default)]
 pub struct StageUpdate {
     pub detail: Option<String>,
@@ -223,8 +215,7 @@ impl StageUpdate {
     }
 }
 
-/// Moves `stage` to `status`. Running counts an attempt; a settled status stamps the end. The record's state
-/// follows ([derive_state]).
+/// Count attempts on entry to running, timestamp settlement and recompute the overall state.
 pub fn set_stage(
     r: &mut MachineDecommissionRecord,
     stage: MachineDecommissionStage,
@@ -259,8 +250,7 @@ pub fn set_stage(
     r.state = derive_state(r);
 }
 
-/// Picks up a stored decommission for a new call. The same options are required; a failed or aborted one starts
-/// again from its first unfinished stage. A finished one is left as it is.
+/// Require identical options. Resume at the first unfinished stage and leave completed plans alone.
 pub fn resume(
     r: &mut MachineDecommissionRecord,
     options: &MachineDecommissionOptions,
@@ -288,9 +278,8 @@ pub fn resume(
     Ok(())
 }
 
-/// Stops a running or waiting decommission where it is. A finished one cannot be aborted. A waiting stage fails as
-/// aborted; a stage that already started (running) keeps running: its side effect is under way, the driver records
-/// its real outcome and runs nothing after it. Answers that stage, if any.
+/// Abort waiting stages and return any running stage. Its side effect must finish and be recorded
+/// before the driver stops. Completed plans cannot be aborted.
 pub fn abort(
     r: &mut MachineDecommissionRecord,
     now_ms: u64,
@@ -319,17 +308,15 @@ pub fn abort(
     Ok(started)
 }
 
-/// Whether the stages that change the machine itself have started: past that point an abort only stops the
-/// remaining hub-side stages.
+/// Once teardown starts, abort can stop only the remaining hub stages.
 #[must_use]
 pub fn machine_side_started(r: &MachineDecommissionRecord) -> bool {
     r.stage(MachineDecommissionStage::UninstallWipe)
         .is_some_and(|s| s.attempts > 0)
 }
 
-// ---- wipe plan -------------------------------------------------------------------------------------------
+// Validate wipe paths both when planning and in the finalizer.
 
-/// What one wipe target belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WipeCategory {
     GoatData,
@@ -361,14 +348,12 @@ impl WipeCategory {
     }
 }
 
-/// One path the machine removes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WipeTarget {
     pub category: WipeCategory,
     pub path: PathBuf,
 }
 
-/// The two folders every wipe path hangs off.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WipeRoots {
     pub home: PathBuf,
@@ -397,9 +382,8 @@ fn normal_components(p: &Path) -> Option<usize> {
     Some(n)
 }
 
-/// The guardrail every wipe path passes, both when the machine plans it and when its finalizer runs it: an
-/// absolute, plain path (no `.` or `..`), never the filesystem root, the home folder or a folder above it; inside
-/// the home folder, or (the data folder only) at least two folders deep.
+/// Require an absolute path without dot components. Exclude root, home and its ancestors.
+/// Only the data directory may lie outside home, at least two components deep.
 pub fn check_wipe_path(target: &WipeTarget, roots: &WipeRoots) -> Result<(), Refusal> {
     let path = &target.path;
     let refuse = |why: &str| {
@@ -449,8 +433,7 @@ pub fn check_wipe_path(target: &WipeTarget, roots: &WipeRoots) -> Result<(), Ref
     Ok(())
 }
 
-/// The paths a wipe selection removes, in the order they are removed (the data folder last), each checked by
-/// [check_wipe_path].
+/// Validate each target with [check_wipe_path] and schedule the data directory last.
 pub fn plan_wipe(
     sel: &MachineDecommissionWipe,
     roots: &WipeRoots,
@@ -488,11 +471,9 @@ pub fn plan_wipe(
     Ok(out)
 }
 
-/// What happened to one wipe target.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WipeOutcome {
     Removed,
-    /// Nothing was there.
     Absent,
     /// A symbolic link: only the link was removed, never what it points to.
     LinkRemoved,
@@ -513,8 +494,7 @@ impl WipeOutcome {
     }
 }
 
-/// The folder a target's own path is checked against for links: the home folder, the data folder (worktrees) or the
-/// data folder's parent (the data folder itself).
+/// Check links below home, the data directory for worktrees, or its parent for the directory itself.
 fn link_anchor(target: &WipeTarget, roots: &WipeRoots) -> Option<PathBuf> {
     match target.category {
         WipeCategory::GoatData => roots.data_dir.parent().map(Path::to_path_buf),
@@ -523,9 +503,7 @@ fn link_anchor(target: &WipeTarget, roots: &WipeRoots) -> Option<PathBuf> {
     }
 }
 
-/// Whether every folder between the anchor and the target is a plain folder (no symbolic link redirects the target
-/// elsewhere): the target's parent resolves to exactly the resolved anchor plus the same names. A parent that does
-/// not exist holds nothing to remove.
+/// Reject redirected parents below the resolved anchor. Missing parents leave nothing to remove.
 fn parents_are_plain(target: &WipeTarget, roots: &WipeRoots) -> std::io::Result<bool> {
     let (Some(anchor), Some(parent)) = (link_anchor(target, roots), target.path.parent()) else {
         return Ok(false);
@@ -545,9 +523,8 @@ fn parents_are_plain(target: &WipeTarget, roots: &WipeRoots) -> std::io::Result<
     }
 }
 
-/// Removes each target after checking it again ([check_wipe_path]) and checking that no folder above it (below its
-/// anchor) is a symbolic link; the target itself, when a link, is removed as a link and never followed. Every target
-/// gets an outcome; one failure does not stop the others.
+/// Recheck paths and reject symlinked parents below the anchor. Unlink target links without
+/// following them. Report each outcome and continue after individual failures.
 pub fn execute_wipe(targets: &[WipeTarget], roots: &WipeRoots) -> Vec<(WipeTarget, WipeOutcome)> {
     targets
         .iter()
@@ -589,9 +566,8 @@ pub fn execute_wipe(targets: &[WipeTarget], roots: &WipeRoots) -> Vec<(WipeTarge
         .collect()
 }
 
-/// Removes what is inside the data folder target, except the names in `keep` (its store lock, held by the caller so no
-/// host starts on it meanwhile), after the same checks as [execute_wipe]. A data folder that is itself a link is left
-/// to [execute_wipe] (it removes only the link). Answers the first failure, if any.
+/// Apply [execute_wipe] checks. Include the held store lock in `keep` to prevent host startup.
+/// Leave a linked data directory for [execute_wipe] to unlink. Return the first failure.
 pub fn execute_wipe_contents(
     target: &WipeTarget,
     roots: &WipeRoots,
@@ -650,7 +626,7 @@ fn remove_link(path: &Path) -> std::io::Result<()> {
     })
 }
 
-// ---- power-off hook --------------------------------------------------------------------------------------
+// Power-off hooks run on the hub after the machine leaves the mesh.
 
 /// The hub-side file that configures power-off hooks, in the hub's data folder.
 pub const HOOKS_FILE: &str = "decommission-hooks.json";
@@ -666,7 +642,6 @@ pub const HOOK_PROVIDERS: [&str; 7] = [
     "custom-cmd",
 ];
 
-/// Default and upper bound of a hook's run time.
 pub const HOOK_DEFAULT_TIMEOUT_SECS: u64 = 120;
 pub const HOOK_MAX_TIMEOUT_SECS: u64 = 900;
 
@@ -678,12 +653,10 @@ pub struct PowerOffHook {
     pub provider: String,
     pub argv: Vec<String>,
     pub timeout_secs: u64,
-    /// How long after the machine left the mesh the hook waits, so the machine's own finalizer (uninstall, data
-    /// folder) finishes before its VM stops (default 60, at most 600).
+    /// Allow the finalizer to finish before shutdown (default 60 seconds, maximum 600).
     pub grace_secs: u64,
 }
 
-/// Default and upper bound of [PowerOffHook::grace_secs].
 pub const HOOK_DEFAULT_GRACE_SECS: u64 = 60;
 pub const HOOK_MAX_GRACE_SECS: u64 = 600;
 
@@ -738,8 +711,8 @@ fn parse_hook(v: &Value) -> Result<PowerOffHook, Refusal> {
     Ok(hook)
 }
 
-/// The hook's shape: a known provider, an absolute program, at most 32 arguments of at most 1024 characters
-/// without control characters, only the placeholders {nodeId}, {name} and {penNodeId}, and a 1-900 s deadline.
+/// Require a known provider, absolute program and 1–900 s deadline. Allow up to 32 arguments of
+/// 1024 characters each, no control characters and only `{nodeId}`, `{name}` and `{penNodeId}` placeholders.
 pub fn validate_hook(h: &PowerOffHook) -> Result<(), Refusal> {
     let bad = |m: String| Err(Refusal::new("invalid_poweroff_hook", m));
     if !HOOK_PROVIDERS.contains(&h.provider.as_str()) {
@@ -785,8 +758,7 @@ pub fn validate_hook(h: &PowerOffHook) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// The hook for `node_id` in a hooks file (`{"machines": {"<deviceId>": hook}, "default": hook}`): the machine's
-/// own entry, else the default, else none.
+/// Prefer `machines[node_id]` over `default`. Return `None` if neither exists.
 pub fn hook_for_machine(file_text: &str, node_id: &str) -> Result<Option<PowerOffHook>, Refusal> {
     let v: Value = serde_json::from_str(file_text).map_err(|e| {
         Refusal::new(
@@ -821,7 +793,6 @@ pub fn hook_for_machine(file_text: &str, node_id: &str) -> Result<Option<PowerOf
     }
 }
 
-/// The values a hook's placeholders take.
 #[derive(Debug, Clone)]
 pub struct HookVars<'a> {
     pub node_id: &'a str,

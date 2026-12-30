@@ -1,67 +1,46 @@
-//! Target side of placed launches: whether this machine takes one more key (v1
-//! apps/server/src/fleet/admission/PlacementReservations.ts:181-227 and PlacementAdmission.ts:84-89,
-//! 124-140, 252 @ 916b5ccc1b2). Pure: the host reads the key's row and the counts in one
-//! transaction, asks [admit], and writes the row it returns.
-//!
-//! The order is v1's: a key already seen is answered from its row before any limit (a retry never
-//! turns into a refusal), then the watermark, the clock window, the per-placer bound, the cordon,
-//! and last the capacity: this machine's own maxThreads against pending reservations plus the
-//! running and queued work it already has.
-//!
-//! GOAT 2 difference (owner 2026-11-30, docs/parity/placement-refusal.md): a full or cordoned
-//! refusal is fenced. The target writes a fenced row for the refused key, so the refusal is the
-//! same authoritative "not started" a fenced launch gives: a late copy of that key is answered
-//! from the row and can never start here, and the placer may send a new attempt elsewhere at once.
-//! v1 wrote no row and its placer kept the attempt unknown, pinned to the full machine.
+//! Target-side placement admission. Read the row and counts, call [admit], and write the result
+//! in one transaction. Existing keys bypass limits so retries cannot become refusals.
+//! Full or cordoned targets fence the key, preventing late starts and allowing a new attempt elsewhere.
+//! See docs/parity/placement-refusal.md and v1 PlacementReservations.ts:181-227.
 
 /// How long an admitted key's launch owner holds it before the sweep may fence it (v1 LEASE_MS, :10).
 pub const LEASE_MS: u64 = 5 * 60 * 1000;
-/// A key stamped further ahead of this machine's clock is refused as from the future (v1 :12).
+/// Maximum clock skew ahead of the target.
 pub const FUTURE_MS: u64 = 10 * 60 * 1000;
-/// A key stamped longer ago is refused as expired (v1 ADMIT_WINDOW_MS, :13).
+/// Maximum age of a new key.
 pub const ADMIT_WINDOW_MS: u64 = 25 * 24 * 60 * 60 * 1000;
-/// Rows one placer may hold here, settled ones included until pruned (v1 PLACER_BOUND, :15).
+/// Per-placer row limit, including settled rows until pruned.
 pub const PLACER_BOUND: usize = 4096;
-/// Pending reservations that make a machine without maxThreads full (v1 :16).
+/// Pending limit when the target has no thread cap.
 pub const DEFAULT_PENDING_LIMIT: usize = 256;
 
-/// One placed launch's key, as sent and as the target stores it (v1 PlacementKey,
-/// PlacementReservations.ts:23-30, and PlacementArgument, PlacementKey.ts:19-24).
-///
-/// GOAT 2 difference: no placer. v1 keyed a reservation by the sending machine too, because each
-/// v1 placer kept its own attempt history. In GOAT 2 the attempt lives in the shared control record
-/// and any machine may recover and resend it after a failover, so the key is the record's own
-/// attempt identity: the same from every sender, and a resend from another machine finds the row
-/// the first one left (docs/parity/placement-refusal.md).
+/// The control record supplies the key so a new sender can retry after failover.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PlacementKey {
     pub owner_key: String,
     pub attempt: u64,
-    /// The control record's stamp when it created the attempt; every resend carries the same one.
+    /// Original timestamp, unchanged on resend.
     pub issued_at_ms: u64,
-    /// Log index of the record entry that created the attempt (goat2-control Attempt.fence):
-    /// unique across the mesh.
+    /// Mesh-wide log index of the entry that created this attempt.
     pub fence: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReservationState {
-    /// Admitted; its launch has not counted or been fenced yet.
+    /// Reserved until counted or fenced.
     Pending,
-    /// The first message created its run: started.
+    /// The first message created a run.
     Counted,
-    /// Its launch ended without counting, or its owner was lost: never started.
+    /// The launch can no longer start, even after owner loss.
     Fenced,
 }
 
-/// The target's row for one key (v1 Reservation, :34-45, without the process epoch the host keeps).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reservation {
     pub key: PlacementKey,
-    /// The machine that first sent the key, from the mesh session (never from the payload); only
-    /// the per-placer bound counts by it.
+    /// First sender from the authenticated mesh session, used only for the per-placer limit.
     pub placer: String,
-    /// Digest of the launch payload; the same key with another digest is conflicting.
+    /// Reusing the key with a different payload digest is a conflict.
     pub digest: String,
     pub state: ReservationState,
     pub thread_id: Option<String>,
@@ -69,13 +48,12 @@ pub struct Reservation {
     pub admitted_at_ms: u64,
     pub lease_until_ms: u64,
     pub reason: Option<String>,
-    /// Set when the row fences a key refused for capacity or cordon (GOAT 2 difference).
+    /// Capacity or cordon refusal stored with the fence.
     pub refused: Option<FencedRefusal>,
 }
 
 impl Reservation {
-    /// What this row tells the placer (v1 answerFromRow, PlacementAdmission.ts:84-89): started only
-    /// when counted with its thread and run, not started only when fenced, otherwise pending.
+    /// Only a counted row with both IDs proves a start. Only a fence rules one out.
     pub fn answer(&self) -> TargetAnswer {
         match (self.state, &self.thread_id, &self.run_id) {
             (ReservationState::Counted, Some(thread_id), Some(run_id)) => TargetAnswer::Started {
@@ -92,10 +70,7 @@ impl Reservation {
     }
 }
 
-/// Why a key not seen before is refused without a row (v1 AdmitRefusal, :47, less full and
-/// cordoned): nothing was admitted for it, but nothing fences it either, so the placer keeps the
-/// attempt unknown on this target (an expired key may even have started here before its row was
-/// pruned).
+/// An unfenced refusal leaves the outcome unknown. An expired key may have started before pruning.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AdmitRefusal {
     Expired,
@@ -104,7 +79,6 @@ pub enum AdmitRefusal {
 }
 
 impl AdmitRefusal {
-    /// The classification the placer receives (v1 PlacementLaunch.ts:106-125).
     pub fn classification(self) -> &'static str {
         match self {
             Self::PlacerBound => "placement_placer_bound",
@@ -113,7 +87,6 @@ impl AdmitRefusal {
         }
     }
 
-    /// v1 PlacementLaunch.ts:106-125, verbatim.
     pub fn message(self) -> &'static str {
         match self {
             Self::PlacerBound => "This placer has too many unexpired placements on this machine.",
@@ -125,17 +98,15 @@ impl AdmitRefusal {
     }
 }
 
-/// A refusal the target fences with a row (GOAT 2 difference, see the module docs): the key can
-/// never start here, so the attempt settles as not started.
+/// A fenced key can never start on this target.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FencedRefusal {
-    /// This machine's maxThreads (or the default pending limit) is reached.
+    /// The thread cap or default pending limit was reached.
     Full,
     Cordoned,
 }
 
 impl FencedRefusal {
-    /// v1 PlacementLaunch.ts:94-105.
     pub fn classification(self) -> &'static str {
         match self {
             Self::Full => "placement_full",
@@ -143,7 +114,6 @@ impl FencedRefusal {
         }
     }
 
-    /// v1 PlacementLaunch.ts:94-105, verbatim.
     pub fn message(self) -> &'static str {
         match self {
             Self::Full => "This machine is at its thread limit.",
@@ -152,9 +122,7 @@ impl FencedRefusal {
     }
 }
 
-/// What the target can say about one key (v1 PlacementAnswer, PlacementAdmission.ts:47-59), plus
-/// NoAnswer for a send that got no answer at all. Only Started and NotStarted come from the key's
-/// own row; every other answer leaves the outcome unknown.
+/// Only `Started` and `NotStarted` settle an attempt.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TargetAnswer {
     Started {
@@ -164,7 +132,6 @@ pub enum TargetAnswer {
     NotStarted {
         thread_id: Option<String>,
         reason: String,
-        /// Full or cordoned, fenced by the target's row.
         refused: Option<FencedRefusal>,
     },
     Refused(AdmitRefusal),
@@ -175,8 +142,7 @@ pub enum TargetAnswer {
 }
 
 impl TargetAnswer {
-    /// The classification the placer receives (v1 PlacementLaunch.ts:63-128); None for a start
-    /// and for no answer at all.
+    /// No classification for a start or a missing answer.
     pub fn classification(&self) -> Option<&'static str> {
         match self {
             Self::Started { .. } | Self::NoAnswer(_) => None,
@@ -192,8 +158,7 @@ impl TargetAnswer {
         }
     }
 
-    /// v1 mayHaveStarted (PlacementLaunch.ts:63-128): false only when the answer proves nothing
-    /// started here for this key.
+    /// False only when this key provably never started here.
     pub fn may_have_started(&self) -> bool {
         match self {
             Self::NotStarted { .. } => false,
@@ -202,7 +167,6 @@ impl TargetAnswer {
         }
     }
 
-    /// What the placer is told (v1 refusalForAnswer, PlacementLaunch.ts:63-128).
     pub fn message(&self) -> String {
         match self {
             Self::Started { .. } => "started".to_owned(),
@@ -226,21 +190,17 @@ impl TargetAnswer {
     }
 }
 
-/// This machine's state when the key arrives, read in the same transaction as the key's row.
+/// Read these counts and limits in the same transaction as the reservation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AdmitContext {
     pub now_ms: u64,
-    /// Keys stamped at or below this were pruned here: their outcome is no longer known.
+    /// Keys at or below this timestamp may have lost their rows to pruning.
     pub watermark_ms: u64,
-    /// Rows this key's placer holds here.
     pub placer_rows: usize,
     pub cordoned: bool,
-    /// Pending reservations on this machine.
     pub pending: usize,
-    /// Running and queued threads on this machine (v1 PlacementAdmission.ts:124-130).
+    /// Running and queued threads.
     pub live: usize,
-    /// This machine's own limit (v1 settings fleet.hosts.local.maxThreads,
-    /// PlacementAdmission.ts:137-138); None when it sets none.
     pub max_threads: Option<u32>,
 }
 
@@ -248,17 +208,16 @@ pub struct AdmitContext {
 pub enum AdmitDecision {
     /// A new pending row to write; its launch may start.
     Admitted(Reservation),
-    /// The key's row, same digest: answer from it, start nothing.
+    /// Same key and digest. Replay the stored answer without launching.
     Known(Reservation),
-    /// The key's row with another digest: start nothing.
+    /// Same key with a different digest. Never launch.
     Conflicting(Reservation),
-    /// Full or cordoned: a fenced row to write and answer from (GOAT 2 difference).
+    /// Persist the fence before reporting the refusal.
     RefusedFenced(Reservation),
     Refused(AdmitRefusal),
 }
 
-/// v1 PlacementReservations.admit (:181-227). existing is the row stored for key, if any, whoever
-/// sent it; placer is this sender, from the mesh session.
+/// Look up the key across all senders. Take `placer` from the current mesh session.
 pub fn admit(
     existing: Option<&Reservation>,
     key: PlacementKey,
@@ -329,7 +288,6 @@ pub enum DrainState {
     Drained,
 }
 
-/// Errors returned when a [DrainState] transition cannot be satisfied.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DrainTransitionError {
     AlreadyDrained,
@@ -362,7 +320,6 @@ impl DrainState {
         }
     }
 
-    /// Parse a canonical snake_case drain state string.
     pub fn parse(s: &str) -> Option<Self> {
         match s {
             "active" => Some(Self::Active),
@@ -373,7 +330,6 @@ impl DrainState {
         }
     }
 
-    /// True only when the host may accept new remote placements.
     pub fn is_accepting_placements(self) -> bool {
         matches!(self, Self::Active)
     }
@@ -441,9 +397,7 @@ impl std::str::FromStr for DrainState {
     }
 }
 
-/// Evaluate placement admission while enforcing a host's [DrainState].
-/// Any non-active state (`Cordoned`, `Draining`, or `Drained`) fences new keys with
-/// [FencedRefusal::Cordoned], while retries of existing keys continue to answer from their row.
+/// Inactive hosts fence new keys with [FencedRefusal::Cordoned] and replay existing rows.
 pub fn admit_with_drain_state(
     existing: Option<&Reservation>,
     key: PlacementKey,

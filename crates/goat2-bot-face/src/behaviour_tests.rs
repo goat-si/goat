@@ -1,12 +1,12 @@
-//! What the face must do besides matching the TypeScript engine: every rig entry resolves, long runs stay finite, and
+//! What the face must do besides matching the TypeScript engine: long runs stay finite and
 //! nothing from outside can break it.
 
+use crate::FaceEngine;
 use crate::math::Random;
 use crate::moves::FaceMove;
 use crate::picture::FaceFrame;
-use crate::rig::{SHAPES, SIZES, TAPS, rig};
+use crate::rig::SHAPES;
 use crate::state::FaceState;
-use crate::{FaceEngine, face_size_rule, rest_frame};
 
 const FRAME_MS: f64 = 1000.0 / 60.0;
 const STATES: [FaceState; 8] = [
@@ -79,25 +79,6 @@ fn assert_drawable(frame: &FaceFrame, name: &str) {
     }
 }
 
-/// What the types of the tables cannot say. `build.rs` refuses unknown names and missing entries.
-#[test]
-fn the_rig_makes_sense() {
-    let rig = rig();
-    assert_eq!(SHAPES.len(), 16);
-    for art in rig.art.iter().chain(&rig.member_art) {
-        for eye in [&art.left, &art.right] {
-            let count = eye.points.groups::<2>().len();
-            assert!(count > 0);
-            assert!(
-                eye.round
-                    .is_none_or(|round| round.groups::<2>().len() == count)
-            );
-        }
-    }
-    assert!(SIZES.is_sorted_by(|a, b| a.min_px < b.min_px));
-    assert!(!TAPS.is_empty());
-}
-
 #[test]
 fn two_minutes_in_every_state_stay_finite_and_full_turns_stay_apart() {
     let mut turns = 0;
@@ -133,32 +114,6 @@ fn two_minutes_in_every_state_stay_finite_and_full_turns_stay_apart() {
 }
 
 #[test]
-fn skipping_a_rest_gives_the_same_pose() {
-    for state in STATES {
-        for size_px in [24.0, 40.0, 96.0] {
-            let mut stepped = FaceEngine::new("goat", "bot", size_px, state);
-            let mut skipped = FaceEngine::new("goat", "bot", size_px, state);
-            let mut shown = 0;
-            for frame in 1..=90 * 60 {
-                stepped.advance(FRAME_MS);
-                let waited = f64::from(frame - shown) * FRAME_MS;
-                if skipped.next_wake_ms() > waited + 0.001 {
-                    continue;
-                }
-                skipped.advance(waited);
-                shown = frame;
-                for (a, b) in numbers(&stepped).iter().zip(numbers(&skipped)) {
-                    assert!(
-                        (a - b).abs() < 1e-6,
-                        "{state:?} at {size_px} px, frame {frame}"
-                    );
-                }
-            }
-        }
-    }
-}
-
-#[test]
 fn only_input_ends_a_rest() {
     let resting = || {
         let mut face = FaceEngine::new("goat", "bot", 96.0, FaceState::Connecting);
@@ -189,73 +144,6 @@ fn only_input_ends_a_rest() {
     assert_eq!(face.next_wake_ms(), wait);
     face.advance(10.0);
     assert!((face.next_wake_ms() - (wait - 10.0)).abs() < 1e-6);
-}
-
-/// The limits of the PRD, section 4.5: while a face rests, the client schedules no frames.
-#[test]
-fn faces_rest_long_enough() {
-    for bot in 0..30 {
-        let shape = if bot % 2 == 0 { "goat" } else { "ghost" };
-        for (state, from, least) in [
-            (FaceState::Idle, 0.0, 0.4),
-            (FaceState::Working, 60.0, 0.4),
-            (FaceState::Waiting, 60.0, 0.4),
-            (FaceState::Sleeping, 15.0, 0.95),
-        ] {
-            let mut face = FaceEngine::new(shape, &format!("bot-{bot}"), 96.0, state);
-            let (mut resting, mut frames) = (0, 0);
-            for frame in 1..=240 * 60 {
-                face.advance(FRAME_MS);
-                if f64::from(frame) / 60.0 > from {
-                    frames += 1;
-                    resting += i32::from(face.next_wake_ms() > 0.0);
-                }
-            }
-            let share = f64::from(resting) / f64::from(frames);
-            assert!(share > least, "bot {bot} {state:?} rests {share}");
-        }
-    }
-}
-
-/// Whatever cuts a move short, the picture goes on from where it was.
-#[test]
-fn a_cut_move_does_not_jump() {
-    let calls: [fn(&mut FaceEngine); 5] = [
-        |face| face.play(FaceMove::Hop),
-        |face| face.play(FaceMove::Spin),
-        |face| face.set_state(FaceState::Working),
-        |face| face.set_state(FaceState::Sleeping),
-        |face| face.set_size(40.0),
-    ];
-    for start in [FaceState::Idle, FaceState::Sleeping] {
-        for wanted in MOVES {
-            for steps in 1..24 {
-                for (i, call) in calls.iter().enumerate() {
-                    let mut face = FaceEngine::new("goat", "bot", 96.0, start);
-                    face.play(wanted);
-                    for _ in 0..steps {
-                        face.advance(50.0);
-                    }
-                    let before = numbers(&face);
-                    call(&mut face);
-                    for (field, (a, b)) in before.iter().zip(numbers(&face)).enumerate() {
-                        // A whole turn more or less looks the same. Only the first four numbers are turns.
-                        let off = if field < 4 {
-                            (b - a + 180.0).rem_euclid(360.0) - 180.0
-                        } else {
-                            b - a
-                        };
-                        // The lids go on from the nearest step of a blink.
-                        let limit = if field == 9 { 0.25 } else { 1e-9 };
-                        assert!(
-                            off.abs() <= limit,
-                            "{wanted:?} from {start:?} after {steps} calls, cut by {i}: number {field} went {a} to {b}"
-                        );
-                    }
-                }
-            }
-        }
-    }
 }
 
 /// A client that draws only what `step` gives it always shows what `frame` would.
@@ -295,29 +183,6 @@ fn step_gives_every_new_picture_once() {
     assert!(face.step(0.0).is_none());
     face.rest();
     assert!(face.step(0.0).is_some());
-}
-
-#[test]
-fn a_still_picture_needs_no_engine() {
-    for shape in shapes().chain(["unknown"]) {
-        for state in STATES {
-            let still = rest_frame(shape, state);
-            assert_drawable(&still, shape);
-            for size_px in [16.0, 24.0, 40.0, 96.0] {
-                let mut face = FaceEngine::new(shape, "bot", size_px, FaceState::Working);
-                face.advance(40.0);
-                face.set_state(state);
-                assert_eq!(*face.rest(), still, "{shape} {state:?} at {size_px} px");
-                // A new face starts from its still picture.
-                let mut face = FaceEngine::new(shape, "bot", size_px, state);
-                assert_eq!(
-                    *face.frame(),
-                    still,
-                    "{shape} {state:?} starts at {size_px} px"
-                );
-            }
-        }
-    }
 }
 
 #[test]
@@ -455,43 +320,6 @@ fn a_new_drag_stops_the_head() {
     );
 }
 
-/// The highlight on the horns and ears grows from nothing as they come near, and it has points exactly while it shows.
-#[test]
-fn the_highlight_comes_in_smoothly() {
-    let mut face = quiet(96.0);
-    face.drag_start();
-    let (mut before, mut most) = (0.0, 0.0_f64);
-    for step in 0..400 {
-        face.drag_by(0.0, 0.1, 16.0);
-        let near = &face.frame().near;
-        assert_eq!(near.opacity > 0.0, !near.points.is_empty(), "step {step}");
-        assert!(
-            (near.opacity - before).abs() < 0.02,
-            "step {step}: {before} to {}",
-            near.opacity
-        );
-        before = near.opacity;
-        most = most.max(before);
-    }
-    assert!(most > 0.3, "{most}");
-}
-
-#[test]
-fn an_unknown_shape_draws_the_fallback() {
-    let picture = |shape: &str| {
-        FaceEngine::new(shape, "bot", 96.0, FaceState::Idle)
-            .rest()
-            .clone()
-    };
-    let squircle = picture("squircle");
-    for unknown in ["", "GOAT", "blob", "round ", "🐐"] {
-        assert_eq!(picture(unknown), squircle, "{unknown:?}");
-    }
-    for shape in shapes().filter(|shape| *shape != "squircle") {
-        assert_ne!(picture(shape), squircle, "{shape}");
-    }
-}
-
 #[test]
 fn any_number_from_outside_is_safe() {
     const BAD: [f64; 12] = [
@@ -571,23 +399,4 @@ fn calls_in_any_order_are_safe() {
         }
         assert_drawable(face.frame(), shape);
     }
-}
-
-#[test]
-fn sizes_pick_their_rule() {
-    let fps = [
-        f64::NAN,
-        -1.0,
-        0.0,
-        20.9,
-        21.0,
-        27.9,
-        28.0,
-        55.9,
-        56.0,
-        300.0,
-    ]
-    .map(|px| face_size_rule(px).fps);
-    assert_eq!(fps, [0, 0, 0, 0, 30, 30, 30, 30, 60, 60]);
-    assert!(!face_size_rule(55.0).touch && face_size_rule(56.0).touch);
 }

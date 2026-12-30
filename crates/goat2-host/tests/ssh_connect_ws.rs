@@ -4,7 +4,6 @@
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
 use goat2_host_testkit as _;
 
-use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -13,14 +12,14 @@ use goat2_contracts::{
     ClientFrame, SshConnectFailure, SshConnectOutcome, SshConnectStep, SshHostSource,
 };
 use goat2_host::api::WsHost;
-use goat2_host::core::{Host, HostOptions};
-use goat2_host::engine::fake::{FakeEngine, FakeScript};
 use goat2_host::ssh::connect::SshConnector;
 use goat2_host::ssh::host_key::SshRunner;
 use goat2_host::ssh::host_prepare::{SshExecOutput, SshTransportError};
-use goat2_host::stall::StallRecorder;
-use goat2_host::store::LaneAStore;
 use goat2_host::ws::phone::phone_frame_allowed;
+
+#[path = "support/open_ws_host.rs"]
+mod open_ws_host;
+use open_ws_host::open_test_host;
 
 const KEY: &str = "AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl";
 
@@ -82,19 +81,6 @@ impl SshRunner for ScriptedSsh {
             "No ED25519 host key is known for [10.0.0.5]:2222 and you have requested strict checking.\nHost key verification failed.\n",
         ))
     }
-}
-
-fn open_test_host(dir: &Path) -> Host {
-    let (store, _) = LaneAStore::open(dir).unwrap();
-    let engine = Arc::new(FakeEngine::new(FakeScript::default()));
-    let opts = HostOptions::new(
-        dir.to_path_buf(),
-        1,
-        "test-ui-token".into(),
-        dir.display().to_string(),
-    );
-    let stall = StallRecorder::open(dir).unwrap();
-    Host::open(opts, Arc::new(store), engine, stall).unwrap()
 }
 
 #[tokio::test]

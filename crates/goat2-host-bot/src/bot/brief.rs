@@ -40,8 +40,9 @@ use goat2_contracts::{
     BotProfile, EngineRef, LogEvent, MemoryAccessCeiling, ThreadCard, ThreadId, ThreadKind,
     ThreadStatus, ThreadTokenUsageSnapshot,
 };
+use goat2_host_kit::durable_fs::write_json_atomic;
+use goat2_host_kit::primitives::sha256_hex;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use super::notes;
 use super::registry::bot_dir;
@@ -233,18 +234,11 @@ fn is_false(v: &bool) -> bool {
     !*v
 }
 
-fn sha256_hex(text: &str) -> String {
-    Sha256::digest(text.as_bytes())
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
-}
-
 /// What a session record keeps of one delivered note or memory line: a digest of its exact text
 /// (only the line's outer whitespace trimmed), so an edit of case or spacing inside a line
 /// still withdraws it; the record never holds memory text.
 fn line_digest(line: &str) -> String {
-    sha256_hex(line.trim())
+    sha256_hex(line.trim().as_bytes())
 }
 
 fn line_digests<'a>(lines: impl IntoIterator<Item = &'a str>) -> Vec<String> {
@@ -370,15 +364,7 @@ fn worker_record_path(host: &Host, bot: &BotProfile, worker: &ThreadId) -> std::
 }
 
 fn write_json(path: &std::path::Path, value: &impl Serialize) -> std::io::Result<()> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(
-        &tmp,
-        serde_json::to_vec_pretty(value).map_err(std::io::Error::other)?,
-    )?;
-    std::fs::rename(tmp, path)
+    write_json_atomic(path, value, true)
 }
 
 pub fn read_record(host: &Host, bot: &BotProfile) -> Option<SessionRecord> {

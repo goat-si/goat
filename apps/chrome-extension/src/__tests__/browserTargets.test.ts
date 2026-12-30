@@ -24,6 +24,91 @@ const rootManifest = JSON.parse(
   fs.readFileSync(path.join(rootDir, "manifest.json"), "utf8"),
 ) as Record<string, unknown>;
 
+/** A browser with none of the optional APIs. */
+function bareBrowserApi(id: string, manifest: Record<string, unknown> = {}): ChromeGlobalApi {
+  const localData = new Map<string, unknown>();
+  const fakePort: chrome.runtime.Port = {
+    name: "com.goat.browser_bridge",
+    postMessage: vi.fn(),
+    disconnect: vi.fn(),
+    onMessage: { addListener: vi.fn(), removeListener: vi.fn() },
+    onDisconnect: { addListener: vi.fn(), removeListener: vi.fn() },
+  };
+  return {
+    runtime: {
+      id,
+      lastError: undefined,
+      getManifest: () => ({ version: "0.1.0", name: "GOAT Browser Bridge", ...manifest }),
+      connectNative: () => fakePort,
+      sendMessage: async () => ({}),
+      openOptionsPage: async () => {},
+      reload: () => {},
+      onMessage: { addListener: vi.fn(), removeListener: vi.fn() },
+      onInstalled: { addListener: vi.fn() },
+      onStartup: { addListener: vi.fn() },
+    },
+    tabs: {
+      TAB_ID_NONE: -1,
+      get: async () => ({
+        id: 1,
+        windowId: 1,
+        url: "https://example.com/",
+        title: "Example",
+        active: true,
+        pinned: false,
+        incognito: false,
+      }),
+      query: async () => [],
+      create: async () => ({
+        id: 1,
+        windowId: 1,
+        url: "https://example.com/",
+        active: false,
+        pinned: false,
+        incognito: false,
+      }),
+      remove: async () => {},
+      discard: async () => undefined,
+      onUpdated: { addListener: vi.fn(), removeListener: vi.fn() },
+      onRemoved: { addListener: vi.fn(), removeListener: vi.fn() },
+    },
+    windows: {
+      get: async () => ({ id: 1, focused: true, incognito: false, state: "normal" }),
+    },
+    storage: {
+      local: {
+        get: async (keys) => {
+          const list = Array.isArray(keys) ? keys : typeof keys === "string" ? [keys] : [];
+          const out: Record<string, unknown> = {};
+          for (const k of list) {
+            if (localData.has(k)) out[k] = localData.get(k);
+          }
+          return out;
+        },
+        set: async (items) => {
+          for (const [k, v] of Object.entries(items)) localData.set(k, v);
+        },
+        remove: async () => {},
+      },
+    },
+    alarms: {
+      create: vi.fn(),
+      clear: async () => true,
+      onAlarm: { addListener: vi.fn(), removeListener: vi.fn() },
+    },
+    permissions: {
+      contains: async () => false,
+      request: async () => false,
+      remove: async () => false,
+    },
+    action: {
+      setBadgeText: vi.fn(),
+      setBadgeBackgroundColor: vi.fn(),
+      setTitle: vi.fn(),
+    },
+  };
+}
+
 describe("browserTargets: 3-target manifest generation & contract validation", () => {
   it("generates valid, zero-finding MV3 manifests for Chromium, Firefox 128+, and Safari", () => {
     for (const target of BROWSER_TARGETS) {
@@ -130,88 +215,11 @@ describe("browserRuntime & auth: cross-browser detection and safe boot without C
   });
 
   it("boots BridgeController cleanly on minimal Safari/Firefox mock APIs without crashing", async () => {
-    const localData = new Map<string, unknown>();
-    const fakePort: chrome.runtime.Port = {
-      name: "com.goat.browser_bridge",
-      postMessage: vi.fn(),
-      disconnect: vi.fn(),
-      onMessage: { addListener: vi.fn(), removeListener: vi.fn() },
-      onDisconnect: { addListener: vi.fn(), removeListener: vi.fn() },
-    };
     const minimalSafariApi: ChromeGlobalApi = {
-      runtime: {
-        id: "si.goat.browser-bridge.safari",
-        lastError: undefined,
-        getManifest: () => ({ version: "0.1.0", name: "GOAT Browser Bridge" }),
-        connectNative: () => fakePort,
-        sendMessage: async () => ({}),
-        openOptionsPage: async () => {},
-        reload: () => {},
-        onMessage: { addListener: vi.fn(), removeListener: vi.fn() },
-        onInstalled: { addListener: vi.fn() },
-        onStartup: { addListener: vi.fn() },
-      },
-      tabs: {
-        TAB_ID_NONE: -1,
-        get: async () => ({
-          id: 1,
-          windowId: 1,
-          url: "https://example.com/",
-          title: "Example",
-          active: true,
-          pinned: false,
-          incognito: false,
-        }),
-        query: async () => [],
-        create: async () => ({
-          id: 1,
-          windowId: 1,
-          url: "https://example.com/",
-          active: false,
-          pinned: false,
-          incognito: false,
-        }),
-        remove: async () => {},
-        onUpdated: { addListener: vi.fn(), removeListener: vi.fn() },
-        onRemoved: { addListener: vi.fn(), removeListener: vi.fn() },
-      },
-      windows: {
-        get: async () => ({ id: 1, focused: true, incognito: false, state: "normal" }),
-      },
-      storage: {
-        local: {
-          get: async (keys) => {
-            const list = Array.isArray(keys) ? keys : typeof keys === "string" ? [keys] : [];
-            const out: Record<string, unknown> = {};
-            for (const k of list) {
-              if (localData.has(k)) out[k] = localData.get(k);
-            }
-            return out;
-          },
-          set: async (items) => {
-            for (const [k, v] of Object.entries(items)) localData.set(k, v);
-          },
-          remove: async () => {},
-        },
-      },
-      alarms: {
-        create: vi.fn(),
-        clear: async () => true,
-        onAlarm: { addListener: vi.fn(), removeListener: vi.fn() },
-      },
-      permissions: {
-        contains: async () => false,
-        request: async () => false,
-        remove: async () => false,
-      },
+      ...bareBrowserApi("si.goat.browser-bridge.safari"),
       webNavigation: {
         onBeforeNavigate: { addListener: vi.fn(), removeListener: vi.fn() },
         onCommitted: { addListener: vi.fn(), removeListener: vi.fn() },
-      },
-      action: {
-        setBadgeText: vi.fn(),
-        setBadgeBackgroundColor: vi.fn(),
-        setTitle: vi.fn(),
       },
     };
 
@@ -236,72 +244,10 @@ describe("browserRuntime & auth: cross-browser detection and safe boot without C
   });
 
   it("advertises optional downloads on Chromium MV3 even when chrome.downloads is undefined before opt-in", () => {
-    const chromiumFreshApi: ChromeGlobalApi = {
-      runtime: {
-        id: "a".repeat(32),
-        lastError: undefined,
-        getManifest: () => ({
-          version: "0.1.0",
-          name: "GOAT Browser Bridge",
-          permissions: ["alarms", "debugger", "nativeMessaging", "storage", "tabGroups", "tabs"],
-          optional_permissions: ["downloads", "notifications"],
-        }),
-        connectNative: vi.fn(),
-        sendMessage: async () => ({}),
-        openOptionsPage: async () => {},
-        reload: () => {},
-        onMessage: { addListener: vi.fn(), removeListener: vi.fn() },
-        onInstalled: { addListener: vi.fn() },
-        onStartup: { addListener: vi.fn() },
-      },
-      tabs: {
-        TAB_ID_NONE: -1,
-        get: async () => ({
-          id: 1,
-          windowId: 1,
-          url: "https://example.com/",
-          active: true,
-          pinned: false,
-          incognito: false,
-        }),
-        query: async () => [],
-        create: async () => ({
-          id: 1,
-          windowId: 1,
-          active: false,
-          pinned: false,
-          incognito: false,
-        }),
-        remove: async () => {},
-        onUpdated: { addListener: vi.fn(), removeListener: vi.fn() },
-        onRemoved: { addListener: vi.fn(), removeListener: vi.fn() },
-      },
-      windows: {
-        get: async () => ({ id: 1, focused: true, incognito: false, state: "normal" }),
-      },
-      storage: {
-        local: {
-          get: async () => ({}),
-          set: async () => {},
-          remove: async () => {},
-        },
-      },
-      alarms: {
-        create: vi.fn(),
-        clear: async () => true,
-        onAlarm: { addListener: vi.fn(), removeListener: vi.fn() },
-      },
-      permissions: {
-        contains: async () => false,
-        request: async () => false,
-        remove: async () => false,
-      },
-      action: {
-        setBadgeText: vi.fn(),
-        setBadgeBackgroundColor: vi.fn(),
-        setTitle: vi.fn(),
-      },
-    };
+    const chromiumFreshApi = bareBrowserApi("a".repeat(32), {
+      permissions: ["alarms", "debugger", "nativeMessaging", "storage", "tabGroups", "tabs"],
+      optional_permissions: ["downloads", "notifications"],
+    });
     const caps = detectRuntimeCapabilities(chromiumFreshApi);
     expect(caps.hasDownloads).toBe(false);
     expect(caps.supportsOptionalDownloads).toBe(true);

@@ -8,7 +8,6 @@ import {
   nalusToAnnexBAu,
 } from "./hevcStreamClient";
 import type {
-  DeviceScreenSize,
   DeviceStreamClient,
   DeviceStreamEvents,
 } from "~/device/stream.ts";
@@ -89,26 +88,26 @@ function makeColoredFrame(width: number, height: number, fill: string): HTMLCanv
   return c;
 }
 
-function sampleBorderRgb(canvas: HTMLCanvasElement): [number, number, number] {
-  if (canvas.width === 0 || canvas.height === 0) return [0, 0, 0];
+function sampleCanvas(canvas: HTMLCanvasElement) {
+  if (canvas.width === 0 || canvas.height === 0) return null;
   const probe = document.createElement("canvas");
   probe.width = 16;
   probe.height = 16;
   const ctx = probe.getContext("2d");
+  ctx?.drawImage(canvas, 0, 0, 16, 16);
+  return ctx;
+}
+
+function sampleBorderRgb(canvas: HTMLCanvasElement): [number, number, number] {
+  const ctx = sampleCanvas(canvas);
   if (!ctx) return [0, 0, 0];
-  ctx.drawImage(canvas, 0, 0, 16, 16);
   const data = ctx.getImageData(1, 1, 1, 1).data;
   return [data[0] ?? 0, data[1] ?? 0, data[2] ?? 0];
 }
 
 function hasNonBlackPixels(canvas: HTMLCanvasElement): boolean {
-  if (canvas.width === 0 || canvas.height === 0) return false;
-  const probe = document.createElement("canvas");
-  probe.width = 16;
-  probe.height = 16;
-  const ctx = probe.getContext("2d");
+  const ctx = sampleCanvas(canvas);
   if (!ctx) return false;
-  ctx.drawImage(canvas, 0, 0, 16, 16);
   const data = ctx.getImageData(0, 0, 16, 16).data;
   for (let i = 0; i < data.length; i += 4) {
     if ((data[i] ?? 0) > 16 || (data[i + 1] ?? 0) > 16 || (data[i + 2] ?? 0) > 16) {
@@ -118,65 +117,77 @@ function hasNonBlackPixels(canvas: HTMLCanvasElement): boolean {
   return false;
 }
 
+function createStreamView() {
+  const host = document.createElement("div");
+  host.style.cssText = "width:640px;height:820px;position:relative";
+  document.body.append(host);
+  const root = createRoot(host);
+  cleanups.push(() => {
+    root.unmount();
+    host.remove();
+  });
+
+  let latestControls: DeviceViewControls | null = null;
+  const render = (visible = true, deviceId = "7F48C86F-2ED9-4006-9172-0D77F2046F44") =>
+    root.render(
+      <AppAtomRegistryProvider>
+        <DeviceStreamView
+          environmentId={EnvironmentId.make("goat2-local")}
+          platform="ios"
+          deviceId={deviceId}
+          deviceName="iPhone 17e"
+          hostId="local"
+          visible={visible}
+          allowPhoneView
+          renderControls={(view) => {
+            latestControls = view;
+            return null;
+          }}
+        />
+      </AppAtomRegistryProvider>,
+    );
+
+  function expectStreamingPhone() {
+    expect(latestControls?.streaming).toBe(true);
+    expect(latestControls?.phone).toBe(true);
+    expect(latestControls?.phoneUnavailableReason).toBeNull();
+  }
+  return { host, render, controls: () => latestControls, expectStreamingPhone };
+}
+
+function waitForStream() {
+  return vi.waitFor(() => {
+    expect(harness.sink).not.toBeNull();
+    expect(harness.events).not.toBeNull();
+  });
+}
+
+function presentPortrait(frame = makeColoredFrame(390, 844, "#2563eb")) {
+  harness.events!.onScreen({ width: 1170, height: 2532, orientation: "portrait" });
+  expect(harness.sink!.present(frame, 390, 844)).toBe(true);
+  harness.events!.onStatus("streaming");
+}
+
+function waitForThreeCanvas(host: HTMLElement, checkControls?: () => void) {
+  return vi.waitFor(() => {
+    checkControls?.();
+    const canvas = host.querySelector<HTMLCanvasElement>('canvas[aria-label*="Interactive 3D"]');
+    expect(canvas).not.toBeNull();
+    expect(canvas!.width).not.toBe(300);
+    expect(canvas!.height).not.toBe(150);
+    return canvas!;
+  }, { timeout: 15_000 });
+}
+
 describe("DeviceStreamView real Chromium sidebar render & orientation handoff", () => {
   it("keeps 3D available, avoids canvas DOM thrash across re-renders, flushes direct GPU frames on 3D -> Flat handoff, and renders portrait & landscape", async () => {
-    const host = document.createElement("div");
-    host.style.cssText = "width:640px;height:820px;position:relative";
-    document.body.append(host);
-    const root = createRoot(host);
-    cleanups.push(() => {
-      root.unmount();
-      host.remove();
-    });
-
-    let latestControls: DeviceViewControls | null = null;
-    const render = (visible = true, deviceId = "7F48C86F-2ED9-4006-9172-0D77F2046F44") =>
-      root.render(
-        <AppAtomRegistryProvider>
-          <DeviceStreamView
-            environmentId={EnvironmentId.make("goat2-local")}
-            platform="ios"
-            deviceId={deviceId}
-            deviceName="iPhone 17e"
-            hostId="local"
-            visible={visible}
-            allowPhoneView
-            renderControls={(view) => {
-              latestControls = view;
-              return null;
-            }}
-          />
-        </AppAtomRegistryProvider>,
-      );
-
+    const { host, render, controls, expectStreamingPhone } = createStreamView();
     render(true);
+    await waitForStream();
+    presentPortrait();
 
-    await vi.waitFor(() => {
-      expect(harness.sink).not.toBeNull();
-      expect(harness.events).not.toBeNull();
-    });
-
-    // Deliver initial portrait frame (1170x2532) and transition to streaming.
-    const portraitFrame = makeColoredFrame(390, 844, "#2563eb");
-    const portraitScreen: DeviceScreenSize = { width: 1170, height: 2532, orientation: "portrait" };
-    harness.events!.onScreen(portraitScreen);
-    expect(harness.sink!.present(portraitFrame, 390, 844)).toBe(true);
-    harness.events!.onStatus("streaming");
-
-    // Wait for 3D viewer to mount and finish initializing its WebGLRenderer (canvas resized > 0).
-    let threeCanvas: HTMLCanvasElement | null = null;
-    await vi.waitFor(
-      () => {
-        expect(latestControls?.streaming).toBe(true);
-        expect(latestControls?.phone).toBe(true);
-        expect(latestControls?.phoneUnavailableReason).toBeNull();
-        threeCanvas = host.querySelector<HTMLCanvasElement>('canvas[aria-label*="Interactive 3D"]');
-        expect(threeCanvas).not.toBeNull();
-        expect(threeCanvas!.width).not.toBe(300);
-        expect(threeCanvas!.height).not.toBe(150);
-      },
-      { timeout: 15_000 },
-    );
+    // Wait for the 3D viewer to mount and resize its WebGL canvas.
+    const threeCanvas = await waitForThreeCanvas(host, expectStreamingPhone);
 
     const screenDiv = host.querySelector<HTMLElement>("[data-device-screen]")!;
     const sourceCanvas = screenDiv.querySelector("canvas")!;
@@ -204,9 +215,9 @@ describe("DeviceStreamView real Chromium sidebar render & orientation handoff", 
 
     // Regression assertions: 3D MUST stay healthy (never bricked by WEBGL_lose_context on re-render)
     // and the source canvas MUST NOT be detached/re-appended across re-renders.
-    expect((latestControls as DeviceViewControls | null)?.phoneUnavailableReason).toBeNull();
-    expect((latestControls as DeviceViewControls | null)?.phone).toBe(true);
-    expect(threeCanvas!.width).toBeGreaterThan(0);
+    expect(controls()?.phoneUnavailableReason).toBeNull();
+    expect(controls()?.phone).toBe(true);
+    expect(threeCanvas.width).toBeGreaterThan(0);
     expect(canvasMutations).toBe(0);
 
     // Deliver a NEW red frame of matching source size while 3D directFrameSink is active.
@@ -215,9 +226,9 @@ describe("DeviceStreamView real Chromium sidebar render & orientation handoff", 
 
     // Switch to Flat view WITHOUT sending another frame: flushDirectTextureToCanvas must keep it
     // non-black and preserve the latest red frame with portrait bezel geometry.
-    latestControls!.showFlat();
+    controls()!.showFlat();
     await vi.waitFor(() => {
-      expect(latestControls?.phone).toBe(false);
+      expect(controls()?.phone).toBe(false);
     });
     await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
     const flatRect = screenDiv.getBoundingClientRect();
@@ -240,57 +251,20 @@ describe("DeviceStreamView real Chromium sidebar render & orientation handoff", 
     expect(hasNonBlackPixels(sourceCanvas)).toBe(true);
 
     // Switch back to 3D and ensure 3D stays available in landscape.
-    latestControls!.showPhone();
+    controls()!.showPhone();
     await vi.waitFor(() => {
-      expect(latestControls?.phone).toBe(true);
-      expect(latestControls?.phoneUnavailableReason).toBeNull();
+      expect(controls()?.phone).toBe(true);
+      expect(controls()?.phoneUnavailableReason).toBeNull();
     });
   }, 30_000);
 
   it("recovers cleanly across hide/re-open (visible false -> true) and device tab switches", async () => {
-    const host = document.createElement("div");
-    host.style.cssText = "width:640px;height:820px;position:relative";
-    document.body.append(host);
-    const root = createRoot(host);
-    cleanups.push(() => {
-      root.unmount();
-      host.remove();
-    });
-
-    let latestControls: DeviceViewControls | null = null;
-    const render = (visible = true, deviceId = "7F48C86F-2ED9-4006-9172-0D77F2046F44") =>
-      root.render(
-        <AppAtomRegistryProvider>
-          <DeviceStreamView
-            environmentId={EnvironmentId.make("goat2-local")}
-            platform="ios"
-            deviceId={deviceId}
-            deviceName="iPhone 17e"
-            hostId="local"
-            visible={visible}
-            allowPhoneView
-            renderControls={(view) => {
-              latestControls = view;
-              return null;
-            }}
-          />
-        </AppAtomRegistryProvider>,
-      );
-
+    const { render, expectStreamingPhone } = createStreamView();
     const portraitFrame = makeColoredFrame(390, 844, "#2563eb");
     render(true);
-    await vi.waitFor(() => {
-      expect(harness.sink).not.toBeNull();
-      expect(harness.events).not.toBeNull();
-    });
-    harness.events!.onScreen({ width: 1170, height: 2532, orientation: "portrait" });
-    expect(harness.sink!.present(portraitFrame, 390, 844)).toBe(true);
-    harness.events!.onStatus("streaming");
-    await vi.waitFor(() => {
-      expect(latestControls?.streaming).toBe(true);
-      expect(latestControls?.phone).toBe(true);
-      expect(latestControls?.phoneUnavailableReason).toBeNull();
-    });
+    await waitForStream();
+    presentPortrait(portraitFrame);
+    await vi.waitFor(expectStreamingPhone);
 
     // Reverse handoff: hide (Sidebar -> PiP / closed) and re-open (visible: true -> false -> true).
     const sinkBeforeHide = harness.sink;
@@ -301,14 +275,8 @@ describe("DeviceStreamView real Chromium sidebar render & orientation handoff", 
       expect(harness.sink).not.toBeNull();
       expect(harness.sink).not.toBe(sinkBeforeHide);
     });
-    harness.events!.onScreen({ width: 1170, height: 2532, orientation: "portrait" });
-    expect(harness.sink!.present(portraitFrame, 390, 844)).toBe(true);
-    harness.events!.onStatus("streaming");
-    await vi.waitFor(() => {
-      expect(latestControls?.streaming).toBe(true);
-      expect(latestControls?.phone).toBe(true);
-      expect(latestControls?.phoneUnavailableReason).toBeNull();
-    });
+    presentPortrait(portraitFrame);
+    await vi.waitFor(expectStreamingPhone);
 
     // Tab switch to another device: fresh 3D session mounts cleanly without bricking.
     const sinkBeforeSwitch = harness.sink;
@@ -317,73 +285,22 @@ describe("DeviceStreamView real Chromium sidebar render & orientation handoff", 
       expect(harness.sink).not.toBeNull();
       expect(harness.sink).not.toBe(sinkBeforeSwitch);
     });
-    harness.events!.onScreen({ width: 1170, height: 2532, orientation: "portrait" });
-    expect(harness.sink!.present(portraitFrame, 390, 844)).toBe(true);
-    harness.events!.onStatus("streaming");
-    await vi.waitFor(() => {
-      expect(latestControls?.streaming).toBe(true);
-      expect(latestControls?.phone).toBe(true);
-      expect(latestControls?.phoneUnavailableReason).toBeNull();
-    });
+    presentPortrait(portraitFrame);
+    await vi.waitFor(expectStreamingPhone);
   }, 30_000);
 
   it("keeps MJPEG image attachment stable across re-renders and falls back cleanly on webglcontextlost", async () => {
-    const host = document.createElement("div");
-    host.style.cssText = "width:640px;height:820px;position:relative";
-    document.body.append(host);
-    const root = createRoot(host);
-    cleanups.push(() => {
-      root.unmount();
-      host.remove();
-    });
-
-    let latestControls: DeviceViewControls | null = null;
-    const render = () =>
-      root.render(
-        <AppAtomRegistryProvider>
-          <DeviceStreamView
-            environmentId={EnvironmentId.make("goat2-local")}
-            platform="ios"
-            deviceId="7F48C86F-2ED9-4006-9172-0D77F2046F44"
-            deviceName="iPhone 17e"
-            hostId="local"
-            visible
-            allowPhoneView
-            renderControls={(view) => {
-              latestControls = view;
-              return null;
-            }}
-          />
-        </AppAtomRegistryProvider>,
-      );
-
+    const { host, render, controls } = createStreamView();
     render();
-    await vi.waitFor(() => {
-      expect(harness.sink).not.toBeNull();
-      expect(harness.events).not.toBeNull();
-    });
-
-    const portraitFrame = makeColoredFrame(390, 844, "#2563eb");
-    harness.events!.onScreen({ width: 1170, height: 2532, orientation: "portrait" });
-    expect(harness.sink!.present(portraitFrame, 390, 844)).toBe(true);
-    harness.events!.onStatus("streaming");
-
-    let threeCanvas: HTMLCanvasElement | null = null;
-    await vi.waitFor(
-      () => {
-        threeCanvas = host.querySelector<HTMLCanvasElement>('canvas[aria-label*="Interactive 3D"]');
-        expect(threeCanvas).not.toBeNull();
-        expect(threeCanvas!.width).not.toBe(300);
-        expect(threeCanvas!.height).not.toBe(150);
-      },
-      { timeout: 15_000 },
-    );
+    await waitForStream();
+    presentPortrait();
+    const threeCanvas = await waitForThreeCanvas(host);
 
     // Simulate WebGL context loss on the 3D canvas: must fall back to Flat with non-black canvas pixels.
-    threeCanvas!.dispatchEvent(new Event("webglcontextlost", { cancelable: true }));
+    threeCanvas.dispatchEvent(new Event("webglcontextlost", { cancelable: true }));
     await vi.waitFor(() => {
-      expect(latestControls?.phone).toBe(false);
-      expect(latestControls?.phoneUnavailableReason).toBe("3D is unavailable on this browser");
+      expect(controls()?.phone).toBe(false);
+      expect(controls()?.phoneUnavailableReason).toBe("3D is unavailable on this browser");
     });
     const sourceCanvas = host.querySelector<HTMLCanvasElement>("[data-device-screen] canvas")!;
     expect(hasNonBlackPixels(sourceCanvas)).toBe(true);

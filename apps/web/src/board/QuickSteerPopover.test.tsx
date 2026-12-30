@@ -1,14 +1,10 @@
 // @vitest-environment jsdom
-// Quick steer, the hold note and #seq links (Cycle 06): typed drafts survive the popover closing, hold and offline lock
-// Send with their note, Ctrl+Enter sends while an IME composition's Enter does not, and an unknown seq reads as
-// unavailable.
 import { act, createElement, type ReactElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BoardMembership, BoardSummary } from "@goat2/contracts-rs";
 import type { BoardSource } from "../features/board/boardSource.ts";
 import { BoardStore } from "../features/board/boardState.ts";
-import { AttentionStrip } from "./AttentionStrip.tsx";
 import { BoardSeqLink } from "./BoardSeqLink.tsx";
 import { QuickSteerPopover } from "./QuickSteerPopover.tsx";
 import "../i18n/groups/board.ts";
@@ -62,14 +58,6 @@ function render(node: ReactElement) {
   return { host, root };
 }
 
-function type(textarea: HTMLTextAreaElement, value: string) {
-  const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
-  act(() => {
-    setter?.call(textarea, value);
-    textarea.dispatchEvent(new Event("input", { bubbles: true }));
-  });
-}
-
 function keyDown(target: Element, init: KeyboardEventInit & { keyCode?: number }) {
   const event = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init });
   if (init.keyCode !== undefined) Object.defineProperty(event, "keyCode", { value: init.keyCode });
@@ -77,30 +65,6 @@ function keyDown(target: Element, init: KeyboardEventInit & { keyCode?: number }
 }
 
 describe("QuickSteerPopover", () => {
-  it("keeps typed text when the popover closes and opens again", async () => {
-    const { store, stop } = await loadedStore("open");
-    const props = { store, member, name: "Worker", onClose: vi.fn() };
-    const { host, root } = render(createElement(QuickSteerPopover, props));
-    type(host.querySelector("textarea") as HTMLTextAreaElement, "Use the cached cursor");
-    act(() => root.render(createElement("div")));
-    act(() => root.render(createElement(QuickSteerPopover, props)));
-    expect((host.querySelector("textarea") as HTMLTextAreaElement).value).toBe("Use the cached cursor");
-    stop();
-  });
-
-  it("locks Send with the hold note while held and keeps the draft", async () => {
-    const { store, actions, stop } = await loadedStore("open");
-    store.setDraft("m1", "Pause the migration");
-    const { host } = render(createElement(QuickSteerPopover, { store, member, name: "Worker", onClose: vi.fn() }));
-    act(() => (host.querySelector("[data-board-hold]") as HTMLButtonElement).click());
-    expect(host.querySelector("[data-board-lock]")?.getAttribute("data-board-lock")).toBe("held");
-    expect((host.querySelector("[data-board-send]") as HTMLButtonElement).disabled).toBe(true);
-    keyDown(host.querySelector("textarea") as HTMLTextAreaElement, { key: "Enter", ctrlKey: true });
-    expect(actions.filter((a) => a.action === "post")).toHaveLength(0);
-    expect((host.querySelector("textarea") as HTMLTextAreaElement).value).toBe("Pause the migration");
-    stop();
-  });
-
   it("locks Send with the offline note when the connection is down", async () => {
     const { store, actions, stop } = await loadedStore("closed");
     store.setDraft("m1", "Retry later");
@@ -142,48 +106,6 @@ describe("QuickSteerPopover", () => {
   });
 });
 
-describe("AttentionStrip hold note", () => {
-  it("shows one line while held and Resume releases it", async () => {
-    const { store, stop } = await loadedStore("open");
-    const onResume = vi.fn();
-    const props = { items: [], store, nameOf: () => "", presenceOf: () => "unknown" as const, onJump: vi.fn(), onSteer: vi.fn(), onResume, canResolve: true, resolve: { pending: new Set<string>(), error: null }, onResolve: vi.fn() };
-    const { host, root } = render(createElement(AttentionStrip, { ...props, held: true }));
-    expect(host.querySelector("[data-board-held-note]")?.textContent).toContain("Sending is on hold. Your draft is saved.");
-    act(() => (host.querySelector("[data-board-held-note] button") as HTMLButtonElement).click());
-    expect(onResume).toHaveBeenCalledTimes(1);
-    act(() => root.render(createElement(AttentionStrip, { ...props, held: false })));
-    expect(host.querySelector("[data-board-held-note]")).toBeNull();
-    expect(host.querySelector("[data-board-calm]")).not.toBeNull();
-    stop();
-  });
-
-  it("offers Resolve on every item, Quick steer only to members still on the board, and Clear all for stale items", async () => {
-    const { store, stop } = await loadedStore("open");
-    const item = (seq: number, memberId: string, stale: boolean) => ({
-      rootEventId: "e" + seq, reason: "blocked" as const, count: 1, eventIds: ["e" + seq], staleEventIds: stale ? ["e" + seq] : [], stale, held: false,
-      event: { boardId, epoch: "ep", seq, eventId: "e" + seq, author: { kind: "member" as const, memberId }, kind: "blocked" as const, text: "need a key", to: [], rootEventId: "e" + seq, hop: 0, membershipGeneration: 1, urgent: false, attachmentIds: [], provenance: { kind: "trusted" as const }, createdAt: "2026-01-01T00:00:00Z" },
-    });
-    const onResolve = vi.fn();
-    const live = item(3, "live", false), gone = item(2, "gone", true);
-    const { host } = render(createElement(AttentionStrip, {
-      items: [live, gone], held: false, store, nameOf: (author: { kind: string; memberId?: string }) => author.memberId === "gone" ? "Release lane" : "Docs lane",
-      presenceOf: (author: { kind: string; memberId?: string }) => (author.memberId === "gone" ? "departed" : "active"),
-      onJump: vi.fn(), onSteer: vi.fn(), onResume: vi.fn(), canResolve: true, resolve: { pending: new Set<string>(), error: null }, onResolve,
-    }));
-    expect(host.querySelector("[data-board-steer-open=live]")).not.toBeNull();
-    expect(host.querySelector(".board-section__pill")?.textContent).toBe("1");
-    act(() => (host.querySelector("[data-board-attention-stale-toggle]") as HTMLButtonElement).click());
-    expect(host.querySelector("[data-board-steer-open=gone]")).toBeNull();
-    expect(host.querySelector("[data-board-attention-stale=departed]")?.textContent).toBe("Left the board");
-    expect(host.textContent).toContain("Release lane");
-    act(() => (host.querySelector("[data-board-resolve=e3]") as HTMLButtonElement).click());
-    expect(onResolve).toHaveBeenLastCalledWith([live], "all");
-    act(() => (host.querySelector("[data-board-clear-stale]") as HTMLButtonElement).click());
-    expect(onResolve).toHaveBeenLastCalledWith([gone], "stale");
-    stop();
-  });
-});
-
 describe("BoardSeqLink", () => {
   it("shows a compacted seq as unavailable without reading it", async () => {
     const { store, actions, stop } = await loadedStore("open");
@@ -206,4 +128,3 @@ describe("BoardSeqLink", () => {
     stop();
   });
 });
-

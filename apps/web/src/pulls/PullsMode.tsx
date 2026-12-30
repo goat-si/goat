@@ -1,5 +1,3 @@
-// Dedicated full-screen Pull Requests mode (`mode: "pulls"`, `/pull-requests`).
-// Pairs the unified resizable PullsSidebar with GOAT 1's Pulls workspace in the main floating well.
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { Project, PullRequestInvolvement, PullRequestListState } from "@goat2/contracts-rs";
 import {
@@ -155,7 +153,6 @@ export interface PullsModeProps {
   readonly onRetryProjects?: (() => void) | undefined;
   readonly onExit: () => void;
   readonly onOpenSourceControl?: (() => void) | undefined;
-  /** Optional shell sidebar wrapper (e.g. App.tsx `wrapFrameSidebar`) for responsive overlay & resize. */
   readonly wrapSidebar?: ((content: ReactNode) => ReactNode) | undefined;
 }
 

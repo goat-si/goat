@@ -2,11 +2,11 @@
 // Fail-closed defense for RFC1918, loopback, link-local, metadata, IPv6-mapped IPv4 (::ffff:),
 // NAT64 (64:ff9b::/96), ULA (fc00::/7), .local, .ts.net, single-label hostnames, and obfuscated forms.
 
+import { networkRanges } from "@goat2/secret-redaction";
+
 export type IpAddressClass = "public" | "private_or_loopback" | "metadata_or_link_local";
 
 const METADATA_HOSTS = new Set([
-  "169.254.169.254",
-  "100.100.100.200",
   "metadata.google.internal",
   "metadata.goog",
   "metadata.azure.internal",
@@ -177,34 +177,46 @@ export function parseIpv4ToUint32(host: string): number | null {
   return (((octets[0] << 24) | (octets[1] << 16) | (octets[2] << 8) | octets[3]) >>> 0);
 }
 
+interface AddressRange {
+  readonly words: readonly number[];
+  readonly bits: number;
+}
+
+const wordsOfIpv4 = (ip: number): readonly number[] => [ip >>> 16, ip & 0xffff];
+
+/** network-ranges.json as 16-bit words. An entry that cannot be read stops the extension from loading. */
+function rangesOf(entries: readonly string[]): readonly AddressRange[] {
+  return entries.map((entry) => {
+    const [network = "", prefix] = entry.split("/");
+    const ipv4 = parseIpv4ToUint32(network);
+    const words = ipv4 === null ? parseIpv6ToHextets(network) : wordsOfIpv4(ipv4);
+    if (words === null) throw new Error("Unreadable network range: " + entry);
+    return { words, bits: Number(prefix) };
+  });
+}
+
+function isInRange(address: readonly number[], { words, bits }: AddressRange): boolean {
+  return words.every((word, index) => {
+    const left = Math.min(16, Math.max(0, bits - index * 16));
+    const mask = (0xffff << (16 - left)) & 0xffff;
+    return ((address[index] ?? 0) & mask) === (word & mask);
+  });
+}
+
+function classifierOf({ metadata, loopback, nonPublic }: (typeof networkRanges)["ipv4" | "ipv6"]): (address: readonly number[]) => IpAddressClass {
+  const permanent = rangesOf(metadata);
+  const internal = rangesOf([...loopback, ...nonPublic]);
+  return (address) => {
+    if (permanent.some((range) => isInRange(address, range))) return "metadata_or_link_local";
+    return internal.some((range) => isInRange(address, range)) ? "private_or_loopback" : "public";
+  };
+}
+
+const classifyIpv4Words = classifierOf(networkRanges.ipv4);
+const classifyIpv6Words = classifierOf(networkRanges.ipv6);
+
 export function classifyIpv4Uint32(ip: number): IpAddressClass {
-  const a = (ip >>> 24) & 0xff;
-  const b = (ip >>> 16) & 0xff;
-  const c = (ip >>> 8) & 0xff;
-  const d = ip & 0xff;
-
-  // Permanently blocked cloud metadata & link-local (NEVER allowlistable):
-  // - 169.254.0.0/16 (AWS/GCP/Azure IMDS + link-local)
-  // - 100.100.100.200 (Alibaba Cloud IMDS)
-  if ((a === 169 && b === 254) || (a === 100 && b === 100 && c === 100 && d === 200)) {
-    return "metadata_or_link_local";
-  }
-
-  // Loopback 127.0.0.0/8, unspecified 0.0.0.0/8, RFC 1918 (10/8, 172.16/12, 192.168/16),
-  // CGNAT 100.64.0.0/10, multicast 224.0.0.0/4, reserved/broadcast 240.0.0.0/4.
-  if (
-    a === 127 ||
-    a === 0 ||
-    a === 10 ||
-    (a === 172 && b >= 16 && b <= 31) ||
-    (a === 192 && b === 168) ||
-    (a === 100 && b >= 64 && b <= 127) ||
-    a >= 224
-  ) {
-    return "private_or_loopback";
-  }
-
-  return "public";
+  return classifyIpv4Words(wordsOfIpv4(ip));
 }
 
 function parseIpv6PartHextets(part: string, allowEmbeddedIpv4: boolean): number[] | null {
@@ -262,86 +274,27 @@ function classifyEmbeddedIpv4Strict(ipv4Uint32: number): IpAddressClass {
 }
 
 function classifyIpv6Hextets(h: readonly number[]): IpAddressClass {
-  const h0 = h[0] ?? 0;
-  const h1 = h[1] ?? 0;
-  const h2 = h[2] ?? 0;
-  const h3 = h[3] ?? 0;
-  const h4 = h[4] ?? 0;
-  const h5 = h[5] ?? 0;
-  const h6 = h[6] ?? 0;
-  const h7 = h[7] ?? 0;
+  const startsWith = (...prefix: readonly number[]): boolean => prefix.every((word, index) => h[index] === word);
+  const ipv4At = (index: number, flip = 0): number => ((((h[index] ?? 0) ^ flip) << 16) | ((h[index + 1] ?? 0) ^ flip)) >>> 0;
 
-  // Link-local fe80::/10 (permanently blocked)
-  if ((h0 & 0xffc0) === 0xfe80) {
-    return "metadata_or_link_local";
-  }
-  // AWS IPv6 IMDS fd00:ec2::254 (permanently blocked)
+  // Mapped, translated, IPv4-compatible (:: and ::1 included) and NAT64 addresses are refused whatever they carry.
   if (
-    h0 === 0xfd00 &&
-    h1 === 0x0ec2 &&
-    h2 === 0 &&
-    h3 === 0 &&
-    h4 === 0 &&
-    h5 === 0 &&
-    h6 === 0 &&
-    h7 === 0x0254
+    startsWith(0, 0, 0, 0, 0, 0xffff) ||
+    startsWith(0, 0, 0, 0, 0xffff, 0) ||
+    startsWith(0, 0, 0, 0, 0, 0) ||
+    startsWith(0x64, 0xff9b, 0, 0, 0, 0)
   ) {
-    return "metadata_or_link_local";
+    return classifyEmbeddedIpv4Strict(ipv4At(6));
   }
-
-  const isAllZeroPrefix5 = h0 === 0 && h1 === 0 && h2 === 0 && h3 === 0 && h4 === 0;
-  // IPv4-mapped ::ffff:0:0/96 — fail-closed regardless of embedded IPv4
-  if (isAllZeroPrefix5 && h5 === 0xffff) {
-    return classifyEmbeddedIpv4Strict(((h6 << 16) | h7) >>> 0);
-  }
-  // IPv4-translated ::ffff:0:a.b.c.d — fail-closed
-  if (h0 === 0 && h1 === 0 && h2 === 0 && h3 === 0 && h4 === 0xffff && h5 === 0) {
-    return classifyEmbeddedIpv4Strict(((h6 << 16) | h7) >>> 0);
-  }
-  // Unspecified ::, loopback ::1, and deprecated IPv4-compatible ::a.b.c.d
-  if (isAllZeroPrefix5 && h5 === 0) {
-    if (h6 === 0 && (h7 === 0 || h7 === 1)) {
-      return "private_or_loopback";
-    }
-    return classifyEmbeddedIpv4Strict(((h6 << 16) | h7) >>> 0);
-  }
-  // NAT64 well-known prefix 64:ff9b::/96 — fail-closed regardless of embedded IPv4
-  if (h0 === 0x0064 && h1 === 0xff9b && h2 === 0 && h3 === 0 && h4 === 0 && h5 === 0) {
-    return classifyEmbeddedIpv4Strict(((h6 << 16) | h7) >>> 0);
-  }
-  // NAT64 local-use prefix 64:ff9b:1::/48
-  if (h0 === 0x0064 && h1 === 0xff9b && h2 === 0x0001) {
-    const rfc6052V4 = (((h3 & 0xffff) << 16) | ((h4 & 0x00ff) << 8) | ((h5 >>> 8) & 0xff)) >>> 0;
-    const tailV4 = ((h6 << 16) | h7) >>> 0;
-    if (
-      classifyIpv4Uint32(rfc6052V4) === "metadata_or_link_local" ||
-      classifyIpv4Uint32(tailV4) === "metadata_or_link_local"
-    ) {
-      return "metadata_or_link_local";
-    }
-    return "private_or_loopback";
-  }
-  // 6to4 2002::/16
-  if (h0 === 0x2002) {
-    const embedded = classifyIpv4Uint32(((h1 << 16) | h2) >>> 0);
-    if (embedded !== "public") return embedded;
-  }
-  // Teredo 2001:0000::/32
-  if (h0 === 0x2001 && h1 === 0x0000) {
-    const embedded = classifyIpv4Uint32((((h6 ^ 0xffff) << 16) | (h7 ^ 0xffff)) >>> 0);
-    if (embedded !== "public") return embedded;
-  }
-
-  // Unique Local Addresses fc00::/7, deprecated site-local fec0::/10, and Multicast ff00::/8
-  if (
-    (h0 & 0xfe00) === 0xfc00 ||
-    (h0 & 0xffc0) === 0xfec0 ||
-    (h0 & 0xff00) === 0xff00
-  ) {
-    return "private_or_loopback";
-  }
-
-  return "public";
+  // Local-use NAT64, 6to4 and Teredo: the address inside may be a metadata one, which nothing can allow.
+  const carried: number[] = [];
+  if (startsWith(0x64, 0xff9b, 1)) {
+    carried.push((((h[3] ?? 0) << 16) | (((h[4] ?? 0) & 0xff) << 8) | ((h[5] ?? 0) >>> 8)) >>> 0, ipv4At(6));
+  } else if (startsWith(0x2002)) carried.push(ipv4At(1));
+  else if (startsWith(0x2001, 0)) carried.push(ipv4At(6, 0xffff));
+  const classes = [classifyIpv6Words(h), ...carried.map(classifyIpv4Uint32)];
+  if (classes.includes("metadata_or_link_local")) return "metadata_or_link_local";
+  return classes.includes("private_or_loopback") ? "private_or_loopback" : "public";
 }
 
 export function canonicalizeIpLiteral(raw: string): string | null {

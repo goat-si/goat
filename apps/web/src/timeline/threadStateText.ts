@@ -27,7 +27,6 @@ const GOAL_TITLE_KEYS = {
   complete: "threadView.goalComplete",
 } as const satisfies Record<OrchestrationV2ProviderGoal["status"], WebTranslationKey>;
 
-/** presentProviderGoal's title and its "12k / 50k tokens · 3m 0s · 2 checks" line. */
 export function goalText(
   goal: OrchestrationV2ProviderGoal,
   working: boolean,
@@ -80,7 +79,6 @@ const WORK_SINGLE_KEYS = {
 
 type PendingWork = NonNullable<ReturnType<typeof presentPendingBackgroundWork>>;
 
-/** presentPendingBackgroundWork, its title and the names it gives work without a description worded here. */
 export function pendingWorkText(
   tasks: ReadonlyArray<OrchestrationV2PendingBackgroundTask>,
   locale: WebLocale = getWebLocale(),
@@ -119,7 +117,6 @@ const SUBAGENT_STATUS_KEYS: Readonly<Record<string, WebTranslationKey>> = {
   Cancelled: "threadView.cancelled",
 };
 
-/** formatProviderSubagentStatus: "Working 12s", "Completed in 1m 4s". */
 export function subagentStatusText(
   status: ProviderSubagentStatus | null,
   nowMs: number,
@@ -163,7 +160,6 @@ const AGENT_COUNT_KEYS = [
   ["threadView.countIdle", ["idle"]],
 ] as const satisfies ReadonlyArray<readonly [WebTranslationKey, ReadonlyArray<OrchestrationV2TurnItemStatus>]>;
 
-/** summarizeSubagentStatuses: "2 working · 1 done". */
 export function subagentCountsText(
   statuses: ReadonlyArray<OrchestrationV2TurnItemStatus>,
   locale: WebLocale = getWebLocale(),

@@ -22,6 +22,8 @@ import {
 
 const NODE_ID = "cc5gqlek2e2rhfy6rnliqgvlrm";
 const SAMPLE_TICKET = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+const TARGET = { relay: "wss://relay.trygoat.ai", nodeId: NODE_ID };
+const TICKET_ANSWER = { ticket: SAMPLE_TICKET, expiresAtMs: 1_765_000_030_000, tunnelPath: "/v2/tunnel/" + NODE_ID };
 
 class FakeTunnelSocket implements TunnelSocketLike {
   binaryType = "arraybuffer";
@@ -37,22 +39,11 @@ class FakeTunnelSocket implements TunnelSocketLike {
     this.protocol = protocol;
   }
 
-  addEventListener(
-    type: "open" | "message" | "close" | "error",
-    listener: (event: RelaySocketEvent) => void,
-  ): void {
-    let set = this.#listeners.get(type);
-    if (!set) {
-      set = new Set();
-      this.#listeners.set(type, set);
-    }
-    set.add(listener);
+  addEventListener(type: string, listener: (event: RelaySocketEvent) => void): void {
+    this.#listeners.set(type, (this.#listeners.get(type) ?? new Set()).add(listener));
   }
 
-  removeEventListener(
-    type: "open" | "message" | "close" | "error",
-    listener: (event: RelaySocketEvent) => void,
-  ): void {
+  removeEventListener(type: string, listener: (event: RelaySocketEvent) => void): void {
     this.#listeners.get(type)?.delete(listener);
   }
 
@@ -80,6 +71,11 @@ class FakeTunnelSocket implements TunnelSocketLike {
     for (const fn of this.#listeners.get("close") ?? []) fn({ code });
   }
 }
+
+const opening = (sock: FakeTunnelSocket) => () => {
+  queueMicrotask(() => sock.emitOpen());
+  return sock;
+};
 
 function makeFakeFetch(status: number, body: unknown, onCall?: (url: string, init?: RequestInit) => void) {
   return async (url: string, init?: RequestInit): Promise<Response> => {
@@ -113,21 +109,12 @@ describe("tunnelClient (/v2/ws-ticket + /v2/tunnel/<nodeId> binary mux over Nois
     let seenUrl = "";
     let seenInit: RequestInit | undefined;
     const res = await requestWsTicket({
-      relay: "wss://relay.trygoat.ai",
-      nodeId: NODE_ID,
+      ...TARGET,
       entitlementToken: "hdr.pay.sig",
-      fetch: makeFakeFetch(
-        200,
-        {
-          ticket: SAMPLE_TICKET,
-          expiresAtMs: 1_765_000_000_000,
-          tunnelPath: "/v2/tunnel/" + NODE_ID,
-        },
-        (url, init) => {
-          seenUrl = url;
-          seenInit = init;
-        },
-      ),
+      fetch: makeFakeFetch(200, TICKET_ANSWER, (url, init) => {
+        seenUrl = url;
+        seenInit = init;
+      }),
     });
 
     expect(seenUrl).toBe("https://relay.trygoat.ai/v2/ws-ticket");
@@ -137,18 +124,13 @@ describe("tunnelClient (/v2/ws-ticket + /v2/tunnel/<nodeId> binary mux over Nois
     expect((seenInit?.headers as Record<string, string>)["Authorization"]).toBe("Bearer hdr.pay.sig");
     expect((seenInit?.headers as Record<string, string>)["Content-Type"]).toBe("application/json");
     expect(seenInit?.body).toBe(JSON.stringify({ nodeId: NODE_ID }));
-    expect(res).toEqual({
-      ticket: SAMPLE_TICKET,
-      expiresAtMs: 1_765_000_000_000,
-      tunnelPath: "/v2/tunnel/" + NODE_ID,
-    });
+    expect(res).toEqual(TICKET_ANSWER);
   });
 
   it("requestWsTicket fails closed on HTTP 403/401 or mismatched tunnelPath", async () => {
     await expect(
       requestWsTicket({
-        relay: "wss://relay.trygoat.ai",
-        nodeId: NODE_ID,
+        ...TARGET,
         entitlementToken: "tok",
         fetch: makeFakeFetch(403, { error: "forbidden" }),
       }),
@@ -156,14 +138,9 @@ describe("tunnelClient (/v2/ws-ticket + /v2/tunnel/<nodeId> binary mux over Nois
 
     await expect(
       requestWsTicket({
-        relay: "wss://relay.trygoat.ai",
-        nodeId: NODE_ID,
+        ...TARGET,
         entitlementToken: "tok",
-        fetch: makeFakeFetch(200, {
-          ticket: SAMPLE_TICKET,
-          expiresAtMs: 1_765_000_000_000,
-          tunnelPath: "/v2/tunnel/nshymb635byhpjrkfgim4b6zji",
-        }),
+        fetch: makeFakeFetch(200, { ...TICKET_ANSWER, tunnelPath: "/v2/tunnel/nshymb635byhpjrkfgim4b6zji" }),
       }),
     ).rejects.toMatchObject({ code: "ws-ticket-invalid" });
   });
@@ -175,14 +152,9 @@ describe("tunnelClient (/v2/ws-ticket + /v2/tunnel/<nodeId> binary mux over Nois
     const sock = new FakeTunnelSocket(PEN_TUNNEL_SUBPROTOCOL);
 
     const connectPromise = connectTunnelWithTicket({
-      relay: "wss://relay.trygoat.ai",
-      nodeId: NODE_ID,
+      ...TARGET,
       entitlementToken: "secret.jwt.token",
-      fetch: makeFakeFetch(200, {
-        ticket: SAMPLE_TICKET,
-        expiresAtMs: 1_765_000_030_000,
-        tunnelPath: "/v2/tunnel/" + NODE_ID,
-      }),
+      fetch: makeFakeFetch(200, TICKET_ANSWER),
       factory: (url, protocols) => {
         dialedUrl = url;
         dialedProtocols = protocols;
@@ -209,16 +181,7 @@ describe("tunnelClient (/v2/ws-ticket + /v2/tunnel/<nodeId> binary mux over Nois
     const clock = new ManualClock();
     for (const badProto of [PEN_TICKET_SUBPROTOCOL_PREFIX + SAMPLE_TICKET, "wrong-proto"]) {
       const sock = new FakeTunnelSocket(badProto);
-      const p = dialTunnel({
-        relay: "wss://relay.trygoat.ai",
-        nodeId: NODE_ID,
-        ticket: SAMPLE_TICKET,
-        factory: () => {
-          queueMicrotask(() => sock.emitOpen());
-          return sock;
-        },
-        clock,
-      });
+      const p = dialTunnel({ ...TARGET, ticket: SAMPLE_TICKET, factory: opening(sock), clock });
       await expect(p).rejects.toMatchObject({ code: "relay-subprotocol", closeCode: 4402 });
       expect(sock.closedCode).toBe(4402);
     }
@@ -291,33 +254,19 @@ describe("tunnelClient (/v2/ws-ticket + /v2/tunnel/<nodeId> binary mux over Nois
       }
     };
 
-    const tunnel = await dialTunnel({
-      relay: "wss://relay.trygoat.ai",
-      nodeId: NODE_ID,
-      ticket: SAMPLE_TICKET,
-      factory: () => {
-        queueMicrotask(() => sock.emitOpen());
-        return sock;
-      },
-      clock,
-    });
+    const tunnel = await dialTunnel({ ...TARGET, ticket: SAMPLE_TICKET, factory: opening(sock), clock });
 
     // Open two concurrent E2EE Noise_IK ("goat2-pen/1") sessions over the single tunnel socket.
+    const service = {
+      kind: Kind.Session,
+      serverNoisePub: serverStatic.publicKey,
+      localStatic: clientStatic,
+      payload: { v: 1, stream: "service", name: "goat" },
+      random: rng.bytes,
+    };
     const [s1, s2] = await Promise.all([
-      tunnel.openSession({
-        kind: Kind.Session,
-        serverNoisePub: serverStatic.publicKey,
-        localStatic: clientStatic,
-        payload: { v: 1, stream: "service", name: "goat" },
-        random: rng.bytes,
-      }),
-      tunnel.openSession({
-        kind: Kind.Session,
-        serverNoisePub: serverStatic.publicKey,
-        localStatic: clientStatic,
-        payload: { v: 1, stream: "service", name: "goat" },
-        random: rng.bytes,
-      }),
+      tunnel.openSession(service),
+      tunnel.openSession(service),
     ]);
 
     expect(s1.sid).toBe(1);
@@ -357,16 +306,7 @@ describe("tunnelClient (/v2/ws-ticket + /v2/tunnel/<nodeId> binary mux over Nois
   it("sends cumulative a:<bytes> ack every 64 KiB, periodic pings, and closes 4402 on unexpected server FrameOpen", async () => {
     const clock = new ManualClock();
     const sock = new FakeTunnelSocket(PEN_TUNNEL_SUBPROTOCOL);
-    const tunnel = await dialTunnel({
-      relay: "wss://relay.trygoat.ai",
-      nodeId: NODE_ID,
-      ticket: SAMPLE_TICKET,
-      factory: () => {
-        queueMicrotask(() => sock.emitOpen());
-        return sock;
-      },
-      clock,
-    });
+    const tunnel = await dialTunnel({ ...TARGET, ticket: SAMPLE_TICKET, factory: opening(sock), clock });
 
     const link = tunnel.openLink();
     const chunk = new Uint8Array(TUNNEL_LIMITS.ackEvery);
@@ -401,14 +341,9 @@ describe("tunnelClient (/v2/ws-ticket + /v2/tunnel/<nodeId> binary mux over Nois
     });
 
     const connectPromise = connectTunnelWithTicket({
-      relay: "wss://relay.trygoat.ai",
-      nodeId: NODE_ID,
+      ...TARGET,
       entitlementToken: "secret.jwt.token",
-      fetch: makeFakeFetch(200, {
-        ticket: SAMPLE_TICKET,
-        expiresAtMs: 1_765_000_030_000,
-        tunnelPath: "/v2/tunnel/" + NODE_ID,
-      }),
+      fetch: makeFakeFetch(200, TICKET_ANSWER),
       factory: () => {
         resolveFactory();
         return sock;
@@ -430,17 +365,50 @@ describe("tunnelClient (/v2/ws-ticket + /v2/tunnel/<nodeId> binary mux over Nois
     expect(clock.pending()).toBe(0);
   });
 
+  it.each(["headers", "body"])("gives up after 15 s without a ticket's %s and leaves the caller's signal alone", async (stalled) => {
+    const clock = new ManualClock();
+    const caller = new AbortController();
+    const signals: AbortSignal[] = [];
+    let stalling = () => {};
+    const nextStall = () => new Promise<void>((resolve) => { stalling = resolve; });
+    const connect = () => connectTunnelWithTicket({
+      ...TARGET, entitlementToken: "tok", clock, signal: caller.signal,
+      factory: () => { throw new Error("dialed without a ticket"); },
+      fetch: async (_url, init) => {
+        const signal = init!.signal!;
+        signals.push(signal);
+        const stall = () => new Promise<never>((_resolve, reject) => {
+          signal.addEventListener("abort", () => reject(signal.reason));
+          stalling();
+        });
+        return stalled === "headers" ? stall() : ({ ok: true, status: 200, json: stall } as unknown as Response);
+      },
+    });
+    let waiting = nextStall();
+    const late = expect(connect()).rejects.toMatchObject({ code: "dial-timeout", closeCode: 4408 });
+    await waiting;
+    clock.advance(14_999);
+    expect(signals[0]!.aborted).toBe(false);
+    clock.advance(1);
+    expect(signals[0]!.aborted).toBe(true);
+    await late;
+    expect(caller.signal.aborted).toBe(false);
+
+    waiting = nextStall();
+    const abandoned = expect(connect()).rejects.toBeDefined();
+    await waiting;
+    caller.abort();
+    await abandoned;
+    expect([signals[1]!.aborted, clock.pending()]).toEqual([true, 0]);
+    await expect(connect()).rejects.toMatchObject({ code: "dial-abandoned" });
+    expect(signals).toHaveLength(2);
+  });
+
   it("rejects dialTunnel with dial-timeout and closes socket when WebSocket stalls past dial timeout", async () => {
     const clock = new ManualClock(5000);
     const sock = new FakeTunnelSocket(PEN_TUNNEL_SUBPROTOCOL);
 
-    const dialPromise = dialTunnel({
-      relay: "wss://relay.trygoat.ai",
-      nodeId: NODE_ID,
-      ticket: SAMPLE_TICKET,
-      factory: () => sock,
-      clock,
-    });
+    const dialPromise = dialTunnel({ ...TARGET, ticket: SAMPLE_TICKET, factory: () => sock, clock });
 
     clock.advance(TUNNEL_LIMITS.dialMs);
     await expect(dialPromise).rejects.toMatchObject({ code: "dial-timeout", closeCode: 4408 });
@@ -449,14 +417,7 @@ describe("tunnelClient (/v2/ws-ticket + /v2/tunnel/<nodeId> binary mux over Nois
 
     // Custom dialTimeoutMs is respected and pre-aborted signal rejects without invoking factory.
     const sock2 = new FakeTunnelSocket(PEN_TUNNEL_SUBPROTOCOL);
-    const customPromise = dialTunnel({
-      relay: "wss://relay.trygoat.ai",
-      nodeId: NODE_ID,
-      ticket: SAMPLE_TICKET,
-      factory: () => sock2,
-      clock,
-      dialTimeoutMs: 2500,
-    });
+    const customPromise = dialTunnel({ ...TARGET, ticket: SAMPLE_TICKET, factory: () => sock2, clock, dialTimeoutMs: 2500 });
     clock.advance(2500);
     await expect(customPromise).rejects.toMatchObject({ code: "dial-timeout", closeCode: 4408 });
     expect(sock2.readyState).toBe(3);
@@ -467,8 +428,7 @@ describe("tunnelClient (/v2/ws-ticket + /v2/tunnel/<nodeId> binary mux over Nois
     let preAbortedFactoryCalled = false;
     await expect(
       dialTunnel({
-        relay: "wss://relay.trygoat.ai",
-        nodeId: NODE_ID,
+        ...TARGET,
         ticket: SAMPLE_TICKET,
         factory: () => {
           preAbortedFactoryCalled = true;
@@ -484,17 +444,7 @@ describe("tunnelClient (/v2/ws-ticket + /v2/tunnel/<nodeId> binary mux over Nois
     // Aborting signal AFTER open must not close the established tunnel.
     const postOpenAbort = new AbortController();
     const sock3 = new FakeTunnelSocket(PEN_TUNNEL_SUBPROTOCOL);
-    const openPromise = dialTunnel({
-      relay: "wss://relay.trygoat.ai",
-      nodeId: NODE_ID,
-      ticket: SAMPLE_TICKET,
-      factory: () => {
-        queueMicrotask(() => sock3.emitOpen());
-        return sock3;
-      },
-      clock,
-      signal: postOpenAbort.signal,
-    });
+    const openPromise = dialTunnel({ ...TARGET, ticket: SAMPLE_TICKET, factory: opening(sock3), clock, signal: postOpenAbort.signal });
     const openTunnel = await openPromise;
     postOpenAbort.abort();
     expect(sock3.readyState).toBe(1);
@@ -508,16 +458,7 @@ describe("tunnelClient (/v2/ws-ticket + /v2/tunnel/<nodeId> binary mux over Nois
     const clientStatic = generateX25519(rng.bytes);
     const sock = new FakeTunnelSocket(PEN_TUNNEL_SUBPROTOCOL);
 
-    const tunnel = await dialTunnel({
-      relay: "wss://relay.trygoat.ai",
-      nodeId: NODE_ID,
-      ticket: SAMPLE_TICKET,
-      factory: () => {
-        queueMicrotask(() => sock.emitOpen());
-        return sock;
-      },
-      clock,
-    });
+    const tunnel = await dialTunnel({ ...TARGET, ticket: SAMPLE_TICKET, factory: opening(sock), clock });
 
     const invalidServerNoisePub = new Uint8Array(16);
     await expect(
@@ -538,5 +479,39 @@ describe("tunnelClient (/v2/ws-ticket + /v2/tunnel/<nodeId> binary mux over Nois
     });
     expect(sentOpenFrames).toHaveLength(0);
     tunnel.close(1000);
+  });
+
+  it("closes tunnel and active streams with 4408 after 60 s of silence, and resets watchdog on pong or binary frame", async () => {
+    // Silent tunnel closes 4408 at 60 s and propagates 4408 to active logical streams.
+    const clock1 = new ManualClock();
+    const sock1 = new FakeTunnelSocket(PEN_TUNNEL_SUBPROTOCOL);
+    const tunnel1 = await dialTunnel({ ...TARGET, ticket: SAMPLE_TICKET, factory: opening(sock1), clock: clock1 });
+    const stream1 = tunnel1.openLink();
+    clock1.advance(59_999);
+    expect(sock1.closedCode).toBeUndefined();
+    clock1.advance(1);
+    expect(sock1.closedCode).toBe(4408);
+    expect(await tunnel1.closed).toBe(4408);
+    expect(await stream1.closed).toBe(4408);
+    expect(clock1.pending()).toBe(0);
+
+    // Inbound pong at 30 s and valid binary frame at 75 s each reset the 60 s silence deadline.
+    const clock2 = new ManualClock();
+    const sock2 = new FakeTunnelSocket(PEN_TUNNEL_SUBPROTOCOL);
+    const tunnel2 = await dialTunnel({ ...TARGET, ticket: SAMPLE_TICKET, factory: opening(sock2), clock: clock2 });
+    const stream2 = tunnel2.openLink();
+    stream2.attach(() => undefined);
+    clock2.advance(30_000);
+    sock2.emitMessage("pong");
+    clock2.advance(45_000);
+    expect(sock2.closedCode).toBeUndefined();
+    sock2.emitMessage(encodeFrame(FrameType.Data, 1, Uint8Array.of(7)));
+    clock2.advance(59_999);
+    expect(sock2.closedCode).toBeUndefined();
+    clock2.advance(1);
+    expect(sock2.closedCode).toBe(4408);
+    expect(await tunnel2.closed).toBe(4408);
+    expect(await stream2.closed).toBe(4408);
+    expect(clock2.pending()).toBe(0);
   });
 });

@@ -220,7 +220,7 @@ struct CloudAgentSessionPage: View {
             }
             let place = [session.repository, session.branch].compactMap { $0 }.joined(separator: " · ")
             let cost = CloudAgentsText.cost(spent: session.spentCents, limit: session.maxCostCents)
-            ForEach([place, session.accountName ?? "", cost ?? ""].filter { !$0.isEmpty }, id: \.self) { line in
+            ForEach(Array([place, session.accountName ?? "", cost ?? ""].enumerated()).filter { !$0.element.isEmpty }, id: \.offset) { _, line in
                 Text(line)
                     .font(.footnote)
                     .foregroundStyle(palette.foregroundMuted.color)

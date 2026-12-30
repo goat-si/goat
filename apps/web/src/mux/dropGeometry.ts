@@ -17,7 +17,6 @@ export interface MuxRect {
   readonly height: number;
 }
 
-/** The edge band as a share of the pane's extent: min(0.25, max(0.20, 44 / extent)). */
 export function edgeBandFraction(extent: number): number {
   if (!(extent > 0)) return 0.25;
   return Math.min(0.25, Math.max(0.2, 44 / extent));
@@ -39,12 +38,8 @@ function bandPx(rect: MuxRect, zone: MuxEdgeZone): number {
 
 const EDGES: readonly MuxEdgeZone[] = ["left", "right", "top", "bottom"];
 
-/**
- * The zone under the point, or null outside the pane. Normalized (u, v) inside the pane: an edge when the point is
- * within its band (the nearer edge in a corner), else "center" (replace / swap). With the previous zone of the same
- * pane the answer keeps it until the point crosses its boundary by MUX_ZONE_HYSTERESIS_PX, so the preview never
- * flickers on the line.
- */
+/** Keep the previous zone within the same pane until the pointer clears
+ * the boundary by the hysteresis margin to prevent flicker. */
 export function hitTestZone(rect: MuxRect, x: number, y: number, previous: MuxDropZone | null = null): MuxDropZone | null {
   if (rect.width <= 0 || rect.height <= 0) return null;
   const u = (x - rect.left) / rect.width;
@@ -63,7 +58,6 @@ export function hitTestZone(rect: MuxRect, x: number, y: number, previous: MuxDr
   return best ?? "center";
 }
 
-/** Whether a 50:50 edge split of this pane leaves both halves at least their kind's minimum size. */
 export function canSplitPane(rect: MuxRect, zone: MuxDropZone, targetKind: MuxPaneKind, incomingKind: MuxPaneKind): boolean {
   const target = MUX_PANE_MIN[targetKind];
   const incoming = MUX_PANE_MIN[incomingKind];
@@ -74,7 +68,6 @@ export function canSplitPane(rect: MuxRect, zone: MuxDropZone, targetKind: MuxPa
   return width >= Math.max(target.width, incoming.width) && height >= Math.max(target.height, incoming.height);
 }
 
-/** The preview rectangle of a drop: the half on the edge, or the whole pane for the center. */
 export function zonePreviewRect(rect: MuxRect, zone: MuxDropZone): MuxRect {
   switch (zone) {
     case "left": return { ...rect, width: rect.width / 2 };

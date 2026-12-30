@@ -13,7 +13,6 @@ function deviceListIsComplete(state: DeviceServiceState, session: DeviceServiceS
   );
 }
 
-/** The session outlived its device: the host does not list it any more, and its list is complete. */
 export function isSessionDeviceGone(state: DeviceServiceState, session: DeviceServiceState["sessions"][number]): boolean {
   return !state.devices.some((device) => device.hostId === session.hostId && device.id === session.deviceId) && deviceListIsComplete(state, session);
 }

@@ -4,10 +4,8 @@ import { UpdateReadyBanner } from "../desktop/RestartCoordinators.tsx";
 import { V1Boundary } from "../surfaces.shell.ts";
 import { WorkspaceStatusBannerFallback } from "./workspaceParts.tsx";
 
-/**
- * The rows between the top bar and the page. A ready update comes first: a connection lost after it then moves the page
- * and not its Restart button. status is false where the thread or the bot chat shows the host's state itself.
- */
+/** Keep Restart above connection notices so a disconnect cannot move it under the pointer.
+ * Chats may show host status themselves. */
 export function WorkspaceBannerRows({ status, updates }: { readonly status: boolean; readonly updates?: DesktopUpdatesStore | undefined }) {
   return (
     <>

@@ -21,53 +21,11 @@ final class LiveTF2UnwiredSweepTests: XCTestCase {
         bridge: FakeNativeClientBridge,
         tempDir: URL
     ) {
-        let tempDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("tf2-unwired-sweep-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-
-        let bridge = FakeNativeClientBridge()
-        let keychain = InMemoryKeychainForRealHub()
-        let identity = GoatAppIdentity(
-            bundleIdentifier: "si.goat.mobile.tests",
-            displayName: "GOAT Tests",
-            urlScheme: "goat2",
-            keychainAccessGroup: "group.si.goat.tests",
-            appGroupIdentifier: "group.si.goat.tests",
-            penChannel: .dev
-        )
-        let store = NativePairedMachineStore(backend: keychain, accessGroup: identity.keychainAccessGroup)
-        let phoneIdentity = try bridge.newPhoneIdentity()
-        let keyRef = "goat.native.phone.identity.\(envID)"
-        _ = keychain.upsert(NativeKeychainWriteItem(
-            service: LegacyExpoSecureStoreReader.defaultNativeService,
-            logicalKey: keyRef,
-            valueData: Data(phoneIdentity.noiseKeyB64.utf8),
-            accessGroup: identity.keychainAccessGroup,
-            accessibility: .whenUnlockedThisDeviceOnly
-        ))
-        store.savePairedMachines([
-            PersistedPairedMachineRecord(
-                environmentID: envID,
-                nodeID: "node-mac-studio",
-                displayName: "Mac Studio",
-                remoteNoisePubB64: "remote-pub-b64",
-                relays: ["https://relay.goat.test"],
-                direct: [],
-                hostAddress: "https://relay.goat.test",
-                routeKindRaw: ConnectionRouteKind.penRelay.rawValue,
-                phoneKeyRef: keyRef
-            ),
-        ])
-
-        let protectedData = MutableProtectedDataProvider(initial: true)
-        let gate = ProtectedDataGate(provider: protectedData)
-        let bootstrap = GoatAppBootstrap(
-            identity: identity,
-            protectedDataGate: gate,
-            taskRunner: NoOpBgTaskRunner(),
-            keychainBackend: keychain,
-            cacheDirectoryOverride: tempDir,
-            bridgeFactory: { _, _, _ in bridge }
+        let (bootstrap, bridge, tempDir) = try LiveTestFixtures.makePairedBootstrap(
+            directoryPrefix: "tf2-unwired-sweep",
+            environmentID: envID,
+            nodeID: "node-mac-studio",
+            displayName: "Mac Studio"
         )
         let cutoverState = await bootstrap.awaitCutoverMigration(waitForUnlock: false)
         XCTAssertTrue(cutoverState.allowsClientStartup)
@@ -1086,8 +1044,8 @@ final class LiveTF2UnwiredSweepTests: XCTestCase {
                         "boardAction": [
                             "action": "read",
                             "result": [
-                                "highWater": 1,
-                                "events": [["eventId": "ev-1", "seq": 1, "kind": "progress", "text": "Initial post", "authorMemberId": "m1"]],
+                                "boardId": "brd_real_1", "epoch": "ep-1", "highWater": 1,
+                                "events": [["eventId": "ev-1", "seq": 1, "kind": "progress", "text": "Initial post", "author": ["kind": "member", "memberId": "m1"]]],
                             ],
                         ],
                     ]), nil)
@@ -1096,7 +1054,7 @@ final class LiveTF2UnwiredSweepTests: XCTestCase {
                         "boardAction": [
                             "action": "members",
                             "result": [
-                                "members": [["memberId": "m1", "alias": "owner", "status": "working"]],
+                                "members": [["memberId": "m1", "alias": "owner", "status": "working", "active": true]],
                                 "channels": [["name": "main"]],
                             ],
                         ],
@@ -1106,7 +1064,7 @@ final class LiveTF2UnwiredSweepTests: XCTestCase {
                         "boardAction": [
                             "action": "post",
                             "result": [
-                                "event": ["eventId": "ev-9", "seq": 9, "kind": "done", "text": "Ready for merge", "authorMemberId": "m1"],
+                                "event": ["eventId": "ev-9", "seq": 9, "kind": "done", "text": "Ready for merge", "author": ["kind": "member", "memberId": "m1"]],
                             ],
                         ],
                     ]), nil)

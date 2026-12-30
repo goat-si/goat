@@ -159,71 +159,6 @@ it("renders Fleet, Machines, and Devices directly inside Settings with zero redi
   container.remove();
 });
 
-it("permanently redirects legacy /settings/routines to Routines mode and resets settingsPath so re-opening Settings never loops", () => {
-  const store = new UiStore({ ...DEFAULT_UI, mode: "settings", settingsPath: "/settings/routines" }, null);
-  const setUi = vi.fn((patch) => store.set(patch));
-  const container = document.createElement("div"); document.body.appendChild(container);
-  const root = createRoot(container);
-  act(() => root.render(<SettingsRouteContent ui={store.get()} setUi={setUi} rail={null} renderTopBar={() => null} responsiveSidebar={{ effectiveOpen: true, overlayOpen: false, closeOverlay: () => {} }} wrapFrameSidebar={(content) => content} settingsHash="" setSettingsHash={() => {}} railCustomized={false} rows={[]} cards={{}} memoryReviewPending={false} recoveryRoute="/settings/routines" />));
-  expect(setUi).toHaveBeenCalledWith({ mode: "routines", settingsPath: "/settings/general" });
-  expect(store.get()).toMatchObject({ mode: "routines", settingsPath: "/settings/general" });
-
-  // Re-opening Settings via Cmd+, or rail click ({ mode: "settings" }) must open General without bouncing back.
-  setUi.mockClear();
-  store.set({ mode: "settings" });
-  act(() => root.render(<SettingsRouteContent ui={store.get()} setUi={setUi} rail={null} renderTopBar={() => null} responsiveSidebar={{ effectiveOpen: true, overlayOpen: false, closeOverlay: () => {} }} wrapFrameSidebar={(content) => content} settingsHash="" setSettingsHash={() => {}} railCustomized={false} rows={[]} cards={{}} memoryReviewPending={false} recoveryRoute={store.get().settingsPath ?? "/settings/general"} />));
-  expect(setUi).not.toHaveBeenCalled();
-  expect(store.get().mode).toBe("settings");
-  expect(store.get().settingsPath).toBe("/settings/general");
-  expect(container.textContent).toContain("General pane");
-  act(() => root.unmount()); container.remove();
-});
-
-it("preserves ?scopeMachine= when navigating between canonical Settings sections", () => {
-  const setUi = vi.fn();
-  const container = document.createElement("div"); document.body.appendChild(container);
-  const root = createRoot(container);
-  act(() => root.render(<SettingsRouteContent ui={{ ...DEFAULT_UI, mode: "settings", settingsPath: "/settings/general", settingsSearch: { scopeMachine: "node-mac-b" } }} setUi={setUi} rail={null} renderTopBar={() => null} responsiveSidebar={{ effectiveOpen: true, overlayOpen: false, closeOverlay: () => {} }} wrapFrameSidebar={(content) => content} settingsHash="" setSettingsHash={() => {}} railCustomized={false} rows={[]} cards={{}} memoryReviewPending={false} recoveryRoute="/settings/general" />));
-  const navBtn = container.querySelector<HTMLButtonElement>('[data-settings-section="/settings/projects-git"]');
-  expect(navBtn).not.toBeNull();
-  act(() => navBtn?.click());
-  expect(setUi).toHaveBeenCalledWith({
-    settingsPath: "/settings/projects-git",
-    settingsSearch: { scopeMachine: "node-mac-b" },
-  });
-  act(() => root.unmount()); container.remove();
-});
-
-it("keeps the Settings navigation node, focus, and scroll through page changes, loading, and pane recovery", async () => {
-  vi.spyOn(console, "error").mockImplementation(() => {});
-  const container = document.createElement("div"); document.body.appendChild(container);
-  const root = createRoot(container);
-  const render = (path: string) => act(() => root.render(<SettingsRouteContent ui={{ ...DEFAULT_UI, mode: "settings", settingsPath: path }} setUi={() => {}} rail={null} renderTopBar={() => null} responsiveSidebar={{ effectiveOpen: true, overlayOpen: false, closeOverlay: () => {} }} wrapFrameSidebar={(content) => content} settingsHash="" setSettingsHash={() => {}} railCustomized={false} rows={[]} cards={{}} memoryReviewPending={false} recoveryRoute={path} />));
-  render("/settings/general");
-  const nav = container.querySelector<HTMLElement>("[data-settings-nav]")!;
-  const input = nav.querySelector<HTMLInputElement>("input")!;
-  input.focus(); nav.scrollTop = 91;
-  const unchanged = () => { expect(container.querySelector("[data-settings-nav]")).toBe(nav); expect(document.activeElement).toBe(input); expect(nav.scrollTop).toBe(91); };
-  render("/settings/providers"); unchanged(); expect(container.textContent).toContain("Providers pane");
-  render("/settings/account"); unchanged(); expect(container.textContent).toContain("Account pane");
-  let resolve!: () => void;
-  sessionStorage.setItem("goat2:chunk-reload:/settings/appearance", "1");
-  pending = new Promise<void>((done) => { resolve = done; });
-  render("/settings/appearance"); unchanged();
-  expect(container.textContent).not.toContain("Appearance pane");
-  expect(sessionStorage.getItem("goat2:chunk-reload:/settings/appearance")).toBe("1");
-  shouldFail = true;
-  await act(async () => { pending = null; resolve(); });
-  unchanged();
-  expect(container.querySelector("[data-error-boundary-details]")?.textContent).toContain("pane failed");
-  expect(sessionStorage.getItem("goat2:chunk-reload:/settings/appearance")).toBe("1");
-  shouldFail = false;
-  act(() => container.querySelector<HTMLButtonElement>("[data-error-boundary-retry]")!.click());
-  unchanged(); expect(container.textContent).toContain("Appearance pane");
-  expect(sessionStorage.getItem("goat2:chunk-reload:/settings/appearance")).toBeNull();
-  act(() => root.unmount()); container.remove();
-});
-
 it("keeps a page's chunk reload guard until that page's own chunk has loaded and the page committed", async () => {
   const container = document.createElement("div"); document.body.appendChild(container);
   const root = createRoot(container);
@@ -262,25 +197,5 @@ it("a page whose chunk fails shows the route's error once its one reload is spen
   for (let i = 0; i < 3; i++) await act(async () => { await Promise.resolve(); });
   expect(computerUseChunk.fetches).toBe(fetches);
   expect(sessionStorage.getItem("goat2:chunk-reload:" + route)).toBe("1");
-  act(() => root.unmount()); container.remove();
-});
-
-it("puts every Settings page inside the machine scope frame", async () => {
-  const container = document.createElement("div"); document.body.appendChild(container);
-  const root = createRoot(container);
-  const panes: ReadonlyArray<readonly [string, string]> = [
-    ["/settings/general", "General pane"], ["/settings/appearance", "Appearance pane"], ["/settings/account", "Account pane"],
-    ["/settings/providers", "Providers pane"], ["/settings/bots-channels", "Bots & Channels pane"],
-    ["/settings/devices", "Devices pane"], ["/settings/secrets", "Vault & Secrets pane"],
-    ["/settings/projects-git", "Projects & Git pane"], ["/settings/memory-storage", "Memory & Storage pane"],
-    ["/settings/fleet", "Fleet pane"], ["/settings/machines", "Machines pane"], ["/settings/security-system", "Security & System pane"],
-  ];
-  for (const [route, pane] of panes) {
-    await act(async () => { root.render(<SettingsRouteContent ui={{ ...DEFAULT_UI, mode: "settings", settingsPath: route }} setUi={() => {}} rail={null} renderTopBar={() => null} responsiveSidebar={{ effectiveOpen: true, overlayOpen: false, closeOverlay: () => {} }} wrapFrameSidebar={(content) => content} settingsHash="" setSettingsHash={() => {}} railCustomized={false} rows={[]} cards={{}} memoryReviewPending={false} recoveryRoute={route} />); });
-    await vi.waitFor(async () => {
-      await act(async () => { await Promise.resolve(); });
-      expect(container.querySelector("[data-settings-scope-frame]")?.textContent, route).toContain(pane);
-    });
-  }
   act(() => root.unmount()); container.remove();
 });

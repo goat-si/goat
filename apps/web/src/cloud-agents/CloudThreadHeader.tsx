@@ -1,4 +1,3 @@
-// The title bar of an open cloud session: the thread's own breadcrumb, and the way to the provider's page.
 import { useSyncExternalStore } from "react";
 import { ExternalLinkIcon } from "../components/solar";
 import { Button } from "../components/ui/button";
@@ -23,7 +22,6 @@ const useSession = ({ client, sessionRef }: Props) =>
 export function CloudThreadBreadcrumb(props: Props) {
   const t = useWebT();
   const session = useSession(props);
-  // The name a person gave the row.
   const marks = useSyncExternalStore(subscribeCloudMarks, readCloudMarks);
   if (!session) return null;
   const { label } = cloudProviderMeta(session.providerId);

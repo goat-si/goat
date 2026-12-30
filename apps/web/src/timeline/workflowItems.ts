@@ -8,7 +8,6 @@ interface Goat2ItemFacts {
   readonly trigger?: ContinuationTrigger | undefined;
 }
 
-/** The decoded item with the workflow facts of the host's own item. */
 export function withWorkflowFacts(encoded: object, decoded: OrchestrationV2ProjectedTurnItem): OrchestrationV2ProjectedTurnItem {
   const { workflow, trigger } = encoded as Goat2ItemFacts;
   if (workflow === undefined && trigger === undefined) return decoded;
@@ -16,7 +15,6 @@ export function withWorkflowFacts(encoded: object, decoded: OrchestrationV2Proje
   return { ...decoded, item: { ...decoded.item, ...facts } } as OrchestrationV2ProjectedTurnItem;
 }
 
-/** The workflow run a subagent item is, if it is one. */
 export function workflowOfItem(item: OrchestrationV2TurnItem): WorkflowRunSnapshot | undefined {
   return item.type === "subagent" ? (item as Goat2ItemFacts).workflow : undefined;
 }
@@ -37,11 +35,8 @@ export function backgroundWakeOf(item: OrchestrationV2TurnItem | undefined): Bac
   return WAKE_TEXT.test(item.message) ? { trigger: null } : null;
 }
 
-/**
- * Puts the running rows, drawn after the `settled` first ones, where their finished item will stand: over the row they
- * already have, or after the last row of the run that started them. A row then never jumps when its work ends. The rows
- * around it keep their identity, so a progress update draws one row.
- */
+// Keep running native subagents in their existing slot or beside their originating run to avoid
+// jumps on completion. Preserve neighboring row identities so progress redraws only the changed row.
 export function placeRunningRows(
   items: ReadonlyArray<OrchestrationV2ProjectedTurnItem>,
   settled: number,

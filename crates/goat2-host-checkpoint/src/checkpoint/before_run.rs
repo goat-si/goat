@@ -26,13 +26,8 @@ impl CheckpointService {
         self.before_run_with(thread, cwd, run_id, previous).await;
     }
 
-    /// 'previous': the run before this one by the thread's durable log (the actor reads it before
-    /// it writes this run's 'run.started'). Only the previous run's own sealed checkpoint, or a
-    /// baseline taken at this start, is this run's start: an index that is missing, older than the
-    /// refs, or never got the previous run (a host that stopped, a folder misread as no repository)
-    /// can never make another run's checkpoint stand in for it (final reviews r3-r5). Only before
-    /// the first run may the folder be taken as turn 0, the base of the Thread scope (final
-    /// review r2).
+    /// Read `previous` from the durable log before `run.started`. Only that run's sealed
+    /// checkpoint or a fresh baseline can anchor this run. Reserve turn zero for the first.
     pub async fn before_run_with(
         &self,
         thread: &ThreadId,
@@ -40,18 +35,13 @@ impl CheckpointService {
         run_id: &RunId,
         previous: PreviousRun,
     ) {
-        // Never allow a turn to start concurrently with an in-flight checkpoint restore on the
-        // same folder, one inside it or one around it, even if the restore runs longer than the 5 s
-        // baseline budget (R2 P1-1); a restore that begins meanwhile waits for this start (#3703).
+        // Overlapping starts and restores exclude each other even beyond the baseline budget.
         let _starting = self.enter_start(cwd).await;
         self.before_run_marked(thread, cwd, run_id, previous).await;
     }
 
-    /// [Self::before_run_with] on its own task, tracked with the end-of-run seals: host shutdown
-    /// waits for it (bounded), then stops it at its next await, so none runs after
-    /// [Self::shutdown] returns. The start is marked under way in its folder first
-    /// ([StartTask::marked]); then `after`, the checkpoint of an earlier start of the same thread
-    /// that is still running, is waited for, so one thread's checkpoints run in order.
+    /// Mark the start before waiting for earlier starts in this thread. Shutdown tracks
+    /// and drains these tasks alongside seals.
     pub fn spawn_before_run(
         self: &Arc<Self>,
         thread: &ThreadId,
@@ -67,7 +57,6 @@ impl CheckpointService {
         let (thread, cwd, run_id) = (thread.clone(), cwd.to_owned(), run_id.clone());
         let mut stop_rx = self.stopped.subscribe();
         let task = tokio::spawn(async move {
-            // Dropped when the task ends, however it ends: [StartTask::finished] returns then.
             let _done = done_tx;
             if registered.await.is_err() {
                 return;
@@ -93,7 +82,6 @@ impl CheckpointService {
             }
         }
         match task {
-            // Shutdown came first: the task never starts (`registered_tx` is dropped).
             Some(task) => task.abort(),
             None => {
                 let _ = registered_tx.send(());
@@ -105,7 +93,6 @@ impl CheckpointService {
         }
     }
 
-    /// The pre-run checkpoint once the start is marked under way in its folder.
     pub(super) async fn before_run_marked(
         &self,
         thread: &ThreadId,
@@ -118,26 +105,13 @@ impl CheckpointService {
         if self.fenced() {
             return;
         }
-        // A new run start: an Undo can no longer re-apply a revert it took back (its undo ref goes).
         self.update_reverts(thread, reverts::Reverts::run_started);
-        // Preserve any prior rollback undo snapshot into a 30-day rescue ref before deleting the
-        // active undo ref so active Undo expires on new turns while the pre-revert tree is never
-        // orphaned for git GC.
         self.last_restored
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(thread);
-        if !cwd.trim().is_empty() {
-            let path = Path::new(cwd);
-            restore::archive_and_delete_undo_ref(path, &undo_ref(thread.as_str())).await;
-            restore::delete_undo_ref(path, &restored_ref(thread.as_str())).await;
-            // A checkpoint restore's redo record cannot bring back files over the new turn's edits.
-            restore::delete_undo_ref(path, &redo_ref(thread.as_str())).await;
-        }
         let start = self.settle_and_baseline(thread, cwd, &previous).await;
-        // The run's turn is reserved as it starts (a file write, no git): a run that never reaches
-        // its end capture (a host restart settles it, the engine refuses its start) still owns its
-        // turn and reads unavailable, never an earlier run's (final review r1).
+        // Reserve now so even an interrupted run owns its turn and cannot show an older one.
         if self
             .not_repositories
             .lock()
@@ -198,6 +172,21 @@ impl CheckpointService {
             });
             self.finish_seal(thread, &run_id);
             self.count_baseline_timeout(&cwd, true);
+            if !cwd.as_os_str().is_empty()
+                && !self
+                    .not_repositories
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .contains(&cwd)
+            {
+                restore::cleanup_thread_revert_refs(
+                    &cwd,
+                    &undo_ref(thread.as_str()),
+                    &restored_ref(thread.as_str()),
+                    &redo_ref(thread.as_str()),
+                )
+                .await;
+            }
             return None;
         }
         let timeouts = *self
@@ -206,9 +195,7 @@ impl CheckpointService {
             .unwrap_or_else(|e| e.into_inner())
             .get(&cwd)
             .unwrap_or(&0);
-        // Repeated timeouts skip only a new baseline capture; the previous run's own checkpoint is
-        // still found and reused (v1 looks for the existing checkpoint before its skip check,
-        // CheckpointService.ts:304-321; final review r6).
+        // Repeated timeouts skip fresh captures only. Reuse a sealed predecessor if possible.
         let fresh = timeouts < BASELINE_TIMEOUTS_BEFORE_SKIP;
         let (captured, start) = match tokio::time::timeout_at(
             deadline,
@@ -218,6 +205,21 @@ impl CheckpointService {
         {
             Err(_) => {
                 tracing::warn!(target: "goat2_host_checkpoint::checkpoint", thread = %thread.as_str(), "checkpoint baseline timed out; starting without a baseline");
+                if !cwd.as_os_str().is_empty()
+                    && !self
+                        .not_repositories
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .contains(&cwd)
+                {
+                    restore::cleanup_thread_revert_refs(
+                        &cwd,
+                        &undo_ref(thread.as_str()),
+                        &restored_ref(thread.as_str()),
+                        &redo_ref(thread.as_str()),
+                    )
+                    .await;
+                }
                 (Some(true), None)
             }
             Ok(done) => done,
@@ -240,9 +242,7 @@ impl CheckpointService {
         }
     }
 
-    /// The seal of 'run_id' is over in this host: readers stop waiting for it, and a list read it
-    /// crossed reads again. What it left (a ref, or a reservation marked as not taken) is on disk
-    /// before this runs.
+    /// Signal readers only after persisting the ref or reservation status. Retry overlapping reads.
     pub(super) fn finish_seal(&self, thread: &ThreadId, run_id: &RunId) {
         let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(p) = pending.get(thread).filter(|p| p.run_id == *run_id) {
@@ -253,8 +253,7 @@ impl CheckpointService {
         *ended.entry(thread.clone()).or_default() += 1;
     }
 
-    /// The start of the coming run: (whether a capture ran and git timed out in it, the start's
-    /// turn number). 'fresh': whether a new baseline may be captured.
+    /// Returns the Git timeout flag and start turn. `fresh` permits a new capture.
     pub(super) async fn baseline(
         &self,
         thread: &ThreadId,
@@ -269,11 +268,6 @@ impl CheckpointService {
         let _thread_guard = thread_lock.lock().await;
         let lock = self.lock_for(cwd).await;
         let _guard = lock.lock().await;
-        // Starting a new run invalidates any prior rollback undo snapshot so clicking Undo later
-        // cannot silently overwrite the new turn's edits, while keeping the commit in a rescue ref.
-        restore::archive_and_delete_undo_ref(cwd, &undo_ref(thread.as_str())).await;
-        restore::delete_undo_ref(cwd, &restored_ref(thread.as_str())).await;
-        restore::delete_undo_ref(cwd, &redo_ref(thread.as_str())).await;
         self.live_snapshots
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -282,21 +276,29 @@ impl CheckpointService {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(thread);
-        // The refs are written into the file first (under the thread lock, as the seal does), so the
-        // reservation this run takes next comes after every turn another run holds: a stale index
-        // never gives a new run a number an older run's ref already has (final review r3).
-        let index = self.index(thread, cwd).await;
+        // Merge refs and any undo/restored/redo refs in a single `for-each-ref` call.
+        let (index, reverts, ref_turns) = self.index_with_reverts(thread, cwd).await;
+        if !reverts.is_empty() {
+            let u = undo_ref(thread.as_str());
+            let r = restored_ref(thread.as_str());
+            let d = redo_ref(thread.as_str());
+            restore::cleanup_present_revert_refs(
+                cwd,
+                &u,
+                reverts.undo.as_deref(),
+                reverts.restored.then_some(r.as_str()),
+                reverts.redo.then_some(d.as_str()),
+            )
+            .await;
+        }
         self.persist_merged(thread, &index);
         let reusable = match previous {
-            // The previous run's own checkpoint (found by its run trailer, so also after the index
-            // was lost) is the folder it left; a run without one (cancelled, failed, stopped, never
-            // reserved) leaves the folder unknown and a baseline is taken now.
+            // Match the run trailer even after index loss. Otherwise capture a fresh baseline.
             PreviousRun::Run(prev) => index
                 .turns
                 .iter()
                 .find(|t| t.run_id.as_ref() == Some(prev) && t.commit.is_some())
                 .map(|t| t.turn),
-            // Before the first run: the thread's own turn 0, when an earlier start already took it.
             PreviousRun::None => index
                 .turns
                 .iter()
@@ -305,10 +307,7 @@ impl CheckpointService {
             PreviousRun::Unreadable => None,
         };
         if let Some(turn) = reusable
-            && matches!(
-                capture::resolve_commit(cwd, &checkpoint_ref(thread.as_str(), turn)).await,
-                Ok(Some(_))
-            )
+            && ref_turns.contains(&turn)
         {
             return (None, Some(turn));
         }
@@ -316,11 +315,8 @@ impl CheckpointService {
             tracing::warn!(target: "goat2_host_checkpoint::checkpoint", thread = %thread.as_str(), "checkpoint baseline skipped after repeated capture timeouts");
             return (None, None);
         }
-        // A fresh number past every turn (a reserved turn is never filled in later; a ref already
-        // there is another start). Turn 0 is the folder before the thread's first run only; a later
-        // run's baseline in a thread that has none (its folder became a repository later, or the
-        // first baseline failed) takes a later number, so the Thread scope stays unavailable instead
-        // of starting late.
+        // Never fill a reserved turn. A late baseline must leave turn zero missing so the
+        // Thread scope cannot silently omit earlier changes.
         let first = *previous == PreviousRun::None;
         let target = match index.last_turn() {
             None if first => 0,
@@ -378,5 +374,63 @@ impl CheckpointService {
             })
         });
         (Some(timed_out), start)
+    }
+}
+
+#[cfg(test)]
+mod before_run_perf_tests {
+    use super::*;
+    use crate::checkpoint::tests::{Fixture, write};
+
+    #[tokio::test]
+    async fn before_run_eliminates_duplicate_and_unnecessary_undo_git_spawns() {
+        let fx = Fixture::new();
+
+        let before_t0 = git_probe::started(&fx.repo).len();
+        fx.svc
+            .before_run(&fx.thread, fx.cwd(), &RunId::new("run-1"))
+            .await;
+        let t0_spawns = &git_probe::started(&fx.repo)[before_t0..];
+        assert!(
+            !t0_spawns.iter().any(|s| s.contains("update-ref -d")),
+            "clean Turn 0 must not spawn unconditional undo/restored/redo deletes: {t0_spawns:?}"
+        );
+        assert!(
+            t0_spawns.len() <= 10,
+            "clean Turn 0 spawned too many git processes ({}): {t0_spawns:?}",
+            t0_spawns.len()
+        );
+        write(&fx.repo, "a.txt", "turn1\n");
+        fx.svc.after_run(&fx.thread, fx.cwd(), &RunId::new("run-1"));
+        fx.settle().await;
+
+        let before_t2 = git_probe::started(&fx.repo).len();
+        fx.svc
+            .before_run(&fx.thread, fx.cwd(), &RunId::new("run-2"))
+            .await;
+        let t2_spawns = &git_probe::started(&fx.repo)[before_t2..];
+        assert!(
+            !t2_spawns.iter().any(|s| s.contains("update-ref -d")),
+            "Turn 2 without revert must not spawn undo/restored/redo deletes: {t2_spawns:?}"
+        );
+        assert!(
+            t2_spawns.len() <= 2,
+            "Turn 2 with reusable checkpoint must use at most 2 git spawns (got {}): {t2_spawns:?}",
+            t2_spawns.len()
+        );
+
+        write(&fx.repo, "a.txt", "turn2\n");
+        fx.svc.after_run(&fx.thread, fx.cwd(), &RunId::new("run-2"));
+        fx.settle().await;
+        let restored = fx
+            .svc
+            .restore_checkpoint(&fx.thread, fx.cwd(), 0)
+            .await
+            .expect("restore turn 0");
+        assert!(restored.undo_available);
+        assert_eq!(
+            std::fs::read_to_string(fx.repo.join("a.txt")).unwrap(),
+            "one\ntwo\nthree\n"
+        );
     }
 }

@@ -1,11 +1,8 @@
-// GOAT Artifacts P1-D: the rail's Artifacts destination (mode "artifacts"), the artifact library over every machine the
-// host reaches (docs/design/artifacts-library.md). Browsing, the sidebar sorts the library into views, purposes, kinds,
-// projects and machines and the well lists what is left of it; with an artifact open (the page's own panel fills the
-// well, owner 2026-12-09) the sidebar lists the same artifacts, so the next one is a click away. Nothing opens by itself.
+// Keep the same filtered list in the sidebar while viewing an artifact. Opening the library selects nothing.
 import { useState, type KeyboardEvent, type ReactNode } from "react";
 import type { MachineRef } from "@goat2/contracts-rs";
 import { openArtifactInThreadPanel, replaceArtifactInThreadPanel, SidebarResizeHandle, useThreadPanelArtifact, useThreadRightPanel, useThreadSidebarWidth, V1Boundary, V1ThreadRightPanel } from "../surfaces.ts";
-import { libraryFilterKey } from "../host/artifacts.ts";
+import { libraryFilterKey } from "@goat2/client";
 import { useClient } from "../host/HostProvider.tsx";
 import { useWebT } from "../i18n/index.ts";
 import { useStableCallback } from "../lib/useLatest.ts";
@@ -34,7 +31,6 @@ export interface ArtifactsModeProps {
   readonly top: ReactNode;
   readonly rail: ReactNode;
   readonly wrapSidebar?: ((content: ReactNode) => ReactNode) | null | undefined;
-  /** The title of a project on this machine. */
   readonly projectTitle: (machine: MachineRef | null, projectId: string) => string | null;
   readonly now: () => Date;
 }

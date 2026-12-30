@@ -7,12 +7,8 @@ import type { TimelineViewport } from "./timelineViewport";
 // still. Past this many frames the list's own end maintenance takes over.
 const SETTLE_MAX_FRAMES = 60;
 
-/**
- * Index and end scrolling start from estimated row sizes, so they can stop
- * short of a tall row. Corrects against the DOM until the viewport holds the
- * target for two layout frames, the frame budget runs out, the caller cancels,
- * or the target disappears.
- */
+/** Estimated sizes can undershoot tall rows.
+ * Check the DOM for two stable frames within the budget unless cancelled or the target disappears. */
 export function settleListScroll(
   list: Pick<LegendListRef, "getScrollableNode" | "scrollToOffset">,
   target: (element: HTMLElement) => number | undefined,
@@ -45,12 +41,7 @@ export function settleListScroll(
 export const measuredEndOffset = (element: HTMLElement) =>
   element.scrollHeight - element.clientHeight;
 
-/**
- * Scrolls a newly shown thread back to where the user left it, or to its end,
- * and reports the thread positioned once the saved row settles. Any navigation
- * on the viewport cancels it where it is. Returns the cancel for the
- * operation's owner.
- */
+/** Restore the saved row or end, yielding immediately to viewport navigation. */
 export function startTimelinePositionRestore({
   list,
   viewport,
@@ -68,11 +59,7 @@ export function startTimelinePositionRestore({
   readonly listOpenedOn: string | null;
   readonly rememberedPosition: RememberedTimelinePosition | undefined;
   readonly citationPending: boolean;
-  /**
-   * Find was open when the list started showing the thread. Opening find is
-   * navigation, so follow lets go; the thread still opens where it was left,
-   * and MessagesTimeline holds find's reveal until this reports it positioned.
-   */
+  /** An already open Find releases follow but waits for the saved position to settle before revealing its match. */
   readonly releaseForFind: boolean;
   readonly onPositioned: (identity: string) => void;
 }): () => void {

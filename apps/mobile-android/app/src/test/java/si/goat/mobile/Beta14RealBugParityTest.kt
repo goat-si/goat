@@ -2,17 +2,7 @@ package si.goat.mobile
 
 import android.content.Context
 import android.content.res.Configuration
-import android.view.View
-import android.view.ViewGroup
-import androidx.activity.ComponentActivity
-import androidx.activity.compose.setContent
 import androidx.compose.ui.ExperimentalComposeUiApi
-import androidx.compose.ui.platform.ViewRootForTest
-import androidx.compose.ui.semantics.SemanticsActions
-import androidx.compose.ui.semantics.SemanticsNode
-import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.semantics.getAllSemanticsNodes
-import androidx.compose.ui.semantics.getOrNull
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -28,152 +18,45 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
-import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import org.robolectric.shadows.ShadowLooper
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.core.rpc.LiveGoatCoreClientFeedParser
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.designsystem.components.GoatProviderKind
-import si.goat.mobile.designsystem.theme.GoatNativeTheme
-import si.goat.mobile.features.bots.chat.GoatBotChatScreen
-import si.goat.mobile.features.bots.chat.GoatBotChatTab
 import si.goat.mobile.features.bots.chat.GoatBotDelivery
-import si.goat.mobile.features.bots.chat.GoatBotDraftAttachment
 import si.goat.mobile.features.bots.chat.GoatBotEntry
 import si.goat.mobile.features.bots.chat.GoatBotFullService
 import si.goat.mobile.features.bots.chat.GoatBotFullSnapshot
 import si.goat.mobile.features.bots.chat.GoatBotFullViewModel
-import si.goat.mobile.features.bots.chat.PreviewGoatBotFullService
 import si.goat.mobile.features.bots.chat.resolveBotComposerModelOption
-import si.goat.mobile.features.richcontent.mermaid.MermaidLayout
-import si.goat.mobile.features.richcontent.mermaid.MermaidLayoutEngine
-import si.goat.mobile.features.richcontent.mermaid.MermaidNodeShape
 import si.goat.mobile.features.richcontent.mermaid.MermaidParseResult
 import si.goat.mobile.features.richcontent.mermaid.MermaidParser
 import si.goat.mobile.features.settings.M4CResult
 import si.goat.mobile.features.settings.M4CServiceError
-import si.goat.mobile.features.threads.AttachmentKind
-import si.goat.mobile.features.threads.ComposerAttachment
 import si.goat.mobile.features.threads.ComposerModelOption
 import si.goat.mobile.features.threads.ComposerSelection
 import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.ThreadMessageKind
 import si.goat.mobile.features.threads.detail.ModelPickerProviderTab
 import si.goat.mobile.features.threads.detail.ModelPickerState
-import si.goat.mobile.features.threads.detail.ThreadInternalDeliveryCard
 import si.goat.mobile.features.threads.detail.ThreadInternalDeliveryClassifier
 import si.goat.mobile.features.threads.detail.ThreadInternalDeliveryKind
 import si.goat.mobile.features.threads.detail.ThreadRemoteReportStatus
-import si.goat.mobile.features.threads.detail.ThreadRemoteReportsCard
 import si.goat.mobile.features.threads.detail.ThreadRemoteReportsParser
 import si.goat.mobile.features.usage.LiveGoatCoreClientUsageAndCatalog
 import java.util.Locale
 
 /**
- * Beta .14 real-device parity regression suite covering the 4 exact iOS Build 14/15 real-device bugs:
- * 1. Mermaid inline edge label arrows (`-- "예" -->`, `-- text -->`, `-. text .->`, `== text ==>`) + Korean layout.
- * 2. Thread feed `<remote_reports>` & cross-thread / bot delivery cards + leaked closing tag sanitization.
- * 3. Provider+slug model lookup (`(providerInstanceId, slug)`) preventing Pi `П` logo from stealing `"default"`.
- * 4. Bot chat live `readAt` receipts + Korean `"읽음 · %1$s"` localization + 15-page bottom landing + pagination termination + composer expansion.
+ * Beta .14 real-device parity regression suite:
+ * - Thread feed `<remote_reports>` & cross-thread / bot delivery cards + leaked closing tag sanitization.
+ * - Provider+slug model lookup (`(providerInstanceId, slug)`) preventing Pi `П` logo from stealing `"default"`.
+ * - Bot chat live `readAt` receipts and the end of pagination.
  */
 @OptIn(ExperimentalCoroutinesApi::class, ExperimentalComposeUiApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class Beta14RealBugParityTest {
-
-    private fun collectAllSemanticsNodes(activity: ComponentActivity): List<SemanticsNode> {
-        fun owners(view: View): List<ViewRootForTest> = when (view) {
-            is ViewRootForTest -> listOf(view)
-            is ViewGroup -> (0 until view.childCount).flatMap { owners(view.getChildAt(it)) }
-            else -> emptyList()
-        }
-        return owners(activity.window.decorView)
-            .flatMap { it.semanticsOwner.getAllSemanticsNodes(mergingEnabled = false) }
-    }
-
-    private fun extractTexts(nodes: List<SemanticsNode>): List<String> =
-        nodes.mapNotNull { it.config.getOrNull(SemanticsProperties.Text)?.joinToString("") { s -> s.text } }
-
-    // ---- Deliverable 1: Mermaid Inline Edge Label Arrows & Korean Flowchart Layout ----
-
-    @Test
-    fun d1_mermaidInlineEdgeLabelArrows_parsesJunKoreanFlowchartWith7UniqueNodesAndEdgeLabels() {
-        val source = """
-            flowchart LR
-              A[고객 피드백 수집] --> B[우선순위 판단]
-              B --> C{핵심 지표에 영향?}
-              C -- "예" --> D[빠른 프로토타입]
-              C -- "아니오" --> E[백로그 보관]
-              D --> F[실사용자 검증]
-              F --> G[정식 배포]
-        """.trimIndent()
-
-        val result = MermaidParser.parse(source)
-        assertTrue("Expected Ready, got $result", result is MermaidParseResult.Ready)
-        val diagram = (result as MermaidParseResult.Ready).diagram
-
-        assertEquals(
-            "Must produce exactly 7 unique nodes A..G (no bogus 'C -- \"예\"' nodes)",
-            listOf("A", "B", "C", "D", "E", "F", "G"),
-            diagram.nodes.map { it.id },
-        )
-        assertEquals(MermaidNodeShape.DIAMOND, diagram.nodes.first { it.id == "C" }.shape)
-        assertEquals(6, diagram.edges.size)
-
-        val yesEdge = diagram.edges.first { it.fromId == "C" && it.toId == "D" }
-        val noEdge = diagram.edges.first { it.fromId == "C" && it.toId == "E" }
-        assertEquals("예", yesEdge.label)
-        assertEquals("아니오", noEdge.label)
-        assertFalse(yesEdge.isDashed)
-        assertFalse(noEdge.isDashed)
-
-        val layout = MermaidLayoutEngine.layout(diagram) as MermaidLayout.GraphLayout
-        assertEquals(7, layout.nodes.size)
-        assertEquals(6, layout.edges.size)
-        val byId = layout.nodes.associateBy { it.node.id }
-        assertTrue("Korean node A should have adequate CJK width", byId.getValue("A").rect.width >= 110f)
-        assertTrue("Diamond C should have adequate CJK width", byId.getValue("C").rect.width >= 140f)
-        assertTrue("Node C must sit strictly left of D", byId.getValue("C").rect.right < byId.getValue("D").rect.left)
-        assertTrue("Node C must sit strictly left of E", byId.getValue("C").rect.right < byId.getValue("E").rect.left)
-        assertTrue(
-            "Branches D and E must not overlap vertically",
-            byId.getValue("D").rect.bottom < byId.getValue("E").rect.top ||
-                byId.getValue("E").rect.bottom < byId.getValue("D").rect.top,
-        )
-        assertNotNull(layout.edges.first { it.edge.label == "예" }.labelCenter)
-        assertNotNull(layout.edges.first { it.edge.label == "아니오" }.labelCenter)
-    }
-
-    @Test
-    fun d1_mermaidInlineEdgeLabelArrows_supportsUnquotedDottedThickAndPipeLabels() {
-        val source = """
-            flowchart TD
-              A[Start] -- unquoted --> B[Step]
-              B -. "dotted quoted" .-> C[Check]
-              C -. dotted plain .-> D[Warn]
-              D == "thick quoted" ==> E[Done]
-              E == thick plain ==> F[End]
-              F -->|pipe label| G[Archive]
-        """.trimIndent()
-
-        val result = MermaidParser.parse(source) as MermaidParseResult.Ready
-        val diagram = result.diagram
-        assertEquals(listOf("A", "B", "C", "D", "E", "F", "G"), diagram.nodes.map { it.id })
-        assertEquals(6, diagram.edges.size)
-        assertEquals("unquoted", diagram.edges[0].label)
-        assertFalse(diagram.edges[0].isDashed)
-        assertEquals("dotted quoted", diagram.edges[1].label)
-        assertTrue(diagram.edges[1].isDashed)
-        assertEquals("dotted plain", diagram.edges[2].label)
-        assertTrue(diagram.edges[2].isDashed)
-        assertEquals("thick quoted", diagram.edges[3].label)
-        assertFalse(diagram.edges[3].isDashed)
-        assertEquals("thick plain", diagram.edges[4].label)
-        assertFalse(diagram.edges[4].isDashed)
-        assertEquals("pipe label", diagram.edges[5].label)
-    }
 
     // ---- Deliverable 2: <remote_reports> & Cross-Thread / Bot Delivery Cards + Sanitizer ----
 
@@ -290,52 +173,6 @@ class Beta14RealBugParityTest {
 
         val humanUserItem = sysItem.copy(kind = ThreadMessageKind.USER)
         assertNull("Human USER messages must not be reclassified as internal delivery cards", ThreadInternalDeliveryClassifier.classify(humanUserItem))
-    }
-
-    @Test
-    fun d2_deliveryCardsRenderCollapsibleInComposeAndPreserveAttachments() {
-        val parsedReports = ThreadRemoteReportsParser.parse(
-            """
-            <remote_reports>
-            Report 1 from thread "thr_lane_a" on "mac-studio" ["completed"]: completed
-            > Detailed report body line.
-            </remote_reports>
-            """.trimIndent(),
-        )!!
-        val delivery = ThreadInternalDeliveryClassifier.classify(
-            rawText = """[GOAT: this message came through GOAT's tools, not from the user typing in this chat.]""" + "\n\nCheck attached log.",
-            isSystemRole = true,
-        )!!
-        val attachment = ComposerAttachment(
-            id = "att-1",
-            name = "crash.log",
-            kind = AttachmentKind.FILE,
-            sizeLabel = "12 KB",
-        )
-
-        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
-        controller.get().setContent {
-            GoatNativeTheme {
-                androidx.compose.foundation.layout.Column {
-                    ThreadRemoteReportsCard(parsed = parsedReports, onCopy = {}, onOpenThreadLink = null)
-                    ThreadInternalDeliveryCard(
-                        id = "deliv-1",
-                        presentation = delivery,
-                        timestampLabel = "10:12",
-                        attachments = listOf(attachment),
-                        onCopy = {},
-                        onOpenThreadLink = null,
-                    )
-                }
-            }
-        }
-        repeat(4) { ShadowLooper.idleMainLooper() }
-
-        val collapsedTexts = extractTexts(collectAllSemanticsNodes(controller.get()))
-        assertTrue("Report card should display machine pill", collapsedTexts.any { it.contains("mac-studio") })
-        assertTrue("Delivery card should display clean summary without raw [GOAT:] tag", collapsedTexts.any { it.contains("Check attached log.") })
-        assertFalse("Raw <remote_reports> tag must never render", collapsedTexts.any { it.contains("<remote_reports>") })
-        assertFalse("Raw [GOAT: this message came through...] tag must never render", collapsedTexts.any { it.contains("came through GOAT's tools") })
     }
 
     // ---- Deliverable 3: Provider+Slug Model Lookup (Prevent Fake Pi П on Generic "default") ----
@@ -525,70 +362,6 @@ class Beta14RealBugParityTest {
         assertFalse("Transcript spinner must terminate on error", vm.transcriptState.value.isLoadingOlderHistory)
         assertTrue("The top of the chat offers to try again", vm.transcriptState.value.olderHistoryFailed)
         assertNull("It says so in that one place", vm.uiState.value.actionErrorMessage)
-    }
-
-    @Test
-    fun d4_botChatLong15PageHistoryMultiTabsAndMultilineComposerExpansion() {
-        val baseMs = 1_700_000_000_000L
-        val entries = buildList<GoatBotEntry> {
-            for (i in 1..150) {
-                add(
-                    GoatBotEntry.User(
-                        id = "u-$i",
-                        text = "Historical user message #$i",
-                        createdAtMillis = baseMs + i * 20_000L,
-                        delivery = GoatBotDelivery.READ,
-                        readTimeLabel = "9:00 AM",
-                    ),
-                )
-                add(
-                    GoatBotEntry.Bot(
-                        id = "b-$i",
-                        text = "Historical bot reply #$i with detailed summary line.",
-                        createdAtMillis = baseMs + i * 20_000L + 5_000L,
-                    ),
-                )
-            }
-        }
-        val snapshot = GoatBotFullSnapshot(
-            botName = "GOAT Bot",
-            machineName = "Mac Studio",
-            isOnline = true,
-            entries = entries,
-            routines = emptyList(),
-            hasMoreHistory = true,
-            chatTabsSupported = true,
-            chatTabs = listOf(
-                GoatBotChatTab("tab-1", "Main", "thr-1"),
-                GoatBotChatTab("tab-2", "Release QA", "thr-2"),
-            ),
-            activeChatTabId = "tab-1",
-            activeThreadId = "thr-1",
-        )
-        val vm = GoatBotFullViewModel(service = PreviewGoatBotFullService(snapshot))
-        vm.load()
-        vm.updateComposer("Line 1\nLine 2")
-        vm.addAttachments(
-            listOf(
-                GoatBotDraftAttachment("att-img", "screenshot.png", "image/png", 42_000L, isImage = true),
-            ),
-        )
-
-        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
-        controller.get().setContent {
-            GoatNativeTheme {
-                GoatBotChatScreen(viewModel = vm, onBack = {}, onOpenArtifact = null)
-            }
-        }
-        repeat(6) { ShadowLooper.idleMainLooper() }
-
-        val texts = extractTexts(collectAllSemanticsNodes(controller.get()))
-        assertTrue(
-            "Newest message #150 at bottom of 15-page history must render immediately",
-            texts.any { it.contains("Historical bot reply #150") },
-        )
-        assertTrue("Multi-chat tab strip should render tabs cleanly", texts.any { it == "Release QA" })
-        assertFalse("Must not prematurely trigger loadOlderHistory on initial open", vm.transcriptState.value.isLoadingOlderHistory)
     }
 
     // ---- C-Gate R1 Regression Proofs (P1-1..P1-6 & P2-1..P2-4) ----

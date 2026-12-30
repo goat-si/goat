@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import { listenerAddress, readLanConnections as parseLanConnections } from "@goat2/client";
 import type { LanConnectionsStatus } from "@goat2/contracts-rs";
 import type { HostClient } from "../../host/client.ts";
 
@@ -6,7 +7,6 @@ type LanStore = { readonly subscribe: (cb: () => void) => () => void; readonly g
 const lanStores = new WeakMap<HostClient, LanStore>();
 const NO_LAN: LanStore = { subscribe: () => () => {}, get: () => null };
 
-/** host_status.lanConnections as an external store per client (as CodeJoinGate reads its capabilities). */
 function lanStore(client: HostClient | null): LanStore {
   if (client === null) return NO_LAN;
   const existing = lanStores.get(client);
@@ -30,20 +30,17 @@ export function useLanConnections(client: HostClient | null): LanConnectionsStat
   return useSyncExternalStore(store.subscribe, store.get, store.get);
 }
 
-/** The switch as this connection's host_status reports it; lan null in a status: a host without the switch. */
-export type LanRead = { readonly kind: "known"; readonly lan: LanConnectionsStatus | null } | { readonly kind: "timeout" } | { readonly kind: "aborted" };
-
-/**
- * Waits for this connection's host_status: between a (re)connect and the host's first status the feed holds null,
- * which must not read as "a host without the switch" (review r2: a cached phone capacity keeps Pair a device on screen
- * through a reconnect).
- */
-export function readLanConnections(client: HostClient, timeoutMs = 10_000, signal?: AbortSignal): Promise<LanRead> {
+function awaitClientWatch<Value, Result>(
+  watch: (cb: (value: Value) => void) => () => void,
+  match: (value: Value) => Result | null,
+  timeoutMs: number,
+  signal?: AbortSignal,
+): Promise<Result | { readonly kind: "timeout" } | { readonly kind: "aborted" }> {
   return new Promise((resolve) => {
     let done = false;
     let stop: (() => void) | null = null;
     const onAbort = () => finish({ kind: "aborted" });
-    const finish = (result: LanRead) => {
+    const finish = (result: Result | { readonly kind: "timeout" } | { readonly kind: "aborted" }) => {
       if (done) return;
       done = true;
       clearTimeout(timer);
@@ -58,15 +55,28 @@ export function readLanConnections(client: HostClient, timeoutMs = 10_000, signa
     }
     signal?.addEventListener("abort", onAbort);
     // The feed replays its latest frame at once, possibly before stop is assigned: stop it right after.
-    stop = client.watchHostStatus((status) => {
-      if (status !== null) finish({ kind: "known", lan: (status as { lanConnections?: LanConnectionsStatus }).lanConnections ?? null });
+    stop = watch((value) => {
+      const matched = match(value);
+      if (matched !== null) finish(matched);
     });
     if (done) stop();
   });
 }
 
-/** How waiting for Pen's direct listener ended: listening, a failed open (with Pen's error), no answer in time, or the
- * person left (aborted). */
+/** The switch as this connection's host_status reports it; lan null in a status: a host without the switch. */
+export type LanRead = { readonly kind: "known"; readonly lan: LanConnectionsStatus | null } | { readonly kind: "timeout" } | { readonly kind: "aborted" };
+
+/** Pairing can stay visible during reconnect.
+ * A null feed means support is unknown until this connection’s first host_status. */
+export function readLanConnections(client: HostClient, timeoutMs = 10_000, signal?: AbortSignal): Promise<LanRead> {
+  return awaitClientWatch(
+    (cb) => client.watchHostStatus(cb),
+    (status) => (status !== null ? { kind: "known" as const, lan: parseLanConnections(status) } : null),
+    timeoutMs,
+    signal,
+  );
+}
+
 export type ListenerWait =
   | { readonly kind: "listening" }
   | { readonly kind: "failed"; readonly message: string }
@@ -80,7 +90,7 @@ function listenerState(lan: LanConnectionsStatus | null): ListenerWait | null {
   if (lan.relayOnly === true && lan.mode !== "tailnet") return null;
   if (!lan.enabled && lan.mode !== "tailnet") return null;
   if (lan.direct === "failed") return { kind: "failed", message: lan.directError ?? "" };
-  return typeof lan.direct === "string" && lan.direct !== "off" && lan.direct.trim() !== "" ? { kind: "listening" } : null;
+  return typeof lan.direct === "string" && listenerAddress(lan.direct) !== null ? { kind: "listening" } : null;
 }
 
 /**
@@ -88,29 +98,5 @@ function listenerState(lan: LanConnectionsStatus | null): ListenerWait | null {
  * later (crates/goat2-host/src/pen_lan.rs reconcile), and an invite made before that names no address.
  */
 export function waitForLanListener(client: HostClient, timeoutMs = 15_000, signal?: AbortSignal): Promise<ListenerWait> {
-  return new Promise((resolve) => {
-    let done = false;
-    let stop: (() => void) | null = null;
-    const onAbort = () => finish({ kind: "aborted" });
-    const finish = (result: ListenerWait) => {
-      if (done) return;
-      done = true;
-      clearTimeout(timer);
-      signal?.removeEventListener("abort", onAbort);
-      stop?.();
-      resolve(result);
-    };
-    const timer = setTimeout(() => finish({ kind: "timeout" }), timeoutMs);
-    if (signal?.aborted) {
-      finish({ kind: "aborted" });
-      return;
-    }
-    signal?.addEventListener("abort", onAbort);
-    // The feed replays its latest frame at once, possibly before stop is assigned: stop it right after.
-    stop = client.watchLanConnections((lan) => {
-      const state = listenerState(lan);
-      if (state !== null) finish(state);
-    });
-    if (done) stop();
-  });
+  return awaitClientWatch((cb) => client.watchLanConnections(cb), listenerState, timeoutMs, signal);
 }

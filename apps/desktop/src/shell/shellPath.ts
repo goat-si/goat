@@ -1,6 +1,3 @@
-// Lifted from GOAT v1 packages/shared/src/shell.ts (origin/dev 916b5ccc1b2): trimNonEmpty, readUserLoginShell,
-// listLoginShellCandidates, normalizePathEntry, pathDelimiterForPlatform, normalizePathEntryForComparison,
-// sanitizePathEntry, mergePathValues, verbatim.
 import * as NodeOS from "node:os";
 
 const WINDOWS_PATH_DELIMITER = ";";

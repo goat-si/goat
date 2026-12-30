@@ -1,8 +1,9 @@
-(function (args) {
+(function (args, target) {
   // Types a secret, a login or a card into the page. Runs in the isolated world: the page's scripts cannot change the
   // prototypes, the origin check or the setter used here. The setter there also skips the accessor a framework puts on
   // the element, so its change tracker still holds the old value and it notices the input event.
-  // Desktop counterpart: AutomationCredentialFill.ts.
+  // args.id is a walker id. A host that resolved the element itself passes it as target. Without either, the focused
+  // field is meant. A username, password or card part that is not given is left alone.
   var reg = globalThis.__goat2_isolated_reg__;
   function lookup(id) {
     var ref = reg && reg.idToEl instanceof Map ? reg.idToEl.get(id) : null;
@@ -17,14 +18,19 @@
   function fail(error, locatorError) {
     return { error: error, locator_error: locatorError };
   }
-  var hasTarget = typeof args.id === "number";
-  var self = hasTarget ? lookup(args.id) : focused();
+  var hasTarget = Boolean(target) || typeof args.id === "number";
+  var self = target ? (target.isConnected ? target : null) : hasTarget ? lookup(args.id) : focused();
   if (hasTarget && !self) return fail("target_gone", { reason: "element_not_found" });
   if (!self && args.kind === "secret") return fail("field_mismatch", { reason: "element_not_found" });
   if (!self) self = document.body || document.documentElement;
   var view = self && self.ownerDocument && self.ownerDocument.defaultView;
   // self.origin is the document's real origin; location.origin still names the site inside a sandboxed frame.
-  if (!view || view.origin === "null" || view.origin !== args.origin || view.location.origin !== view.origin) return "origin_mismatch";
+  // Reading them in a document of another origin throws.
+  try {
+    if (!view || view.origin === "null" || view.origin !== args.origin || view.location.origin !== view.origin) return "origin_mismatch";
+  } catch (e) {
+    return "origin_mismatch";
+  }
 
   function attr(el, name) { return (el.getAttribute(name) || "").toLowerCase(); }
   function typeOf(el) { return (el.type || "text").toLowerCase(); }
@@ -89,6 +95,7 @@
   function answer(filled, wanted) {
     return { delivery: filled.length === 0 ? "none" : filled.length >= wanted ? "complete" : "partial", filledFields: filled };
   }
+  function given(value) { return value !== undefined && value !== null; }
   function notAField(el) { return hasTarget && ((el.tagName || "").toUpperCase() === "TEXTAREA" || el.isContentEditable); }
 
   if (typeof args.submitId === "number") {
@@ -123,7 +130,10 @@
     var at = innerInput(self, function (el) { return isPass(el) || isUser(el); });
     if (notAField(at)) return fail("field_mismatch", { reason: "field_type_mismatch" });
     // A sign-in component that holds its own fields is filled inside that component.
+    var wantsUser = given(args.username);
+    var wantsPass = given(args.password);
     var holds = hasTarget && at === self && Boolean(at.shadowRoot) && inputsUnder(at).some(isPass);
+    if (hasTarget && wantsPass && !wantsUser && !isPass(at) && !holds) return fail("field_mismatch", { reason: "field_type_mismatch" });
     var inputs = inputsUnder(holds ? at : scopeOf(at)).filter(isInput);
     var pass = isPass(at) ? at : inputs.find(isPass) || null;
     var user = isUser(at) ? at : inputs.find(function (el) {
@@ -132,11 +142,12 @@
     }) || null;
     for (var i = pass && !user ? inputs.indexOf(pass) - 1 : -1; i >= 0 && !user; i -= 1) if (isUser(inputs[i])) user = inputs[i];
     // Next to a username field in view, only a password field in view is this step's.
-    if (user && pass && pass !== at && !shown(pass) && shown(user)) pass = inputs.find(function (el) { return isPass(el) && shown(el); }) || null;
+    if (wantsPass && !wantsUser && !pass) return fail("field_mismatch", { reason: "element_not_found" });
+    if (wantsUser && user && pass && pass !== at && !shown(pass) && shown(user)) pass = inputs.find(function (el) { return isPass(el) && shown(el); }) || null;
     var typed = [];
-    if (user) { fill(user, args.username); typed.push("username"); }
-    if (pass) { fill(pass, args.password); typed.push("password"); }
-    return answer(typed, 2);
+    if (wantsUser && user) { fill(user, args.username); typed.push("username"); }
+    if (wantsPass && pass) { fill(pass, args.password); typed.push("password"); }
+    return answer(typed, Number(wantsUser) + Number(wantsPass));
   }
 
   var notCard = ["hidden", "submit", "button", "checkbox", "radio", "file", "reset", "image"];
@@ -145,7 +156,7 @@
   if (notAField(named)) return fail("field_mismatch", { reason: "field_type_mismatch" });
   var group = hasTarget && named === self && Boolean(named.shadowRoot) && inputsUnder(named).some(fillable);
   var controls = inputsUnder(group ? named : scopeOf(named)).filter(fillable);
-  if (hasTarget && fillable(named)) controls = [named].concat(controls.filter(function (el) { return el !== named; }));
+  var wanted = [args.number, args.expiryMonth, args.expiryYear, args.cvc, args.name].filter(given).length;
   var used = [];
   // Gift, loyalty, rewards and discount cards, coupons, promo codes and vouchers have numbers and codes too, and a
   // payment card must never land there. Every attribute is judged alone: words of two attributes never add up to one.
@@ -205,10 +216,13 @@
       return rules.paymentToo.test(words) && !rules.other.test(words.replace(rules.paymentToo, " "));
     });
   }
+  // The named field comes first when it is one for this part, or when this is the only part to fill.
   function find(token, pattern, refuses) {
     var free = controls.filter(function (el) { return used.indexOf(el) === -1 && !(refuses && refuses(el)); });
-    var found = free.find(function (el) { return attr(el, "autocomplete").trim().split(/\s+/).indexOf(token) !== -1; }) ||
-      free.find(function (el) { return pattern.test([attr(el, "autocomplete"), el.name, el.id, el.placeholder, el.getAttribute("aria-label")].join(" ").toLowerCase()); }) || null;
+    var hasToken = function (el) { return attr(el, "autocomplete").trim().split(/\s+/).indexOf(token) !== -1; };
+    var reads = function (el) { return pattern.test([attr(el, "autocomplete"), el.name, el.id, el.placeholder, el.getAttribute("aria-label")].join(" ").toLowerCase()); };
+    var own = hasTarget && free.indexOf(named) !== -1 && (hasToken(named) || reads(named) || (wanted === 1 && !refuses));
+    var found = own ? named : free.find(hasToken) || free.find(reads) || null;
     if (found) used.push(found);
     return found;
   }
@@ -218,15 +232,20 @@
     fill(el, value);
     done.push.apply(done, names);
   }
-  put(find("cc-number", /card.?num|cc.?num|cardnumber|\bpan\b/, isOtherCard), args.number, ["number"]);
-  var month = find("cc-exp-month", /exp.?month|cc.?month|\bmonth\b/);
-  var year = find("cc-exp-year", /exp.?year|cc.?year|\byear\b/);
+  var hasMonth = given(args.expiryMonth);
+  var hasYear = given(args.expiryYear);
+  if (given(args.number)) put(find("cc-number", /card.?num|cc.?num|cardnumber|\bpan\b/, isOtherCard), args.number, ["number"]);
+  var month = hasMonth ? find("cc-exp-month", /exp.?month|cc.?month|\bmonth\b/) : null;
+  var year = hasYear ? find("cc-exp-year", /exp.?year|cc.?year|\byear\b/) : null;
   put(month, args.expiryMonth, ["expMonth"]);
   put(year, args.expiryYear, ["expYear"]);
-  if (!month && !year) {
-    put(find("cc-exp", /cc.?exp|expir|mm\s*\/\s*yy/), args.expiryMonth.padStart(2, "0") + "/" + args.expiryYear.slice(-2), ["expMonth", "expYear"]);
+  if (!month && !year && (hasMonth || hasYear)) {
+    var parts = [];
+    if (hasMonth) parts.push(args.expiryMonth.padStart(2, "0"));
+    if (hasYear) parts.push(args.expiryYear.slice(-2));
+    put(find("cc-exp", /cc.?exp|expir|mm\s*\/\s*yy/), parts.join("/"), [].concat(hasMonth ? ["expMonth"] : [], hasYear ? ["expYear"] : []));
   }
-  put(find("cc-csc", /cvc|cvv|csc|security.?code/, isOtherCard), args.cvc, ["cvc"]);
-  put(find("cc-name", /card.?name|cardholder|name.?on.?card/), args.name, ["name"]);
-  return answer(done, 5);
+  if (given(args.cvc)) put(find("cc-csc", /cvc|cvv|csc|security.?code/, isOtherCard), args.cvc, ["cvc"]);
+  if (given(args.name)) put(find("cc-name", /card.?name|cardholder|name.?on.?card/), args.name, ["name"]);
+  return answer(done, wanted);
 })

@@ -139,7 +139,7 @@ final class Build26ForgeLinksTests: XCTestCase {
         XCTAssertNil(thread("https://github.com/goat-si/pen/pull/3"), "the thread belongs to another project")
     }
 
-    private struct LinkProbe: View {
+    struct LinkProbe: View {
         @Environment(\.openURL) private var openURL
         let capture: (OpenURLAction) -> Void
         var body: some View {

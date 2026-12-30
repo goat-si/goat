@@ -20,7 +20,6 @@ export interface MemoryFileEdit {
   /** Which edit this is. The answer of a save changes only the edit it was sent for. */
   readonly id: number;
   readonly text: string;
-  /** The saved text it goes on from. */
   readonly baseRevision: string | null;
   readonly baseContent: string;
   /** The file as it was then, for an editor whose file is gone by now. */
@@ -56,7 +55,6 @@ export interface MemorySaveEnd {
 let lastId = 0;
 export const newMemoryId = () => (lastId += 1);
 
-/** The saves without an answer yet. A record of a save that is not in here is over. */
 const running = new Set<number>();
 export const isRunning = (save: MemorySave | undefined): save is MemorySave => save !== undefined && running.has(save.id);
 
@@ -73,7 +71,6 @@ export function memoryPlaces(node: string | null, path: string | null) {
   };
 }
 
-/** The saves of one file on one machine, for the owner of the store. */
 export function memorySaves(store: KeptStore<unknown>, node: string | null, path: string) {
   const places = memoryPlaces(node, path);
   const update = <T>(place: string, change: (current: T | undefined) => T | undefined) => store.update(place, change as (current: unknown) => unknown);
@@ -81,7 +78,6 @@ export function memorySaves(store: KeptStore<unknown>, node: string | null, path
     update<MemoryFileEdit>(places.edit, (edit) => (edit?.id === id ? change(edit) : edit));
   const theEdit = () => store.get(places.edit) as MemoryFileEdit | undefined;
 
-  /** The file is no longer named as not saved. */
   const settle = () => update<readonly string[]>(places.notSaved, (files) => {
     if (!files?.includes(path)) return files;
     return files.length > 1 ? files.filter((file) => file !== path) : undefined;

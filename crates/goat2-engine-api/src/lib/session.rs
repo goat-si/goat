@@ -267,6 +267,9 @@ pub trait EngineSession: Send + Sync {
     /// driver may use the result to suppress only confirmed changes and retry a failed one.
     /// The host must call this after handling each session-level GoalUpdated event.
     fn goal_recorded(&self, _goal: Option<goat2_contracts::ProviderGoal>, _recorded: bool) {}
+    /// The id of the turn that starts next ([crate::goat_turn]), or None. Set before every start. A driver whose agent
+    /// has to name its turn in GOAT calls sends it with each message of the turn, steers too. Default: ignored.
+    fn set_goat_turn(&self, _goat_turn: Option<String>) {}
     /// Start a turn. `settings` carries the thread's current model and runtime mode, so a
     /// `change_thread` takes effect from the next run (Codex accepts both per turn).
     async fn start_turn(
@@ -550,4 +553,318 @@ pub enum ProgramStatus {
     /// Cannot tell (the driver does not track it, or the program does not resolve now): keep
     /// the session.
     Unknown,
+}
+
+/// Projects an MCP form-elicitation JSON Schema (`{ properties, required }`) into host-facing
+/// [goat2_contracts::UserInputQuestion] items so engine drivers share one projection contract.
+///
+/// Rejects malformed schemas whole (returns an empty `Vec`) when `schema` lacks an object
+/// `properties` map, `properties` is empty, or any property definition is not a JSON object so a
+/// broken schema is never partially projected with silently dropped fields.
+pub fn mcp_elicitation_form_questions(
+    schema: &serde_json::Value,
+    fallback_message: &str,
+) -> Vec<goat2_contracts::UserInputQuestion> {
+    use serde_json::Value;
+
+    let Some(props) = schema.get("properties").and_then(Value::as_object) else {
+        return Vec::new();
+    };
+    if props.is_empty() || !props.values().all(Value::is_object) {
+        return Vec::new();
+    }
+    let required: std::collections::HashSet<&str> = schema
+        .get("required")
+        .and_then(Value::as_array)
+        .map(|arr| arr.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    let prop_count = props.len();
+    props
+        .iter()
+        .map(|(key, field)| {
+            let header = field
+                .get("title")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(key.as_str())
+                .to_owned();
+            let question = field
+                .get("description")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_owned)
+                .unwrap_or_else(|| {
+                    if prop_count == 1 && !fallback_message.trim().is_empty() {
+                        fallback_message.to_owned()
+                    } else {
+                        header.clone()
+                    }
+                });
+            let mut options = Vec::new();
+            if let Some(one_of) = field.get("oneOf").and_then(Value::as_array) {
+                for entry in one_of {
+                    if let Some(val) = entry.get("const").and_then(Value::as_str) {
+                        let label = entry
+                            .get("title")
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.trim().is_empty())
+                            .unwrap_or(val)
+                            .to_owned();
+                        options.push(goat2_contracts::UserInputOption {
+                            label: label.clone(),
+                            description: label,
+                            value: Some(val.to_owned()),
+                            preview: None,
+                        });
+                    }
+                }
+            } else if let Some(enums) = field.get("enum").and_then(Value::as_array) {
+                let enum_names = field.get("enumNames").and_then(Value::as_array);
+                for (idx, val) in enums.iter().enumerate() {
+                    if let Some(v) = val.as_str() {
+                        let label = enum_names
+                            .and_then(|n| n.get(idx))
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.trim().is_empty())
+                            .unwrap_or(v)
+                            .to_owned();
+                        options.push(goat2_contracts::UserInputOption {
+                            label: label.clone(),
+                            description: label,
+                            value: Some(v.to_owned()),
+                            preview: None,
+                        });
+                    }
+                }
+            }
+            if options.is_empty() && field.get("type").and_then(Value::as_str) == Some("boolean") {
+                for (val, label) in [("true", "Yes"), ("false", "No")] {
+                    options.push(goat2_contracts::UserInputOption {
+                        label: label.to_owned(),
+                        description: label.to_owned(),
+                        value: Some(val.to_owned()),
+                        preview: None,
+                    });
+                }
+            }
+            let allow_custom_answer = options.is_empty();
+            let initial_answer = field.get("default").and_then(|v| match v {
+                Value::String(s) => Some(s.clone()),
+                Value::Bool(b) => Some(b.to_string()),
+                Value::Number(n) => Some(n.to_string()),
+                _ => None,
+            });
+            goat2_contracts::UserInputQuestion {
+                id: key.clone(),
+                header,
+                question,
+                options,
+                multi_select: Some(false),
+                allow_custom_answer: Some(allow_custom_answer),
+                initial_answer,
+                required: Some(required.contains(key.as_str())),
+            }
+        })
+        .collect()
+}
+
+/// Collects non-null `default` values from an MCP elicitation JSON Schema's `properties` map.
+pub fn mcp_elicitation_default_content(
+    schema: &serde_json::Value,
+) -> serde_json::Map<String, serde_json::Value> {
+    let mut out = serde_json::Map::new();
+    if let Some(props) = schema
+        .get("properties")
+        .and_then(serde_json::Value::as_object)
+    {
+        for (key, field) in props {
+            if let Some(def) = field.get("default").filter(|v| !v.is_null()) {
+                out.insert(key.clone(), def.clone());
+            }
+        }
+    }
+    out
+}
+
+/// Encodes user answers against an MCP elicitation JSON Schema, pre-populating schema defaults
+/// and applying fail-closed scalar type coercion (`boolean`, `integer`, finite `number`).
+///
+/// Unparseable values (e.g., `"maybe"` for boolean, `"1.5"` for integer, `"NaN"`/`"inf"` for
+/// number) are preserved verbatim rather than silently defaulted or truncated so upstream schema
+/// validation can reject them cleanly.
+pub fn mcp_elicitation_answers_to_content(
+    schema: &serde_json::Value,
+    answers: &serde_json::Map<String, serde_json::Value>,
+) -> serde_json::Map<String, serde_json::Value> {
+    use serde_json::Value;
+
+    let mut out = mcp_elicitation_default_content(schema);
+    let props = schema.get("properties").and_then(Value::as_object);
+    for (key, val) in answers {
+        let field_type = props
+            .and_then(|p| p.get(key))
+            .and_then(|f| f.get("type"))
+            .and_then(Value::as_str);
+        let coerced = match (field_type, val) {
+            (Some("boolean"), Value::String(s)) => match s.trim().to_ascii_lowercase().as_str() {
+                "true" | "yes" | "1" => Value::Bool(true),
+                "false" | "no" | "0" => Value::Bool(false),
+                _ => val.clone(),
+            },
+            (Some("integer"), Value::String(s)) => s
+                .trim()
+                .parse::<i64>()
+                .map(Value::from)
+                .unwrap_or_else(|_| val.clone()),
+            (Some("number"), Value::String(s)) => s
+                .trim()
+                .parse::<f64>()
+                .ok()
+                .and_then(serde_json::Number::from_f64)
+                .map(Value::Number)
+                .unwrap_or_else(|| val.clone()),
+            _ => val.clone(),
+        };
+        out.insert(key.clone(), coerced);
+    }
+    out
+}
+
+#[cfg(test)]
+mod mcp_elicitation_tests {
+    use super::{
+        mcp_elicitation_answers_to_content, mcp_elicitation_default_content,
+        mcp_elicitation_form_questions,
+    };
+    use serde_json::{Map, Value, json};
+
+    #[test]
+    fn projects_one_of_enum_boolean_and_defaults_and_fails_closed_on_invalid_schemas() {
+        assert!(mcp_elicitation_form_questions(&json!(null), "fallback").is_empty());
+        assert!(mcp_elicitation_form_questions(&json!({"properties": {}}), "fallback").is_empty());
+        assert!(
+            mcp_elicitation_form_questions(&json!({"properties": {"bad": 123}}), "fallback")
+                .is_empty()
+        );
+        // Mixed valid + non-object properties reject the whole schema (no partial projection).
+        assert!(
+            mcp_elicitation_form_questions(
+                &json!({"properties": {"name": {"type": "string"}, "token": 123}, "required": ["name", "token"]}),
+                "fallback"
+            )
+            .is_empty()
+        );
+
+        let single = json!({
+            "type": "object",
+            "properties": {
+                "target": { "type": "string", "title": "Target" }
+            },
+            "required": ["target"]
+        });
+        let q = mcp_elicitation_form_questions(&single, "Choose target");
+        assert_eq!(q.len(), 1);
+        assert_eq!(q[0].header, "Target");
+        assert_eq!(q[0].question, "Choose target");
+        assert_eq!(q[0].allow_custom_answer, Some(true));
+        assert_eq!(q[0].required, Some(true));
+
+        // Blank fallback falls back to header instead of producing an empty prompt.
+        let q_blank = mcp_elicitation_form_questions(&single, "   ");
+        assert_eq!(q_blank[0].question, "Target");
+
+        let multi = json!({
+            "type": "object",
+            "properties": {
+                "env": {
+                    "type": "string",
+                    "enum": ["staging", "prod"],
+                    "enumNames": ["Staging", ""]
+                },
+                "mode": {
+                    "type": "string",
+                    "oneOf": [
+                        { "const": "fast", "title": "Fast" },
+                        { "const": "safe", "title": " " }
+                    ],
+                    "default": "fast"
+                },
+                "dryRun": {
+                    "type": "boolean",
+                    "enum": [],
+                    "default": false
+                },
+                "retries": {
+                    "type": "integer",
+                    "default": 3
+                }
+            },
+            "required": ["env"]
+        });
+        let qs = mcp_elicitation_form_questions(&multi, "Ignored for multi");
+        assert_eq!(qs.len(), 4);
+        let by_id = |id: &str| qs.iter().find(|q| q.id == id).unwrap();
+        assert_eq!(by_id("env").options[0].label, "Staging");
+        assert_eq!(by_id("env").options[1].label, "prod");
+        assert_eq!(by_id("env").required, Some(true));
+        assert_eq!(by_id("mode").options[0].label, "Fast");
+        assert_eq!(by_id("mode").options[1].label, "safe");
+        assert_eq!(by_id("mode").initial_answer.as_deref(), Some("fast"));
+        assert_eq!(by_id("mode").allow_custom_answer, Some(false));
+        assert_eq!(by_id("dryRun").options.len(), 2);
+        assert_eq!(by_id("dryRun").options[0].value.as_deref(), Some("true"));
+        assert_eq!(by_id("dryRun").initial_answer.as_deref(), Some("false"));
+        assert_eq!(by_id("retries").initial_answer.as_deref(), Some("3"));
+        assert_eq!(by_id("retries").allow_custom_answer, Some(true));
+    }
+
+    #[test]
+    fn coerces_valid_scalars_and_fails_closed_on_invalid_or_non_finite_inputs() {
+        let schema = json!({
+            "type": "object",
+            "properties": {
+                "flag": { "type": "boolean", "default": false },
+                "flag2": { "type": "boolean" },
+                "badFlag": { "type": "boolean" },
+                "count": { "type": "integer", "default": 1 },
+                "badCount": { "type": "integer" },
+                "ratio": { "type": "number" },
+                "nanRatio": { "type": "number" },
+                "infRatio": { "type": "number" },
+                "untouched": { "type": "string", "default": "kept" },
+                "nullDef": { "type": "string", "default": null }
+            }
+        });
+        let defaults = mcp_elicitation_default_content(&schema);
+        assert_eq!(
+            Value::Object(defaults),
+            json!({"flag": false, "count": 1, "untouched": "kept"})
+        );
+
+        let mut answers = Map::new();
+        answers.insert("flag".into(), json!(" Yes "));
+        answers.insert("flag2".into(), json!("0"));
+        answers.insert("badFlag".into(), json!("maybe"));
+        answers.insert("count".into(), json!(" -42 "));
+        answers.insert("badCount".into(), json!("1.5"));
+        answers.insert("ratio".into(), json!("3.25"));
+        answers.insert("nanRatio".into(), json!("NaN"));
+        answers.insert("infRatio".into(), json!("inf"));
+
+        let content = mcp_elicitation_answers_to_content(&schema, &answers);
+        assert_eq!(
+            Value::Object(content),
+            json!({
+                "flag": true,
+                "flag2": false,
+                "badFlag": "maybe",
+                "count": -42,
+                "badCount": "1.5",
+                "ratio": 3.25,
+                "nanRatio": "NaN",
+                "infRatio": "inf",
+                "untouched": "kept"
+            })
+        );
+    }
 }

@@ -1,28 +1,9 @@
 use super::*;
-use crate::engine::fake::{FakeEngine, FakeScript};
-use crate::stall::StallRecorder;
-use crate::store::LaneAStore;
+use crate::core::tool_output_seal_tests::test_host;
 use goat2_contracts::{
     ContentStreamKind, EngineConfig, FollowUpMode, ItemCompleted, ItemId, LogEvent, ModelSelection,
     ProviderInstanceId, ThreadCreated, ThreadId, ThreadKind, TurnItemBody,
 };
-
-fn test_host(dir: &std::path::Path) -> Host {
-    let store: Arc<dyn crate::store::ThreadStore> = Arc::new(LaneAStore::open(dir).unwrap().0);
-    let opts = HostOptions::new(
-        dir.to_path_buf(),
-        1,
-        "ui-token".into(),
-        dir.display().to_string(),
-    );
-    Host::open(
-        opts,
-        store,
-        Arc::new(FakeEngine::new(FakeScript::default())),
-        StallRecorder::open(dir).unwrap(),
-    )
-    .unwrap()
-}
 
 fn new_thread() -> ThreadCreated {
     ThreadCreated {

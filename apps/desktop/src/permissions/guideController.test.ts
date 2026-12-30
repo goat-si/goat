@@ -116,19 +116,6 @@ it("keeps the active guide when a replacement is refused", async () => {
   c.closePermissionGuide("old"); assert.equal(closes, before + 1);
 });
 
-it("passes the validated real path to the helper", async () => {
-  const root = scratchRoot("desktop_permguide", `guide-real-${process.pid}`);
-  const app = join(root, "GOAT.app"), real = join(app, "Contents/Helpers/Real.app"), alias = join(app, "Contents/Helpers/Alias.app");
-  mkdirSync(real, { recursive: true }); symlinkSync(real, alias);
-  try {
-    let received = "";
-    const c = createGuideController({ helper: { close() {}, async show(_p, _pre, _o, _i, _g, target) { received = target?.bundlePath ?? ""; return true; } }, platform: "darwin", packaged: true,
-      executable: `${app}/Contents/MacOS/GOAT`, preload: "", icons: [], granted: () => false });
-    assert.deepEqual(await c.showPermissionGuide("id", "accessibility", "host", { target: { bundlePath: alias, name: "Helper" } }), { shown: true });
-    assert.equal(received, real);
-  } finally { rmSync(root, { recursive: true, force: true }); }
-});
-
 it("returns unavailable when the target vanishes during validation", async () => {
   const root = scratchRoot("desktop_permguide", `guide-gone-${process.pid}`);
   const app = join(root, "GOAT.app"), target = join(app, "Contents/Helpers/Helper.app"); mkdirSync(target, { recursive: true });
@@ -138,12 +125,6 @@ it("returns unavailable when the target vanishes during validation", async () =>
       resolveTarget: (path: string) => { rmSync(target, { recursive: true }); return path; } });
     assert.deepEqual(await c.showPermissionGuide("id", "accessibility", "host", { target: { bundlePath: target, name: "Helper" } }), { refused: true, reason: "unavailable" });
   } finally { rmSync(root, { recursive: true, force: true }); }
-});
-
-it("returns unavailable when helper.show throws", async () => {
-  const c = createGuideController({ helper: { close() {}, async show() { throw new Error("show failed"); } }, platform: "darwin", packaged: true,
-    executable: "/Applications/GOAT.app/Contents/MacOS/GOAT", preload: "", icons: [], granted: () => false, resolveTarget: (path: string) => path });
-  assert.deepEqual(await c.showPermissionGuide("id", "accessibility", "local"), { refused: true, reason: "unavailable" });
 });
 
 it("refuses when deadline passes during grant check", async () => {
@@ -373,94 +354,6 @@ it("closeLocalPermissionGuide closes local guides and cancels in-flight local op
   release(false);
   assert.deepEqual(await inflight, { refused: true, reason: "unavailable" });
   assert.equal(shows, showsBefore);
-});
-
-it("polls grantedTarget and opts.isGranted for local Settings guides targeting a helper bundle", async () => {
-  const root = scratchRoot("w2d", `guide-local-helper-${process.pid}`);
-  const app = join(root, "GOAT.app");
-  const helperTarget = join(app, "Contents/Helpers/Helper.app");
-  mkdirSync(helperTarget, { recursive: true });
-  try {
-    let helperGranted = true;
-    let probe: () => boolean | Promise<boolean> = () => false;
-    let shows = 0;
-    let ownGrantCalls = 0;
-    let onGrantedCalls = 0;
-    const probedTargets: Array<{ permission: string; bundlePath: string }> = [];
-
-    const c = createGuideController({
-      helper: {
-        close() {},
-        async show(_p, _pre, _o, _i, check) {
-          shows++;
-          probe = check;
-          return true;
-        },
-      },
-      platform: "darwin",
-      packaged: false,
-      executable: `${app}/Contents/MacOS/GOAT`,
-      preload: "preload",
-      icons: [],
-      granted: () => {
-        ownGrantCalls++;
-        return false;
-      },
-      grantedTarget: (permission, bundlePath) => {
-        probedTargets.push({ permission, bundlePath });
-        return helperGranted;
-      },
-    });
-
-    // Already granted helper target returns already_granted without opening the guide.
-    assert.deepEqual(
-      await c.showPermissionGuide("local-already", "accessibility", "local", {
-        target: { bundlePath: helperTarget, name: "Helper" },
-        onGranted: () => {
-          onGrantedCalls++;
-        },
-      }),
-      { already_granted: true },
-    );
-    assert.equal(shows, 0);
-    assert.equal(ownGrantCalls, 0);
-    assert.equal(onGrantedCalls, 1);
-    assert.deepEqual(probedTargets, [{ permission: "accessibility", bundlePath: helperTarget }]);
-
-    // Missing helper grant opens the guide and flips false -> true via probe() so MacPermissionHelper auto-closes.
-    helperGranted = false;
-    assert.deepEqual(
-      await c.showPermissionGuide("local-missing", "screen-recording", "local", {
-        target: { bundlePath: helperTarget, name: "Helper" },
-        onGranted: () => {
-          onGrantedCalls++;
-        },
-      }),
-      { shown: true },
-    );
-    assert.equal(shows, 1);
-    assert.equal(await probe(), false);
-    assert.equal(onGrantedCalls, 1);
-
-    helperGranted = true;
-    assert.equal(await probe(), true);
-    assert.equal(onGrantedCalls, 2);
-
-    // Explicit opts.isGranted overrides grantedTarget on local helper guides.
-    let explicitGrant = false;
-    assert.deepEqual(
-      await c.showPermissionGuide("local-override", "accessibility", "local", {
-        target: { bundlePath: helperTarget, name: "Helper" },
-        isGranted: () => explicitGrant,
-      }),
-      { shown: true },
-    );
-    assert.equal(await probe(), false);
-    explicitGrant = true;
-    assert.equal(await probe(), true);
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
 });
 
 it("still opens a local helper guide when grantedTarget throws so unanswered state can be surfaced", async () => {

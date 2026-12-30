@@ -61,12 +61,17 @@ struct ThreadHistoryJumpSource {
 extension ThreadHistoryJumpSource {
     @MainActor
     init(viewModel: ThreadDetailViewModel, messageID: String) {
+        var pageLimit = ThreadHistoryPageMerger.defaultPageLimit
         self.init(
             isPresent: { viewModel.branchVisibleMessages.contains { $0.id == messageID } },
             isOpening: { viewModel.awaitsFirstPage },
             hasMore: { viewModel.hasMoreHistory },
             isBusy: { viewModel.isLoadingOlderHistory },
-            loadOlder: { await viewModel.loadOlderHistory() },
+            loadOlder: {
+                let requested = pageLimit
+                pageLimit = min(500, pageLimit * 2)
+                return await viewModel.loadOlderHistory(limit: requested)
+            },
             errorMessage: { viewModel.olderHistoryError },
             deferredRunIDs: {
                 var seen = Set<String>()

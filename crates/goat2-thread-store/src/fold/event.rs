@@ -25,7 +25,7 @@ pub fn apply(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
 
 fn apply_event(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
     match &line.event {
-        LogEvent::ThreadCreated(_) | LogEvent::Checkpoint(_) => {}
+        LogEvent::ThreadCreated(_) | LogEvent::Checkpoint(_) | LogEvent::SecretScrubbed(_) => {}
         // Grows, except by what a person cleared. A thread of unknown content stays unknown until its
         // history was checked.
         LogEvent::GoogleWorkspaceData(e) => {
@@ -632,8 +632,11 @@ fn apply_event(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
         }
     }
     card.applied_seq = line.seq;
-    // Marking what a thread holds is bookkeeping: an old thread keeps its place in every list.
-    if !matches!(line.event, LogEvent::GoogleWorkspaceData(_)) {
+    // Marking what a thread holds or lost is bookkeeping: an old thread keeps its place in every list.
+    if !matches!(
+        line.event,
+        LogEvent::GoogleWorkspaceData(_) | LogEvent::SecretScrubbed(_)
+    ) {
         card.updated_at = line.at.clone();
     }
     refresh_status(card, fold);

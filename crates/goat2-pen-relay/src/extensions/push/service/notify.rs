@@ -1,5 +1,4 @@
-//! Notify (`push.go:692-989`): dedupe, coalescing, the per-host and per-device limits, the delivery queue and its
-//! workers, and the background sweep and counter log (`push.go:991-1023`).
+//! Notify planning and delivery (`push.go:692-989`), expiry and counter logging (`push.go:991-1023`).
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -34,8 +33,7 @@ fn short_hash(s: &str) -> String {
     hex::encode(&Sha256::digest(s.as_bytes())[..16])
 }
 
-/// `pushDismissCollapseID` (`push.go:83-90`): the per-thread collapse key of a dismiss (at most 64 bytes, hashed when
-/// long). The FCM adapter uses it.
+/// FCM dismiss collapse keys hash long thread IDs to fit 64 bytes (`push.go:83-90`).
 pub fn push_dismiss_collapse_id(thread_id: &str) -> String {
     if PUSH_COLLAPSE_DISMISS_PREFIX.len() + thread_id.len() <= PUSH_MAX_COLLAPSE_ID {
         return format!("{PUSH_COLLAPSE_DISMISS_PREFIX}{thread_id}");
@@ -48,8 +46,7 @@ pub(super) fn dismiss_collapse_id(thread_id: &str) -> String {
     push_dismiss_collapse_id(thread_id)
 }
 
-/// `pushTurnCollapseID` (`push.go:92-107`): a deterministic per-thread collapse id within the 64-byte APNs and FCM
-/// ceiling, hashing thread ids longer than 54 bytes.
+/// Hash thread IDs over 54 bytes to fit the 64-byte APNs and FCM limit (`push.go:92-107`).
 pub(super) fn turn_collapse_id(thread_id: &str, event_id: &str) -> String {
     if !thread_id.is_empty() {
         if PUSH_COLLAPSE_TURN_PREFIX.len() + thread_id.len() <= PUSH_MAX_COLLAPSE_ID {
@@ -73,8 +70,7 @@ pub struct PushNotifyResult {
     pub unavailable: u64,
 }
 
-/// What a sealed notify's answer adds (`unsealedDeviceIds`, `goneDeviceIds`): the account's registrations that got no
-/// envelope and are not another name of a phone that did, and the envelopes' devices that are not registered.
+/// Report uncovered registrations excluding token aliases, plus envelope devices absent from the registry.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct PushRoster {
     pub(crate) unsealed: Vec<String>,
@@ -252,8 +248,7 @@ impl State {
         self.seen.get(k).is_some_and(|exp| now < *exp)
     }
 
-    /// `sweepSeenLocked`: drops expired dedupe entries from the front of the insertion order. Entries share one TTL,
-    /// so the order is also expiry order; unexpired entries are never dropped.
+    /// Shared TTL makes insertion order expiry order. Never evict a live dedupe entry.
     pub(super) fn sweep_seen(&mut self, now: i128) {
         while let Some(k) = self.seen_order.front() {
             if self.seen.get(k).is_some_and(|exp| now < *exp) {
@@ -264,8 +259,7 @@ impl State {
         }
     }
 
-    /// `rosterLocked`: who a sealed notify did not reach by name. A phone registered under several ids has one token, so
-    /// an id is covered when any covered or withheld id has its token.
+    /// Covered or withheld IDs cover every alias sharing the phone's token.
     fn roster(&self, n: &Notify, envelopes: &[SealedEnvelope]) -> PushRoster {
         let named: Vec<&str> = envelopes
             .iter()
@@ -311,8 +305,7 @@ struct Step<'a> {
     device: String,
     instance: u64,
     key: [u8; 16],
-    /// The delivery queue slot reserved for the device; None: the notification joins its coalescing window. A slot
-    /// not used (the notify failed, or the device went away) goes back to the queue when this is dropped.
+    /// `None` coalesces. Dropping an unused reservation returns the slot.
     slot: Option<mpsc::Permit<'a, Job>>,
 }
 
@@ -332,12 +325,8 @@ fn job(d: &Device, account: &str, device: &str, msg: PushMessage) -> Job {
 }
 
 impl Shared {
-    /// `notify`: rings the doorbell for `n.account`'s devices. Every device is planned first; the new dedupe entries
-    /// are made durable with one write; then the plan is acted on, so an acknowledged event stays a duplicate after a
-    /// crash or restart whatever its timestamp.
-    ///
-    /// The plan reserves a queue slot for every delivery before the dedupe write (Go only samples the free room): a
-    /// coalescing flush running in between cannot take it, so an event durably marked seen is always queued.
+    /// Reserve delivery slots before persisting all dedupe entries together, then execute the plan. A coalescing
+    /// flush cannot steal a slot or leave an event marked seen without a delivery.
     pub(super) fn notify(
         self: &Arc<Self>,
         n: Notify,
@@ -635,8 +624,7 @@ pub(super) async fn worker(shared: Arc<Shared>) {
     }
 }
 
-/// `background`: sweeps expired tombstones and dedupe entries every `save_every`, and logs the aggregate counters at
-/// most once a minute of the service clock, when they changed.
+/// Sweep every `save_every` and log changed counters at most once per service-clock minute.
 pub(super) async fn background(shared: Arc<Shared>) {
     let mut stop = shared.stop.subscribe();
     let period = shared.cfg.save_every;

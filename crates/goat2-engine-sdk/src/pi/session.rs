@@ -590,9 +590,10 @@ fn collect_pi_redaction_secrets(
     {
         needles.push(value.to_owned());
         let trimmed = value.trim();
-        if trimmed.len() > 7
-            && trimmed[..7].eq_ignore_ascii_case("bearer ")
-            && let Some(token) = trimmed[7..].split_whitespace().next()
+        // Byte 7 can fall inside a multibyte character: never slice there.
+        if let Some((scheme, rest)) = trimmed.split_at_checked(7)
+            && scheme.eq_ignore_ascii_case("bearer ")
+            && let Some(token) = rest.split_whitespace().next()
             && token.len() >= 8
         {
             needles.push(token.to_owned());
@@ -617,26 +618,4 @@ impl PiSession {
     fn err(&self, error: CallError) -> EngineError {
         EngineError::Transport(call_reason(self.profile.name(), &error))
     }
-}
-fn base64(bytes: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut output = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let n = (u32::from(chunk[0]) << 16)
-            | (u32::from(*chunk.get(1).unwrap_or(&0)) << 8)
-            | u32::from(*chunk.get(2).unwrap_or(&0));
-        output.push(TABLE[((n >> 18) & 63) as usize] as char);
-        output.push(TABLE[((n >> 12) & 63) as usize] as char);
-        output.push(if chunk.len() > 1 {
-            TABLE[((n >> 6) & 63) as usize] as char
-        } else {
-            '='
-        });
-        output.push(if chunk.len() > 2 {
-            TABLE[(n & 63) as usize] as char
-        } else {
-            '='
-        });
-    }
-    output
 }

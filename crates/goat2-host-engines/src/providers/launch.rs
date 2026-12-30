@@ -290,7 +290,19 @@ impl Providers {
                 "GROK_BASE_URL",
                 "GROK_API_BASE",
             ],
-            _ => &[],
+            "muse" => &[
+                "MUSE_BASE_URL",
+                "MUSE_API_BASE",
+                "META_BASE_URL",
+                "META_API_BASE",
+            ],
+            // Local/replay test driver in `provider_secret.rs` has no external API endpoint.
+            "replay" => &[],
+            other => {
+                return Err(format!(
+                    "Provider driver '{other}' is not supported for base URL override verification."
+                ));
+            }
         };
         let mut origins = Vec::new();
         for &key in override_keys {
@@ -311,6 +323,37 @@ impl Providers {
                 let trimmed = inherited.trim();
                 if !trimmed.is_empty() {
                     origins.push(parse_canonical_https_origin(key, trimmed)?);
+                }
+            }
+        }
+        // Muse `--base-url` / `--base-url=...` override in `launchArgs`.
+        if instance.driver == "muse"
+            && let Some(raw_args) = instance.config.get(settings::LAUNCH_ARGS)
+        {
+            let tokens = settings::tokenize_launch_args(raw_args);
+            let mut idx = 0;
+            while idx < tokens.len() {
+                let arg = tokens[idx].as_str();
+                idx += 1;
+                if arg == "--base-url" {
+                    let Some(val) = tokens.get(idx).map(|s| s.trim()).filter(|s| !s.is_empty())
+                    else {
+                        return Err(
+                            "Provider launchArgs --base-url is missing a URL; cannot verify secret destination origin."
+                                .to_owned(),
+                        );
+                    };
+                    origins.push(parse_canonical_https_origin("--base-url", val)?);
+                    idx += 1;
+                } else if let Some(val) = arg.strip_prefix("--base-url=") {
+                    let trimmed = val.trim();
+                    if trimmed.is_empty() {
+                        return Err(
+                            "Provider launchArgs --base-url is empty; cannot verify secret destination origin."
+                                .to_owned(),
+                        );
+                    }
+                    origins.push(parse_canonical_https_origin("--base-url", trimmed)?);
                 }
             }
         }
@@ -777,6 +820,115 @@ mod destination_origin_tests {
         assert_eq!(
             grok_origins,
             vec!["https://bedrock-proxy.example.invalid".to_owned()]
+        );
+    }
+
+    #[test]
+    fn effective_destination_origins_matches_port_table_handles_muse_and_fails_closed_on_unknown() {
+        let port_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../goat2-host-ports/src/mcp/provider_secret.rs");
+        let port_src = std::fs::read_to_string(&port_path).unwrap();
+        let fn_body = port_src
+            .split("pub fn provider_secret_destination_origin")
+            .nth(1)
+            .and_then(|s| s.split("pub fn provider_secret_config_revision").next())
+            .expect("provider_secret_destination_origin body");
+        let mut port_drivers = Vec::new();
+        let mut in_candidate_match = false;
+        for line in fn_body.lines() {
+            let trimmed = line.trim();
+            if trimmed.starts_with("let candidate = match entry.driver.as_str()") {
+                in_candidate_match = true;
+                continue;
+            }
+            if in_candidate_match {
+                if trimmed == "};" {
+                    in_candidate_match = false;
+                    continue;
+                }
+                if let Some(rest) = trimmed.strip_prefix('"')
+                    && let Some((driver, rhs)) = rest.split_once('"')
+                    && rhs.contains("Some(\"https://")
+                {
+                    port_drivers.push(driver.to_owned());
+                }
+            }
+            if trimmed.contains("entry.driver == \"")
+                && let Some((_, rest)) = trimmed.split_once("entry.driver == \"")
+                && let Some((driver, _)) = rest.split_once('"')
+            {
+                port_drivers.push(driver.to_owned());
+            }
+        }
+        assert!(
+            port_drivers.iter().any(|d| d == "muse"),
+            "port table should include muse: {port_drivers:?}"
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let providers = Providers::open(dir.path(), BTreeMap::new());
+        {
+            let mut state = providers
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            state.instances = port_drivers
+                .iter()
+                .map(|driver| test_instance(driver, driver))
+                .collect();
+            state
+                .instances
+                .push(test_instance("unknown-custom", "unknownDriver"));
+        }
+
+        // Every driver accepted by provider_secret.rs is explicitly handled (no fail-closed gap).
+        for driver in &port_drivers {
+            let origins = providers
+                .effective_secret_destination_origins_with_env(driver, |_| None)
+                .unwrap_or_else(|err| panic!("driver {driver} must be handled: {err}"));
+            assert!(origins.is_empty(), "{driver}: {origins:?}");
+        }
+
+        // Muse catches both env overrides and `--base-url` launchArgs overrides.
+        let muse_env_origins = providers
+            .effective_secret_destination_origins_with_env("muse", |k| {
+                (k == "MUSE_BASE_URL").then(|| "https://muse-proxy.example.invalid/v1".to_owned())
+            })
+            .unwrap();
+        assert_eq!(
+            muse_env_origins,
+            vec!["https://muse-proxy.example.invalid".to_owned()]
+        );
+        {
+            let mut state = providers
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let muse = state
+                .instances
+                .iter_mut()
+                .find(|i| i.instance_id.as_str() == "muse")
+                .unwrap();
+            muse.config.insert(
+                settings::LAUNCH_ARGS.into(),
+                "--base-url https://muse-arg-proxy.example.invalid/api".into(),
+            );
+        }
+        let muse_arg_origins = providers
+            .effective_secret_destination_origins_with_env("muse", |_| None)
+            .unwrap();
+        assert_eq!(
+            muse_arg_origins,
+            vec!["https://muse-arg-proxy.example.invalid".to_owned()]
+        );
+
+        // Unknown drivers MUST fail closed instead of returning Ok(vec![]).
+        let err = providers
+            .effective_secret_destination_origins_with_env("unknown-custom", |_| None)
+            .unwrap_err();
+        assert!(
+            err.contains("unknownDriver") && err.contains("not supported"),
+            "expected fail-closed error for unknown driver, got: {err}"
         );
     }
 }

@@ -93,21 +93,6 @@ final class Build32GoalSheetTests: XCTestCase {
         XCTAssertEqual(place(false, false, true), .end)
     }
 
-    /// Opt-in pictures in both palettes. Set GOAT_SNAPSHOT_DIR to write them.
-    func testWriteGoalSheetPictures() async throws {
-        guard let path = ProcessInfo.processInfo.environment["GOAT_SNAPSHOT_DIR"], !path.isEmpty else {
-            throw XCTSkip("Set GOAT_SNAPSHOT_DIR to write the pictures")
-        }
-        let directory = URL(fileURLWithPath: path, isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        for status in ["active", "paused"] {
-            for scheme in [ColorScheme.light, .dark] {
-                let file = directory.appendingPathComponent("b32-goal-\(status)-\(scheme == .dark ? "dark" : "light").png")
-                try top(await loaded(status), scheme: scheme).write(to: file)
-            }
-        }
-    }
-
     #if canImport(UIKit)
     /// Without the scroll view of the sheet, whose content a test cannot reach.
     private func section(_ model: ThreadDetailViewModel) throws -> some View {

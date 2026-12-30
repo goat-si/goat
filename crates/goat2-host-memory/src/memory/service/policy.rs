@@ -19,9 +19,8 @@ impl MemoryService {
         let prev_en = self.enabled.swap(memory_enabled, Ordering::SeqCst);
         if !memory_enabled {
             self.dream.cancel_current_dream();
-            // Callers that can refuse the change revoke first ([Self::revoke_frozen_memory]);
-            // here a turn-off by any other path revokes too (this process fails closed whatever
-            // the record write does).
+            // Even paths that cannot refuse a turn-off must revoke. This process fails closed
+            // on record errors.
             if prev_en && let Err(err) = self.revoke_frozen_memory() {
                 tracing::warn!(target: "goat2_host_memory::memory::service", %err, "memory turned off without a durable revocation record");
             }
@@ -111,9 +110,8 @@ impl MemoryService {
             .clone()
     }
 
-    /// Hydrates the Dreaming model preference at host startup from `HostSettings` without
-    /// silently overriding an existing on-disk `.dream/model_policy.json` `DeterministicOnly`
-    /// choice when `HostSettings` still carries the default `Auto` mode.
+    /// Hydrate at startup without letting default `Auto` settings overwrite a persisted
+    /// `DeterministicOnly` choice.
     pub fn hydrate_dream_model_from_settings(
         &self,
         settings_cfg: goat2_contracts::MemoryDreamModelConfig,
@@ -171,10 +169,8 @@ impl MemoryService {
         }
     }
 
-    /// Records a server-captured explicit memory ceiling for a thread (e.g., child/scheduled).
-    /// P0-01.8: under the send fence, so writes gathered under the old ceiling finish first and
-    /// none starts after; refused ([SendFenceBusy], nothing changed) when such a write does not
-    /// finish within [SEND_FENCE_PAUSE_BOUND].
+    /// Set a host-captured ceiling under the send fence. Drain old writes first or return
+    /// [SendFenceBusy] unchanged after [SEND_FENCE_PAUSE_BOUND].
     pub async fn set_thread_ceiling(
         &self,
         thread_id: ThreadId,
@@ -199,9 +195,7 @@ impl MemoryService {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .insert(thread_id.clone(), ceiling);
-        // A change of this thread's ceiling moves only this thread's generation: other threads'
-        // memory (and their live sessions' frozen blocks) is not affected. A first ceiling is no
-        // change (a check compares the ceiling itself).
+        // Invalidate only this thread. The initial ceiling is checked directly.
         if previous.is_some_and(|p| p != ceiling) {
             *self
                 .ceiling_versions
@@ -213,7 +207,7 @@ impl MemoryService {
         Ok(())
     }
 
-    /// The host-wide memory policy generation (P0-01.8): it moves when memory is turned off.
+    /// Host-wide generation advances on every memory-off request.
     pub fn policy_generation(&self) -> u64 {
         self.policy_generation.load(Ordering::SeqCst)
     }
@@ -226,10 +220,8 @@ impl MemoryService {
         Ok(())
     }
 
-    /// The memory policy generation of `thread` (P0-01.8): it moves when memory is turned off or
-    /// this thread's ceiling changes (both counters only grow, so their sum moves iff either
-    /// does). A caller captures it before it gathers memory for a provider send and sends that
-    /// memory only if it is unchanged right before the send.
+    /// Capture before gathering memory and recheck just before sending. The sum of two
+    /// monotonic counters changes on memory-off or a ceiling change for this thread.
     pub fn policy_generation_for(&self, thread: &ThreadId) -> u64 {
         let version = self
             .ceiling_versions
@@ -241,7 +233,7 @@ impl MemoryService {
         self.policy_generation.load(Ordering::SeqCst) + version
     }
 
-    /// The current memory turn-off stamp (P0-01.8; [Self::frozen_policy_stamps]).
+    /// Current turn-off stamp from [Self::frozen_policy_stamps].
     pub fn withdrawal_epoch(&self) -> u64 {
         self.policy_stamps
             .lock()
@@ -249,8 +241,7 @@ impl MemoryService {
             .global
     }
 
-    /// The stamps (turn-off, this thread's ceiling) a frozen session block of `thread` built now
-    /// records (P0-01.8): it is reused for a resumed session only while both are current.
+    /// Resume only while both the turn-off and thread ceiling stamps match.
     pub fn frozen_policy_stamps(&self, thread: Option<&ThreadId>) -> (u64, u64) {
         let stamps = self.policy_stamps.lock().unwrap_or_else(|p| p.into_inner());
         let thread_stamp = thread
@@ -259,9 +250,8 @@ impl MemoryService {
         (stamps.global, thread_stamp)
     }
 
-    /// P0-01.8: revokes every frozen session block built so far (memory is being turned off).
-    /// This process stops reusing them at once; an error means the old durable record could not
-    /// be removed, so after a restart they could be reused: the caller refuses the change.
+    /// Revoke immediately. Refuse the change on error because a surviving record could allow
+    /// reuse after restart.
     pub fn revoke_frozen_memory(&self) -> Result<(), String> {
         self.revoke_policy_stamp(None)
     }
@@ -294,8 +284,7 @@ impl MemoryService {
         Ok(())
     }
 
-    /// P0-01.8: held shared across one provider write that carries memory, after its sender
-    /// checked the policy generation under it.
+    /// Hold through the generation check and the provider write carrying memory.
     pub async fn send_fence_read(&self) -> tokio::sync::OwnedRwLockReadGuard<()> {
         Arc::clone(&self.send_fence).read_owned().await
     }
@@ -305,10 +294,8 @@ impl MemoryService {
         Arc::clone(&self.send_fence).try_read_owned().ok()
     }
 
-    /// P0-01.8: held exclusively by a memory-off or ceiling change around storing it, so writes
-    /// gathered under the old policy finish first and none starts after. None = a write admitted
-    /// before did not finish within [SEND_FENCE_PAUSE_BOUND]: the caller must refuse the change
-    /// (a write that is admitted may still deliver, so going on unfenced would break the fence).
+    /// Hold exclusively while storing memory-off or ceiling changes. Refuse on timeout
+    /// ([SEND_FENCE_PAUSE_BOUND]) because previously admitted writes may still deliver.
     pub async fn send_fence_pause(&self) -> Option<tokio::sync::OwnedRwLockWriteGuard<()>> {
         tokio::time::timeout(
             SEND_FENCE_PAUSE_BOUND,
@@ -318,13 +305,9 @@ impl MemoryService {
         .ok()
     }
 
-    /// The fence a settings change holds until it is stored, or why the change is refused.
-    ///
-    /// P0-01.8 (v1 #3973): turning memory off waits (bounded) for provider writes that carry
-    /// memory to finish and holds new ones until the change is stored and the memory policy
-    /// generation moved, so none gathered before it is written after it. A write admitted before
-    /// that does not finish in time refuses the change: going on unfenced could let it deliver
-    /// memory after memory was reported off.
+    /// Hold the returned fence through storage and generation update. Drain prior
+    /// writes or refuse the change so no memory can arrive after turn-off and no automatic L1
+    /// write can follow approval enablement.
     pub async fn settings_change_fence(
         &self,
         memory_enabled: Option<bool>,
@@ -334,9 +317,7 @@ impl MemoryService {
             let fence = self.send_fence_pause().await.ok_or(
                 "Memory was not turned off: a provider write that carries memory is still in progress. Try again.",
             )?;
-            // Every frozen session block built so far is revoked durably before the setting is
-            // stored (never reused for a resumed session, also after a restart); when that cannot
-            // be recorded the change is refused.
+            // Require durable revocation before storing the setting, including across restarts.
             self.revoke_frozen_memory()
                 .map_err(|why| format!("Memory was not turned off: {why}. Try again."))?;
             return Ok(Some(fence));
@@ -397,7 +378,7 @@ impl MemoryService {
 
 pub(super) const WITHDRAWAL_EPOCH_FILE: &str = "memory_policy_stamps.json";
 
-/// P0-01.8: the durable revocation record ([MemoryService::frozen_policy_stamps]).
+/// Durable stamps for [MemoryService::frozen_policy_stamps].
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) struct PolicyStamps {
     global: u64,
@@ -415,8 +396,7 @@ pub(super) fn fresh_stamp(old: u64) -> u64 {
     }
 }
 
-/// P0-01.8: the persisted revocation record; a missing or unreadable one reads as fresh random
-/// stamps (no frozen block persisted before matches them), which is then recorded.
+/// Replace missing or unreadable records with fresh random stamps so old blocks fail closed.
 pub(super) fn read_policy_stamps(data_dir: &Path) -> PolicyStamps {
     let read = std::fs::read_to_string(data_dir.join(WITHDRAWAL_EPOCH_FILE))
         .ok()
@@ -434,8 +414,8 @@ pub(super) fn read_policy_stamps(data_dir: &Path) -> PolicyStamps {
     }
 }
 
-/// P0-01.8: writes the revocation record (temp file, sync, rename). A failure leaves no record
-/// (the caller removed the old one first), which reads as fresh stamps: logged, never fail open.
+/// Sync a temporary record before rename. The caller removed the old record first, so failure
+/// leaves fresh stamps on the next read.
 pub(super) fn write_policy_stamps(data_dir: &Path, stamps: &PolicyStamps) {
     use std::io::Write as _;
     let path = data_dir.join(WITHDRAWAL_EPOCH_FILE);

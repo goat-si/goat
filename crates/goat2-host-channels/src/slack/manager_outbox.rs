@@ -6,6 +6,7 @@ use std::collections::VecDeque;
 
 use super::*;
 use crate::slack_native::format::{DEFAULT_SLACK_CHUNK_CHARS, chunk_slack_message, continued};
+use goat2_contracts::ReplyAddress;
 
 impl SlackChannelManager {
     /// Fence-checked idempotent enqueue of an outbound Slack reply into the durable outbox ledger,

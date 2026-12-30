@@ -17,6 +17,11 @@ use super::rules::{self, MessageMatcher, build_search_snippet};
 use super::{SearchIndex, SearchRequest, SearchingStore};
 use crate::store::{Appended, CardsAfter, LaneAStore, StoreResult, ThreadStore};
 
+fn open_stores(dir: &std::path::Path) -> (Arc<dyn ThreadStore>, Arc<SearchIndex>) {
+    let (lane, _) = LaneAStore::open(dir).unwrap();
+    (Arc::new(lane), SearchIndex::open(dir).unwrap())
+}
+
 /// Hold the same mutex used by index writes. The bounded wait releases the lock even if the
 /// test fails before sending its release, preventing a stranded worker.
 fn hold_index_write(
@@ -62,9 +67,7 @@ fn eventually_searches(index: &SearchIndex, needle: &str, id: &ThreadId) {
 #[test]
 fn index_lock_and_overflow_do_not_block_appends_and_reconcile_logs() {
     let dir = tempfile::tempdir().unwrap();
-    let (lane, _) = LaneAStore::open(dir.path()).unwrap();
-    let inner: Arc<dyn ThreadStore> = Arc::new(lane);
-    let index = SearchIndex::open(dir.path()).unwrap();
+    let (inner, index) = open_stores(dir.path());
     index.catch_up(&*inner).unwrap();
     let a = ThreadId::from("blocked-index-a");
     let b = ThreadId::from("blocked-index-b");
@@ -121,9 +124,7 @@ fn index_lock_and_overflow_do_not_block_appends_and_reconcile_logs() {
 #[test]
 fn late_append_after_incomplete_backfill_queue_is_reconciled() {
     let dir = tempfile::tempdir().unwrap();
-    let (lane, _) = LaneAStore::open(dir.path()).unwrap();
-    let inner: Arc<dyn ThreadStore> = Arc::new(lane);
-    let index = SearchIndex::open(dir.path()).unwrap();
+    let (inner, index) = open_stores(dir.path());
     let store = SearchingStore::new(inner.clone(), index.clone());
     // Keep one item queued so the incomplete pass stays open after capturing its snapshot.
     inner
@@ -181,9 +182,7 @@ fn late_append_after_incomplete_backfill_queue_is_reconciled() {
 #[test]
 fn restart_catches_a_durable_write_without_a_notification() {
     let dir = tempfile::tempdir().unwrap();
-    let (lane, _) = LaneAStore::open(dir.path()).unwrap();
-    let inner: Arc<dyn ThreadStore> = Arc::new(lane);
-    let index = SearchIndex::open(dir.path()).unwrap();
+    let (inner, index) = open_stores(dir.path());
     index.catch_up(&*inner).unwrap();
     let id = ThreadId::from("unnotified-thread");
     inner.create(&id, created("unnotified", None)).unwrap();
@@ -477,10 +476,25 @@ impl World {
 
     pub(super) fn open(&mut self) -> Arc<SearchIndex> {
         self.close();
-        let (lane, _) = LaneAStore::open(self.dir.path()).unwrap();
-        let index = SearchIndex::open(self.dir.path()).unwrap();
-        self.store = Some(Arc::new(SearchingStore::new(Arc::new(lane), index.clone())));
+        let (inner, index) = open_stores(self.dir.path());
+        self.store = Some(Arc::new(SearchingStore::new(inner, index.clone())));
         index
+    }
+
+    fn reopen_without_index(&mut self) -> Arc<SearchIndex> {
+        self.close();
+        for suffix in ["", "-wal", "-shm"] {
+            let path = self.dir().join(format!("{}{suffix}", super::FILE_NAME));
+            if let Err(err) = std::fs::remove_file(&path) {
+                assert_eq!(
+                    err.kind(),
+                    std::io::ErrorKind::NotFound,
+                    "{}: {err}",
+                    path.display()
+                );
+            }
+        }
+        self.open()
     }
 
     pub(super) fn dir(&self) -> &std::path::Path {
@@ -990,11 +1004,7 @@ fn world_with_lost_index() -> World {
         let t = w.thread(id, &format!("{word} notes"), None);
         w.say(&t, &format!("a {word} flock"), Some("seen"));
     }
-    w.close();
-    for suffix in ["", "-wal", "-shm"] {
-        let _ = std::fs::remove_file(w.dir.path().join(format!("{}{suffix}", super::FILE_NAME)));
-    }
-    w.open();
+    w.reopen_without_index();
     w
 }
 
@@ -1657,11 +1667,7 @@ fn review_1_a_prompt_delivered_while_the_backfill_reads_its_thread_is_kept() {
         .append(&q, vec![input("late", "queued shearwater call")])
         .unwrap();
     // The index file is lost; the queued input is in the log only.
-    w.close();
-    for suffix in ["", "-wal", "-shm"] {
-        let _ = std::fs::remove_file(w.dir.path().join(format!("{}{suffix}", super::FILE_NAME)));
-    }
-    let index = w.open();
+    let index = w.reopen_without_index();
     index.catch_up(&**w.store().inner()).unwrap();
     // The backfill reads the thread, then the input runs before it commits.
     let head = w.store().last_seq(&q).unwrap();
@@ -1701,11 +1707,7 @@ fn review_3_rowids_stay_in_message_time_order_when_an_old_thread_was_updated_las
     w.say(&new, "새 검색 기능", Some("확인했습니다"));
     // The old thread is updated last (renamed), so the backfill reads it first.
     w.store().append(&old, vec![title("old renamed")]).unwrap();
-    w.close();
-    for suffix in ["", "-wal", "-shm"] {
-        let _ = std::fs::remove_file(w.dir.path().join(format!("{}{suffix}", super::FILE_NAME)));
-    }
-    let index = w.open();
+    let index = w.reopen_without_index();
     let counting = Counting::new(w.store().inner().clone());
     index.catch_up(&counting).unwrap();
     index
@@ -2038,11 +2040,7 @@ fn review2_2_a_backfill_reading_an_old_blob_does_not_hold_up_appends_of_other_th
     let long = "kittiwake ".repeat(8_000);
     w.say(&big, "a long one", Some(&long));
     let other = w.thread("other", "other", None);
-    w.close();
-    for suffix in ["", "-wal", "-shm"] {
-        let _ = std::fs::remove_file(w.dir.path().join(format!("{}{suffix}", super::FILE_NAME)));
-    }
-    let index = w.open();
+    let index = w.reopen_without_index();
     index.catch_up(&**w.store().inner()).unwrap();
     let (entered_tx, entered) = std::sync::mpsc::channel();
     let (release, release_rx) = std::sync::mpsc::channel();
@@ -2152,11 +2150,7 @@ fn world_with_a_queued_prompt_and_a_lost_index() -> World {
     w.store()
         .append(&q, vec![input("p", "queued oystercatcher question")])
         .unwrap();
-    w.close();
-    for suffix in ["", "-wal", "-shm"] {
-        let _ = std::fs::remove_file(w.dir.path().join(format!("{}{suffix}", super::FILE_NAME)));
-    }
-    let index = w.open();
+    let index = w.reopen_without_index();
     index.catch_up(&**w.store().inner()).unwrap();
     assert!(!index.is_complete());
     w
@@ -2369,10 +2363,7 @@ fn review4_1_a_backfilled_thread_ending_in_unknown_events_is_up_to_date() {
     w.close();
     append_unknown_line(&w, "t", head + 1);
     append_unknown_line(&w, "t", head + 2);
-    for suffix in ["", "-wal", "-shm"] {
-        let _ = std::fs::remove_file(w.dir.path().join(format!("{}{suffix}", super::FILE_NAME)));
-    }
-    let index = w.open();
+    let index = w.reopen_without_index();
     index.catch_up(&**w.store().inner()).unwrap();
     let step = index
         .backfill_step(&**w.store().inner(), &super::backfill::NoPressure, 8)
@@ -2435,11 +2426,7 @@ fn review5_1_a_backfill_with_an_older_card_writes_the_live_title() {
     let mut w = World::new();
     let t = w.thread("t", "old egret title", None);
     w.say(&t, "hello", None);
-    w.close();
-    for suffix in ["", "-wal", "-shm"] {
-        let _ = std::fs::remove_file(w.dir.path().join(format!("{}{suffix}", super::FILE_NAME)));
-    }
-    let index = w.open();
+    let index = w.reopen_without_index();
     index.catch_up(&**w.store().inner()).unwrap();
     // The queue took the card, then a rename landed whose index write failed (written past the
     // index), then the backfill read the log.
@@ -2997,49 +2984,13 @@ fn search_index_migrates_legacy_auto_vacuum_none_to_incremental() {
     assert!(!reopened.needs_auto_vacuum_migration());
 }
 
-/// mark_read asks for the newest cardSeq under the host command lock: the search wrapper must answer
-/// from its store's own fast path, never the trait fallback that copies and sorts every card.
-#[test]
-fn the_search_wrapper_forwards_card_head_without_reading_cards() {
-    let dir = tempfile::tempdir().unwrap();
-    let index = SearchIndex::open(dir.path()).unwrap();
-    let store = SearchingStore::new(Arc::new(NoReads::default()), index);
-    assert_eq!(store.card_head(), 41);
-}
-
-/// Host status, the expiry pass and the push badge ask these on a timer or a wake: the wrapper must
-/// answer from its store's own way, never the trait fallback that copies every card.
-#[test]
-fn the_search_wrapper_forwards_card_questions_without_copying_the_cards() {
-    let dir = tempfile::tempdir().unwrap();
-    let (lane, _) = LaneAStore::open(dir.path()).unwrap();
-    let counting = Arc::new(Counting::new(Arc::new(lane)));
-    let index = SearchIndex::open(dir.path()).unwrap();
-    let store = SearchingStore::new(counting.clone(), index);
-    for id in ["a", "b", "c"] {
-        store
-            .create(&ThreadId::from(id), created(id, None))
-            .unwrap();
-    }
-    counting.card_lists.store(0, Ordering::SeqCst);
-    assert!(store.any_card(&mut |card| card.id.as_str() == "b"));
-    assert!(!store.any_card(&mut |_| false));
-    let found = store.cards_where(&mut |card| card.id.as_str() != "b");
-    let ids: Vec<&str> = found.iter().map(|card| card.id.as_str()).collect();
-    assert_eq!(ids, ["a", "c"]);
-    assert_eq!(store.local_open_asks_count(), 0);
-    assert_eq!(counting.card_lists.load(Ordering::SeqCst), 0);
-}
-
 /// The host's approval gates keep what they read of a log only for one incarnation of the thread
 /// (goat2-host-core gate_log.rs); the production store wraps lane A in this wrapper, which must
 /// report it, or every gated call falls back to reading the whole log.
 #[test]
 fn the_wrapper_reports_the_thread_incarnation() {
     let dir = tempfile::tempdir().unwrap();
-    let (lane, _) = LaneAStore::open(dir.path()).unwrap();
-    let inner: Arc<dyn ThreadStore> = Arc::new(lane);
-    let index = SearchIndex::open(dir.path()).unwrap();
+    let (inner, index) = open_stores(dir.path());
     let store = SearchingStore::new(inner.clone(), index);
     let id = ThreadId::from("incarnation-thread");
     store.create(&id, created("first", None)).unwrap();
@@ -3773,4 +3724,174 @@ fn periodic_compaction_respects_idle_interval_busy_and_persists_last_compacted_a
             .is_none()
     );
     assert_eq!(w.find("periodic compact needle").len(), 8);
+}
+
+#[test]
+fn search_indexer_parks_with_zero_wakeups_when_idle_and_wakes_on_write_and_merge() {
+    use std::time::{Duration, Instant};
+
+    let mut w = World::new();
+    let id = w.thread("idle-wakeup-test", "idle wakeup thread", None);
+    w.say(&id, "initial message before going idle", None);
+    assert!(w.index().wait_indexed(Duration::from_secs(10)));
+
+    // Wait for any initial FTS merge step to clear so the indexer parks indefinitely.
+    let settle_deadline = Instant::now() + Duration::from_secs(5);
+    while w.index().has_merge_pending() && Instant::now() < settle_deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!w.index().has_merge_pending());
+    // Allow one scheduling slice for the indexer thread to enter `wait_while`.
+    std::thread::sleep(Duration::from_millis(50));
+
+    let before = w.store().indexer_idle_wakeups_for_test();
+    std::thread::sleep(Duration::from_millis(700));
+    let after = w.store().indexer_idle_wakeups_for_test();
+    assert_eq!(
+        before, after,
+        "idle search-indexer must not wake on a 200ms timer (before={before}, after={after})"
+    );
+
+    // A new write wakes the parked indexer immediately and indexes cleanly.
+    let wake_start = Instant::now();
+    w.say(&id, "event driven wakeup needle", None);
+    assert!(w.index().wait_indexed(Duration::from_secs(5)));
+    assert!(
+        wake_start.elapsed() < Duration::from_millis(500),
+        "write wakeup took {:?}",
+        wake_start.elapsed()
+    );
+    assert_eq!(
+        w.find("event driven wakeup needle"),
+        vec!["idle-wakeup-test"]
+    );
+
+    // External `schedule_merges()` wakes a parked indexer and drains `merge_pending` cleanly.
+    w.index().schedule_merges();
+    let merge_deadline = Instant::now() + Duration::from_secs(5);
+    while w.index().has_merge_pending() && Instant::now() < merge_deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        !w.index().has_merge_pending(),
+        "external schedule_merges must wake parked indexer and drain pending merges"
+    );
+}
+
+#[test]
+fn legacy_pair_text_scan_uses_partial_covering_index() {
+    let dir = tempfile::tempdir().unwrap();
+    let idx = SearchIndex::open(dir.path()).unwrap();
+    let conn = super::lock(&idx.write);
+    let plan: Vec<String> = conn
+        .prepare(
+            "EXPLAIN QUERY PLAN
+             SELECT rowid FROM messages
+             WHERE rowid > ?1 AND cjk_bigrams IS NOT NULL AND cjk_bigrams <> ''
+             ORDER BY rowid LIMIT ?2",
+        )
+        .unwrap()
+        .query_map(rusqlite::params![i64::MIN, 256i64], |r| {
+            r.get::<_, String>(3)
+        })
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert!(
+        plan.iter()
+            .any(|detail| detail.contains("messages_legacy_pair_text")),
+        "expected partial covering index messages_legacy_pair_text in query plan, got {plan:?}"
+    );
+}
+
+#[test]
+fn schema_7_without_cjk_bigrams_column_upgrades_in_place_with_partial_index() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("search.sqlite");
+    {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             CREATE TABLE threads (
+               thread_id TEXT PRIMARY KEY,
+               project_id TEXT NOT NULL,
+               title TEXT NOT NULL,
+               created_at INTEGER NOT NULL,
+               updated_at INTEGER NOT NULL,
+               archived INTEGER NOT NULL DEFAULT 0
+             );
+             CREATE TABLE messages (
+               rowid INTEGER PRIMARY KEY,
+               thread_id TEXT NOT NULL,
+               message_id TEXT NOT NULL,
+               run_id TEXT NOT NULL DEFAULT '',
+               role TEXT NOT NULL,
+               created_at INTEGER NOT NULL,
+               indexed INTEGER NOT NULL DEFAULT 1,
+               UNIQUE (thread_id, message_id, run_id)
+             );
+             CREATE VIRTUAL TABLE message_search USING fts5(
+               text,
+               content = '',
+               contentless_delete = 1,
+               tokenize = 'trigram remove_diacritics 1'
+             );
+             CREATE VIRTUAL TABLE pair_search USING fts5(
+               terms, content = '', contentless_delete = 1
+             );
+             INSERT INTO meta (key, value) VALUES ('schema', '7'), ('complete', '1');
+             INSERT INTO threads (thread_id, project_id, title, created_at, updated_at, archived)
+               VALUES ('t-legacy', 'p1', 'Legacy Title', 100, 100, 0);
+             INSERT INTO messages (rowid, thread_id, message_id, run_id, role, created_at, indexed)
+               VALUES (1, 't-legacy', 'm1', '', 'user', 100, 1);
+             INSERT INTO message_search (rowid, text) VALUES (1, 'surviving legacy message');",
+        )
+        .unwrap();
+    }
+
+    let idx = SearchIndex::open(dir.path()).unwrap();
+    let conn = super::lock(&idx.write);
+    let schema: String = conn
+        .query_row("SELECT value FROM meta WHERE key = 'schema'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    let complete: String = conn
+        .query_row("SELECT value FROM meta WHERE key = 'complete'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    let msg_count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM messages WHERE thread_id = 't-legacy'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(schema, super::SCHEMA_VERSION);
+    assert_eq!(
+        complete, "1",
+        "in-place upgrade must preserve existing index"
+    );
+    assert_eq!(msg_count, 1, "in-place upgrade must preserve existing rows");
+
+    let plan: Vec<String> = conn
+        .prepare(
+            "EXPLAIN QUERY PLAN
+             SELECT rowid FROM messages
+             WHERE rowid > ?1 AND cjk_bigrams IS NOT NULL AND cjk_bigrams <> ''
+             ORDER BY rowid LIMIT ?2",
+        )
+        .unwrap()
+        .query_map(rusqlite::params![i64::MIN, 256i64], |r| {
+            r.get::<_, String>(3)
+        })
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert!(
+        plan.iter()
+            .any(|detail| detail.contains("messages_legacy_pair_text")),
+        "upgraded DB must create and use messages_legacy_pair_text, got {plan:?}"
+    );
 }

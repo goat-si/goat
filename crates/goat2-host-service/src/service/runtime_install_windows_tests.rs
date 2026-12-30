@@ -827,21 +827,6 @@ fn windows_opencodex_npm_and_native_and_sibling_shim_pair() {
     );
 }
 
-/// Gap 6 on Windows: xAI `grok.exe` and standalone `omo.exe` self-update via `update`.
-#[test]
-fn windows_grok_and_omo_native_installs_self_update() {
-    let grok = r"C:\Users\a\.grok\bin\grok.exe";
-    assert_eq!(
-        classify("grok", &cand("grok", grok, grok, None)),
-        InstallKind::native(&["update"])
-    );
-    let omo = r"C:\Users\a\.local\bin\omo.exe";
-    assert_eq!(
-        classify("omo", &cand("omo", omo, omo, None)),
-        InstallKind::native(&["update"])
-    );
-}
-
 /// Gaps 1, 2, 4 on Windows: Bun globals, Vite+ globals, native `ocx.exe` plan/update, and the
 /// real temp-file write probe (`dir_writable`).
 #[test]

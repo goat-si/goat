@@ -4,7 +4,7 @@
 
 export type QuotaRouteKind = "native" | "custom";
 
-export interface RollingWindowSample {
+interface RollingWindowSample {
   readonly id: string;
   readonly kind: string;
   readonly windowDurationMins?: number | null | undefined;
@@ -25,7 +25,7 @@ export interface RollingAccountCandidate<TKey extends string = string> {
   readonly windows: ReadonlyArray<RollingWindowSample>;
 }
 
-export interface RollingAccountGroup<TKey extends string = string> {
+interface RollingAccountGroup<TKey extends string = string> {
   readonly signatureId: string;
   readonly keys: ReadonlyArray<TKey>;
 }
@@ -123,7 +123,7 @@ function compareWindowTuples(
 }
 
 /** Short stable 8-hex-digit FNV-1a id for an inferred card (reset times only, no identity). */
-export function rollingSignatureId(signature: string): string {
+function rollingSignatureId(signature: string): string {
   let hash = 0x811c9dc5;
   for (let i = 0; i < signature.length; i += 1) {
     hash ^= signature.charCodeAt(i);

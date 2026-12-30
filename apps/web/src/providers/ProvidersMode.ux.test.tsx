@@ -62,12 +62,14 @@ function setInputValue(input: HTMLInputElement, value: string): void {
 interface ReactivePortHandle {
   port: HostProviderPort;
   call: ReturnType<typeof vi.fn<(method: string, payload: unknown) => Promise<unknown>>>;
-  emit: (next: ServerProviderEntry[]) => void;
 }
 
 function makeReactivePort(
   initialEntries: ServerProviderEntry[],
-  customCall?: (method: string, payload: unknown) => Promise<unknown>,
+  options?: {
+    customCall?: (method: string, payload: unknown) => Promise<unknown>;
+    pending?: boolean;
+  },
 ): ReactivePortHandle {
   let entries = initialEntries.map((entry) => ({ ...entry }));
   const listeners = new Set<(list: ServerProviderEntry[]) => void>();
@@ -77,8 +79,8 @@ function makeReactivePort(
   };
 
   const call = vi.fn<(method: string, payload: unknown) => Promise<unknown>>(async (method, payload) => {
-    if (customCall) {
-      const result = await customCall(method, payload);
+    if (options?.customCall) {
+      const result = await options.customCall(method, payload);
       if (result !== undefined) return result;
     }
     if (method === "goat2.setProviderInstance" && payload && typeof payload === "object") {
@@ -134,6 +136,7 @@ function makeReactivePort(
 
   const port = {
     subscribe: (listener: (list: ServerProviderEntry[]) => void) => {
+      if (options?.pending) return () => {};
       listeners.add(listener);
       listener(entries);
       return () => {
@@ -145,16 +148,20 @@ function makeReactivePort(
     call: call as HostProviderPort["call"],
   } as unknown as HostProviderPort;
 
-  return { port, call, emit };
+  return { port, call };
 }
 
 function mountProvidersMode(options?: {
   entries?: ServerProviderEntry[];
   initialUi?: Partial<UiState>;
   customCall?: (method: string, payload: unknown) => Promise<unknown>;
+  pending?: boolean;
 }) {
   const entries = options?.entries ?? demoProviderEntries(AT);
-  const handle = makeReactivePort(entries, options?.customCall);
+  const handle = makeReactivePort(entries, {
+    ...(options?.customCall ? { customCall: options.customCall } : {}),
+    ...(options?.pending !== undefined ? { pending: options.pending } : {}),
+  });
   const hostValue = { client: { setDocumentHidden: () => {} }, now: () => new Date(NOW) } as unknown as HostContextValue;
   let currentUi: UiState = { ...DEFAULT_UI, mode: "settings", ...options?.initialUi };
 
@@ -181,32 +188,44 @@ function mountProvidersMode(options?: {
   return {
     container,
     call: handle.call,
-    emit: handle.emit,
     getUi: () => currentUi,
   };
 }
 
+function mountProviderDetail(
+  instanceId: string,
+  callbacks?: {
+    onRemoved?: (instanceId: string) => void;
+    onDeleted?: (instanceId: string) => void;
+  },
+) {
+  const entries = demoProviderEntries(AT);
+  const entry = entries.find((item) => item.instanceId === instanceId)!;
+  const handle = makeReactivePort(entries);
+  const container = mount(
+    <ProvidersProvider port={handle.port}>
+      <ProviderDetail
+        entry={entry}
+        now={NOW}
+        onKeptOff={() => {}}
+        onRemoved={callbacks?.onRemoved ?? (() => {})}
+        {...(callbacks?.onDeleted ? { onDeleted: callbacks.onDeleted } : {})}
+        onSelect={() => {}}
+      />
+    </ProvidersProvider>,
+  );
+  return { container, call: handle.call };
+}
+
 describe("ProvidersMode language", () => {
-  it("updates the mounted provider header immediately on language change", async () => {
+  it("updates mounted sidebar, header, states, and detail immediately when switching between English and Korean", async () => {
     await loadWebLocale("ko");
     try {
       act(() => setWebLocaleForTest("en"));
       const { container } = mountProvidersMode();
-      const header = () => container.querySelector("[data-provider-state]")?.textContent ?? "";
-      expect(header()).toContain("checked");
+      expect(container.querySelector("[data-provider-state]")?.textContent).toContain("checked");
       act(() => setWebLocaleForTest("ko"));
-      expect(header()).toContain("확인함");
-    } finally {
-      act(() => setWebLocaleForTest(null));
-    }
-  });
-  it("renders the sidebar, states and detail from the catalog in Korean and back in English", async () => {
-    await loadWebLocale("ko");
-    try {
-      act(() => setWebLocaleForTest("ko"));
-      const { container } = mountProvidersMode();
-      const sidebar = container.querySelector<HTMLElement>('nav[aria-label="프로바이더"]');
-      expect(sidebar).not.toBeNull();
+      expect(container.querySelector<HTMLElement>('nav[aria-label="프로바이더"]')).not.toBeNull();
       expect(container.querySelector("[data-add-provider-row]")?.textContent).toBe("프로바이더 추가");
       expect(container.querySelector<HTMLInputElement>('input[aria-label="프로바이더 검색"]')).not.toBeNull();
       expect(container.querySelector("[data-provider-state]")?.textContent).toContain("확인함");
@@ -242,44 +261,29 @@ describe("ProvidersMode language", () => {
 
 describe("ProvidersMode UX requirements", () => {
   describe("Requirement 1: + Add a provider directly in-flow underneath the last provider row", () => {
-    it("renders [data-add-provider-row] inside [data-providers-list] immediately after the last provider row with no flex spacer", () => {
+    it("renders configured provider rows followed by [data-add-provider-row] inside [data-providers-list]", () => {
       const entries = demoProviderEntries(AT);
       const expectedAdded = addedProviders(entries, []).filter((entry) => entry.instanceId !== "codex-2"); // Codex has two accounts and one row.
       const { container } = mountProvidersMode({ entries });
 
-      const sidebar = container.querySelector<HTMLElement>("[data-providers-sidebar]");
       const list = container.querySelector<HTMLDivElement>("[data-providers-list]");
       const addButton = container.querySelector<HTMLButtonElement>("[data-add-provider-row]");
 
-      expect(sidebar).not.toBeNull();
       expect(list).not.toBeNull();
       expect(addButton).not.toBeNull();
       expect(list!.contains(addButton)).toBe(true);
       expect(addButton!.textContent).toContain("Add a provider");
-
-      // [data-providers-list] is the final child of the sidebar (no bottom-pinned footer sibling).
-      expect(sidebar!.lastElementChild).toBe(list);
 
       const children = Array.from(list!.children) as HTMLElement[];
       const providerRows = Array.from(list!.querySelectorAll<HTMLButtonElement>("[data-provider-row]"));
       expect(providerRows.map((row) => row.getAttribute("data-provider-row"))).toEqual(
         expectedAdded.map((entry) => entry.instanceId),
       );
-
-      // Exact in-flow order: all configured provider rows, immediately followed by the divider/wrapper holding [data-add-provider-row].
       expect(children).toHaveLength(expectedAdded.length + 1);
-      const lastRow = children[children.length - 2]!;
-      const addWrapper = children[children.length - 1]!;
-      expect(lastRow.getAttribute("data-provider-row")).toBe(expectedAdded[expectedAdded.length - 1]!.instanceId);
-      expect(addWrapper.contains(addButton)).toBe(true);
-      expect(addWrapper.style.flex).not.toBe("1 1 0%");
-      expect(addWrapper.style.flexGrow).not.toBe("1");
-
-      // Confirm no flex: 1 1 0% spacer exists anywhere inside [data-providers-list].
-      for (const child of children) {
-        expect(child.style.flex).not.toBe("1 1 0%");
-        expect(child.style.flexGrow).not.toBe("1");
-      }
+      expect(children[children.length - 2]!.getAttribute("data-provider-row")).toBe(
+        expectedAdded[expectedAdded.length - 1]!.instanceId,
+      );
+      expect(children[children.length - 1]!.contains(addButton)).toBe(true);
     });
 
     it('switches ui.settingsSearch to { view: "add" } and opens [data-provider-catalog] when clicking "Add a provider"', async () => {
@@ -501,22 +505,10 @@ describe("ProvidersMode UX requirements", () => {
 
     it("does not surface addable presets or call searchAcpRegistry while provider entries are still loading", async () => {
       vi.useFakeTimers();
-      const call = vi.fn<(method: string, payload: unknown) => Promise<unknown>>(async () => ({ agents: DEMO_REGISTRY }));
-      const pendingPort = {
-        subscribe: () => () => {},
-        onRefused: () => () => {},
-        watchState: () => () => {},
-        call: call as HostProviderPort["call"],
-      } as unknown as HostProviderPort;
-      const hostValue = { client: { setDocumentHidden: () => {} }, now: () => new Date(NOW) } as unknown as HostContextValue;
-
-      const container = mount(
-        <HostProvider value={hostValue}>
-          <ProvidersProvider port={pendingPort}>
-            <ProvidersMode ui={{ ...DEFAULT_UI, mode: "settings" }} setUi={() => {}} top={null} rail={null} nav={null} />
-          </ProvidersProvider>
-        </HostProvider>,
-      );
+      const { container, call } = mountProvidersMode({
+        pending: true,
+        customCall: async () => ({ agents: DEMO_REGISTRY }),
+      });
 
       const searchInput = container.querySelector<HTMLInputElement>('input[aria-label="Search providers"]')!;
       act(() => {
@@ -580,22 +572,8 @@ describe("ProvidersMode UX requirements", () => {
     });
 
     it('invokes onRemoved("codex") directly when clicking Remove on ProviderDetail', async () => {
-      const entries = demoProviderEntries(AT);
-      const codex = entries.find((entry) => entry.instanceId === "codex")!;
-      const handle = makeReactivePort(entries);
       const onRemoved = vi.fn<(instanceId: string) => void>();
-
-      const container = mount(
-        <ProvidersProvider port={handle.port}>
-          <ProviderDetail
-            entry={codex}
-            now={NOW}
-            onKeptOff={() => {}}
-            onRemoved={onRemoved}
-            onSelect={() => {}}
-          />
-        </ProvidersProvider>,
-      );
+      const { container, call } = mountProviderDetail("codex", { onRemoved });
 
       expect(container.querySelector('button[aria-label="More"]')).toBeNull();
       expect(container.querySelector('[role="menu"]')).toBeNull();
@@ -608,156 +586,49 @@ describe("ProvidersMode UX requirements", () => {
         await Promise.resolve();
       });
 
-      expect(handle.call).toHaveBeenCalledWith(
+      expect(call).toHaveBeenCalledWith(
         "goat2.setProviderInstance",
         expect.objectContaining({ instanceId: "codex", driver: "codex", enabled: false }),
       );
       expect(onRemoved).toHaveBeenCalledWith("codex");
     });
 
-    it('renders direct "Delete account" for codex-2 and "Delete agent" for acp-kimi-code with zero More menu', () => {
-      const entries = demoProviderEntries(AT);
-      const codex2 = entries.find((entry) => entry.instanceId === "codex-2")!;
-      const kimi = entries.find((entry) => entry.instanceId === "acp-kimi-code")!;
-      const handle = makeReactivePort(entries);
+    it.each([
+      { instanceId: "codex-2", label: "Delete account", noun: "account" },
+      { instanceId: "acp-kimi-code", label: "Delete agent", noun: "agent" },
+    ])(
+      "renders direct $label for $instanceId with no More menu, and deletes on confirmation",
+      async ({ instanceId, label, noun }) => {
+        confirmDialogMock.mockResolvedValueOnce(true);
+        const onDeleted = vi.fn<(id: string) => void>();
+        const { container, call } = mountProviderDetail(instanceId, { onDeleted });
 
-      const codexDom = mount(
-        <ProvidersProvider port={handle.port}>
-          <ProviderDetail
-            entry={codex2}
-            now={NOW}
-            onKeptOff={() => {}}
-            onRemoved={() => {}}
-            onDeleted={() => {}}
-            onSelect={() => {}}
-          />
-        </ProvidersProvider>,
-      );
+        expect(container.querySelector('button[aria-label="More"]')).toBeNull();
+        expect(container.querySelector('[role="menu"]')).toBeNull();
+        expect(container.querySelector('[data-provider-action="remove"]')).toBeNull();
+        const deleteBtn = container.querySelector<HTMLButtonElement>('[data-provider-action="delete"]')!;
+        expect(deleteBtn.textContent).toBe(label);
 
-      expect(codexDom.querySelector('button[aria-label="More"]')).toBeNull();
-      expect(codexDom.querySelector('[role="menu"]')).toBeNull();
-      expect(codexDom.querySelector('[data-provider-action="remove"]')).toBeNull();
-      const deleteAccountBtn = codexDom.querySelector<HTMLButtonElement>('[data-provider-action="delete"]');
-      expect(deleteAccountBtn).not.toBeNull();
-      expect(deleteAccountBtn!.textContent).toBe("Delete account");
+        await act(async () => {
+          deleteBtn.click();
+          await Promise.resolve();
+          await Promise.resolve();
+        });
 
-      act(() => activeRoot!.unmount());
-      activeRoot = null;
-      activeHost!.remove();
-      activeHost = null;
-
-      const kimiDom = mount(
-        <ProvidersProvider port={handle.port}>
-          <ProviderDetail
-            entry={kimi}
-            now={NOW}
-            onKeptOff={() => {}}
-            onRemoved={() => {}}
-            onDeleted={() => {}}
-            onSelect={() => {}}
-          />
-        </ProvidersProvider>,
-      );
-
-      expect(kimiDom.querySelector('button[aria-label="More"]')).toBeNull();
-      expect(kimiDom.querySelector('[role="menu"]')).toBeNull();
-      expect(kimiDom.querySelector('[data-provider-action="remove"]')).toBeNull();
-      const deleteAgentBtn = kimiDom.querySelector<HTMLButtonElement>('[data-provider-action="delete"]');
-      expect(deleteAgentBtn).not.toBeNull();
-      expect(deleteAgentBtn!.textContent).toBe("Delete agent");
-    });
-
-    it("calls confirmDialog, goat2.deleteProviderInstance, and onDeleted when Delete account is confirmed", async () => {
-      confirmDialogMock.mockResolvedValueOnce(true);
-      const entries = demoProviderEntries(AT);
-      const codex2 = entries.find((entry) => entry.instanceId === "codex-2")!;
-      const handle = makeReactivePort(entries);
-      const onDeleted = vi.fn<(instanceId: string) => void>();
-
-      const container = mount(
-        <ProvidersProvider port={handle.port}>
-          <ProviderDetail
-            entry={codex2}
-            now={NOW}
-            onKeptOff={() => {}}
-            onRemoved={() => {}}
-            onDeleted={onDeleted}
-            onSelect={() => {}}
-          />
-        </ProvidersProvider>,
-      );
-
-      const deleteBtn = container.querySelector<HTMLButtonElement>('[data-provider-action="delete"]')!;
-      await act(async () => {
-        deleteBtn.click();
-        await Promise.resolve();
-        await Promise.resolve();
-      });
-
-      expect(confirmDialogMock).toHaveBeenCalledTimes(1);
-      expect(confirmDialogMock).toHaveBeenCalledWith(
-        expect.stringContaining("account"),
-        { variant: "destructive", initialFocus: "cancel" },
-      );
-      expect(handle.call).toHaveBeenCalledWith("goat2.deleteProviderInstance", { instanceId: "codex-2" });
-      expect(onDeleted).toHaveBeenCalledWith("codex-2");
-    });
-
-    it("calls confirmDialog, goat2.deleteProviderInstance, and onDeleted when Delete agent is confirmed", async () => {
-      confirmDialogMock.mockResolvedValueOnce(true);
-      const entries = demoProviderEntries(AT);
-      const kimi = entries.find((entry) => entry.instanceId === "acp-kimi-code")!;
-      const handle = makeReactivePort(entries);
-      const onDeleted = vi.fn<(instanceId: string) => void>();
-
-      const container = mount(
-        <ProvidersProvider port={handle.port}>
-          <ProviderDetail
-            entry={kimi}
-            now={NOW}
-            onKeptOff={() => {}}
-            onRemoved={() => {}}
-            onDeleted={onDeleted}
-            onSelect={() => {}}
-          />
-        </ProvidersProvider>,
-      );
-
-      const deleteBtn = container.querySelector<HTMLButtonElement>('[data-provider-action="delete"]')!;
-      await act(async () => {
-        deleteBtn.click();
-        await Promise.resolve();
-        await Promise.resolve();
-      });
-
-      expect(confirmDialogMock).toHaveBeenCalledTimes(1);
-      expect(confirmDialogMock).toHaveBeenCalledWith(
-        expect.stringContaining("agent"),
-        { variant: "destructive", initialFocus: "cancel" },
-      );
-      expect(handle.call).toHaveBeenCalledWith("goat2.deleteProviderInstance", { instanceId: "acp-kimi-code" });
-      expect(onDeleted).toHaveBeenCalledWith("acp-kimi-code");
-    });
+        expect(confirmDialogMock).toHaveBeenCalledTimes(1);
+        expect(confirmDialogMock).toHaveBeenCalledWith(
+          expect.stringContaining(noun),
+          { variant: "destructive", initialFocus: "cancel" },
+        );
+        expect(call).toHaveBeenCalledWith("goat2.deleteProviderInstance", { instanceId });
+        expect(onDeleted).toHaveBeenCalledWith(instanceId);
+      },
+    );
 
     it("does NOT call goat2.deleteProviderInstance or onDeleted when confirmDialog returns false", async () => {
       confirmDialogMock.mockResolvedValueOnce(false);
-      const entries = demoProviderEntries(AT);
-      const codex2 = entries.find((entry) => entry.instanceId === "codex-2")!;
-      const handle = makeReactivePort(entries);
       const onDeleted = vi.fn<(instanceId: string) => void>();
-
-      const container = mount(
-        <ProvidersProvider port={handle.port}>
-          <ProviderDetail
-            entry={codex2}
-            now={NOW}
-            onKeptOff={() => {}}
-            onRemoved={() => {}}
-            onDeleted={onDeleted}
-            onSelect={() => {}}
-          />
-        </ProvidersProvider>,
-      );
+      const { container, call } = mountProviderDetail("codex-2", { onDeleted });
 
       const deleteBtn = container.querySelector<HTMLButtonElement>('[data-provider-action="delete"]')!;
       await act(async () => {
@@ -767,7 +638,7 @@ describe("ProvidersMode UX requirements", () => {
       });
 
       expect(confirmDialogMock).toHaveBeenCalledTimes(1);
-      expect(handle.call).not.toHaveBeenCalledWith("goat2.deleteProviderInstance", expect.anything());
+      expect(call).not.toHaveBeenCalledWith("goat2.deleteProviderInstance", expect.anything());
       expect(onDeleted).not.toHaveBeenCalled();
     });
   });

@@ -1,16 +1,7 @@
-//! Deliveries kept for a Hub that is offline.
-//!
-//! - A delivery is kept only for a registered route whose Hub asked for it, under the SHA-256 of the token its sender
-//!   used. Quotas hang on that hash, so requests with unknown tokens never reach them, and no route can use another's.
-//!   One account can fill a quarter of the relay's total at most.
-//! - It is sealed ([seal]) and synced to disk before its sender gets a success, and each has an id that stays the same
-//!   however often it is sent to the Hub ([drain]).
-//! - It is deleted once the Hub settled it, once it is too old (72 hours at most), or once its token is gone. One that
-//!   does not open any more, or that may have run already, is set aside until then ([aside]).
-//! - Whether a new delivery is kept, and its place behind the others, is one decision for each address
-//!   ([OfflineBuffer::decide]). They are written in that order.
-//!
-//! The files are the truth. The index in memory is rebuilt from their headers at start.
+//! Buffer only opted-in routes by token SHA-256. Each account may use at most a quarter of capacity.
+//! [`OfflineBuffer::decide`] reserves queue order per address. Seal and sync before acknowledgment, retaining
+//! IDs across retries. Remove on settlement, expiry (at most 72 hours) or token removal. Set aside unreadable or
+//! uncertain deliveries. Rebuild the index from file headers at startup.
 
 mod aside;
 mod drain;
@@ -218,11 +209,8 @@ impl OfflineBuffer {
         }
     }
 
-    /// What was kept beside the state file. known tells whether a token hash still has a route: a crash between a
-    /// revocation and its deletions leaves records of one that has none, and they go here.
-    ///
-    /// Records that can not be opened with the key stop the relay. Starting without them would drop deliveries whose
-    /// senders have a success.
+    /// Discard orphaned records after interrupted revocations. Fail startup if the key cannot open retained
+    /// records because senders already received success.
     pub(super) fn open(
         state_file: &Path,
         config: &OfflineConfig,
@@ -319,9 +307,7 @@ impl OfflineBuffer {
         self.config.accepted_status
     }
 
-    /// Decides what happens to a delivery that has arrived, while no other one for its address is decided. choose learns
-    /// whether others are ahead of it, looks at the Hub, and says whether it is to be kept. If so, it has its place in
-    /// the line before anyone else can look.
+    /// Serialize each address's decision and queue reservation so `choose` sees every earlier delivery.
     pub(super) fn decide<T>(
         self: &Arc<Self>,
         token: &str,

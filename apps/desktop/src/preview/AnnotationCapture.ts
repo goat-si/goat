@@ -1,7 +1,3 @@
-// Browser element picker & page annotation capture manager (S2-15).
-// Coordinates guest picker lifecycle per tab, validates and redacts element/annotation payloads,
-// captures redacted cropped or viewport PNG screenshots via CaptureRedaction + capturePage,
-// and cleans up picker state automatically on tab close, navigation, or webContents destruction.
 import { isSensitiveField, REDACTION_REPLACEMENT, redactText } from "@goat2/secret-redaction";
 import type { CaptureExemption } from "./captureRedactionPolicy.ts";
 import { prepareCaptureRedaction, type RedactionDebuggee } from "./CaptureRedaction.ts";
@@ -101,7 +97,6 @@ const readAttribute = (tag: string, name: string): string | null => {
   return unquoted?.[1] ?? null;
 };
 
-/** Masks sensitive form control values inside raw HTML previews before redacting general secret patterns. */
 export const sanitizeHtmlPreview = (raw: string): string => {
   const scrubbedInputs = raw.replace(/<(input|textarea)\b[^>]*>/giu, (tag) => {
     const attrs = {
@@ -477,7 +472,6 @@ export const createAnnotationCapture = (deps: AnnotationCaptureDeps) => {
       elements.push({ id: targetId, element, rect });
     }
 
-    // Also support flat `{ element, rect, comment, submission }` payloads from the guest overlay.
     if (elements.length === 0 && source["element"] !== undefined) {
       const element = sanitizePickedElement(source["element"], fallback);
       if (element) {
@@ -486,7 +480,6 @@ export const createAnnotationCapture = (deps: AnnotationCaptureDeps) => {
     }
 
     const comment = sanitizeTextField(source["comment"] ?? raw["comment"], MAX_COMMENT_LENGTH).trim();
-    // Prefer authoritative webContents URL (already redacted), falling back to sanitized payload URL.
     const pageUrl =
       fallbackUrl.length > 0
         ? fallbackUrl

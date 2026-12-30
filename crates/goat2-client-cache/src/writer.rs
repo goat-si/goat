@@ -1,5 +1,4 @@
-//! The single writer actor: one dedicated OS thread (never an async runtime worker) owns the only read-write
-//! connection and runs one short `BEGIN IMMEDIATE` transaction per queued write.
+//! One dedicated OS thread owns the write connection and runs one IMMEDIATE transaction per write.
 
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
@@ -17,14 +16,12 @@ use crate::error::{CacheError, is_busy};
 use crate::model::{CacheWrite, WriteReceipt};
 use crate::{CheckpointResult, TrimReport, store};
 
-/// Commits between two PASSIVE checkpoints run by the writer outside any transaction and outside the epoch gate
-/// (SQLite's own auto-checkpoint is off, see connection.rs). Small writes keep the WAL to a few hundred pages.
+/// Commits between PASSIVE checkpoints outside the transaction and epoch gate.
 const CHECKPOINT_EVERY: u32 = 128;
 
 /// SQLite `PRAGMA auto_vacuum` value of INCREMENTAL.
 const AUTO_VACUUM_INCREMENTAL: i64 = 2;
-/// Past the close deadline, the writer is interrupted again this often until its connection is closed (an interrupt
-/// that lands between two statements is cleared when the next one starts).
+/// Repeat until closed because SQLite clears interrupts between statements.
 const REINTERRUPT_EVERY: Duration = Duration::from_millis(5);
 
 pub(crate) enum Command {
@@ -33,11 +30,9 @@ pub(crate) enum Command {
         op: CacheWrite,
         reply: SyncSender<Result<WriteReceipt, CacheError>>,
     },
-    /// A read used this thread: refresh its place in the eviction order. Nobody waits for it, and a database another
-    /// process holds is left alone.
+    /// Refresh eviction order asynchronously, skipping contention with another process.
     Touch { generation: u64, scope: String },
-    /// Memory pressure: free pages, reset and truncate the WAL, and release SQLite's spare heap. `None` when the
-    /// writer was cancelled before it ran.
+    /// A cancelled trim replies with `None` if it never started.
     Trim {
         reply: SyncSender<Option<TrimReport>>,
     },
@@ -53,9 +48,7 @@ pub(crate) struct WriterHandle {
     cancel: Arc<WriterCancel>,
 }
 
-/// Stops the writer's current and queued work: the flag fails every write not yet committed (queued ones, one
-/// waiting on another process's lock, one between statements) and skips the close-time checkpoint; the interrupt
-/// ends the statement running now (a write or the PASSIVE checkpoint itself).
+/// The flag stops queued work, retries and future checkpoints. Interrupt the running statement too.
 pub(crate) struct WriterCancel {
     flag: AtomicBool,
     interrupt: InterruptHandle,
@@ -73,8 +66,7 @@ impl WriterCancel {
 }
 
 impl WriterHandle {
-    /// Opens the writer connection on the calling thread (so open errors return here), then hands it to the
-    /// writer thread.
+    /// Open before spawning so the caller receives initialization errors directly.
     pub(crate) fn spawn(shared: &Arc<Shared>) -> Result<Self, CacheError> {
         let conn =
             CountedConnection::open(&shared.path, Role::Writer, &shared.config, &shared.counters)?;
@@ -104,10 +96,8 @@ impl WriterHandle {
         Arc::clone(&self.cancel)
     }
 
-    /// Optionally runs a TRUNCATE checkpoint (never waiting on a reader), closes the connection and joins the thread.
-    /// Returns after the connection is closed. The writer may still be running a checkpoint it started after replying
-    /// to the last write (no drain waits for that one): at `deadline` it is cancelled (the close checkpoint is skipped)
-    /// and interrupted until it closes, so a background drain never outlives its budget by more than one interrupt.
+    /// Join after close. At expiry skip the final TRUNCATE and keep interrupting any active
+    /// statement or post-commit checkpoint until the writer closes.
     pub(crate) fn close(mut self, checkpoint: bool, deadline: Instant) -> Option<CheckpointResult> {
         let (reply, result) = mpsc::sync_channel(1);
         let checkpoint = if self
@@ -156,9 +146,7 @@ fn run(
                 op,
                 reply,
             } => {
-                // A panic inside one write must still release its admission (a drain waits for it): report it as
-                // a stopped writer and keep serving. The transaction was rolled back by the unwinding guard or the
-                // explicit ROLLBACK below.
+                // Release admission even on panic so drains can finish. Roll back before serving more work.
                 let result = panic::catch_unwind(AssertUnwindSafe(|| {
                     execute(&conn, shared, cancel, generation, &op)
                 }))
@@ -189,7 +177,6 @@ fn run(
                 }
             }
             Command::Trim { reply } => {
-                // As for a write: a panic must still release the admission, or a drain would wait on it forever.
                 let report = panic::catch_unwind(AssertUnwindSafe(|| {
                     (!cancel.is_cancelled()).then(|| trim(&conn, shared, &wal))
                 }))
@@ -203,8 +190,7 @@ fn run(
                 let _ = reply.send(report);
             }
             Command::Close { checkpoint, reply } => {
-                // Every reader of this cache is closed by now (Inner::close drops them first), so only another
-                // process can still hold WAL frames; TRUNCATE then reports busy instead of waiting.
+                // Local readers are closed. A reader in another process can still pin WAL frames.
                 let result = (checkpoint && !cancel.is_cancelled())
                     .then(|| truncate_checkpoint(&conn, shared))
                     .flatten();
@@ -216,10 +202,8 @@ fn run(
     }
 }
 
-/// Checkpoints a committed transaction leaves behind. It runs after the reply, so no admitted write waits for it; a drain
-/// that expires interrupts it. A PASSIVE checkpoint copies frames back but never shrinks the persisted -wal file, and
-/// SQLite cuts it to journal_size_limit only when a later write can restart the log: a large baseline or a reader that
-/// pinned the log let it grow without bound. Past the limit, TRUNCATE resets it to zero bytes.
+/// Checkpoint after replying. PASSIVE cannot shrink the WAL, and readers may delay log
+/// reuse, so attempt TRUNCATE above the size limit.
 fn after_commit(
     conn: &CountedConnection,
     shared: &Shared,
@@ -266,8 +250,7 @@ fn execute(
         let attempt = Instant::now();
         match transact(conn, shared, cancel, generation, op) {
             Err(err) if is_busy(&err) => {
-                // Another process holds the write lock; BEGIN IMMEDIATE already waited busy_timeout. Retry while
-                // still admitted (the cancel flag ends this at the quiesce deadline) and within the retry budget.
+                // BEGIN already waited for busy_timeout. Retry only within budget and until cancellation.
                 let waited = started.elapsed();
                 if waited >= shared.config.write_retry_budget {
                     return Err(CacheError::Busy {
@@ -309,9 +292,8 @@ fn transact(
         };
         store::apply(c, op, generation, &mut between_ops)?;
         {
-            // The epoch gate is held only for this decision: resume_writes cannot move the epoch between the check
-            // and COMMIT, so a write commits only under the generation it was admitted in, and a resume that lands
-            // while the transaction runs turns it into StaleGeneration (rolled back when `tx` drops).
+            // Hold the gate from check through COMMIT so resume cannot advance the epoch between
+            // them. If resume won the race, dropping the stale transaction rolls it back.
             let _gate = shared.lock_epoch_gate();
             let current = shared.epoch();
             if current != generation {
@@ -369,9 +351,7 @@ fn passive_checkpoint(conn: &CountedConnection, counters: &Counters) -> Option<C
     result
 }
 
-/// `wal_checkpoint(TRUNCATE)` with no busy handler: when a reader (another process) still uses WAL frames it copies
-/// what it can and reports busy at once instead of stalling the writer for busy_timeout. Complete means the WAL was
-/// reset and the `-wal` file cut to zero bytes.
+/// TRUNCATE without waiting for readers. Success resets the WAL to zero bytes.
 fn truncate_checkpoint(conn: &CountedConnection, shared: &Shared) -> Option<CheckpointResult> {
     let c = conn.conn();
     c.busy_timeout(Duration::ZERO).ok()?;
@@ -387,8 +367,7 @@ fn truncate_checkpoint(conn: &CountedConnection, shared: &Shared) -> Option<Chec
             })
         })
         .ok();
-    // Restoring the busy handler cannot fail for a valid handle; if it did, the next write's BEGIN IMMEDIATE would
-    // still report busy (retried by `execute`) rather than wait, which only shortens waits.
+    // If restoration fails, BEGIN returns busy immediately and `execute` still retries.
     let _ = c.busy_timeout(shared.config.busy_timeout);
     match result {
         Some(result) if result.complete => {
@@ -407,8 +386,6 @@ fn truncate_checkpoint(conn: &CountedConnection, shared: &Shared) -> Option<Chec
     result
 }
 
-/// Memory pressure on the writer thread: hand free pages back to the file system (incremental auto-vacuum), reset
-/// and truncate the WAL, and let SQLite release the writer's spare page cache and heap.
 fn trim(conn: &CountedConnection, shared: &Shared, wal: &Path) -> TrimReport {
     let c = conn.conn();
     let wal_bytes_before = wal_bytes(wal);
@@ -422,8 +399,7 @@ fn trim(conn: &CountedConnection, shared: &Shared, wal: &Path) -> TrimReport {
     let mut vacuumed_pages = 0u64;
     if auto_vacuum == AUTO_VACUUM_INCREMENTAL {
         let before = freelist(c);
-        // A write transaction of its own (it only moves pages, so the epoch gate does not apply). Busy or interrupted
-        // leaves the free pages for the next trim.
+        // Vacuum moves pages outside the epoch gate. Retry on a later trim if busy or interrupted.
         if before > 0 && incremental_vacuum(c).is_ok() {
             vacuumed_pages = u64::try_from(before - freelist(c)).unwrap_or(0);
         }

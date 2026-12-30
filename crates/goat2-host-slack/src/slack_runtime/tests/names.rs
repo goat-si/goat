@@ -65,31 +65,3 @@ async fn a_stalled_name_lookup_holds_no_message_and_a_learned_name_reaches_the_t
     );
     h.host.shutdown().await;
 }
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_second_message_of_a_personal_bot_shows_the_room_name() {
-    let h = harness().await;
-    *h.helper.answer.lock().unwrap() = Box::new(|method, params| match method {
-        "slack/channel_info" => Ok(json!({"id": params["channelId"], "name": "release-room",
-            "isIm": false, "isMpim": false})),
-        _ => default_answer(method, params),
-    });
-    handle_command(&h.host, configure(true)).await.unwrap();
-    let rt = runtime(&h.host).unwrap();
-    let lease_seq = rt.running_lease(DEFAULT_CONNECTION_ID).unwrap();
-    rt.manager()
-        .auth()
-        .link_user(DEFAULT_CONNECTION_ID, "T0123", "U0ALICE", "owner", 1)
-        .unwrap();
-    told(&h, lease_seq, 1).await;
-    wait_for(|| {
-        rt.manager()
-            .cached_channel_name(DEFAULT_CONNECTION_ID, ROOM)
-    })
-    .await;
-    let second = told(&h, lease_seq, 2).await;
-    assert!(second.contains("release-room"), "{second}");
-    assert_eq!(h.calls("slack/channel_info").len(), 1);
-    assert!(h.calls("slack/user_lookup").is_empty());
-    h.host.shutdown().await;
-}

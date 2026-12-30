@@ -3,42 +3,22 @@
 
 use super::*;
 
-fn collect(
-    relay: &Arc<TabRelay>,
-    answer: impl Fn(&ScreenTabRequest) -> Option<ScreenTabOutcome> + Send + Sync + 'static,
-) -> (FakeDesktop, Arc<std::sync::Mutex<Vec<Value>>>) {
-    let seen = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
-    let seen_c = seen.clone();
-    let desktop = FakeDesktop::attach(relay, move |req| {
-        let wire = serde_json::to_value(req).unwrap();
-        if wire["op"] != "open" {
-            seen_c.lock().unwrap().push(wire);
-        }
-        answer(req)
-    });
-    (desktop, seen)
-}
-
-fn without_tab_ref(mut v: Value) -> Value {
-    v.as_object_mut().map(|o| o.remove("tabRef"));
-    v
+fn evaluate_expressions(seen: &[Value]) -> Vec<&str> {
+    seen.iter()
+        .filter(|r| r["op"] == "evaluate")
+        .map(|r| r["expression"].as_str().unwrap())
+        .collect()
 }
 
 #[tokio::test]
 async fn text_label_placeholder_and_test_id_locators_resolve_through_the_read_only_chain() {
-    let relay = relay();
-    let (_desktop, seen) = collect(&relay, |req| match req {
+    let (s, recorded) = tab_session(|req| match req {
         ScreenTabRequest::Evaluate { .. } => Some(ok(Some(
             json!({"result": {"status": "ok", "selector": "html > :nth-child(2) > :nth-child(1)", "count": 1, "text": "Save"}}),
         ))),
         other => desktop(other),
     });
-    let s = supervisor(&relay, None);
-    let res = cell(
-        &s,
-        "turn-locators",
-        "c-locators",
-        r#"
+    let code = r#"
             const t = await screen.openTab({url: 'http://localhost:3000'});
             await t.getByText('Save', { exact: true }).click();
             await t.getByLabel('Email').fill('ada@example.com');
@@ -49,21 +29,15 @@ async fn text_label_placeholder_and_test_id_locators_resolve_through_the_read_on
                 try { call(); bad.push('ok'); } catch (e) { bad.push([e.code, e.nothingSent]); }
             }
             return { n, bad };
-            "#,
-    )
-    .await;
-    assert_eq!(res.frame["status"], "completed", "{}", res.frame);
+            "#;
+    let res = completed_cell(&s, "turn-locators", "c-locators", code).await;
     let refused = json!(["invalid_argument", true]);
     assert_eq!(
         res.frame["value"]["bad"],
         json!([refused, refused, refused, refused])
     );
-    let seen = seen.lock().unwrap().clone();
-    let expressions: Vec<&str> = seen
-        .iter()
-        .filter(|r| r["op"] == "evaluate")
-        .map(|r| r["expression"].as_str().unwrap())
-        .collect();
+    let seen = tab_requests(&recorded);
+    let expressions = evaluate_expressions(&seen);
     assert_eq!(expressions.len(), 4, "{seen:?}");
     assert!(expressions[0].contains(r#""kind":"text","text":"Save","exact":true"#));
     assert!(expressions[1].contains(r#""kind":"label","text":"Email","exact":false"#));
@@ -91,39 +65,27 @@ async fn text_label_placeholder_and_test_id_locators_resolve_through_the_read_on
 // itself, so the chain script must never index into that list (nth, first, last, filter, count, text).
 #[tokio::test]
 async fn nth_first_last_and_filter_chains_pass_the_evaluate_guard() {
-    let relay = relay();
-    let (_desktop, seen) = collect(&relay, |req| match req {
+    let (s, recorded) = tab_session(|req| match req {
         ScreenTabRequest::Evaluate { .. } => Some(ok(Some(
             json!({"result": {"status": "ok", "selector": "html > :nth-child(2)", "count": 2, "text": "Row"}}),
         ))),
         other => desktop(other),
     });
-    let s = supervisor(&relay, None);
-    let res = cell(
-        &s,
-        "turn-locator-nth",
-        "c-locator-nth",
-        r#"
+    let code = r#"
             const t = await screen.openTab({url: 'http://localhost:3000'});
             const a = await t.locator('li').nth(1).text();
             const b = await t.getByText('Row').first().text();
             const c = await t.locator('ul').getByText('Row').last().count();
             const d = await t.locator('li').filter({ hasText: 'Row' }).nth(-1).text();
             return { a, b, c, d };
-            "#,
-    )
-    .await;
-    assert_eq!(res.frame["status"], "completed", "{}", res.frame);
+            "#;
+    let res = completed_cell(&s, "turn-locator-nth", "c-locator-nth", code).await;
     assert_eq!(
         res.frame["value"],
         json!({"a": "Row", "b": "Row", "c": 2, "d": "Row"})
     );
-    let seen = seen.lock().unwrap().clone();
-    let expressions: Vec<&str> = seen
-        .iter()
-        .filter(|r| r["op"] == "evaluate")
-        .map(|r| r["expression"].as_str().unwrap())
-        .collect();
+    let seen = tab_requests(&recorded);
+    let expressions = evaluate_expressions(&seen);
     assert_eq!(expressions.len(), 4, "{seen:?}");
     assert!(expressions[0].contains(r#"{"kind":"nth","index":1}"#));
     assert!(
@@ -139,26 +101,14 @@ async fn nth_first_last_and_filter_chains_pass_the_evaluate_guard() {
 #[tokio::test]
 async fn open_tab_with_a_profile_uses_its_own_op_and_refuses_ambiguous_choices_unsent() {
     let relay = relay();
-    let seen = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
-    let seen_c = seen.clone();
-    let _desktop = FakeDesktop::attach(&relay, move |req| {
-        seen_c
-            .lock()
-            .unwrap()
-            .push(serde_json::to_value(req).unwrap());
-        match req {
-            ScreenTabRequest::OpenWithProfile { .. } => desktop(&ScreenTabRequest::Open {
-                url: goat2_contracts::screen_relay::ScreenRelayUrl::new("http://x").unwrap(),
-            }),
-            other => desktop(other),
-        }
+    let recorded = FakeDesktop::attach(&relay, |req| match req {
+        ScreenTabRequest::OpenWithProfile { .. } => desktop(&ScreenTabRequest::Open {
+            url: goat2_contracts::screen_relay::ScreenRelayUrl::new("http://x").unwrap(),
+        }),
+        other => desktop(other),
     });
     let s = supervisor(&relay, None);
-    let res = cell(
-        &s,
-        "turn-profile",
-        "c-profile",
-        r#"
+    let code = r#"
             const a = await screen.openTab({ url: 'http://localhost:3000', incognito: true });
             const b = await screen.openTab({ url: 'http://localhost:3000', profileId: 'work' });
             await screen.openTab({ url: 'http://localhost:3000' });
@@ -167,16 +117,14 @@ async fn open_tab_with_a_profile_uses_its_own_op_and_refuses_ambiguous_choices_u
                 try { await screen.openTab(q); bad.push('ok'); } catch (e) { bad.push([e.code, e.nothingSent]); }
             }
             return { a: a.kind, b: b.kind, bad };
-            "#,
-    )
-    .await;
-    assert_eq!(res.frame["status"], "completed", "{}", res.frame);
+            "#;
+    let res = completed_cell(&s, "turn-profile", "c-profile", code).await;
     let refused = json!(["invalid_argument", true]);
     assert_eq!(
         res.frame["value"]["bad"],
         json!([refused, refused, refused, refused])
     );
-    let seen = seen.lock().unwrap().clone();
+    let seen: Vec<_> = wire_requests(&recorded).collect();
     assert_eq!(
         seen,
         vec![
@@ -189,8 +137,7 @@ async fn open_tab_with_a_profile_uses_its_own_op_and_refuses_ambiguous_choices_u
 
 #[tokio::test]
 async fn wait_for_function_keeps_the_cookie_fence_and_bounds_and_download_waits_get_their_own_op() {
-    let relay = relay();
-    let (desktop_fake, seen) = collect(&relay, |req| match req {
+    let (s, recorded) = tab_session(|req| match req {
         ScreenTabRequest::WaitForFunction { .. } => Some(ok(Some(
             json!({"status": "met", "met": true, "value": true, "polls": 3}),
         ))),
@@ -199,12 +146,7 @@ async fn wait_for_function_keeps_the_cookie_fence_and_bounds_and_download_waits_
         ))),
         other => desktop(other),
     });
-    let s = supervisor(&relay, None);
-    let res = cell(
-        &s,
-        "turn-wait-fn",
-        "c-wait-fn",
-        r#"
+    let code = r#"
             const t = await screen.openTab({url: 'http://localhost:3000'});
             const ready = await t.waitForFunction('window.appReady === true', { timeoutMs: 5000, pollingMs: 100 });
             const dl = await t.waitFor({ download: { filename: '.csv' } }, { timeoutMs: 60000 });
@@ -223,10 +165,8 @@ async fn wait_for_function_keeps_the_cookie_fence_and_bounds_and_download_waits_
                 try { await call(); bad.push('ok'); } catch (e) { bad.push([e.code, e.nothingSent]); }
             }
             return { ready: ready.met, file: dl.download.filename, met: dl.met, bad };
-            "#,
-    )
-    .await;
-    assert_eq!(res.frame["status"], "completed", "{}", res.frame);
+            "#;
+    let res = completed_cell(&s, "turn-wait-fn", "c-wait-fn", code).await;
     let value = &res.frame["value"];
     assert_eq!(value["ready"], true);
     assert_eq!(value["met"], true);
@@ -246,13 +186,7 @@ async fn wait_for_function_keeps_the_cookie_fence_and_bounds_and_download_waits_
         ]),
         "{value}"
     );
-    let seen: Vec<Value> = seen
-        .lock()
-        .unwrap()
-        .iter()
-        .cloned()
-        .map(without_tab_ref)
-        .collect();
+    let seen = tab_requests(&recorded);
     assert_eq!(
         seen,
         vec![
@@ -267,17 +201,16 @@ async fn wait_for_function_keeps_the_cookie_fence_and_bounds_and_download_waits_
     );
     // Only the open could have landed: the waits are reads.
     assert_eq!(res.possibly_landed_call_ids, vec![1]);
-    drop(desktop_fake);
+    drop(recorded);
 }
 
 #[tokio::test]
 async fn pdf_is_saved_owner_only_on_the_host_and_a_non_pdf_reply_is_refused() {
-    let relay = relay();
     let pdf = b"%PDF-1.7\n1 0 obj << >> endobj\ntrailer << >>\n%%EOF\n".to_vec();
     let encoded = base64::engine::general_purpose::STANDARD.encode(&pdf);
     let flip = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let flip_c = flip.clone();
-    let (_desktop, seen) = collect(&relay, move |req| match req {
+    let (s, recorded) = tab_session(move |req| match req {
         ScreenTabRequest::Pdf { .. } => {
             if flip_c.swap(true, std::sync::atomic::Ordering::SeqCst) {
                 Some(ok(Some(
@@ -289,12 +222,7 @@ async fn pdf_is_saved_owner_only_on_the_host_and_a_non_pdf_reply_is_refused() {
         }
         other => desktop(other),
     });
-    let s = supervisor(&relay, None);
-    let res = cell(
-        &s,
-        "turn-pdf",
-        "c-pdf",
-        r#"
+    let code = r#"
             const t = await screen.openTab({url: 'http://localhost:3000'});
             const saved = await t.pdf({ paper: 'a4', landscape: true, pageRanges: '1-2' });
             let second;
@@ -302,10 +230,8 @@ async fn pdf_is_saved_owner_only_on_the_host_and_a_non_pdf_reply_is_refused() {
             let bad;
             try { await t.pdf({ headerTemplate: '<span class=url></span>' }); bad = 'ok'; } catch (e) { bad = [e.code, e.nothingSent]; }
             return { saved, second, bad };
-            "#,
-    )
-    .await;
-    assert_eq!(res.frame["status"], "completed", "{}", res.frame);
+            "#;
+    let res = completed_cell(&s, "turn-pdf", "c-pdf", code).await;
     let value = &res.frame["value"];
     assert_eq!(value["second"], "invalid_reply");
     assert_eq!(value["bad"], json!(["invalid_argument", true]));
@@ -326,13 +252,7 @@ async fn pdf_is_saved_owner_only_on_the_host_and_a_non_pdf_reply_is_refused() {
         );
     }
     let _ = std::fs::remove_file(&path);
-    let seen: Vec<Value> = seen
-        .lock()
-        .unwrap()
-        .iter()
-        .cloned()
-        .map(without_tab_ref)
-        .collect();
+    let seen = tab_requests(&recorded);
     assert_eq!(
         seen[0],
         json!({"op":"pdf","pdf":{"landscape":true,"paper":"a4","pageRanges":"1-2"}})
@@ -355,8 +275,7 @@ fn png_base64(width: u32, height: u32) -> String {
 
 #[tokio::test]
 async fn annotated_screenshot_numbers_boxes_as_the_observation_and_uses_the_redacted_capture() {
-    let relay = relay();
-    let (_desktop, seen) = collect(&relay, |req| match req {
+    let (s, recorded) = tab_session(|req| match req {
         ScreenTabRequest::Observe { .. } => Some(ok(Some(json!({
             "version": 1, "ref": {"threadId": "env:t", "tabId": "tab-1", "generation": 1}, "surfaceGeneration": 2,
             "url": "http://localhost:3000/", "title": "Home", "frames": [],
@@ -373,22 +292,15 @@ async fn annotated_screenshot_numbers_boxes_as_the_observation_and_uses_the_reda
         })))),
         other => desktop(other),
     });
-    let s = supervisor(&relay, None);
-    let res = cell(
-        &s,
-        "turn-annotate",
-        "c-annotate",
-        r#"
+    let code = r#"
             const t = await screen.openTab({url: 'http://localhost:3000'});
             const shot = await t.annotatedScreenshot();
             await t.click(3);
             let bad;
             try { await t.observe({ annotate: true }); bad = 'ok'; } catch (e) { bad = [e.code, e.nothingSent]; }
             return { marks: shot.marks, hasImage: typeof shot.imageRef === 'string', text: shot.text, bad };
-            "#,
-    )
-    .await;
-    assert_eq!(res.frame["status"], "completed", "{}", res.frame);
+            "#;
+    let res = completed_cell(&s, "turn-annotate", "c-annotate", code).await;
     let value = &res.frame["value"];
     assert_eq!(
         value["marks"],
@@ -406,7 +318,7 @@ async fn annotated_screenshot_numbers_boxes_as_the_observation_and_uses_the_reda
             .contains("[3] link \"Help\"")
     );
     assert_eq!(value["bad"], json!(["invalid_argument", true]));
-    let seen = seen.lock().unwrap().clone();
+    let seen = tab_requests(&recorded);
     let ops: Vec<&str> = seen.iter().map(|r| r["op"].as_str().unwrap()).collect();
     assert_eq!(
         ops,
@@ -422,8 +334,7 @@ async fn annotated_screenshot_numbers_boxes_as_the_observation_and_uses_the_reda
 
 #[tokio::test]
 async fn export_har_forwards_filters_and_fits_the_return_budget_oldest_first() {
-    let relay = relay();
-    let (_desktop, seen) = collect(&relay, |req| match req {
+    let (s, recorded) = tab_session(|req| match req {
         ScreenTabRequest::ExportHar { .. } => {
             let entries: Vec<Value> = (0..200)
                 .map(|i| json!({"request": {"url": format!("https://example.test/api/{i}")}, "pad": "x".repeat(1024)}))
@@ -434,34 +345,21 @@ async fn export_har_forwards_filters_and_fits_the_return_budget_oldest_first() {
         }
         other => desktop(other),
     });
-    let s = supervisor(&relay, None);
-    let res = cell(
-        &s,
-        "turn-har",
-        "c-har",
-        r#"
+    let code = r#"
             const t = await screen.openTab({url: 'http://localhost:3000'});
             const out = await t.exportHar({ url: '/api/', limit: 200 });
             const entries = out.har.log.entries;
             let bad;
             try { await t.exportHar({ includeBodies: true }); bad = 'ok'; } catch (e) { bad = [e.code, e.nothingSent]; }
             return { kept: entries.length, truncated: out.truncated, last: entries[entries.length - 1].request.url, bad };
-            "#,
-    )
-    .await;
-    assert_eq!(res.frame["status"], "completed", "{}", res.frame);
+            "#;
+    let res = completed_cell(&s, "turn-har", "c-har", code).await;
     let value = &res.frame["value"];
     assert_eq!(value["truncated"], true);
     assert!(value["kept"].as_u64().unwrap() < 200);
     assert_eq!(value["last"], "https://example.test/api/199");
     assert_eq!(value["bad"], json!(["invalid_argument", true]));
-    let seen: Vec<Value> = seen
-        .lock()
-        .unwrap()
-        .iter()
-        .cloned()
-        .map(without_tab_ref)
-        .collect();
+    let seen = tab_requests(&recorded);
     assert_eq!(
         seen,
         vec![json!({"op":"export_har","query":{"url":"/api/","limit":200}})]
@@ -470,19 +368,13 @@ async fn export_har_forwards_filters_and_fits_the_return_budget_oldest_first() {
 
 #[tokio::test]
 async fn routes_are_sent_target_scoped_refused_on_blocked_hosts_and_cleared_when_the_cell_ends() {
-    let relay = relay();
-    let (_desktop, seen) = collect(&relay, |req| match req {
+    let (s, recorded) = tab_session(|req| match req {
         ScreenTabRequest::Route { .. } | ScreenTabRequest::Unroute { .. } => {
             Some(ok(Some(json!({"routes": 1}))))
         }
         other => desktop(other),
     });
-    let s = supervisor(&relay, None);
-    let res = cell(
-        &s,
-        "turn-route",
-        "c-route",
-        r#"
+    let code = r#"
             const t = await screen.openTab({url: 'http://localhost:3000'});
             await t.route('*/api/user', { fulfill: { json: { name: 'Ada' } } }, { times: 1 });
             await t.route('*.png', 'abort');
@@ -504,10 +396,8 @@ async fn routes_are_sent_target_scoped_refused_on_blocked_hosts_and_cleared_when
                 try { await call(); bad.push('ok'); } catch (e) { bad.push([e.code, e.nothingSent]); }
             }
             return bad;
-            "#,
-    )
-    .await;
-    assert_eq!(res.frame["status"], "completed", "{}", res.frame);
+            "#;
+    let res = completed_cell(&s, "turn-route", "c-route", code).await;
     let invalid = json!(["invalid_argument", true]);
     let blocked = json!(["blocked_host", true]);
     assert_eq!(
@@ -516,13 +406,7 @@ async fn routes_are_sent_target_scoped_refused_on_blocked_hosts_and_cleared_when
             blocked, blocked, blocked, invalid, invalid, invalid, invalid, invalid, invalid
         ])
     );
-    let seen: Vec<Value> = seen
-        .lock()
-        .unwrap()
-        .iter()
-        .cloned()
-        .map(without_tab_ref)
-        .collect();
+    let seen = tab_requests(&recorded);
     assert_eq!(
         seen,
         vec![
@@ -537,33 +421,23 @@ async fn routes_are_sent_target_scoped_refused_on_blocked_hosts_and_cleared_when
         ]
     );
     // A later cell that never routed sends no clear.
-    let res = cell(
-        &s,
-        "turn-route",
-        "c-no-route",
-        "const t = await screen.openTab({url: 'http://localhost:3000'}); await t.analyze(); return 1;",
-    )
-    .await;
-    assert_eq!(res.frame["status"], "completed", "{}", res.frame);
+    let code = "const t = await screen.openTab({url: 'http://localhost:3000'}); await t.analyze(); return 1;";
+    completed_cell(&s, "turn-route", "c-no-route", code).await;
     assert_eq!(
-        seen_count(&_desktop, "unroute"),
+        seen_count(&recorded, "unroute"),
         2,
         "the explicit unroute and one end-of-cell clear"
     );
 }
 
 fn seen_count(desktop: &FakeDesktop, op: &str) -> usize {
-    desktop
-        .requests()
-        .iter()
-        .filter(|(_, _, req)| serde_json::to_value(req).unwrap()["op"] == op)
-        .count()
+    wire_requests(desktop).filter(|req| req["op"] == op).count()
 }
 
 #[tokio::test]
 async fn routes_are_cleared_when_the_cell_errors_or_is_stopped() {
     let relay = relay();
-    let (desktop_fake, _seen) = collect(&relay, |req| match req {
+    let recorded = FakeDesktop::attach(&relay, |req| match req {
         ScreenTabRequest::Route { .. } | ScreenTabRequest::Unroute { .. } => {
             Some(ok(Some(json!({}))))
         }
@@ -580,7 +454,7 @@ async fn routes_are_cleared_when_the_cell_errors_or_is_stopped() {
     .await;
     assert_ne!(res.frame["status"], "completed", "{}", res.frame);
     assert_eq!(
-        seen_count(&desktop_fake, "unroute"),
+        seen_count(&recorded, "unroute"),
         1,
         "an errored cell clears its routes"
     );
@@ -588,25 +462,16 @@ async fn routes_are_cleared_when_the_cell_errors_or_is_stopped() {
     // A stopped cell.
     let runner = s.clone();
     let run = tokio::spawn(async move {
-        let request = CellRequest {
-            brain_deadline: None,
-            binding_hints: &crate::screen::ScreenBindingHints::EMPTY,
-            upload_roots: &[],
-            run_id: "run",
-            turn_id: "turn-route-stop",
-            cell_id: "c-route-stop",
-            code: "const t = await screen.openTab({url: 'http://localhost:3000'}); await t.route('*/api/*', { delay: 10000 }); await new Promise(() => {});",
-            reset: false,
-            limits: json!({}),
-            wall_ms: 30_000,
-            mode: crate::screen::goat_port::CellMode::Screen,
-            code_ctx: None,
-        };
+        let request = screen_request(
+            "turn-route-stop",
+            "c-route-stop",
+            "const t = await screen.openTab({url: 'http://localhost:3000'}); await t.route('*/api/*', { delay: 10000 }); await new Promise(() => {});",
+        );
         runner.run(runner.admit("t").unwrap(), request).await
     });
     // The cell proves it routed before it is stopped (bounded wait, no fixed sleep).
     let started = tokio::time::Instant::now();
-    while seen_count(&desktop_fake, "route") < 2 {
+    while seen_count(&recorded, "route") < 2 {
         assert!(
             started.elapsed() < std::time::Duration::from_secs(10),
             "the cell never routed"
@@ -617,7 +482,7 @@ async fn routes_are_cleared_when_the_cell_errors_or_is_stopped() {
     s.cancel("t");
     let _ = run.await;
     let started = tokio::time::Instant::now();
-    while seen_count(&desktop_fake, "unroute") < 2 {
+    while seen_count(&recorded, "unroute") < 2 {
         assert!(
             started.elapsed() < std::time::Duration::from_secs(10),
             "a stopped cell must clear its routes"
@@ -629,12 +494,11 @@ async fn routes_are_cleared_when_the_cell_errors_or_is_stopped() {
 
 #[tokio::test]
 async fn b5_observe_diff_delta_wire_avoids_budget_thrash_and_preserves_unchanged_refs() {
-    let relay = relay();
     let step = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let step_c = step.clone();
     let clicked_nodes = Arc::new(std::sync::Mutex::new(Vec::<u64>::new()));
     let clicked_c = clicked_nodes.clone();
-    let _desktop = FakeDesktop::attach(&relay, move |req| match req {
+    let (s, _desktop) = tab_session(move |req| match req {
         ScreenTabRequest::Observe { .. } => {
             let n = step_c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             let mut elements: Vec<Value> = (1..=120u64)
@@ -689,42 +553,33 @@ async fn b5_observe_diff_delta_wire_avoids_budget_thrash_and_preserves_unchanged
         .map(|id| json!({"frameId": "F0", "backendNodeId": id, "role": "button", "name": format!("Item {id} description")}))
         .collect();
     let obs1_raw = json!({"surfaceGeneration": 5, "url": "https://a.test/", "title": "T", "frames": [], "elements": full_raw_els, "truncated": false, "omitted": {"byReason": {}}});
-    let built1 = crate::screen::tabs::observation::build_observation(
-        &obs1_raw,
-        &target_ref,
-        1,
-        false,
-        &crate::screen::tabs::observation::ObserveMeta {
-            interactive_only: false,
-            full_page: false,
-            scope: None,
-            want_diff: false,
-            base_observation_id: None,
-            delta_capable: false,
-        },
-        None,
-    );
+    let build = |raw: &Value,
+                 previous: Option<&crate::screen::tabs::types::StoredTabObservation>,
+                 delta_capable: bool| {
+        crate::screen::tabs::observation::build_observation(
+            raw,
+            &target_ref,
+            1,
+            false,
+            &crate::screen::tabs::observation::ObserveMeta {
+                interactive_only: false,
+                full_page: false,
+                scope: None,
+                want_diff: previous.is_some(),
+                base_observation_id: previous.map(|obs| obs.observation_id.clone()),
+                delta_capable,
+            },
+            previous,
+        )
+    };
+    let built1 = build(&obs1_raw, None, false);
     let mut obs2_els = full_raw_els.clone();
     obs2_els[1]["name"] = json!("Item 2 CHANGED");
     obs2_els.remove(2);
     obs2_els
         .push(json!({"frameId": "F0", "backendNodeId": 999, "role": "button", "name": "Item New"}));
     let obs2_raw = json!({"surfaceGeneration": 5, "url": "https://a.test/", "title": "T", "frames": [], "elements": obs2_els, "truncated": false, "omitted": {"byReason": {}}});
-    let built2 = crate::screen::tabs::observation::build_observation(
-        &obs2_raw,
-        &target_ref,
-        1,
-        false,
-        &crate::screen::tabs::observation::ObserveMeta {
-            interactive_only: false,
-            full_page: false,
-            scope: None,
-            want_diff: true,
-            base_observation_id: Some(built1.snapshot.observation_id.clone()),
-            delta_capable: true,
-        },
-        Some(&built1.snapshot),
-    );
+    let built2 = build(&obs2_raw, Some(&built1.snapshot), true);
     assert_eq!(built2.shown["mode"], "diff");
     assert_eq!(built2.shown["deltaOnly"], true);
     assert_eq!(built2.shown["elements"].as_array().unwrap().len(), 2);
@@ -737,12 +592,7 @@ async fn b5_observe_diff_delta_wire_avoids_budget_thrash_and_preserves_unchanged
     );
 
     // End-to-end through QuickJS cell: unchanged ref(1), changed ref(2), added ref(121) all click, removed ref(3) throws.
-    let s = supervisor(&relay, None);
-    let res = cell(
-        &s,
-        "turn-b5-diff",
-        "c-b5-diff",
-        r#"
+    let code = r#"
             const t = await screen.openTab({url: 'https://app.example/board'});
             const o1 = await t.observe();
             const o2 = await t.observe({ diff: true });
@@ -758,10 +608,8 @@ async fn b5_observe_diff_delta_wire_avoids_budget_thrash_and_preserves_unchanged
                 removedErr,
                 diffText: o2.text,
             };
-        "#,
-    )
-    .await;
-    assert_eq!(res.frame["status"], "completed", "{}", res.frame);
+        "#;
+    let res = completed_cell(&s, "turn-b5-diff", "c-b5-diff", code).await;
     let v = &res.frame["value"];
     assert_eq!(v["o2Mode"], "diff");
     assert_eq!(v["hasDeltaFlag"], false);
@@ -770,21 +618,7 @@ async fn b5_observe_diff_delta_wire_avoids_budget_thrash_and_preserves_unchanged
     assert_eq!(*clicked_nodes.lock().unwrap(), vec![1, 2, 999]);
 
     // When delta_capable is false (e.g. caller has no local cache), host returns FULL elements.
-    let built_no_delta = crate::screen::tabs::observation::build_observation(
-        &obs2_raw,
-        &target_ref,
-        1,
-        false,
-        &crate::screen::tabs::observation::ObserveMeta {
-            interactive_only: false,
-            full_page: false,
-            scope: None,
-            want_diff: true,
-            base_observation_id: Some(built1.snapshot.observation_id.clone()),
-            delta_capable: false,
-        },
-        Some(&built1.snapshot),
-    );
+    let built_no_delta = build(&obs2_raw, Some(&built1.snapshot), false);
     assert_eq!(built_no_delta.shown["mode"], "diff");
     assert!(built_no_delta.shown.get("deltaOnly").is_none());
     assert_eq!(
@@ -798,41 +632,13 @@ async fn b5_observe_diff_delta_wire_avoids_budget_thrash_and_preserves_unchanged
         {"frameId": "F0", "backendNodeId": 10, "role": "textbox", "name": "Email", "field": {"kind": "email", "filled": false}},
         {"frameId": "F0", "backendNodeId": 11, "role": "button", "name": "Next"}
     ], "truncated": false, "omitted": {"byReason": {}}});
-    let b_meta1 = crate::screen::tabs::observation::build_observation(
-        &meta1,
-        &target_ref,
-        1,
-        false,
-        &crate::screen::tabs::observation::ObserveMeta {
-            interactive_only: false,
-            full_page: false,
-            scope: None,
-            want_diff: false,
-            base_observation_id: None,
-            delta_capable: false,
-        },
-        None,
-    );
+    let b_meta1 = build(&meta1, None, false);
     let meta2 = json!({"surfaceGeneration": 5, "url": "https://a.test/", "title": "T", "frames": [], "elements": [
         {"frameId": "F0", "backendNodeId": 99, "role": "button", "name": "Banner"},
         {"frameId": "F0", "backendNodeId": 10, "role": "textbox", "name": "Email", "field": {"kind": "email", "filled": true}},
         {"frameId": "F0", "backendNodeId": 11, "role": "button", "name": "Next"}
     ], "truncated": false, "omitted": {"byReason": {}}});
-    let b_meta2 = crate::screen::tabs::observation::build_observation(
-        &meta2,
-        &target_ref,
-        1,
-        false,
-        &crate::screen::tabs::observation::ObserveMeta {
-            interactive_only: false,
-            full_page: false,
-            scope: None,
-            want_diff: true,
-            base_observation_id: Some(b_meta1.snapshot.observation_id.clone()),
-            delta_capable: true,
-        },
-        Some(&b_meta1.snapshot),
-    );
+    let b_meta2 = build(&meta2, Some(&b_meta1.snapshot), true);
     assert_eq!(b_meta2.shown["deltaOnly"], true);
     assert_eq!(b_meta2.shown["elementOrder"], json!([3, 1, 2]));
     let delta_els = b_meta2.shown["elements"].as_array().unwrap();
@@ -846,10 +652,9 @@ async fn b5_observe_diff_delta_wire_avoids_budget_thrash_and_preserves_unchanged
 
 #[tokio::test]
 async fn b5_get_by_role_regex_state_filters_nfc_and_eval_guard_pass() {
-    let relay = relay();
     let clicked = Arc::new(std::sync::Mutex::new(Vec::<u64>::new()));
     let clicked_c = clicked.clone();
-    let (_desktop, seen) = collect(&relay, move |req| match req {
+    let (s, recorded) = tab_session(move |req| match req {
         ScreenTabRequest::Observe { .. } => Some(ok(Some(json!({
             "version": 1,
             "surfaceGeneration": 1,
@@ -879,12 +684,7 @@ async fn b5_get_by_role_regex_state_filters_nfc_and_eval_guard_pass() {
         other => desktop(other),
     });
 
-    let s = supervisor(&relay, None);
-    let res = cell(
-        &s,
-        "turn-b5-role",
-        "c-b5-role",
-        r#"
+    let code = r#"
             const t = await screen.openTab({url: 'https://app.example/'});
             await t.getByRole('button', { name: /^submit\s+order\s+#\d+$/i, expanded: false }).click();
             await t.getByRole('button', { disabled: true }).click();
@@ -933,10 +733,8 @@ async fn b5_get_by_role_regex_state_filters_nfc_and_eval_guard_pass() {
                 if (origIgnoreCase) Object.defineProperty(RegExp.prototype, 'ignoreCase', origIgnoreCase);
             }
             return { h2Text, hiddenCount, grpCount, redosCount, flatCount, bad, arrayTamperErr, getterRan };
-        "#,
-    )
-    .await;
-    assert_eq!(res.frame["status"], "completed", "{}", res.frame);
+        "#;
+    let res = completed_cell(&s, "turn-b5-role", "c-b5-role", code).await;
     let v = &res.frame["value"];
     assert_eq!(v["h2Text"], "Summary");
     assert_eq!(v["hiddenCount"], 1);
@@ -949,12 +747,8 @@ async fn b5_get_by_role_regex_state_filters_nfc_and_eval_guard_pass() {
     assert_eq!(v["getterRan"], false);
     assert_eq!(*clicked.lock().unwrap(), vec![10, 11, 12, 14]);
 
-    let seen = seen.lock().unwrap().clone();
-    let eval_exprs: Vec<&str> = seen
-        .iter()
-        .filter(|r| r["op"] == "evaluate")
-        .map(|r| r["expression"].as_str().unwrap())
-        .collect();
+    let seen = tab_requests(&recorded);
+    let eval_exprs = evaluate_expressions(&seen);
     assert_eq!(eval_exprs.len(), 1);
     assert!(!crate::screen::is_blocked_cookie_evaluate_expression(
         eval_exprs[0]
@@ -963,35 +757,21 @@ async fn b5_get_by_role_regex_state_filters_nfc_and_eval_guard_pass() {
 
 #[tokio::test]
 async fn b6_mixed_element_and_point_drag_routes_through_host() {
-    let relay = relay();
-    let (_desktop, seen) = collect(&relay, move |req| match req {
+    let (s, recorded) = tab_session(move |req| match req {
         ScreenTabRequest::Drag { .. } => Some(ok(Some(json!({})))),
         other => desktop(other),
     });
 
-    let s = supervisor(&relay, None);
-    let res = cell(
-        &s,
-        "turn-b6-drag",
-        "c-b6-drag",
-        r#"
+    let code = r#"
             const t = await screen.openTab({url: 'https://canvas.example/'});
             const d1 = await t.drag('#card', { x: 400, y: 250 }, { steps: 4 });
             const d2 = await t.drag({ x: 10, y: 20 }, '#dropzone');
             return { d1: d1.ok, d2: d2.ok };
-        "#,
-    )
-    .await;
-    assert_eq!(res.frame["status"], "completed", "{}", res.frame);
+        "#;
+    let res = completed_cell(&s, "turn-b6-drag", "c-b6-drag", code).await;
     assert_eq!(res.frame["value"], json!({"d1": true, "d2": true}));
 
-    let drags: Vec<Value> = seen
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|r| r["op"] == "drag")
-        .cloned()
-        .collect();
+    let drags = sent_ops(&recorded, "drag");
     assert_eq!(drags.len(), 2, "{drags:?}");
     assert_eq!(
         drags[0]["from"],
@@ -1069,8 +849,7 @@ fn b7_screen_code_contract_declares_every_routed_tab_method() {
 
 #[tokio::test]
 async fn b7_observe_forwards_recent_alerts_from_backend() {
-    let relay = relay();
-    let (_desktop, _seen) = collect(&relay, move |req| match req {
+    let (s, _desktop) = tab_session(move |req| match req {
         ScreenTabRequest::Observe { .. } => Some(ok(Some(json!({
             "version": 1,
             "ref": {"threadId": "t", "tabId": "tab-1", "generation": 1},
@@ -1086,19 +865,12 @@ async fn b7_observe_forwards_recent_alerts_from_backend() {
         other => desktop(other),
     });
 
-    let s = supervisor(&relay, None);
-    let res = cell(
-        &s,
-        "turn-b7-alerts",
-        "c-b7-alerts",
-        r#"
+    let code = r#"
             const t = await screen.openTab({url: 'https://app.example/'});
             const obs = await t.observe();
             return obs.recentAlerts;
-        "#,
-    )
-    .await;
-    assert_eq!(res.frame["status"], "completed", "{}", res.frame);
+        "#;
+    let res = completed_cell(&s, "turn-b7-alerts", "c-b7-alerts", code).await;
     assert_eq!(
         res.frame["value"],
         json!(["Saved successfully", "Token [REDACTED]"])

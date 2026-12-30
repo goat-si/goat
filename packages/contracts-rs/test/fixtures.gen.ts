@@ -2969,6 +2969,14 @@ export const client_frame__history_backfill = {
   "type": "history_backfill"
 } satisfies ClientFrame;
 
+export const client_frame__hold_composer_secret = {
+  "clientRequestId": "c",
+  "reqId": "r",
+  "threadId": "thread-1",
+  "type": "hold_composer_secret",
+  "value": "fixture-placeholder-not-a-secret"
+} satisfies ClientFrame;
+
 export const client_frame__hold_queue = {
   "clientRequestId": "example",
   "expectedQueueRevision": 2,
@@ -3336,6 +3344,14 @@ export const client_frame__list_team_routines = {
   "type": "list_team_routines"
 } satisfies ClientFrame;
 
+export const client_frame__list_vault_audit = {
+  "clientRequestId": "c",
+  "cursor": "next-1",
+  "id": "sec_1",
+  "reqId": "r",
+  "type": "list_vault_audit"
+} satisfies ClientFrame;
+
 export const client_frame__list_webhook_deliveries = {
   "clientRequestId": "creq-wh-list-1",
   "deliveryId": "whdel-1",
@@ -3410,6 +3426,12 @@ export const client_frame__locate_thread = {
   "reqId": "r",
   "threadId": "thread-1",
   "type": "locate_thread"
+} satisfies ClientFrame;
+
+export const client_frame__lock_vault = {
+  "clientRequestId": "c",
+  "reqId": "r",
+  "type": "lock_vault"
 } satisfies ClientFrame;
 
 export const client_frame__machine_check = {
@@ -4790,6 +4812,14 @@ export const client_frame__retry_thread = {
   "type": "retry_thread"
 } satisfies ClientFrame;
 
+export const client_frame__reveal_secret_field = {
+  "clientRequestId": "c",
+  "field": "password",
+  "id": "sec_1",
+  "reqId": "r",
+  "type": "reveal_secret_field"
+} satisfies ClientFrame;
+
 export const client_frame__revert_checkpoint = {
   "clientRequestId": "revert-request",
   "reqId": "req-revert",
@@ -4902,6 +4932,14 @@ export const client_frame__screen_tab_reply = {
     "truncated": false
   },
   "type": "screen_tab_reply"
+} satisfies ClientFrame;
+
+export const client_frame__scrub_thread_secret = {
+  "clientRequestId": "c",
+  "reqId": "r",
+  "threadId": "thread-1",
+  "type": "scrub_thread_secret",
+  "value": "fixture-placeholder-not-a-secret"
 } satisfies ClientFrame;
 
 export const client_frame__search_acp_registry = {
@@ -5683,6 +5721,13 @@ export const client_frame__unlink_thread_pull_request = {
   "type": "unlink_thread_pull_request"
 } satisfies ClientFrame;
 
+export const client_frame__unlock_vault = {
+  "clientRequestId": "c",
+  "passphrase": "fixture-placeholder-not-a-secret",
+  "reqId": "r",
+  "type": "unlock_vault"
+} satisfies ClientFrame;
+
 export const client_frame__unpin_thread = {
   "clientRequestId": "example",
   "reqId": "example",
@@ -5795,6 +5840,21 @@ export const client_frame__update_scheduled_task = {
   "type": "update_scheduled_task"
 } satisfies ClientFrame;
 
+export const client_frame__update_secret_metadata = {
+  "clientRequestId": "c",
+  "id": "sec_1",
+  "patch": {
+    "agentAccess": "ask_every_time",
+    "allowedHosts": [
+      "pay.example.com"
+    ],
+    "itemKind": "payment_card",
+    "name": "Card"
+  },
+  "reqId": "r",
+  "type": "update_secret_metadata"
+} satisfies ClientFrame;
+
 export const client_frame__update_settings = {
   "clientRequestId": "c",
   "goatBotAlerts": "needs_you_and_results",
@@ -5856,6 +5916,13 @@ export const client_frame__upsert_mcp_server = {
     "url": "https://mcp.linear.app/sse"
   },
   "type": "upsert_mcp_server"
+} satisfies ClientFrame;
+
+export const client_frame__vault_totp_code = {
+  "clientRequestId": "c",
+  "id": "sec_1",
+  "reqId": "r",
+  "type": "vault_totp_code"
 } satisfies ClientFrame;
 
 export const client_frame__vcs_commits = {
@@ -15049,6 +15116,17 @@ export const log_event__run_started_acp_registry = {
   "type": "run.started"
 } satisfies LogEvent;
 
+export const log_event__secret_scrubbed = {
+  "inputIds": [
+    "in-1"
+  ],
+  "itemIds": [
+    "item-1"
+  ],
+  "replacements": 2,
+  "type": "secret.scrubbed"
+} satisfies LogEvent;
+
 export const log_event__session_cleared = {
   "clearedBy": "human",
   "reason": "user_clear",
@@ -16997,6 +17075,20 @@ export const log_line__run_started_acp_registry = {
   "runId": "example",
   "seq": 1,
   "type": "run.started",
+  "v": 1
+} satisfies LogLine;
+
+export const log_line__secret_scrubbed = {
+  "at": "2026-12-30T12:00:00Z",
+  "inputIds": [
+    "in-1"
+  ],
+  "itemIds": [
+    "item-1"
+  ],
+  "replacements": 2,
+  "seq": 32,
+  "type": "secret.scrubbed",
   "v": 1
 } satisfies LogLine;
 

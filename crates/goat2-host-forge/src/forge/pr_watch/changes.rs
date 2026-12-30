@@ -1,5 +1,4 @@
-//! What changed on a watched pull request since its cursor, as wake lines and retained context
-//! under the person's watch policy. Moved out of goat2-host-core's core/pr_watch.rs (Wave F).
+//! Convert changes since the cursor into wake lines and context under the watch policy.
 
 use crate::forge::protocol::{PullRequestActivity, PullRequestRemark};
 use goat2_contracts::{PullRequestCheck, PullRequestCheckStatus, PullRequestDetail};
@@ -44,9 +43,10 @@ pub fn event_id(key: &str) -> String {
 }
 
 pub fn context_bytes(events: &[RetainedEvent]) -> usize {
-    serde_json::to_vec(events)
-        .expect("retained events are serializable")
-        .len()
+    serde_json::to_vec(events).map_or_else(
+        |_| events.iter().map(|e| e.id.len() + e.text.len() + 32).sum(),
+        |bytes| bytes.len(),
+    )
 }
 
 pub fn bound_context(events: &mut Vec<RetainedEvent>) {
@@ -157,9 +157,11 @@ pub fn comment_wake_count(
     (count, comments_only)
 }
 
+const CODERABBIT_ACK_PATTERN: &str = r"(?s)<!-- This is an auto-generated reply by CodeRabbit -->.*?<summary>[^\p{L}<]*Actions? performed</summary>\s*(?:<dl>\s*<dd>\s*<br>\s*)?(?:Full review|Review) triggered\.";
+
 pub fn is_coderabbit_acknowledgement(remark: &PullRequestRemark) -> bool {
     use std::sync::OnceLock;
-    static ACK: OnceLock<regex::Regex> = OnceLock::new();
+    static ACK: OnceLock<Option<regex::Regex>> = OnceLock::new();
     let Some(author) = remark.author.as_ref() else {
         return false;
     };
@@ -176,7 +178,9 @@ pub fn is_coderabbit_acknowledgement(remark: &PullRequestRemark) -> bool {
             units <= 1000
         })
         .collect();
-    ACK.get_or_init(|| regex::Regex::new(r"(?s)<!-- This is an auto-generated reply by CodeRabbit -->.*?<summary>[^\p{L}<]*Actions? performed</summary>\s*(?:<dl>\s*<dd>\s*<br>\s*)?(?:Full review|Review) triggered\.").expect("constant acknowledgement pattern")).is_match(&prefix)
+    ACK.get_or_init(|| regex::Regex::new(CODERABBIT_ACK_PATTERN).ok())
+        .as_ref()
+        .is_some_and(|re| re.is_match(&prefix))
 }
 
 pub fn remark_mode(

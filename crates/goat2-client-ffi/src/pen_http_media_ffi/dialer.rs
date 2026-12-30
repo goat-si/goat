@@ -15,6 +15,7 @@
 //! `pathrace.WithCancellationCheck` at the confirmation, `go/session_pool.go:63-69,925-944`).
 
 use crate::PenDirectHintCache;
+use goat2_mobile_transport::liveness::LinkStats;
 use goat2_mobile_transport::pen::client::{
     CachedHints, DialLegs, PenClientError, PenDialOptions, PenIo, dial_session_over,
     listed_session, splice_pen_stream,
@@ -323,10 +324,15 @@ impl PoolDialer for PenPoolDialer {
                         // Dropping the link closes it; the pool would close the session anyway.
                         return Err(fenced(&fence));
                     }
+                    let link = d.link.stats();
+                    if let Some(link) = &link {
+                        link.work().follow();
+                    }
                     let (io, closed) = splice_pen_stream(d.link, d.session);
                     Ok(Box::new(SplicedIo {
                         io,
                         closed: Some(closed),
+                        link,
                     }) as Box<dyn PoolIo>)
                 }
                 Err(PenClientError::Canceled) => Err(fenced(&fence)),
@@ -345,7 +351,12 @@ impl PoolDialer for PenPoolDialer {
 struct SplicedIo {
     io: PenIo,
     closed: Option<oneshot::Receiver<Option<u16>>>,
+    /// The link below. Bytes in either direction are work on it, a kept session without a request is none.
+    link: Option<Arc<LinkStats>>,
 }
+
+/// The one request that a pooled session carries at a time.
+const POOL_REQUEST: &str = "http";
 
 impl AsyncRead for SplicedIo {
     fn poll_read(
@@ -353,7 +364,16 @@ impl AsyncRead for SplicedIo {
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<std::io::Result<()>> {
-        Pin::new(&mut self.io).poll_read(cx, buf)
+        let before = buf.filled().len();
+        let read = Pin::new(&mut self.io).poll_read(cx, buf);
+        if buf.filled().len() > before
+            && let Some(link) = &self.link
+        {
+            // The answer has begun, and each part of it holds the link active for a while.
+            link.work().request_answered(POOL_REQUEST);
+            link.work().touched();
+        }
+        read
     }
 }
 
@@ -363,7 +383,13 @@ impl AsyncWrite for SplicedIo {
         cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<std::io::Result<usize>> {
-        Pin::new(&mut self.io).poll_write(cx, buf)
+        let written = Pin::new(&mut self.io).poll_write(cx, buf);
+        if matches!(written, Poll::Ready(Ok(n)) if n > 0)
+            && let Some(link) = &self.link
+        {
+            link.work().request_sent(POOL_REQUEST);
+        }
+        written
     }
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
         Pin::new(&mut self.io).poll_flush(cx)

@@ -1,5 +1,3 @@
-// Settings > Account, everything about moving to another computer: how a running replacement is doing, starting one from
-// either side, removing the replaced computer, and the computers this one blocks.
 import { useState } from "react";
 import type { FleetSnapshot } from "@goat2/contracts-rs";
 import { isReplaceRunning, refreshDeviceReplacement, useDeviceReplacement } from "../auth/deviceReplacementStore.ts";

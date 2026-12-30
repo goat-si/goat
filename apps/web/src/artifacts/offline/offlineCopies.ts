@@ -10,7 +10,6 @@ import { getArtifact, readArtifactText, type ArtifactRef } from "../api.ts";
 import { utf8, type OfflineEntry } from "./offlinePlan.ts";
 import { dropCopy, listCopies, markChecked, OFFLINE_DATABASE, putCopy, takeCopy } from "./offlineStore.ts";
 
-/** Copies asked about at a time after a feed starts. */
 const CHECK_PAGE = 25;
 /** Copies of this window's own app, which has no hosted account. */
 const DEVICE_OWNER = "device";

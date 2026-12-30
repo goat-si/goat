@@ -1,27 +1,10 @@
-// Bench mode in the desktop app's main process (Part 14 P14-0): writes the ademark marks and drives the scenario with
-// real input events, so a packaged app with Electron Fuses 7/7 (no inspector, no Playwright _electron) can still be
-// measured. Created only when benchConfig.ts returns a config: otherwise main holds null and every call site is
-// bench?.x(...), which evaluates nothing.
-//
-// Timing rules (A-gate): t is process.hrtime.bigint() when main writes the mark. It times process-level marks only
-// (process-start, ready-to-show, first-usable-window: A1/A2 against the harness's spawn). Renderer timings are
-// durations the preload measured on one renderer clock and sent in data: thread-created and first-word as
-// sinceSendMs from the Enter keydown that sent (A3, A4), keydown handler times (C8) and keydown-to-next-frame times
-// (A8). Main never subtracts receipt stamps.
-//
-// Scenarios (GOAT2_BENCH_SCENARIO):
-//   startup     first usable window, then the idle window: idle-sample (A5b renderer private memory, A6 CPU of the
-//               app's processes over the window), scenario-done.
-//   first-word  focus the composer, type a short prompt, Enter: thread-created, first-word, key-timings, idle, done.
-//   typing      type a longer text without sending: key-timings, idle, done.
-//   soak        mem-sample (working set of the app's processes) every sampleMs until the harness stops the app.
-// Input goes through webContents.sendInputEvent: the renderer's normal input path, no debugger, no CDP.
+// Packaged builds disable the debugger, so drive the normal input path. Use renderer durations
+// for typing and response times because IPC receipt timestamps include delivery delays.
 import { statSync } from "node:fs";
 import { type BenchConfig, benchConfigFromEnv } from "./benchConfig.ts";
 import { type BenchMarkData, type BenchMarkName, type BenchSink, formatBenchMark, openBenchSink } from "./benchSink.ts";
 import { liveHostPidOf } from "./liveHost.ts";
 
-/** What the preload reports over goat2:bench-renderer. */
 export type BenchRendererReport =
   | { readonly kind: "usable" }
   | { readonly kind: "focused"; readonly ok: boolean; readonly reason: string }
@@ -31,7 +14,6 @@ export type BenchRendererReport =
   | { readonly kind: "memory"; readonly privateKb: number }
   | { readonly kind: "probe-error"; readonly reason: string };
 
-/** What main asks the preload over goat2:bench-command. */
 export type BenchCommand = { readonly op: "focus-composer" } | { readonly op: "flush-keys" } | { readonly op: "sample-memory" };
 
 export interface BenchInputEvent {
@@ -39,7 +21,6 @@ export interface BenchInputEvent {
   readonly keyCode: string;
 }
 
-/** The window the scenario runs in (main.ts wires a BrowserWindow). */
 export interface BenchWindowPort {
   /** webContents.id: renderer reports are taken only from this window. */
   readonly id: number;
@@ -49,7 +30,6 @@ export interface BenchWindowPort {
 }
 
 export interface BenchProcessMetric {
-  /** Working set, KB (Electron ProcessMetric memory.workingSetSize). */
   readonly workingSetKb: number;
   /** CPU since the previous read, percent of one core (Electron cpu.percentCPUUsage). */
   readonly cpuPct: number;
@@ -60,9 +40,7 @@ export interface DesktopBenchPorts {
   readonly sink: BenchSink;
   readonly now: () => bigint;
   readonly pid: number;
-  /** Milliseconds since this process started (process.uptime() * 1000). */
   readonly uptimeMs: () => number;
-  /** app.getAppMetrics(): every process of the app (main, renderers, GPU, utility). */
   readonly appMetrics: () => readonly BenchProcessMetric[];
   readonly setTimer: (run: () => void, ms: number) => void;
   readonly log: (line: string) => void;
@@ -71,25 +49,21 @@ export interface DesktopBenchPorts {
 export interface DesktopBench {
   /** at: when the event happened (process.hrtime.bigint()), when it is not now. */
   mark(name: BenchMarkName, data?: BenchMarkData, at?: bigint): void;
-  /** The first app window; later windows are not driven. */
   attachWindow(win: BenchWindowPort): void;
   /** goat2:bench-renderer from a trusted top frame; senderId is the sender's webContents.id. */
   rendererReport(senderId: number, payload: unknown): void;
 }
 
-/** The prompt first-word sends (one short word back from any engine). */
 export const BENCH_FIRST_WORD_TEXT = "Reply with one word: hello";
 /** The text typing types: long enough for a C8 p99 and an A8 p95 over real keystrokes. */
 export const BENCH_TYPING_TEXT = "the quick brown fox jumps over the lazy dog ".repeat(3).trim();
 /** Gap between typed keys: a fast typist, and a frame apart at 60 Hz or more. */
 export const BENCH_KEY_INTERVAL_MS = 40;
-/** At most this many keystroke timings are kept per report. */
 export const BENCH_MAX_TIMINGS = 10_000;
 
 const finiteNonNegative = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && v >= 0;
 const timingList = (v: unknown): v is number[] => Array.isArray(v) && v.length <= BENCH_MAX_TIMINGS && v.every(finiteNonNegative);
 
-/** Validates a renderer report: a closed set of kinds with numeric fields only; anything else is null (dropped). */
 export function parseBenchRendererReport(value: unknown): BenchRendererReport | null {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
   const o = value as Record<string, unknown>;
@@ -245,10 +219,6 @@ export function createDesktopBench(ports: DesktopBenchPorts): DesktopBench {
   };
 }
 
-/**
- * main.ts's entry, loaded with import() only when a bench variable is set: the config (refusals are logged, never
- * thrown), the sink (refused when it is not the harness's FIFO or pipe), then the controller. null: bench mode is off.
- */
 export function startDesktopBench(
   env: Readonly<Record<string, string | undefined>>,
   context: {
@@ -257,12 +227,7 @@ export function startDesktopBench(
     readonly log: (line: string) => void;
     readonly ports: Omit<DesktopBenchPorts, "config" | "sink" | "log">;
     readonly openSink?: typeof openBenchSink;
-    /**
-     * The pid of a running host that served dataDir before this app started one (its host.json), or null. mainBench.ts
-     * reads it at main.ts's start, so this app's own host never counts.
-     */
     readonly liveHostPid?: (dataDir: string) => number | null;
-    /** A folder's identity (device and inode), or null when it does not exist. */
     readonly folderId?: (path: string) => string | null;
   },
 ): DesktopBench | null {

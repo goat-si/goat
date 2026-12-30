@@ -13,14 +13,9 @@ import si.goat.mobile.features.settings.UnavailableSettingsStore
 import si.goat.mobile.core.transport.SupervisorFleetBinding
 import si.goat.mobile.core.transport.SupervisorFleetConfig
 import si.goat.mobile.core.transport.UnavailableSupervisorFleetBinding
-import si.goat.mobile.core.transport.PairingParseResult
-import si.goat.mobile.core.transport.UnavailablePairingLinkParser
 
 internal object MobileCoreStandInSeam {
     fun createSupervisor(config: SupervisorFleetConfig): SupervisorFleetBinding = UnavailableSupervisorFleetBinding
-
-    fun parsePairingLink(rawInput: String, compiledRelays: List<String>, nowEpochSeconds: Long): PairingParseResult =
-        UnavailablePairingLinkParser.parse()
 
     fun openCloudAuth(secretStore: RustSecretStoreBridge, dpopSigner: RustDpopSignerBridge, config: FfiCloudAuthConfig): RustCloudAuthManagerBinding =
         UnavailableCloudAuth.open()

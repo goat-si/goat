@@ -194,6 +194,46 @@
         "web": "na: only a paired phone with a registered signing key can seal an answer (crates/goat2-pen-proto/src/secret_seal.rs); this surface has no such key and answers with answer_secret_request",
         "hosted": "na: only a paired phone with a registered signing key can seal an answer (crates/goat2-pen-proto/src/secret_seal.rs); this surface has no such key and answers with answer_secret_request"
       },
+      "client:hold_composer_secret": {
+        "desktop": "na: every host answers not_available until the Vault behaviour lands; the lane that adds the screen removes this entry",
+        "web": "na: every host answers not_available until the Vault behaviour lands; the lane that adds the screen removes this entry",
+        "hosted": "na: every host answers not_available until the Vault behaviour lands; the lane that adds the screen removes this entry"
+      },
+      "client:list_vault_audit": {
+        "desktop": "na: every host answers not_available until the Vault behaviour lands; the lane that adds the screen removes this entry",
+        "web": "na: every host answers not_available until the Vault behaviour lands; the lane that adds the screen removes this entry",
+        "hosted": "na: every host answers not_available until the Vault behaviour lands; the lane that adds the screen removes this entry"
+      },
+      "client:lock_vault": {
+        "desktop": "na: every host answers not_available until the Vault behaviour lands; the lane that adds the screen removes this entry",
+        "web": "na: every host answers not_available until the Vault behaviour lands; the lane that adds the screen removes this entry",
+        "hosted": "na: every host answers not_available until the Vault behaviour lands; the lane that adds the screen removes this entry"
+      },
+      "client:reveal_secret_field": {
+        "desktop": "na: the host refuses this until the Vault behaviour lands; the lane that adds the screen removes this entry",
+        "web": "na: only the window of the host's own computer may send this (PhoneFramePolicy::LocalUiOnly and SealedSender::LocalWindow)",
+        "hosted": "na: only the window of the host's own computer may send this (PhoneFramePolicy::LocalUiOnly and SealedSender::LocalWindow)"
+      },
+      "client:scrub_thread_secret": {
+        "desktop": "na: every host answers not_available until the Vault behaviour lands; the lane that adds the screen removes this entry",
+        "web": "na: every host answers not_available until the Vault behaviour lands; the lane that adds the screen removes this entry",
+        "hosted": "na: every host answers not_available until the Vault behaviour lands; the lane that adds the screen removes this entry"
+      },
+      "client:unlock_vault": {
+        "desktop": "na: the host refuses this until the Vault behaviour lands; the lane that adds the screen removes this entry",
+        "web": "na: only the window of the host's own computer may send this (PhoneFramePolicy::LocalUiOnly and SealedSender::LocalWindow)",
+        "hosted": "na: only the window of the host's own computer may send this (PhoneFramePolicy::LocalUiOnly and SealedSender::LocalWindow)"
+      },
+      "client:update_secret_metadata": {
+        "desktop": "na: every host answers not_available until the Vault behaviour lands; the lane that adds the screen removes this entry",
+        "web": "na: every host answers not_available until the Vault behaviour lands; the lane that adds the screen removes this entry",
+        "hosted": "na: every host answers not_available until the Vault behaviour lands; the lane that adds the screen removes this entry"
+      },
+      "client:vault_totp_code": {
+        "desktop": "na: every host answers not_available until the Vault behaviour lands; the lane that adds the screen removes this entry",
+        "web": "na: every host answers not_available until the Vault behaviour lands; the lane that adds the screen removes this entry",
+        "hosted": "na: every host answers not_available until the Vault behaviour lands; the lane that adds the screen removes this entry"
+      },
       "client:bot_channel": {
         "desktop": "na: gated behind HostStatus.botChannels (false in Cycle 2; unified UI lands in Cycle 5)",
         "web": "na: gated behind HostStatus.botChannels (false in Cycle 2; unified UI lands in Cycle 5)",

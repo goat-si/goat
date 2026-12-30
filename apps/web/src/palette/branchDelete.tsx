@@ -1,6 +1,4 @@
-// GOAT 2 seam: safe local Git branch deletion with hover/focus `⋯` menu, inline unmerged
-// confirmation (`N unmerged commits · Cancel / Force delete`), Command Palette submenu,
-// and Undo toast restoring the branch at `deletedSha`.
+// Force deletion needs confirmation for unmerged commits. Undo restores the branch at its deleted SHA.
 import {
   useEffect,
   useRef,
@@ -49,7 +47,6 @@ export interface ShowBranchDeletedUndoToastInput {
   readonly onRestored?: (() => void) | undefined;
 }
 
-/** Shows a toast with an Undo action that recreates the deleted branch at `deletedSha`. */
 function showBranchDeletedUndoToast({
   cwd,
   branch,
@@ -469,7 +466,6 @@ export interface UseCommandPaletteDeleteBranchItemInput {
   readonly onEnterDeleteBranchSubmenu: (view: CommandPaletteView) => void;
 }
 
-/** Command Palette `"Delete branch…"` submenu with safe delete, unmerged force confirm, and Undo toast. */
 export function useCommandPaletteDeleteBranchItem({
   open,
   cwd,

@@ -1,6 +1,4 @@
-// GOAT 2 seam (lane F, face engine): member bot shapes in v1's face box. A member's body is its packages/bot-face shape
-// (40-unit box) drawn into GOAT Bot's 20-unit box (viewBox "2 2 20 20") with translate(2 0) scale(0.5), with no horns,
-// tuft or snout (owner FACE FINAL); its eye centres are the shape's eye rects' centres in that box (the reference's L, R, Y).
+// Fit the 40-unit member body and eye centres into the 20-unit face box without the goat's horns, tuft or snout.
 import { SHAPES } from "@goat2/bot-face";
 import { type FaceState, SHAPE_RISE } from "@goat2/bot-face/engine/still";
 import type { GoatBotEyeCentres } from "@goat2/client/bot-face-head";

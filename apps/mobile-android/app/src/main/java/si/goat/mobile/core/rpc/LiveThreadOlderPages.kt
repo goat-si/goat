@@ -73,7 +73,14 @@ internal class LiveThreadOlderPages(
     }
 
     /** With [onlyBefore], does nothing once the thread reaches further back than that line. */
-    suspend fun load(scoped: HostScopedThreadId, lines: Int, onlyBefore: Long? = null, onRaw: (String) -> Unit = {}): CoreActionResult {
+    suspend fun load(
+        scoped: HostScopedThreadId,
+        lines: Int,
+        onlyBefore: Long? = null,
+        maxPageLimit: Int = MAX_PAGE_LIMIT,
+        hasVisibleItem: (List<ThreadFeedItem>) -> Boolean = { it.isNotEmpty() },
+        onRaw: (String) -> Unit = {},
+    ): CoreActionResult {
         val key = scoped.compositeId
         if (onlyBefore == null) readBack.add(key)
         while (true) {
@@ -88,7 +95,7 @@ internal class LiveThreadOlderPages(
             }
             var result: CoreActionResult? = null
             try {
-                result = read(scoped, lines, mine)
+                result = read(scoped, lines, maxOf(lines, maxPageLimit), hasVisibleItem, mine)
                 return result
             } finally {
                 flights.remove(key, mine)
@@ -97,11 +104,18 @@ internal class LiveThreadOlderPages(
         }
     }
 
-    private suspend fun read(scoped: HostScopedThreadId, lines: Int, flight: Flight): CoreActionResult {
+    private suspend fun read(
+        scoped: HostScopedThreadId,
+        lines: Int,
+        maxPageLimit: Int,
+        hasVisibleItem: (List<ThreadFeedItem>) -> Boolean,
+        flight: Flight,
+    ): CoreActionResult {
         val key = scoped.compositeId
         frames.threadFrames.continueReplayGap(scoped)
         var barePages = 0
         var restarts = 0
+        var requestedLines = lines
         var triedNewSocket = false
         var triedFewerLines = false
         while (true) {
@@ -110,7 +124,7 @@ internal class LiveThreadOlderPages(
                 ?: return if (hasMore[key] == false) end(key) else CoreActionResult.Unavailable("The newest messages have not arrived yet.")
             if (before <= 1L) return end(key)
             val asked = generation(key)
-            val limit = minOf(lines, lineLimits[key] ?: lines)
+            val limit = minOf(requestedLines, lineLimits[key] ?: requestedLines)
             val (transport, machine) = transportAndMachine(scoped)
             val params = JSONObject().put("threadId", scoped.threadId).put("before", before).put("limit", limit)
             machine?.let { params.put("machine", it) }
@@ -145,7 +159,7 @@ internal class LiveThreadOlderPages(
                         return CoreActionResult.Rejected("read_page answer: ${error::class.simpleName}")
                     }
                     // More lines again once they come quickly. Otherwise each larger page would first cost its whole timeout.
-                    if (limit < lines && clockMs() - askedAt < QUICK_MS) lineLimits[key] = limit * 2
+                    if (limit < requestedLines && clockMs() - askedAt < QUICK_MS) lineLimits[key] = minOf(maxPageLimit, limit * 2)
                     noteOwners(scoped, page.items)
                     val oldest = page.oldestSeq
                     val placed = when {
@@ -158,14 +172,21 @@ internal class LiveThreadOlderPages(
                     }
                     if (placed) {
                         flight.savers.filter { it.first == before }.forEach { it.second(answer.value) }
-                        if (page.items.isNotEmpty() || hasMore[key] != true) return CoreActionResult.Accepted
+                        if (hasVisibleItem(page.items) || hasMore[key] != true) return CoreActionResult.Accepted
                     }
                     placed
                 }
             }
-            if (isPlaced) barePages += 1 else restarts += 1
+            if (isPlaced) {
+                barePages += 1
+                // Escalate page size across consecutive bare/hidden-only pages up to host max (500).
+                if (requestedLines < maxPageLimit) requestedLines = minOf(maxPageLimit, requestedLines * 2)
+            } else {
+                restarts += 1
+            }
+            if (restarts >= MAX_RESTARTS) return CoreActionResult.Unavailable("Could not load earlier messages.")
             // Whoever asked sees that the thread moved, and asks again when that is not enough.
-            if (barePages >= MAX_BARE_PAGES || restarts >= MAX_RESTARTS) return CoreActionResult.Accepted
+            if (barePages >= MAX_BARE_PAGES) return CoreActionResult.Accepted
         }
     }
 
@@ -241,10 +262,11 @@ internal class LiveThreadOlderPages(
 
     internal companion object {
         const val PAYLOAD_TOO_LARGE = "payload_too_large"
+        const val MAX_PAGE_LIMIT = 500
         private const val FEW_LINES = 25
         private const val QUICK_MS = 5_000L
-        /** Pages without a message that one load goes through. */
-        const val MAX_BARE_PAGES = 8
+        /** Pages without a visible message that one load bridges through (escalating up to 500 lines/page). */
+        const val MAX_BARE_PAGES = 24
         private const val MAX_RESTARTS = 3
 
         fun tooLargeLine(seq: Long) = ThreadFeedItem(

@@ -1,20 +1,32 @@
 use crate::screen::app_port::{AppMethod, Effect, fake::FakeApp};
 use crate::screen::child::CellRequest;
+use crate::screen::goat_port::{
+    CellMode, CodeCellCallMeta, CodeCellRunContext, GoatCallOutcome, GoatCallPort,
+};
+use crate::screen::journal::CellJournalStore;
 use crate::screen::relay::fake::{EPOCH, FakeDesktop, tab};
 use crate::screen::relay::{TabPort, TabRelay};
-use crate::screen::supervisor::Supervisor;
+use crate::screen::supervisor::{CellResult, Supervisor};
+use crate::secrets::{
+    FileSecretStore, LedgerError, LedgerRequest, SecretRequestLedger, SecretRequests, system_clock,
+};
 use base64::Engine as _;
 use goat2_contracts::screen_relay::{
     ScreenRelayRequestId, ScreenRelayValue, ScreenTabOutcome, ScreenTabReceipt,
     ScreenTabReceiptKind, ScreenTabRequest, ScreenTabUnknownReason,
 };
+use goat2_contracts::{
+    RequestId, SecretRequest, SecretRequestAnswer, SecretRequestAnswerInput, SecretRequestKind,
+    SecretRequestStatus, ThreadId,
+};
 use serde_json::{Value, json};
 use std::sync::Arc;
+use std::sync::atomic::AtomicU32;
 
 mod fill_steps;
 mod wave_b3b_e2e;
 
-fn relay() -> Arc<TabRelay> {
+pub(super) fn relay() -> Arc<TabRelay> {
     let relay = Arc::new(TabRelay::with_credential(
         crate::screen::relay::new_credential(),
     ));
@@ -22,7 +34,7 @@ fn relay() -> Arc<TabRelay> {
     relay
 }
 
-fn supervisor(relay: &Arc<TabRelay>, app: Option<Arc<FakeApp>>) -> Supervisor {
+pub(super) fn supervisor(relay: &Arc<TabRelay>, app: Option<Arc<FakeApp>>) -> Supervisor {
     Supervisor::with_app_engine(
         crate::screen::test_support::ensure_helper(),
         app.map(|a| a as Arc<dyn crate::screen::app_port::AppEngine>),
@@ -33,12 +45,63 @@ fn supervisor(relay: &Arc<TabRelay>, app: Option<Arc<FakeApp>>) -> Supervisor {
     ))
 }
 
-async fn cell(
-    s: &Supervisor,
-    turn: &str,
-    id: &str,
-    code: &str,
-) -> crate::screen::supervisor::CellResult {
+pub(super) fn screen_request<'a>(
+    turn_id: &'a str,
+    cell_id: &'a str,
+    code: &'a str,
+) -> CellRequest<'a> {
+    CellRequest {
+        brain_deadline: None,
+        binding_hints: crate::screen::ScreenBindingHints::empty(),
+        upload_roots: &[],
+        run_id: "run",
+        turn_id,
+        cell_id,
+        code,
+        reset: false,
+        limits: json!({}),
+        wall_ms: 30_000,
+        mode: CellMode::Screen,
+        code_ctx: None,
+    }
+}
+
+fn tab_session(
+    answer: impl Fn(&ScreenTabRequest) -> Option<ScreenTabOutcome> + Send + Sync + 'static,
+) -> (Supervisor, FakeDesktop) {
+    let relay = relay();
+    let attached = FakeDesktop::attach(&relay, answer);
+    (supervisor(&relay, None), attached)
+}
+
+async fn completed_cell(s: &Supervisor, turn: &str, id: &str, code: &str) -> CellResult {
+    let res = cell(s, turn, id, code).await;
+    assert_eq!(res.frame["status"], "completed", "{}", res.frame);
+    res
+}
+
+fn invalid_arguments(count: usize) -> Value {
+    Value::Array(vec![json!(["invalid_argument", true]); count])
+}
+
+fn wire_requests(desktop: &FakeDesktop) -> impl Iterator<Item = Value> {
+    desktop
+        .requests()
+        .into_iter()
+        .map(|(_, _, req)| serde_json::to_value(req).unwrap())
+}
+
+fn tab_requests(desktop: &FakeDesktop) -> Vec<Value> {
+    wire_requests(desktop)
+        .filter(|r| r["op"] != "open")
+        .map(|mut r| {
+            r.as_object_mut().unwrap().remove("tabRef");
+            r
+        })
+        .collect()
+}
+
+async fn cell(s: &Supervisor, turn: &str, id: &str, code: &str) -> CellResult {
     cell_with_limits(s, turn, id, code, json!({})).await
 }
 
@@ -48,7 +111,7 @@ async fn cell_with_limits(
     id: &str,
     code: &str,
     limits: Value,
-) -> crate::screen::supervisor::CellResult {
+) -> CellResult {
     cell_with_options(s, turn, id, code, limits, &[]).await
 }
 
@@ -58,7 +121,7 @@ async fn cell_with_upload_roots(
     id: &str,
     code: &str,
     upload_roots: &[std::path::PathBuf],
-) -> crate::screen::supervisor::CellResult {
+) -> CellResult {
     cell_with_options(s, turn, id, code, json!({}), upload_roots).await
 }
 
@@ -69,48 +132,22 @@ async fn cell_with_options(
     code: &str,
     limits: Value,
     upload_roots: &[std::path::PathBuf],
-) -> crate::screen::supervisor::CellResult {
+) -> CellResult {
     let request = CellRequest {
-        brain_deadline: None,
-        binding_hints: &crate::screen::ScreenBindingHints::EMPTY,
         upload_roots,
-        run_id: "run",
-        turn_id: turn,
-        cell_id: id,
-        code,
-        reset: false,
         limits,
-        wall_ms: 30_000,
-        mode: crate::screen::goat_port::CellMode::Screen,
-        code_ctx: None,
+        ..screen_request(turn, id, code)
     };
     s.run(s.admit("t").unwrap(), request).await.unwrap()
 }
 
-fn ok(value: Option<Value>) -> ScreenTabOutcome {
+pub(super) fn ok(value: Option<Value>) -> ScreenTabOutcome {
     ScreenTabOutcome::Ok {
         tab_ref: None,
         value: value.map(|v| ScreenRelayValue::new(v).unwrap()),
         truncated: false,
         receipt: None,
     }
-}
-
-#[test]
-fn stale_generation_refusal_step_directs_observe_before_rebinding() {
-    let step = super::refusal_step("stale_generation");
-    assert!(
-        step.contains("observe()"),
-        "stale_generation nextStep must direct tab.observe() first, got: {step}"
-    );
-    assert!(
-        step.contains("screen.tab("),
-        "stale_generation nextStep should mention screen.tab(...) fallback if guest was replaced, got: {step}"
-    );
-    assert!(
-        !step.contains("take the tab again"),
-        "stale_generation nextStep must not tell agents to rebind in a loop, got: {step}"
-    );
 }
 
 /// Minimal valid 1x1 PNG (67 bytes).
@@ -294,26 +331,17 @@ async fn golden_single_cell_e2e_open_observe_type_press_wait_screenshot() {
     let s = supervisor(&relay, None);
     let ticket = s.admit("t").unwrap();
     let ticket_images = ticket.images();
-    let request = CellRequest {
-        brain_deadline: None,
-        binding_hints: &crate::screen::ScreenBindingHints::EMPTY,
-        upload_roots: &[],
-        run_id: "run",
-        turn_id: "turn",
-        cell_id: "golden",
-        code: "const t = await screen.openTab({url:'http://localhost:3000'}); \
+    let request = screen_request(
+        "turn",
+        "golden",
+        "const t = await screen.openTab({url:'http://localhost:3000'}); \
                 const o = await t.observe(); \
                 const typed = await t.type('hello world', o.ref(2)); \
                 const pressed = await t.press('Enter'); \
                 const waited = await t.waitFor({text: 'Done'}, 2000); \
                 const shot = await t.screenshot(); \
                 return ({ typedVerdict: typed.verdict, pressedVerdict: pressed.verdict, met: waited.met, imageRef: shot.imageRef, mimeType: shot.mimeType, width: shot.width, height: shot.height })",
-        reset: false,
-        limits: json!({}),
-        wall_ms: 30_000,
-        mode: crate::screen::goat_port::CellMode::Screen,
-        code_ctx: None,
-    };
+    );
     let result = s.run(ticket, request).await.unwrap();
     let val = &result.frame["value"];
     // A dispatch receipt never proves observable page change, so input verdicts stay unverifiable.
@@ -385,13 +413,11 @@ async fn unsupported_prelude_options_are_refused_before_sending() {
         .run(
             s.admit("t").unwrap(),
             CellRequest {
-                brain_deadline: None,
                 binding_hints: &hints,
-                upload_roots: &[],
-                run_id: "run",
-                turn_id: "turn",
-                cell_id: "unsupported-opts",
-                code: "const t = await screen.openTab({url:'http://localhost:3000'}); \
+                ..screen_request(
+                    "turn",
+                    "unsupported-opts",
+                    "const t = await screen.openTab({url:'http://localhost:3000'}); \
                     const out = []; \
                     for (const step of [ \
                         () => t.verify({download: true}), \
@@ -403,11 +429,7 @@ async fn unsupported_prelude_options_are_refused_before_sending() {
                         catch (e) { out.push([e.code, e.nothingSent]); } \
                     } \
                     return out",
-                reset: false,
-                limits: json!({}),
-                wall_ms: 30_000,
-                mode: crate::screen::goat_port::CellMode::Screen,
-                code_ctx: None,
+                )
             },
         )
         .await
@@ -432,16 +454,10 @@ async fn unsupported_prelude_options_are_refused_before_sending() {
 /// Exercises all remaining wired tab ops across two cells (staying under the 16-call per-cell cap).
 #[tokio::test]
 async fn all_remaining_wired_tab_ops_reach_desktop_with_expected_shapes() {
-    let relay = relay();
-    let desktop = FakeDesktop::attach(&relay, desktop);
-    let s = supervisor(&relay, None);
+    let (s, desktop) = tab_session(desktop);
 
     // Cell 1: listTabs, selectTab, observe, click, rightClick, hover, scroll, setValue, drag, selectText, verifyState
-    let r1 = cell(
-        &s,
-        "turn-all",
-        "c1",
-        "const listed = await screen.listTabs(); \
+    let code = "const listed = await screen.listTabs(); \
             const t = await screen.tab('tab-2'); \
             screen.state.t = t; \
             const o = await t.observe(); \
@@ -453,9 +469,8 @@ async fn all_remaining_wired_tab_ops_reach_desktop_with_expected_shapes() {
             await t.drag(o.ref(1), o.ref(2)); \
             await t.selectText(o.ref(2), 'abc', {occurrence: 0, prefix: 'p', suffix: 's', selection: 'cursor_before'}); \
             const verified = await screen.verify_state({targetRef: t.targetRef, text: 'ok', loadState: 'loaded'}); \
-            return ({ listedCount: listed.tabs.length, tabId: t.tabId, verified: verified.status })",
-    )
-    .await;
+            return ({ listedCount: listed.tabs.length, tabId: t.tabId, verified: verified.status })";
+    let r1 = cell(&s, "turn-all", "c1", code).await;
     assert_eq!(
         r1.frame["value"],
         json!({"listedCount": 1, "tabId": "tab-2", "verified": "met"}),
@@ -566,11 +581,7 @@ async fn validation_oversized_image_forged_and_cross_thread_refs_return_nothing_
     let s = supervisor(&relay, None);
 
     // 1. Invalid args (empty upload files, bad dialog action, missing select value/label) never reach desktop.
-    let r_invalid = cell(
-        &s,
-        "turn-sec",
-        "sec1",
-        "const t = await screen.openTab({url:'http://localhost:3000'}); \
+    let code = "const t = await screen.openTab({url:'http://localhost:3000'}); \
             const errs = []; \
             for (const fn of [ \
                 () => t.upload('#f', []), \
@@ -579,9 +590,8 @@ async fn validation_oversized_image_forged_and_cross_thread_refs_return_nothing_
                 () => screen.click({targetRef: {kind: 'tab', id: 'forged', environmentId: 't', runId: 'run', turnId: 'turn-sec', generation: 1}, selector: '#btn'}), \
                 () => screen.tab('tab-evil') \
             ]) { try { await fn() } catch (e) { errs.push([e.code, e.nothingSent]) } } \
-            return errs",
-    )
-    .await;
+            return errs";
+    let r_invalid = cell(&s, "turn-sec", "sec1", code).await;
     assert_eq!(
         r_invalid.frame["value"],
         json!([
@@ -598,34 +608,17 @@ async fn validation_oversized_image_forged_and_cross_thread_refs_return_nothing_
     let forged_ref = json!({"kind":"tab","id":"forged","environmentId":"t","runId":"run","turnId":"turn-sec","generation":1});
     let forged_frame = json!({"method":"click","targetRef":forged_ref,"args":[{"targetRef":forged_ref,"selector":"#btn"}]});
     let ctx = super::TabCallCtx {
-        binding_hints: &crate::screen::ScreenBindingHints::EMPTY,
-        upload_roots: &[],
-        thread: "t",
-        run_id: "run",
         turn_id: "turn-sec",
         cell_id: "cell-sec",
-        call_id: 1,
-        deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
-        return_bytes: 65_536,
-        image_bytes: 1_048_576,
-        cursor_phases: None,
-        secret_requests: None,
-        site_notes: None,
-        browser_policy: &crate::screen::browser_policy::AllowAllBrowserPolicy,
+        ..direct_ctx(65_536)
     };
     let mut b = crate::screen::child::Bindings::default();
     b.turn = "turn-sec".into();
     let bindings = std::sync::Mutex::new(b);
-    let images = std::sync::Mutex::new(Vec::new());
-    let (body, landed) = super::call(
-        Some(relay.as_ref()),
-        &ctx,
-        super::TabMethod::Click,
-        &forged_frame,
-        &bindings,
-        &images,
-    )
-    .await;
+    let direct = DirectCalls::new(&relay);
+    let (body, landed) = direct
+        .call(&ctx, &bindings, super::TabMethod::Click, &forged_frame)
+        .await;
     assert_eq!(body["error"]["code"], "stale_reference");
     assert_eq!(body["error"]["effectStarted"], false);
     assert!(!landed);
@@ -879,6 +872,59 @@ async fn a_refusal_with_a_dispatched_receipt_is_possibly_landed() {
     assert_eq!(result.possibly_landed_call_ids, vec![1, 2]);
 }
 
+pub(super) fn direct_ctx(return_bytes: usize) -> super::TabCallCtx<'static> {
+    direct_ctx_until(
+        return_bytes,
+        tokio::time::Instant::now() + std::time::Duration::from_secs(5),
+    )
+}
+
+fn direct_ctx_until(
+    return_bytes: usize,
+    deadline: tokio::time::Instant,
+) -> super::TabCallCtx<'static> {
+    super::TabCallCtx {
+        binding_hints: crate::screen::ScreenBindingHints::empty(),
+        upload_roots: &[],
+        thread: "t",
+        run_id: "run",
+        turn_id: "turn-direct",
+        cell_id: "cell-direct",
+        call_id: 1,
+        deadline,
+        return_bytes,
+        image_bytes: 1_048_576,
+        cursor_phases: None,
+        secret_requests: None,
+        site_notes: None,
+        browser_policy: &crate::screen::browser_policy::AllowAllBrowserPolicy,
+    }
+}
+
+pub(super) struct DirectCalls<'a> {
+    relay: &'a TabRelay,
+    images: std::sync::Mutex<Vec<crate::screen::app_port::AppImage>>,
+}
+
+impl<'a> DirectCalls<'a> {
+    pub(super) fn new(relay: &'a TabRelay) -> Self {
+        Self {
+            relay,
+            images: std::sync::Mutex::new(Vec::new()),
+        }
+    }
+
+    pub(super) async fn call(
+        &self,
+        ctx: &super::TabCallCtx<'_>,
+        bindings: &std::sync::Mutex<crate::screen::child::Bindings>,
+        method: super::TabMethod,
+        frame: &Value,
+    ) -> (Value, bool) {
+        super::call(Some(self.relay), ctx, method, frame, bindings, &self.images).await
+    }
+}
+
 /// Helper that opens a tab directly through `super::call` and returns `(target_ref, bindings)`.
 async fn open_tab_directly(
     relay: &Arc<TabRelay>,
@@ -887,36 +933,26 @@ async fn open_tab_directly(
     let mut b = crate::screen::child::Bindings::default();
     b.turn = "turn-direct".into();
     let bindings = std::sync::Mutex::new(b);
-    let images = std::sync::Mutex::new(Vec::new());
-    let ctx = super::TabCallCtx {
-        binding_hints: &crate::screen::ScreenBindingHints::EMPTY,
-        upload_roots: &[],
-        thread: "t",
-        run_id: "run",
-        turn_id: "turn-direct",
-        cell_id: "cell-direct",
-        call_id: 1,
-        deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
-        return_bytes,
-        image_bytes: 1_048_576,
-        cursor_phases: None,
-        secret_requests: None,
-        site_notes: None,
-        browser_policy: &crate::screen::browser_policy::AllowAllBrowserPolicy,
-    };
+    let direct = DirectCalls::new(relay);
+    let ctx = direct_ctx(return_bytes);
     let open_frame = json!({"method": "open_tab", "args": [{"url": "http://localhost:3000"}]});
-    let (opened, _) = super::call(
-        Some(relay.as_ref()),
-        &ctx,
-        super::TabMethod::Open,
-        &open_frame,
-        &bindings,
-        &images,
-    )
-    .await;
+    let (opened, _) = direct
+        .call(&ctx, &bindings, super::TabMethod::Open, &open_frame)
+        .await;
     let target_ref = opened["result"]["v"]["targetRef"].clone();
     assert!(target_ref.is_object(), "open failed: {opened}");
     (target_ref, bindings)
+}
+
+pub(super) fn attach_observation(
+    relay: &Arc<TabRelay>,
+    payload: Value,
+    otherwise: fn(&ScreenTabRequest) -> Option<ScreenTabOutcome>,
+) -> FakeDesktop {
+    FakeDesktop::attach(relay, move |req| match req {
+        ScreenTabRequest::Observe { .. } => Some(ok(Some(payload.clone()))),
+        other => otherwise(other),
+    })
 }
 
 fn large_page(elements: Value) -> Value {
@@ -942,15 +978,10 @@ async fn observe_request_caps_limits_from_return_bytes_and_respects_smaller_call
     let s = supervisor(&relay, None);
 
     // 1. Default 64 KiB cell return limit forwards a safe totalChars cap <= 24_000 and < return_bytes.
-    let r_default = cell(
-        &s,
-        "turn-cap",
-        "c1",
-        "const t = await screen.openTab({url:'http://localhost:3000'}); \
+    let code = "const t = await screen.openTab({url:'http://localhost:3000'}); \
             await t.observe(); \
-            return true",
-    )
-    .await;
+            return true";
+    let r_default = cell(&s, "turn-cap", "c1", code).await;
     assert_eq!(r_default.frame["value"], json!(true), "{}", r_default.frame);
 
     // 2. Lowered returnBytes scales the forwarded totalChars cap down proportionally.
@@ -968,37 +999,16 @@ async fn observe_request_caps_limits_from_return_bytes_and_respects_smaller_call
 
     // 3. Direct calls with explicit caller limits: smaller limits are preserved, larger ones clamped.
     let (target_ref, bindings) = open_tab_directly(&relay, 65_536).await;
-    let images = std::sync::Mutex::new(Vec::new());
-    let ctx = super::TabCallCtx {
-        binding_hints: &crate::screen::ScreenBindingHints::EMPTY,
-        upload_roots: &[],
-        thread: "t",
-        run_id: "run",
-        turn_id: "turn-direct",
-        cell_id: "cell-direct",
-        call_id: 1,
-        deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
-        return_bytes: 65_536,
-        image_bytes: 1_048_576,
-        cursor_phases: None,
-        secret_requests: None,
-        site_notes: None,
-        browser_policy: &crate::screen::browser_policy::AllowAllBrowserPolicy,
-    };
+    let direct = DirectCalls::new(&relay);
+    let ctx = direct_ctx(65_536);
     let small_frame = json!({
         "method": "observe",
         "targetRef": target_ref,
         "args": [{"targetRef": target_ref, "limits": {"totalChars": 500, "elements": 12}}]
     });
-    let (small_res, _) = super::call(
-        Some(relay.as_ref()),
-        &ctx,
-        super::TabMethod::Observe,
-        &small_frame,
-        &bindings,
-        &images,
-    )
-    .await;
+    let (small_res, _) = direct
+        .call(&ctx, &bindings, super::TabMethod::Observe, &small_frame)
+        .await;
     assert!(small_res.get("result").is_some(), "{small_res}");
 
     let huge_frame = json!({
@@ -1006,15 +1016,9 @@ async fn observe_request_caps_limits_from_return_bytes_and_respects_smaller_call
         "targetRef": target_ref,
         "args": [{"targetRef": target_ref, "limits": {"totalChars": 100_000, "elements": 4_096}}]
     });
-    let (huge_res, _) = super::call(
-        Some(relay.as_ref()),
-        &ctx,
-        super::TabMethod::Observe,
-        &huge_frame,
-        &bindings,
-        &images,
-    )
-    .await;
+    let (huge_res, _) = direct
+        .call(&ctx, &bindings, super::TabMethod::Observe, &huge_frame)
+        .await;
     assert!(huge_res.get("result").is_some(), "{huge_res}");
 
     let observed_limits: Vec<_> = desktop
@@ -1062,6 +1066,27 @@ async fn observe_request_caps_limits_from_return_bytes_and_respects_smaller_call
     assert_eq!(huge_lim.elements, default_lim.elements);
 }
 
+async fn truncated_observation(relay: &Arc<TabRelay>, return_bytes: usize) -> Value {
+    let (target_ref, bindings) = open_tab_directly(relay, return_bytes).await;
+    let direct = DirectCalls::new(relay);
+    let ctx = direct_ctx(return_bytes);
+    let frame =
+        json!({"method": "observe", "targetRef": target_ref, "args": [{"targetRef": target_ref}]});
+    let (reply, landed) = direct
+        .call(&ctx, &bindings, super::TabMethod::Observe, &frame)
+        .await;
+    assert!(!landed);
+    let v = &reply["result"]["v"];
+    assert!(v.is_object(), "expected Ok observe reply, got: {reply}");
+    assert_eq!(v["truncated"], json!(true));
+    let serialized_len = serde_json::to_vec(v).unwrap().len();
+    assert!(
+        serialized_len <= return_bytes,
+        "serialized len {serialized_len} exceeded {return_bytes}"
+    );
+    reply
+}
+
 #[tokio::test]
 async fn observe_truncates_giant_ascii_page_to_fit_return_bytes() {
     let relay = relay();
@@ -1073,50 +1098,11 @@ async fn observe_truncates_giant_ascii_page_to_fit_return_bytes() {
         {"frameId": "f", "backendNodeId": 2, "parentBackendNodeId": null, "role": "article", "name": "Main", "text": giant_chunk},
         {"frameId": "f", "backendNodeId": 3, "parentBackendNodeId": null, "role": "button", "name": "Load More"},
     ]));
-    let _desktop = FakeDesktop::attach(&relay, move |req| match req {
-        ScreenTabRequest::Observe { .. } => Some(ok(Some(page_payload.clone()))),
-        other => desktop(other),
-    });
+    let _desktop = attach_observation(&relay, page_payload, desktop);
 
     let return_bytes = 65_536usize;
-    let (target_ref, bindings) = open_tab_directly(&relay, return_bytes).await;
-    let images = std::sync::Mutex::new(Vec::new());
-    let ctx = super::TabCallCtx {
-        binding_hints: &crate::screen::ScreenBindingHints::EMPTY,
-        upload_roots: &[],
-        thread: "t",
-        run_id: "run",
-        turn_id: "turn-direct",
-        cell_id: "cell-direct",
-        call_id: 1,
-        deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
-        return_bytes,
-        image_bytes: 1_048_576,
-        cursor_phases: None,
-        secret_requests: None,
-        site_notes: None,
-        browser_policy: &crate::screen::browser_policy::AllowAllBrowserPolicy,
-    };
-    let frame =
-        json!({"method": "observe", "targetRef": target_ref, "args": [{"targetRef": target_ref}]});
-    let (reply, landed) = super::call(
-        Some(relay.as_ref()),
-        &ctx,
-        super::TabMethod::Observe,
-        &frame,
-        &bindings,
-        &images,
-    )
-    .await;
-    assert!(!landed);
+    let reply = truncated_observation(&relay, return_bytes).await;
     let v = &reply["result"]["v"];
-    assert!(v.is_object(), "expected Ok observe reply, got: {reply}");
-    assert_eq!(v["truncated"], json!(true));
-    let serialized_len = serde_json::to_vec(v).unwrap().len();
-    assert!(
-        serialized_len <= return_bytes,
-        "serialized len {serialized_len} exceeded {return_bytes}"
-    );
     let text = v["indexedText"].as_str().expect("indexedText string");
     assert!(text.starts_with("[1] heading \"Top Stories\""));
     assert!(text.contains("…[truncated]"));
@@ -1124,15 +1110,10 @@ async fn observe_truncates_giant_ascii_page_to_fit_return_bytes() {
 
     // Also verify end-to-end through a real cell invocation.
     let s = supervisor(&relay, None);
-    let res = cell(
-        &s,
-        "turn-ascii",
-        "ascii",
-        "const t = await screen.openTab({url:'http://localhost:3000'}); \
+    let code = "const t = await screen.openTab({url:'http://localhost:3000'}); \
             const o = await t.observe(); \
-            return ({ truncated: o.truncated, hasPrefix: o.text.startsWith('[1] heading'), len: o.text.length })",
-    )
-    .await;
+            return ({ truncated: o.truncated, hasPrefix: o.text.startsWith('[1] heading'), len: o.text.length })";
+    let res = cell(&s, "turn-ascii", "ascii", code).await;
     assert_eq!(
         res.frame["value"]["truncated"],
         json!(true),
@@ -1157,55 +1138,12 @@ async fn observe_truncates_giant_cjk_and_emoji_page_on_utf8_boundaries() {
     let page_payload = large_page(json!([
         {"frameId": "f", "backendNodeId": 1, "parentBackendNodeId": null, "role": "article", "name": "안세영 헤드라인 🏸", "text": cjk_chunk},
     ]));
-    let _desktop = FakeDesktop::attach(&relay, move |req| match req {
-        ScreenTabRequest::Observe { .. } => Some(ok(Some(page_payload.clone()))),
-        other => desktop(other),
-    });
+    let _desktop = attach_observation(&relay, page_payload, desktop);
 
     // Exercise 64 KiB plus adjacent byte offsets so 3-byte CJK and 4-byte emoji boundaries are all tested.
     for return_bytes in [65_536usize, 4_096, 4_097, 4_098, 4_099] {
-        let (target_ref, bindings) = open_tab_directly(&relay, return_bytes).await;
-        let images = std::sync::Mutex::new(Vec::new());
-        let ctx = super::TabCallCtx {
-            binding_hints: &crate::screen::ScreenBindingHints::EMPTY,
-            upload_roots: &[],
-            thread: "t",
-            run_id: "run",
-            turn_id: "turn-direct",
-            cell_id: "cell-direct",
-            call_id: 1,
-            deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
-            return_bytes,
-            image_bytes: 1_048_576,
-            cursor_phases: None,
-            secret_requests: None,
-            site_notes: None,
-            browser_policy: &crate::screen::browser_policy::AllowAllBrowserPolicy,
-        };
-        let frame = json!({"method": "observe", "targetRef": target_ref, "args": [{"targetRef": target_ref}]});
-        let (reply, landed) = super::call(
-            Some(relay.as_ref()),
-            &ctx,
-            super::TabMethod::Observe,
-            &frame,
-            &bindings,
-            &images,
-        )
-        .await;
-        assert!(!landed);
+        let reply = truncated_observation(&relay, return_bytes).await;
         let v = &reply["result"]["v"];
-        assert!(
-            v.is_object(),
-            "expected Ok observe reply for return_bytes={return_bytes}, got: {reply}"
-        );
-        assert_eq!(v["truncated"], json!(true));
-        let serialized = serde_json::to_vec(v).unwrap();
-        assert!(
-            serialized.len() <= return_bytes,
-            "serialized len {} exceeded {} for CJK/emoji page",
-            serialized.len(),
-            return_bytes
-        );
         let text = v["indexedText"].as_str().expect("valid UTF-8 indexedText");
         assert!(text.contains("안세영"));
         assert!(text.contains("東京ニュース速報"));
@@ -1217,15 +1155,10 @@ async fn observe_truncates_giant_cjk_and_emoji_page_on_utf8_boundaries() {
 
     // End-to-end cell execution through Supervisor confirms screen-cell accepts the truncated CJK reply.
     let s = supervisor(&relay, None);
-    let res = cell(
-        &s,
-        "turn-cjk",
-        "cjk",
-        "const t = await screen.openTab({url:'http://localhost:3000'}); \
+    let code = "const t = await screen.openTab({url:'http://localhost:3000'}); \
             const o = await t.observe(); \
-            return ({ truncated: o.truncated, hasHangul: o.text.includes('안세영'), hasEmoji: o.text.includes('🏸🔥🎉🚀') })",
-    )
-    .await;
+            return ({ truncated: o.truncated, hasHangul: o.text.includes('안세영'), hasEmoji: o.text.includes('🏸🔥🎉🚀') })";
+    let res = cell(&s, "turn-cjk", "cjk", code).await;
     assert_eq!(
         res.frame["value"],
         json!({"truncated": true, "hasHangul": true, "hasEmoji": true}),
@@ -1250,50 +1183,11 @@ async fn observe_truncates_large_elements_array_to_fit_return_bytes() {
         })
         .collect();
     let page_payload = large_page(Value::Array(elements));
-    let _desktop = FakeDesktop::attach(&relay, move |req| match req {
-        ScreenTabRequest::Observe { .. } => Some(ok(Some(page_payload.clone()))),
-        other => desktop(other),
-    });
+    let _desktop = attach_observation(&relay, page_payload, desktop);
 
     let return_bytes = 65_536usize;
-    let (target_ref, bindings) = open_tab_directly(&relay, return_bytes).await;
-    let images = std::sync::Mutex::new(Vec::new());
-    let ctx = super::TabCallCtx {
-        binding_hints: &crate::screen::ScreenBindingHints::EMPTY,
-        upload_roots: &[],
-        thread: "t",
-        run_id: "run",
-        turn_id: "turn-direct",
-        cell_id: "cell-direct",
-        call_id: 1,
-        deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
-        return_bytes,
-        image_bytes: 1_048_576,
-        cursor_phases: None,
-        secret_requests: None,
-        site_notes: None,
-        browser_policy: &crate::screen::browser_policy::AllowAllBrowserPolicy,
-    };
-    let frame =
-        json!({"method": "observe", "targetRef": target_ref, "args": [{"targetRef": target_ref}]});
-    let (reply, landed) = super::call(
-        Some(relay.as_ref()),
-        &ctx,
-        super::TabMethod::Observe,
-        &frame,
-        &bindings,
-        &images,
-    )
-    .await;
-    assert!(!landed);
+    let reply = truncated_observation(&relay, return_bytes).await;
     let v = &reply["result"]["v"];
-    assert!(v.is_object(), "expected Ok observe reply, got: {reply}");
-    assert_eq!(v["truncated"], json!(true));
-    let serialized_len = serde_json::to_vec(v).unwrap().len();
-    assert!(
-        serialized_len <= return_bytes,
-        "serialized len {serialized_len} exceeded {return_bytes}"
-    );
     let kept = v["elements"].as_array().expect("elements array");
     assert!(
         !kept.is_empty() && kept.len() < 1_200,
@@ -1315,18 +1209,13 @@ async fn observe_truncates_large_elements_array_to_fit_return_bytes() {
 
     // End-to-end cell execution confirms kept elements resolve via o.ref(1) and trimmed ones do not.
     let s = supervisor(&relay, None);
-    let res = cell(
-        &s,
-        "turn-elems",
-        "elems",
-        "const t = await screen.openTab({url:'http://localhost:3000'}); \
+    let code = "const t = await screen.openTab({url:'http://localhost:3000'}); \
             const o = await t.observe(); \
             const first = o.ref(1); \
             let missingCode = null; \
             try { o.ref(600); } catch (e) { missingCode = e.code; } \
-            return ({ truncated: o.truncated, hasFirst: Boolean(first), missingCode })",
-    )
-    .await;
+            return ({ truncated: o.truncated, hasFirst: Boolean(first), missingCode })";
+    let res = cell(&s, "turn-elems", "elems", code).await;
     assert_eq!(
         res.frame["value"],
         json!({"truncated": true, "hasFirst": true, "missingCode": "stale_reference"}),
@@ -1346,14 +1235,9 @@ async fn non_observe_methods_and_tiny_observe_envelope_still_refuse_with_reply_t
 
     // 1. Non-observe method (evaluate) still refuses with reply_too_large when over return_bytes.
     let s = supervisor(&relay, None);
-    let res = cell(
-        &s,
-        "turn-too-large",
-        "eval-over",
-        "const t = await screen.openTab({url:'http://localhost:3000'}); \
-            try { await t.evaluate('1'); return ['ok', false] } catch (e) { return [e.code, e.nothingSent] }",
-    )
-    .await;
+    let code = "const t = await screen.openTab({url:'http://localhost:3000'}); \
+            try { await t.evaluate('1'); return ['ok', false] } catch (e) { return [e.code, e.nothingSent] }";
+    let res = cell(&s, "turn-too-large", "eval-over", code).await;
     assert_eq!(
         res.frame["value"],
         json!(["reply_too_large", false]),
@@ -1363,34 +1247,13 @@ async fn non_observe_methods_and_tiny_observe_envelope_still_refuse_with_reply_t
 
     // 2. Observe still refuses with reply_too_large if return_bytes cannot fit even the minimal envelope.
     let (target_ref, bindings) = open_tab_directly(&relay, 65_536).await;
-    let images = std::sync::Mutex::new(Vec::new());
-    let tiny_ctx = super::TabCallCtx {
-        binding_hints: &crate::screen::ScreenBindingHints::EMPTY,
-        upload_roots: &[],
-        thread: "t",
-        run_id: "run",
-        turn_id: "turn-direct",
-        cell_id: "cell-direct",
-        call_id: 1,
-        deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
-        return_bytes: 64,
-        image_bytes: 1_048_576,
-        cursor_phases: None,
-        secret_requests: None,
-        site_notes: None,
-        browser_policy: &crate::screen::browser_policy::AllowAllBrowserPolicy,
-    };
+    let direct = DirectCalls::new(&relay);
+    let tiny_ctx = direct_ctx(64);
     let frame =
         json!({"method": "observe", "targetRef": target_ref, "args": [{"targetRef": target_ref}]});
-    let (reply, landed) = super::call(
-        Some(relay.as_ref()),
-        &tiny_ctx,
-        super::TabMethod::Observe,
-        &frame,
-        &bindings,
-        &images,
-    )
-    .await;
+    let (reply, landed) = direct
+        .call(&tiny_ctx, &bindings, super::TabMethod::Observe, &frame)
+        .await;
     assert!(!landed);
     assert_eq!(reply["error"]["code"], json!("reply_too_large"), "{reply}");
     assert_eq!(reply["error"]["effectStarted"], json!(false));
@@ -1440,44 +1303,20 @@ async fn observe_with_screenshot_on_giant_page_keeps_image_and_fits_return_bytes
     let page_payload = large_page(json!([
         {"frameId": "f", "backendNodeId": 1, "parentBackendNodeId": null, "role": "article", "name": "News", "text": huge_cjk},
     ]));
-    let _desktop = FakeDesktop::attach(&relay, move |req| match req {
-        ScreenTabRequest::Observe { .. } => Some(ok(Some(page_payload.clone()))),
-        other => desktop(other),
-    });
+    let _desktop = attach_observation(&relay, page_payload, desktop);
 
     let return_bytes = 65_536usize;
     let (target_ref, bindings) = open_tab_directly(&relay, return_bytes).await;
-    let images = std::sync::Mutex::new(Vec::new());
-    let ctx = super::TabCallCtx {
-        binding_hints: &crate::screen::ScreenBindingHints::EMPTY,
-        upload_roots: &[],
-        thread: "t",
-        run_id: "run",
-        turn_id: "turn-direct",
-        cell_id: "cell-direct",
-        call_id: 1,
-        deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
-        return_bytes,
-        image_bytes: 1_048_576,
-        cursor_phases: None,
-        secret_requests: None,
-        site_notes: None,
-        browser_policy: &crate::screen::browser_policy::AllowAllBrowserPolicy,
-    };
+    let direct = DirectCalls::new(&relay);
+    let ctx = direct_ctx(return_bytes);
     let frame = json!({
         "method": "observe",
         "targetRef": target_ref,
         "args": [{"targetRef": target_ref, "screenshot": true}]
     });
-    let (reply, landed) = super::call(
-        Some(relay.as_ref()),
-        &ctx,
-        super::TabMethod::Observe,
-        &frame,
-        &bindings,
-        &images,
-    )
-    .await;
+    let (reply, landed) = direct
+        .call(&ctx, &bindings, super::TabMethod::Observe, &frame)
+        .await;
     assert!(!landed);
     let v = &reply["result"]["v"];
     assert!(v.is_object(), "{reply}");
@@ -1488,32 +1327,19 @@ async fn observe_with_screenshot_on_giant_page_keeps_image_and_fits_return_bytes
 
 #[tokio::test]
 async fn read_page_on_giant_cjk_page_truncates_utf8_safely_within_return_bytes() {
-    let relay = relay();
-    let seen_max_chars = std::sync::Arc::new(std::sync::Mutex::new(None::<Option<u32>>));
-    let seen_clone = seen_max_chars.clone();
     // ~24,000 3-byte Hangul chars = ~72 KiB UTF-8, exceeding the 64 KiB cell return limit.
     let huge_cjk = "안세영배드민턴".repeat(3_500);
-    let _desktop = FakeDesktop::attach(&relay, move |req| match req {
-        ScreenTabRequest::ReadPage { max_chars, .. } => {
-            *seen_clone.lock().unwrap() = Some(*max_chars);
-            Some(ok(Some(
-                json!({"text": huge_cjk, "title": "네이버 스포츠"}),
-            )))
-        }
+    let (s, recorded) = tab_session(move |req| match req {
+        ScreenTabRequest::ReadPage { .. } => Some(ok(Some(
+            json!({"text": huge_cjk, "title": "네이버 스포츠"}),
+        ))),
         other => desktop(other),
     });
 
-    let s = supervisor(&relay, None);
-    let res = cell(
-        &s,
-        "turn-read-cjk",
-        "read-cjk",
-        "const t = await screen.openTab({url:'https://sports.naver.com'}); \
+    let code = "const t = await screen.openTab({url:'https://sports.naver.com'}); \
             const r = await t.read(); \
-            return { truncated: r.truncated, len: r.text.length, startsWith: r.text.startsWith('안세영'), gap: r.text.includes('left out ...]') }",
-    )
-    .await;
-    assert_eq!(res.frame["status"], json!("completed"), "{}", res.frame);
+            return { truncated: r.truncated, len: r.text.length, startsWith: r.text.startsWith('안세영'), gap: r.text.includes('left out ...]') }";
+    let res = completed_cell(&s, "turn-read-cjk", "read-cjk", code).await;
     assert_eq!(
         res.frame["value"]["truncated"],
         json!(true),
@@ -1529,10 +1355,8 @@ async fn read_page_on_giant_cjk_page_truncates_utf8_safely_within_return_bytes()
     // The middle is what goes: both ends of the page are there.
     assert_eq!(res.frame["value"]["gap"], json!(true), "{}", res.frame);
     assert!(res.frame["value"]["len"].as_u64().unwrap_or(0) > 1_000);
-    let forwarded = seen_max_chars
-        .lock()
-        .unwrap()
-        .flatten()
+    let forwarded = sent_ops(&recorded, "read_page").last().unwrap()["maxChars"]
+        .as_u64()
         .expect("forwarded max_chars");
     assert!(forwarded <= (65_536 - 512) / 4, "forwarded={forwarded}");
 }
@@ -1573,21 +1397,15 @@ async fn browser_actions_emit_cursor_phases_points_and_hide_on_close() {
     let phases = ScreenCursorPhases::new(move |e| sink.lock().unwrap().push(e));
     let s = supervisor(&relay, None).with_cursor_phases(Some(phases));
 
-    let res = cell(
-        &s,
-        "turn-cursor",
-        "cell-cursor",
-        "const t = await screen.openTab({url:'http://localhost:3000'}); \
+    let code = "const t = await screen.openTab({url:'http://localhost:3000'}); \
              const obs = await t.observe(); \
              await t.hover(obs.ref(1)); \
              await t.click(obs.ref(1)); \
              await t.type('hello'); \
              await t.scroll(obs.ref(2), 'down', 3); \
              await t.close(); \
-             return true;",
-    )
-    .await;
-    assert_eq!(res.frame["status"], json!("completed"), "{}", res.frame);
+             return true;";
+    completed_cell(&s, "turn-cursor", "cell-cursor", code).await;
 
     let recorded = events.lock().unwrap().clone();
     assert!(
@@ -1915,22 +1733,12 @@ async fn screen_binding_select_tab_by_mention_id_resolves_authoritative_tab_id_a
     let mut b = crate::screen::child::Bindings::default();
     b.turn = "turn-mention".into();
     let bindings = std::sync::Mutex::new(b);
-    let images = std::sync::Mutex::new(Vec::new());
+    let direct = DirectCalls::new(&relay);
     let ctx = super::TabCallCtx {
-        thread: "t",
-        run_id: "run",
         turn_id: "turn-mention",
         cell_id: "cell-mention",
-        call_id: 1,
-        deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
-        return_bytes: 65_536,
-        image_bytes: 1_048_576,
-        cursor_phases: None,
-        secret_requests: None,
         binding_hints: &hints,
-        upload_roots: &[],
-        site_notes: None,
-        browser_policy: &crate::screen::browser_policy::AllowAllBrowserPolicy,
+        ..direct_ctx(65_536)
     };
 
     // Selecting by mentionId (even if caller also passed a url) resolves strictly by
@@ -1939,15 +1747,9 @@ async fn screen_binding_select_tab_by_mention_id_resolves_authoritative_tab_id_a
         "method": "select_tab",
         "args": [{"mentionId": "tab_ctx_1", "url": "https://spoofed.example.com"}]
     });
-    let (reply, may_have_landed) = super::call(
-        Some(relay.as_ref()),
-        &ctx,
-        super::TabMethod::SelectTab,
-        &frame,
-        &bindings,
-        &images,
-    )
-    .await;
+    let (reply, may_have_landed) = direct
+        .call(&ctx, &bindings, super::TabMethod::SelectTab, &frame)
+        .await;
     assert!(!may_have_landed);
     assert!(reply["result"]["v"]["targetRef"].is_object(), "{reply}");
     assert_eq!(
@@ -1960,15 +1762,9 @@ async fn screen_binding_select_tab_by_mention_id_resolves_authoritative_tab_id_a
         "method": "select_tab",
         "args": [{"mentionId": "tab_ctx_1", "tabId": "tab-auth-42"}]
     });
-    let (reply_match, _) = super::call(
-        Some(relay.as_ref()),
-        &ctx,
-        super::TabMethod::SelectTab,
-        &frame_match,
-        &bindings,
-        &images,
-    )
-    .await;
+    let (reply_match, _) = direct
+        .call(&ctx, &bindings, super::TabMethod::SelectTab, &frame_match)
+        .await;
     assert!(
         reply_match["result"]["v"]["targetRef"].is_object(),
         "{reply_match}"
@@ -1998,62 +1794,43 @@ async fn screen_binding_select_tab_by_mention_id_refuses_unknown_and_mismatched_
     let mut b = crate::screen::child::Bindings::default();
     b.turn = "turn-mention".into();
     let bindings = std::sync::Mutex::new(b);
-    let images = std::sync::Mutex::new(Vec::new());
+    let direct = DirectCalls::new(&relay);
     let ctx = super::TabCallCtx {
-        thread: "t",
-        run_id: "run",
         turn_id: "turn-mention",
         cell_id: "cell-mention",
-        call_id: 1,
-        deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
-        return_bytes: 65_536,
-        image_bytes: 1_048_576,
-        cursor_phases: None,
-        secret_requests: None,
         binding_hints: &hints,
-        upload_roots: &[],
-        site_notes: None,
-        browser_policy: &crate::screen::browser_policy::AllowAllBrowserPolicy,
+        ..direct_ctx(65_536)
     };
 
     // 1. Unknown mentionId is refused with unsupported.
-    let (unknown_reply, landed) = super::call(
-        Some(relay.as_ref()),
-        &ctx,
-        super::TabMethod::SelectTab,
-        &json!({"method": "select_tab", "args": [{"mentionId": "tab_unknown"}]}),
-        &bindings,
-        &images,
-    )
-    .await;
+    let (unknown_reply, landed) = direct
+        .call(
+            &ctx,
+            &bindings,
+            super::TabMethod::SelectTab,
+            &json!({"method": "select_tab", "args": [{"mentionId": "tab_unknown"}]}),
+        )
+        .await;
     assert!(!landed);
     assert_eq!(unknown_reply["error"]["code"], json!("unsupported"));
     assert_eq!(unknown_reply["error"]["effectStarted"], json!(false));
 
     // 2. Mismatched mentionId + tabId fails closed with invalid_argument.
-    let (mismatch_reply, landed) = super::call(
-        Some(relay.as_ref()),
-        &ctx,
-        super::TabMethod::SelectTab,
-        &json!({"method": "select_tab", "args": [{"mentionId": "tab_ctx_1", "tabId": "tab-other"}]}),
-        &bindings,
-        &images,
-    )
+    let (mismatch_reply, landed) = direct.call(&ctx, &bindings, super::TabMethod::SelectTab, &json!({"method": "select_tab", "args": [{"mentionId": "tab_ctx_1", "tabId": "tab-other"}]}))
     .await;
     assert!(!landed);
     assert_eq!(mismatch_reply["error"]["code"], json!("invalid_argument"));
     assert_eq!(mismatch_reply["error"]["effectStarted"], json!(false));
 
     // 3. Invalid mentionId (control character) fails closed with invalid_argument.
-    let (bad_id_reply, _) = super::call(
-        Some(relay.as_ref()),
-        &ctx,
-        super::TabMethod::SelectTab,
-        &json!({"method": "select_tab", "args": [{"mentionId": "bad\nid"}]}),
-        &bindings,
-        &images,
-    )
-    .await;
+    let (bad_id_reply, _) = direct
+        .call(
+            &ctx,
+            &bindings,
+            super::TabMethod::SelectTab,
+            &json!({"method": "select_tab", "args": [{"mentionId": "bad\nid"}]}),
+        )
+        .await;
     assert_eq!(bad_id_reply["error"]["code"], json!("invalid_argument"));
 
     // Zero calls ever reached the browser relay.
@@ -2295,68 +2072,78 @@ async fn tab_secret_fills_without_store_return_credential_unavailable() {
     assert_eq!(desktop.requests().len(), 1);
 }
 
-#[tokio::test]
-async fn tab_secret_fills_resolve_live_origin_never_leak_values_and_block_idp() {
-    use crate::secrets::{
-        FileSecretStore, LedgerError, LedgerRequest, SecretRequestLedger, SecretRequests,
-        system_clock,
-    };
-    use goat2_contracts::screen_relay::ScreenTabSecretFillKind;
-    use goat2_contracts::{
-        RequestId, SecretRequest, SecretRequestAnswer, SecretRequestAnswerInput, SecretRequestKind,
-        SecretRequestStatus, ThreadId,
-    };
+struct MemLedger(std::sync::Mutex<std::collections::HashMap<String, SecretRequest>>);
+#[async_trait::async_trait]
+impl SecretRequestLedger for MemLedger {
+    async fn load(
+        &self,
+        _thread_id: &ThreadId,
+        request_id: &RequestId,
+    ) -> Result<Option<LedgerRequest>, LedgerError> {
+        Ok(self
+            .0
+            .lock()
+            .unwrap()
+            .get(request_id.as_str())
+            .cloned()
+            .map(|request| LedgerRequest {
+                request,
+                asker_active: true,
+            }))
+    }
+    async fn scope(&self, _thread_id: &ThreadId) -> Result<String, LedgerError> {
+        Ok("proj-1".into())
+    }
+    async fn record(
+        &self,
+        _thread_id: &ThreadId,
+        request: &SecretRequest,
+    ) -> Result<(), LedgerError> {
+        self.0
+            .lock()
+            .unwrap()
+            .insert(request.request_id.as_str().to_owned(), request.clone());
+        Ok(())
+    }
+}
 
-    struct MemLedger(std::sync::Mutex<std::collections::HashMap<String, SecretRequest>>);
-    #[async_trait::async_trait]
-    impl SecretRequestLedger for MemLedger {
-        async fn load(
-            &self,
-            _thread_id: &ThreadId,
-            request_id: &RequestId,
-        ) -> Result<Option<LedgerRequest>, LedgerError> {
-            Ok(self
-                .0
-                .lock()
-                .unwrap()
-                .get(request_id.as_str())
-                .cloned()
-                .map(|request| LedgerRequest {
-                    request,
-                    asker_active: true,
-                }))
-        }
-        async fn scope(&self, _thread_id: &ThreadId) -> Result<String, LedgerError> {
-            Ok("proj-1".into())
-        }
-        async fn record(
-            &self,
-            _thread_id: &ThreadId,
-            request: &SecretRequest,
-        ) -> Result<(), LedgerError> {
-            self.0
-                .lock()
-                .unwrap()
-                .insert(request.request_id.as_str().to_owned(), request.clone());
-            Ok(())
+struct SecretFixture {
+    tid: ThreadId,
+    secrets: Arc<SecretRequests>,
+    ledger: Arc<MemLedger>,
+    _dir: tempfile::TempDir,
+}
+
+impl SecretFixture {
+    fn new() -> Self {
+        let scratch = std::env::home_dir()
+            .expect("home dir")
+            .join(".cache/goat2/scratch/w2c");
+        std::fs::create_dir_all(&scratch).unwrap();
+        let dir = tempfile::tempdir_in(&scratch).unwrap();
+        let store = Arc::new(FileSecretStore::open(dir.path()).unwrap());
+        let ledger = Arc::new(MemLedger(std::sync::Mutex::new(
+            std::collections::HashMap::new(),
+        )));
+        let secrets =
+            Arc::new(SecretRequests::new(store, ledger.clone(), None, system_clock()).unwrap());
+        let tid = ThreadId::new("t");
+
+        Self {
+            tid,
+            secrets,
+            ledger,
+            _dir: dir,
         }
     }
 
-    let scratch = std::env::home_dir()
-        .expect("home dir")
-        .join(".cache/goat2/scratch/w2c");
-    std::fs::create_dir_all(&scratch).unwrap();
-    let dir = tempfile::tempdir_in(&scratch).unwrap();
-    let store = Arc::new(FileSecretStore::open(dir.path()).unwrap());
-    let ledger = Arc::new(MemLedger(std::sync::Mutex::new(
-        std::collections::HashMap::new(),
-    )));
-    let secrets =
-        Arc::new(SecretRequests::new(store, ledger.clone(), None, system_clock()).unwrap());
-
-    let tid = ThreadId::new("t");
-    let add_req = |id: &str, kind: SecretRequestKind, origin: &str| {
-        ledger.0.lock().unwrap().insert(
+    async fn save(
+        &self,
+        id: &str,
+        kind: SecretRequestKind,
+        answer: SecretRequestAnswer,
+    ) -> crate::secrets::SecretRef {
+        self.ledger.0.lock().unwrap().insert(
             id.to_owned(),
             SecretRequest {
                 request_id: RequestId::from(id),
@@ -2366,67 +2153,63 @@ async fn tab_secret_fills_resolve_live_origin_never_leak_values_and_block_idp() 
                 placeholder: None,
                 delivery: None,
                 status: SecretRequestStatus::Pending,
-                site_origin: Some(origin.into()),
-                requested_by: tid.clone(),
+                site_origin: Some("https://app.example".into()),
+                requested_by: self.tid.clone(),
                 device: None,
             },
         );
-    };
+        self.secrets
+            .answer(SecretRequestAnswerInput {
+                thread_id: self.tid.clone(),
+                request_id: RequestId::from(id),
+                answer,
+            })
+            .await
+            .unwrap();
+        self.secrets
+            .saved_ref(&self.tid, &RequestId::from(id))
+            .unwrap()
+    }
+}
 
-    add_req(
-        "req-secret",
-        SecretRequestKind::Secret,
-        "https://app.example",
-    );
-    secrets
-        .answer(SecretRequestAnswerInput {
-            thread_id: tid.clone(),
-            request_id: RequestId::from("req-secret"),
-            answer: SecretRequestAnswer::Save {
+#[tokio::test]
+async fn tab_secret_fills_resolve_live_origin_never_leak_values_and_block_idp() {
+    use goat2_contracts::screen_relay::ScreenTabSecretFillKind;
+
+    let fixture = SecretFixture::new();
+    let secret_ref = fixture
+        .save(
+            "req-secret",
+            SecretRequestKind::Secret,
+            SecretRequestAnswer::Save {
                 secret: "CANARY-SECRET-VALUE-999".into(),
             },
-        })
-        .await
-        .unwrap();
-    let secret_ref = secrets
-        .saved_ref(&tid, &RequestId::from("req-secret"))
-        .unwrap();
-
-    add_req("req-login", SecretRequestKind::Login, "https://app.example");
-    secrets
-        .answer(SecretRequestAnswerInput {
-            thread_id: tid.clone(),
-            request_id: RequestId::from("req-login"),
-            answer: SecretRequestAnswer::SaveLogin {
+        )
+        .await;
+    let login_ref = fixture
+        .save(
+            "req-login",
+            SecretRequestKind::Login,
+            SecretRequestAnswer::SaveLogin {
                 username: "canary-user".into(),
                 password: "CANARY-PASSWORD-888".into(),
                 authenticator_setup_key: Some("JBSWY3DPEHPK3PXP".into()),
             },
-        })
-        .await
-        .unwrap();
-    let login_ref = secrets
-        .saved_ref(&tid, &RequestId::from("req-login"))
-        .unwrap();
-
-    add_req("req-card", SecretRequestKind::Card, "https://app.example");
-    secrets
-        .answer(SecretRequestAnswerInput {
-            thread_id: tid.clone(),
-            request_id: RequestId::from("req-card"),
-            answer: SecretRequestAnswer::SaveCard {
+        )
+        .await;
+    let card_ref = fixture
+        .save(
+            "req-card",
+            SecretRequestKind::Card,
+            SecretRequestAnswer::SaveCard {
                 number: "4111111111111111".into(),
                 expiry_month: "12".into(),
                 expiry_year: "2030".into(),
                 cvc: "777".into(),
                 name: "Canary Holder".into(),
             },
-        })
-        .await
-        .unwrap();
-    let card_ref = secrets
-        .saved_ref(&tid, &RequestId::from("req-card"))
-        .unwrap();
+        )
+        .await;
 
     let live_url = Arc::new(std::sync::Mutex::new(
         "https://app.example/login".to_owned(),
@@ -2489,7 +2272,7 @@ async fn tab_secret_fills_resolve_live_origin_never_leak_values_and_block_idp() 
         }
         other => desktop(other),
     });
-    let s = supervisor(&relay, None).with_secret_requests(Some(secrets.clone()));
+    let s = supervisor(&relay, None).with_secret_requests(Some(fixture.secrets.clone()));
 
     // 1. Origin mismatch refused without consuming secret or sending Fill*.
     *live_url.lock().unwrap() = "https://evil.example/phish".into();
@@ -2587,29 +2370,14 @@ async fn tab_secret_fills_resolve_live_origin_never_leak_values_and_block_idp() 
 
 #[tokio::test]
 async fn tab_logs_supports_seq_epoch_ms_and_iso8601_since() {
-    let relay = relay();
-    let seen = Arc::new(std::sync::Mutex::new(
-        Vec::<(Option<u64>, Option<u64>)>::new(),
-    ));
-    let seen_c = seen.clone();
-    let _desktop = FakeDesktop::attach(&relay, move |req| match req {
-        ScreenTabRequest::Logs {
-            since,
-            since_timestamp_ms,
-            ..
-        } => {
-            seen_c.lock().unwrap().push((*since, *since_timestamp_ms));
+    let (s, recorded) = tab_session(|req| match req {
+        ScreenTabRequest::Logs { .. } => {
             Some(ok(Some(json!({"entries": [], "next": 5, "dropped": 0}))))
         }
         other => desktop(other),
     });
-    let s = supervisor(&relay, None);
 
-    let res = cell(
-        &s,
-        "turn-logs",
-        "c-logs",
-        r#"
+    let code = r#"
             const t = await screen.openTab({url: 'http://localhost:3000'});
             await t.logs({ since: 42 });
             await t.logs({ since: 1700000000000 });
@@ -2620,61 +2388,30 @@ async fn tab_logs_supports_seq_epoch_ms_and_iso8601_since() {
                 catch (e) { bad.push([e.code, e.nothingSent]); }
             }
             return bad;
-            "#,
-    )
-    .await;
-    assert_eq!(res.frame["status"], "completed", "{}", res.frame);
-    assert_eq!(
-        res.frame["value"],
-        json!([
-            ["invalid_argument", true],
-            ["invalid_argument", true],
-            ["invalid_argument", true]
-        ])
-    );
+            "#;
+    let res = completed_cell(&s, "turn-logs", "c-logs", code).await;
+    assert_eq!(res.frame["value"], invalid_arguments(3));
     let expected_iso_ms = chrono::DateTime::parse_from_rfc3339("2026-12-01T00:00:00Z")
         .unwrap()
         .timestamp_millis() as u64;
-    assert_eq!(
-        *seen.lock().unwrap(),
-        vec![
-            (Some(42), None),
-            (None, Some(1_700_000_000_000)),
-            (None, Some(expected_iso_ms)),
-        ]
-    );
+    let logs = sent_ops(&recorded, "logs");
+    assert_eq!(logs.len(), 3);
+    assert_eq!(logs[0]["since"], 42);
+    assert!(logs[0].get("sinceTimestampMs").is_none());
+    for (log, timestamp) in logs[1..].iter().zip([1_700_000_000_000, expected_iso_ms]) {
+        assert!(log.get("since").is_none());
+        assert_eq!(log["sinceTimestampMs"], timestamp);
+    }
 }
 
 #[tokio::test]
 async fn tab_select_supports_two_arg_handle_string_array_and_legacy_forms() {
-    let relay = relay();
-    let seen = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
-    let seen_c = seen.clone();
-    let _desktop = FakeDesktop::attach(&relay, move |req| match req {
-        ScreenTabRequest::Select {
-            target,
-            value,
-            label,
-            values,
-            ..
-        } => {
-            seen_c.lock().unwrap().push(json!({
-                "target": target,
-                "value": value.as_ref().map(|v| v.as_str()),
-                "label": label.as_ref().map(|v| v.as_str()),
-                "values": values.as_ref().map(|vs| vs.iter().map(|v| v.as_str()).collect::<Vec<_>>()),
-            }));
-            Some(ok(Some(json!({"sent": true}))))
-        }
+    let (s, recorded) = tab_session(|req| match req {
+        ScreenTabRequest::Select { .. } => Some(ok(Some(json!({"sent": true})))),
         other => desktop(other),
     });
-    let s = supervisor(&relay, None);
 
-    let res = cell(
-        &s,
-        "turn-sel",
-        "c-sel",
-        r#"
+    let code = r#"
             const t = await screen.openTab({url: 'http://localhost:3000'});
             const o = await t.observe();
             await t.select(o.ref(1), 'US');
@@ -2682,11 +2419,9 @@ async fn tab_select_supports_two_arg_handle_string_array_and_legacy_forms() {
             await t.select('#country', { label: 'Canada' });
             await t.select({ selector: '#multi', values: ['x', 'y'] });
             return true;
-            "#,
-    )
-    .await;
-    assert_eq!(res.frame["status"], "completed", "{}", res.frame);
-    let recorded = seen.lock().unwrap();
+            "#;
+    completed_cell(&s, "turn-sel", "c-sel", code).await;
+    let recorded = sent_ops(&recorded, "select");
     assert_eq!(recorded.len(), 4, "{recorded:?}");
     assert_eq!(recorded[0]["target"]["kind"], "ref");
     assert_eq!(recorded[0]["value"], "US");
@@ -2699,27 +2434,9 @@ async fn tab_select_supports_two_arg_handle_string_array_and_legacy_forms() {
 
 #[tokio::test]
 async fn tab_observe_forwards_filters_computes_diffs_and_resets_when_unsafe() {
-    let relay = relay();
-    let step = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let step_c = step.clone();
-    let seen_opts = Arc::new(std::sync::Mutex::new(Vec::<(
-        Option<bool>,
-        Option<bool>,
-        Option<String>,
-    )>::new()));
-    let opts_c = seen_opts.clone();
-    let _desktop = FakeDesktop::attach(&relay, move |req| match req {
-        ScreenTabRequest::Observe {
-            interactive_only,
-            full_page,
-            scope,
-            ..
-        } => {
-            opts_c.lock().unwrap().push((
-                *interactive_only,
-                *full_page,
-                scope.as_ref().map(|s| s.as_str().to_owned()),
-            ));
+    let step_c = std::sync::atomic::AtomicUsize::new(0);
+    let (s, recorded) = tab_session(move |req| match req {
+        ScreenTabRequest::Observe { .. } => {
             let n = step_c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             let payload = match n {
                 0 => json!({
@@ -2752,13 +2469,8 @@ async fn tab_observe_forwards_filters_computes_diffs_and_resets_when_unsafe() {
         }
         other => desktop(other),
     });
-    let s = supervisor(&relay, None);
 
-    let res = cell(
-        &s,
-        "turn-diff",
-        "c-diff",
-        r#"
+    let code = r#"
             const t = await screen.openTab({url: 'https://app.example/'});
             const o1 = await t.observe({ interactiveOnly: true, fullPage: true, scope: '#app' });
             const o2 = await t.observe({ interactiveOnly: true, fullPage: true, scope: '#app', baseObservationId: o1.observationId });
@@ -2769,10 +2481,8 @@ async fn tab_observe_forwards_filters_computes_diffs_and_resets_when_unsafe() {
                 o2: { mode: o2.mode, baseMatches: o2.baseObservationId === o1.observationId, text: o2.text },
                 o3: { mode: o3.mode, resetReason: o3.resetReason }
             };
-            "#,
-    )
-    .await;
-    assert_eq!(res.frame["status"], "completed", "{}", res.frame);
+            "#;
+    let res = completed_cell(&s, "turn-diff", "c-diff", code).await;
     let v = &res.frame["value"];
     assert_eq!(
         v["o1"],
@@ -2786,60 +2496,18 @@ async fn tab_observe_forwards_filters_computes_diffs_and_resets_when_unsafe() {
     assert!(diff_text.contains("- [3] link \"Gone\""), "{diff_text}");
     assert_eq!(v["o3"]["mode"], "full");
     assert_eq!(v["o3"]["resetReason"], "surface_generation_changed");
-    assert_eq!(
-        seen_opts.lock().unwrap()[0],
-        (Some(true), Some(true), Some("#app".to_owned()))
-    );
+    let observed = sent_ops(&recorded, "observe");
+    assert_eq!(observed[0]["interactiveOnly"], true);
+    assert_eq!(observed[0]["fullPage"], true);
+    assert_eq!(observed[0]["scope"], "#app");
 }
 
 #[tokio::test]
 async fn tab_wait_verify_click_hover_forward_new_options_and_defaults() {
     use goat2_contracts::screen_relay::ScreenTabLoadState;
-    let relay = relay();
-    let captured = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
-    let cap_c = captured.clone();
-    let _desktop = FakeDesktop::attach(&relay, move |req| {
-        match req {
-            ScreenTabRequest::WaitFor {
-                condition,
-                timeout_ms,
-                ..
-            } => {
-                cap_c.lock().unwrap().push(json!({
-                    "op": "wait_for",
-                    "loadState": condition.load_state,
-                    "value": condition.value.as_ref().map(|v| v.as_str()),
-                    "timeoutMs": timeout_ms,
-                }));
-            }
-            ScreenTabRequest::Click {
-                checked,
-                timeout_ms,
-                ..
-            } => {
-                cap_c.lock().unwrap().push(json!({
-                    "op": "click",
-                    "checked": checked,
-                    "timeoutMs": timeout_ms,
-                }));
-            }
-            ScreenTabRequest::Hover { timeout_ms, .. } => {
-                cap_c.lock().unwrap().push(json!({
-                    "op": "hover",
-                    "timeoutMs": timeout_ms,
-                }));
-            }
-            _ => {}
-        }
-        desktop(req)
-    });
-    let s = supervisor(&relay, None);
+    let (s, recorded) = tab_session(desktop);
 
-    let res = cell(
-        &s,
-        "turn-w5",
-        "c-w5",
-        r#"
+    let code = r#"
             const t = await screen.openTab({url: 'http://localhost:3000'});
             await t.waitFor({ text: 'Ready' });
             await t.waitFor({ load: 'networkIdle', value: 'hello' }, 4000);
@@ -2850,51 +2518,34 @@ async fn tab_wait_verify_click_hover_forward_new_options_and_defaults() {
             try { await t.waitFor({ load: 'bogus' }); }
             catch (e) { badLoad = [e.code, e.nothingSent]; }
             return badLoad;
-            "#,
-    )
-    .await;
-    assert_eq!(res.frame["status"], "completed", "{}", res.frame);
+            "#;
+    let res = completed_cell(&s, "turn-w5", "c-w5", code).await;
     assert_eq!(res.frame["value"], json!(["invalid_argument", true]));
-    let caps = captured.lock().unwrap();
+    let caps: Vec<_> = wire_requests(&recorded)
+        .filter(|r| matches!(r["op"].as_str(), Some("wait_for" | "click" | "hover")))
+        .collect();
     assert_eq!(caps.len(), 5, "{caps:?}");
     assert_eq!(caps[0]["timeoutMs"], 15_000);
-    assert_eq!(caps[1]["loadState"], json!(ScreenTabLoadState::NetworkIdle));
-    assert_eq!(caps[1]["value"], "hello");
+    assert_eq!(
+        caps[1]["condition"]["loadState"],
+        json!(ScreenTabLoadState::NetworkIdle)
+    );
+    assert_eq!(caps[1]["condition"]["value"], "hello");
     assert_eq!(caps[1]["timeoutMs"], 4000);
     assert_eq!(
-        caps[2]["loadState"],
+        caps[2]["condition"]["loadState"],
         json!(ScreenTabLoadState::DomContentLoaded)
     );
-    assert_eq!(
-        caps[3],
-        json!({"op": "click", "checked": true, "timeoutMs": 3500})
-    );
-    assert_eq!(caps[4], json!({"op": "hover", "timeoutMs": 2500}));
+    assert_eq!(caps[3]["op"], "click");
+    assert_eq!(caps[3]["checked"], true);
+    assert_eq!(caps[3]["timeoutMs"], 3500);
+    assert_eq!(caps[4]["op"], "hover");
+    assert_eq!(caps[4]["timeoutMs"], 2500);
 }
 
 #[tokio::test]
 async fn tab_select_forwards_mention_id_and_resolves_turn_identity() {
-    let relay = relay();
-    let captured = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
-    let cap_c = captured.clone();
-    let _desktop = FakeDesktop::attach(&relay, move |req| {
-        if let ScreenTabRequest::SelectTab {
-            tab_id,
-            url,
-            mention_id,
-            identity,
-        } = req
-        {
-            cap_c.lock().unwrap().push(json!({
-                "tabId": tab_id.as_ref().map(|v| v.as_str()),
-                "url": url.as_ref().map(|v| v.as_str()),
-                "mentionId": mention_id.as_ref().map(|v| v.as_str()),
-                "identity": identity.as_ref().map(|v| v.as_str()),
-            }));
-        }
-        desktop(req)
-    });
-    let s = supervisor(&relay, None);
+    let (s, recorded) = tab_session(desktop);
 
     let hints = crate::screen::ScreenBindingHints::from_context_records(&[
         goat2_contracts::ComposerContextRecord::Tab {
@@ -2911,30 +2562,24 @@ async fn tab_select_forwards_mention_id_and_resolves_turn_identity() {
         .run(
             s.admit("t").unwrap(),
             CellRequest {
-                brain_deadline: None,
                 binding_hints: &hints,
-                upload_roots: &[],
-                run_id: "run",
-                turn_id: "turn-s6",
-                cell_id: "c-s6",
-                code: r#"
+                ..screen_request(
+                    "turn-s6",
+                    "c-s6",
+                    r#"
                     const t = await screen.openTab({url: 'http://localhost:3000'});
                     await screen.tab({ mentionId: 'm-42' });
                     await screen.tab({ identity: t.identity });
                     return t.identity;
                     "#,
-                reset: false,
-                limits: json!({}),
-                wall_ms: 30_000,
-                mode: crate::screen::goat_port::CellMode::Screen,
-                code_ctx: None,
+                )
             },
         )
         .await
         .unwrap();
     assert_eq!(res.frame["status"], "completed", "{}", res.frame);
     let identity = res.frame["value"].as_str().unwrap();
-    let caps = captured.lock().unwrap();
+    let caps = sent_ops(&recorded, "select_tab");
     assert_eq!(caps.len(), 2, "{caps:?}");
     assert_eq!(caps[0]["mentionId"], "m-42");
     assert_eq!(caps[1]["identity"], identity);
@@ -2946,49 +2591,19 @@ async fn tab_select_forwards_mention_id_and_resolves_turn_identity() {
 
 #[tokio::test]
 async fn tab_read_validates_and_forwards_all_options_and_preserves_pagination() {
-    let relay = relay();
-    let seen = Arc::new(std::sync::Mutex::new(None::<Value>));
-    let seen_c = seen.clone();
-    let _desktop = FakeDesktop::attach(&relay, move |req| match req {
-        ScreenTabRequest::ReadPage {
-            max_chars,
-            format,
-            offset,
-            revision,
-            max_bytes,
-            settle_ms,
-            timeout_ms,
-            scope,
-            ..
-        } => {
-            *seen_c.lock().unwrap() = Some(json!({
-                "maxChars": max_chars,
-                "format": format,
-                "offset": offset,
-                "revision": revision.as_ref().map(|r| r.as_str()),
-                "maxBytes": max_bytes,
-                "settleMs": settle_ms,
-                "timeoutMs": timeout_ms,
-                "scope": scope.as_ref().map(|s| s.as_str()),
-            }));
-            Some(ok(Some(json!({
-                "text": "# Heading\nBody",
-                "format": "markdown",
-                "offset": 128,
-                "nextOffset": 256,
-                "hasMore": true,
-                "revision": "rev-2"
-            }))))
-        }
+    let (s, recorded) = tab_session(|req| match req {
+        ScreenTabRequest::ReadPage { .. } => Some(ok(Some(json!({
+            "text": "# Heading\nBody",
+            "format": "markdown",
+            "offset": 128,
+            "nextOffset": 256,
+            "hasMore": true,
+            "revision": "rev-2"
+        })))),
         other => desktop(other),
     });
-    let s = supervisor(&relay, None);
 
-    let res = cell(
-        &s,
-        "turn-read",
-        "c-read",
-        r#"
+    let code = r#"
             const t = await screen.openTab({url: 'http://localhost:3000'});
             const bad = [];
             for (const opts of [{ settleMs: 20000 }, { timeoutMs: 60000 }, { format: 'html' }, { bogus: 1 }]) {
@@ -3000,26 +2615,20 @@ async fn tab_read_validates_and_forwards_all_options_and_preserves_pagination() 
                 maxBytes: 4096, maxChars: 2000, settleMs: 500, timeoutMs: 10000, scope: 'main'
             });
             return { bad, page };
-            "#,
-    )
-    .await;
-    assert_eq!(res.frame["status"], "completed", "{}", res.frame);
-    assert_eq!(
-        res.frame["value"]["bad"],
-        json!([
-            ["invalid_argument", true],
-            ["invalid_argument", true],
-            ["invalid_argument", true],
-            ["invalid_argument", true]
-        ])
-    );
+            "#;
+    let res = completed_cell(&s, "turn-read", "c-read", code).await;
+    assert_eq!(res.frame["value"]["bad"], invalid_arguments(4));
     assert_eq!(res.frame["value"]["page"]["nextOffset"], 256);
     assert_eq!(res.frame["value"]["page"]["hasMore"], true);
     assert_eq!(res.frame["value"]["page"]["revision"], "rev-2");
-    let forwarded = seen.lock().unwrap().clone().expect("read_page forwarded");
+    let mut forwarded = sent_ops(&recorded, "read_page")
+        .pop()
+        .expect("read_page forwarded");
+    forwarded.as_object_mut().unwrap().remove("tabRef");
     assert_eq!(
         forwarded,
         json!({
+            "op": "read_page",
             "maxChars": 2000,
             "format": "markdown",
             "offset": 128,
@@ -3034,48 +2643,25 @@ async fn tab_read_validates_and_forwards_all_options_and_preserves_pagination() 
 
 #[tokio::test]
 async fn tab_screenshot_supports_region_jpeg_quality_and_dimensions() {
-    let relay = relay();
-    let seen_ops = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
-    let seen_c = seen_ops.clone();
     let jpeg_b64 = base64::engine::general_purpose::STANDARD.encode(sample_jpeg_bytes());
-    let _desktop = FakeDesktop::attach(&relay, move |req| match req {
-        ScreenTabRequest::Observe { .. } => {
-            seen_c.lock().unwrap().push(json!("observe"));
-            desktop(req)
-        }
-        ScreenTabRequest::Screenshot {
-            region,
-            format,
-            quality,
-            ..
-        } => {
-            seen_c.lock().unwrap().push(json!({
-                "op": "screenshot",
-                "region": region,
-                "format": format,
-                "quality": quality,
-            }));
-            Some(ok(Some(json!({
-                "base64": jpeg_b64,
-                "width": 16,
-                "height": 8
-            }))))
-        }
+    let (s, recorded) = tab_session(move |req| match req {
+        ScreenTabRequest::Screenshot { .. } => Some(ok(Some(json!({
+            "base64": jpeg_b64,
+            "width": 16,
+            "height": 8
+        })))),
         other => desktop(other),
     });
-    let s = supervisor(&relay, None);
 
     let ticket = s.admit("t").unwrap();
     let held_images = ticket.images();
     let res = s
         .run(
             ticket,
-            CellRequest {
-                brain_deadline: None,
-                run_id: "run",
-                turn_id: "turn-shot",
-                cell_id: "c-shot",
-                code: r#"
+            screen_request(
+                "turn-shot",
+                "c-shot",
+                r#"
                         const t = await screen.openTab({url: 'http://localhost:3000'});
                         const bad = [];
                         for (const opts of [
@@ -3096,29 +2682,12 @@ async fn tab_screenshot_supports_region_jpeg_quality_and_dimensions() {
                         });
                         return { bad, shot };
                     "#,
-                reset: false,
-                limits: json!({}),
-                wall_ms: 30_000,
-                mode: crate::screen::goat_port::CellMode::Screen,
-                code_ctx: None,
-                binding_hints: &crate::screen::ScreenBindingHints::EMPTY,
-                upload_roots: &[],
-            },
+            ),
         )
         .await
         .unwrap();
     assert_eq!(res.frame["status"], "completed", "{}", res.frame);
-    assert_eq!(
-        res.frame["value"]["bad"],
-        json!([
-            ["invalid_argument", true],
-            ["invalid_argument", true],
-            ["invalid_argument", true],
-            ["invalid_argument", true],
-            ["invalid_argument", true],
-            ["invalid_argument", true]
-        ])
-    );
+    assert_eq!(res.frame["value"]["bad"], invalid_arguments(6));
     let shot = &res.frame["value"]["shot"];
     assert_eq!(shot["mimeType"], "image/jpeg");
     assert_eq!(shot["pixelWidth"], 32);
@@ -3129,7 +2698,10 @@ async fn tab_screenshot_supports_region_jpeg_quality_and_dimensions() {
     assert_eq!(shot["scale"], 2.0);
     assert_eq!(shot["pointsPerPixel"], json!({"x": 0.5, "y": 0.5}));
     // Must have called screenshot directly without an extra observe.
-    let ops = seen_ops.lock().unwrap();
+    let ops: Vec<_> = tab_requests(&recorded)
+        .into_iter()
+        .filter(|r| r["op"] == "observe" || r["op"] == "screenshot")
+        .collect();
     assert_eq!(ops.len(), 1, "{ops:?}");
     assert_eq!(
         ops[0],
@@ -3147,10 +2719,9 @@ async fn tab_screenshot_supports_region_jpeg_quality_and_dimensions() {
 
 #[tokio::test]
 async fn browser_action_verification_confirms_only_observed_evidence_and_fails_closed() {
-    let relay = relay();
     let click_n = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let click_c = click_n.clone();
-    let _desktop = FakeDesktop::attach(&relay, move |req| match req {
+    let (s, _desktop) = tab_session(move |req| match req {
         ScreenTabRequest::Click { .. } => {
             let n = click_c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             let reply = match n {
@@ -3181,13 +2752,8 @@ async fn browser_action_verification_confirms_only_observed_evidence_and_fails_c
         }
         other => desktop(other),
     });
-    let s = supervisor(&relay, None);
 
-    let res = cell(
-        &s,
-        "turn-ver",
-        "c-ver",
-        r#"
+    let code = r#"
             const t = await screen.openTab({url: 'http://localhost:3000'});
             const r0 = await t.click('#a', { verify: true });
             const r1 = await t.click('#b', { verify: true });
@@ -3199,10 +2765,8 @@ async fn browser_action_verification_confirms_only_observed_evidence_and_fails_c
                 r0HasRawVerification: '_verification' in r0.result.debug.value,
                 r1HasRawVerification: '_verification' in r1.result.debug.value
             };
-            "#,
-    )
-    .await;
-    assert_eq!(res.frame["status"], "completed", "{}", res.frame);
+            "#;
+    let res = completed_cell(&s, "turn-ver", "c-ver", code).await;
     assert_eq!(
         res.frame["value"],
         json!({
@@ -3220,10 +2784,9 @@ async fn browser_action_verification_confirms_only_observed_evidence_and_fails_c
 /// the cell as suspected_noop with the state read back; the same verdict without observed evidence stays unverifiable.
 #[tokio::test]
 async fn checked_click_read_back_unchanged_reaches_the_cell_as_suspected_noop() {
-    let relay = relay();
     let click_n = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let click_c = click_n.clone();
-    let _desktop = FakeDesktop::attach(&relay, move |req| match req {
+    let (s, _desktop) = tab_session(move |req| match req {
         ScreenTabRequest::Click { .. } => {
             let n = click_c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             let evidence = if n == 0 {
@@ -3242,21 +2805,14 @@ async fn checked_click_read_back_unchanged_reaches_the_cell_as_suspected_noop() 
         })))),
         other => desktop(other),
     });
-    let s = supervisor(&relay, None);
-    let res = cell(
-        &s,
-        "turn-checked",
-        "c-checked",
-        r#"
+    let code = r#"
             const t = await screen.openTab({url: 'http://localhost:3000'});
             const r0 = await t.click('#terms', { checked: true, verify: true });
             const r1 = await t.click('#terms', { checked: true, verify: true });
             const dragged = await t.drag({ x: 10, y: 10 }, { x: 50, y: 10 });
             return { verdicts: [r0.verdict, r1.verdict, dragged.verdict], checked: r0.result.debug.value.checked, evidence: r0.result.debug.evidence };
-            "#,
-    )
-    .await;
-    assert_eq!(res.frame["status"], "completed", "{}", res.frame);
+            "#;
+    let res = completed_cell(&s, "turn-checked", "c-checked", code).await;
     assert_eq!(
         res.frame["value"],
         json!({
@@ -3299,11 +2855,7 @@ async fn tab_observe_resets_after_desktop_truncation_and_diffs_after_a_host_cut(
             other => desktop(other),
         });
         let s = supervisor(&relay, None);
-        let res = cell(
-            &s,
-            "turn-trunc-desk",
-            "c-trunc-desk",
-            r#"
+        let code = r#"
                 const t = await screen.openTab({url: 'https://app.example/'});
                 const o1 = await t.observe();
                 const o2 = await t.observe({ diff: true });
@@ -3312,10 +2864,8 @@ async fn tab_observe_resets_after_desktop_truncation_and_diffs_after_a_host_cut(
                     o2Mode: o2.mode,
                     o2ResetReason: o2.resetReason
                 };
-                "#,
-        )
-        .await;
-        assert_eq!(res.frame["status"], "completed", "{}", res.frame);
+                "#;
+        let res = completed_cell(&s, "turn-trunc-desk", "c-trunc-desk", code).await;
         assert_eq!(
             res.frame["value"],
             json!({
@@ -3400,92 +2950,25 @@ async fn tab_observe_resets_after_desktop_truncation_and_diffs_after_a_host_cut(
 /// secret ref.
 #[tokio::test]
 async fn tab_fill_secret_validation_failure_does_not_burn_one_use_ref() {
-    use crate::secrets::{
-        FileSecretStore, LedgerError, LedgerRequest, SecretRequestLedger, SecretRequests,
-        system_clock,
-    };
-    use goat2_contracts::{
-        RequestId, SecretRequest, SecretRequestAnswer, SecretRequestAnswerInput, SecretRequestKind,
-        SecretRequestStatus, ThreadId,
-    };
-
-    struct MemLedger(std::sync::Mutex<std::collections::HashMap<String, SecretRequest>>);
-    #[async_trait::async_trait]
-    impl SecretRequestLedger for MemLedger {
-        async fn load(
-            &self,
-            _thread_id: &ThreadId,
-            request_id: &RequestId,
-        ) -> Result<Option<LedgerRequest>, LedgerError> {
-            Ok(self
-                .0
-                .lock()
-                .unwrap()
-                .get(request_id.as_str())
-                .cloned()
-                .map(|request| LedgerRequest {
-                    request,
-                    asker_active: true,
-                }))
-        }
-        async fn scope(&self, _thread_id: &ThreadId) -> Result<String, LedgerError> {
-            Ok("proj-1".into())
-        }
-        async fn record(
-            &self,
-            _thread_id: &ThreadId,
-            request: &SecretRequest,
-        ) -> Result<(), LedgerError> {
-            self.0
-                .lock()
-                .unwrap()
-                .insert(request.request_id.as_str().to_owned(), request.clone());
-            Ok(())
-        }
-    }
-
-    let scratch = std::env::home_dir()
-        .expect("home dir")
-        .join(".cache/goat2/scratch/w2c");
-    std::fs::create_dir_all(&scratch).unwrap();
-    let dir = tempfile::tempdir_in(&scratch).unwrap();
-    let store = Arc::new(FileSecretStore::open(dir.path()).unwrap());
-    let ledger = Arc::new(MemLedger(std::sync::Mutex::new(
-        std::collections::HashMap::new(),
-    )));
-    let secrets =
-        Arc::new(SecretRequests::new(store, ledger.clone(), None, system_clock()).unwrap());
-    let tid = ThreadId::new("t");
-
-    let save_bad = async |id: &str, secret: String| {
-        ledger.0.lock().unwrap().insert(
-            id.to_owned(),
-            SecretRequest {
-                request_id: RequestId::from(id),
-                kind: SecretRequestKind::Secret,
-                label: "cred".into(),
-                reason: "login".into(),
-                placeholder: None,
-                delivery: None,
-                status: SecretRequestStatus::Pending,
-                site_origin: Some("https://app.example".into()),
-                requested_by: tid.clone(),
-                device: None,
+    let fixture = SecretFixture::new();
+    let oversized_ref = fixture
+        .save(
+            "req-oversized",
+            SecretRequestKind::Secret,
+            SecretRequestAnswer::Save {
+                secret: "x".repeat(8193),
             },
-        );
-        secrets
-            .answer(SecretRequestAnswerInput {
-                thread_id: tid.clone(),
-                request_id: RequestId::from(id),
-                answer: SecretRequestAnswer::Save { secret },
-            })
-            .await
-            .unwrap();
-        secrets.saved_ref(&tid, &RequestId::from(id)).unwrap()
-    };
-
-    let oversized_ref = save_bad("req-oversized", "x".repeat(8193)).await;
-    let ctrl_ref = save_bad("req-ctrl", "bad\x00secret".into()).await;
+        )
+        .await;
+    let ctrl_ref = fixture
+        .save(
+            "req-ctrl",
+            SecretRequestKind::Secret,
+            SecretRequestAnswer::Save {
+                secret: "bad\x00secret".into(),
+            },
+        )
+        .await;
 
     let fill_sent = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let fill_sent_c = fill_sent.clone();
@@ -3500,7 +2983,7 @@ async fn tab_fill_secret_validation_failure_does_not_burn_one_use_ref() {
         }
         other => desktop(other),
     });
-    let s = supervisor(&relay, None).with_secret_requests(Some(secrets.clone()));
+    let s = supervisor(&relay, None).with_secret_requests(Some(fixture.secrets.clone()));
 
     let res = cell(
         &s,
@@ -3537,14 +3020,16 @@ async fn tab_fill_secret_validation_failure_does_not_burn_one_use_ref() {
     );
     // Both one-use refs must remain intact in the store.
     assert!(
-        secrets
-            .saved_ref(&tid, &RequestId::from("req-oversized"))
+        fixture
+            .secrets
+            .saved_ref(&fixture.tid, &RequestId::from("req-oversized"))
             .is_some(),
         "oversized secret ref must not be burned on validation failure"
     );
     assert!(
-        secrets
-            .saved_ref(&tid, &RequestId::from("req-ctrl"))
+        fixture
+            .secrets
+            .saved_ref(&fixture.tid, &RequestId::from("req-ctrl"))
             .is_some(),
         "control-char secret ref must not be burned on validation failure"
     );
@@ -3565,88 +3050,16 @@ async fn fill_secret_thrice(
     first_status_url: Option<&'static str>,
     first_refusal: Option<goat2_contracts::screen_relay::ScreenTabRefusalReason>,
 ) -> Value {
-    use crate::secrets::{
-        FileSecretStore, LedgerError, LedgerRequest, SecretRequestLedger, SecretRequests,
-        system_clock,
-    };
-    use goat2_contracts::{
-        RequestId, SecretRequest, SecretRequestAnswer, SecretRequestAnswerInput, SecretRequestKind,
-        SecretRequestStatus, ThreadId,
-    };
-
-    struct MemLedger(std::sync::Mutex<std::collections::HashMap<String, SecretRequest>>);
-    #[async_trait::async_trait]
-    impl SecretRequestLedger for MemLedger {
-        async fn load(
-            &self,
-            _thread_id: &ThreadId,
-            request_id: &RequestId,
-        ) -> Result<Option<LedgerRequest>, LedgerError> {
-            Ok(self
-                .0
-                .lock()
-                .unwrap()
-                .get(request_id.as_str())
-                .cloned()
-                .map(|request| LedgerRequest {
-                    request,
-                    asker_active: true,
-                }))
-        }
-        async fn scope(&self, _thread_id: &ThreadId) -> Result<String, LedgerError> {
-            Ok("proj-1".into())
-        }
-        async fn record(
-            &self,
-            _thread_id: &ThreadId,
-            request: &SecretRequest,
-        ) -> Result<(), LedgerError> {
-            self.0
-                .lock()
-                .unwrap()
-                .insert(request.request_id.as_str().to_owned(), request.clone());
-            Ok(())
-        }
-    }
-
-    let scratch = std::env::home_dir()
-        .expect("home dir")
-        .join(".cache/goat2/scratch/w2c");
-    std::fs::create_dir_all(&scratch).unwrap();
-    let dir = tempfile::tempdir_in(&scratch).unwrap();
-    let store = Arc::new(FileSecretStore::open(dir.path()).unwrap());
-    let ledger = Arc::new(MemLedger(std::sync::Mutex::new(
-        std::collections::HashMap::new(),
-    )));
-    let secrets =
-        Arc::new(SecretRequests::new(store, ledger.clone(), None, system_clock()).unwrap());
-    let tid = ThreadId::new("t");
-    ledger.0.lock().unwrap().insert(
-        "req-pw".to_owned(),
-        SecretRequest {
-            request_id: RequestId::from("req-pw"),
-            kind: SecretRequestKind::Secret,
-            label: "cred".into(),
-            reason: "login".into(),
-            placeholder: None,
-            delivery: None,
-            status: SecretRequestStatus::Pending,
-            site_origin: Some("https://app.example".into()),
-            requested_by: tid.clone(),
-            device: None,
-        },
-    );
-    secrets
-        .answer(SecretRequestAnswerInput {
-            thread_id: tid.clone(),
-            request_id: RequestId::from("req-pw"),
-            answer: SecretRequestAnswer::Save {
+    let fixture = SecretFixture::new();
+    let secret_ref = fixture
+        .save(
+            "req-pw",
+            SecretRequestKind::Secret,
+            SecretRequestAnswer::Save {
                 secret: "CANARY-REFUSED-PW-555".into(),
             },
-        })
-        .await
-        .unwrap();
-    let secret_ref = secrets.saved_ref(&tid, &RequestId::from("req-pw")).unwrap();
+        )
+        .await;
 
     let fills = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let fills_c = fills.clone();
@@ -3680,7 +3093,7 @@ async fn fill_secret_thrice(
         }
         other => desktop(other),
     });
-    let s = supervisor(&relay, None).with_secret_requests(Some(secrets.clone()));
+    let s = supervisor(&relay, None).with_secret_requests(Some(fixture.secrets.clone()));
 
     let res = cell(
         &s,
@@ -3818,92 +3231,18 @@ async fn tab_fill_secret_refused_after_the_page_may_hold_the_value_spends_the_re
 /// may hold the value. The receipt still says what the desktop reported.
 #[tokio::test]
 async fn tab_fill_login_answered_none_spends_the_ref() {
-    use crate::secrets::{
-        FileSecretStore, LedgerError, LedgerRequest, SecretRequestLedger, SecretRequests,
-        system_clock,
-    };
-    use goat2_contracts::{
-        RequestId, SecretRequest, SecretRequestAnswer, SecretRequestAnswerInput, SecretRequestKind,
-        SecretRequestStatus, ThreadId,
-    };
-
-    struct MemLedger(std::sync::Mutex<std::collections::HashMap<String, SecretRequest>>);
-    #[async_trait::async_trait]
-    impl SecretRequestLedger for MemLedger {
-        async fn load(
-            &self,
-            _thread_id: &ThreadId,
-            request_id: &RequestId,
-        ) -> Result<Option<LedgerRequest>, LedgerError> {
-            Ok(self
-                .0
-                .lock()
-                .unwrap()
-                .get(request_id.as_str())
-                .cloned()
-                .map(|request| LedgerRequest {
-                    request,
-                    asker_active: true,
-                }))
-        }
-        async fn scope(&self, _thread_id: &ThreadId) -> Result<String, LedgerError> {
-            Ok("proj-1".into())
-        }
-        async fn record(
-            &self,
-            _thread_id: &ThreadId,
-            request: &SecretRequest,
-        ) -> Result<(), LedgerError> {
-            self.0
-                .lock()
-                .unwrap()
-                .insert(request.request_id.as_str().to_owned(), request.clone());
-            Ok(())
-        }
-    }
-
-    let scratch = std::env::home_dir()
-        .expect("home dir")
-        .join(".cache/goat2/scratch/w2c");
-    std::fs::create_dir_all(&scratch).unwrap();
-    let dir = tempfile::tempdir_in(&scratch).unwrap();
-    let store = Arc::new(FileSecretStore::open(dir.path()).unwrap());
-    let ledger = Arc::new(MemLedger(std::sync::Mutex::new(
-        std::collections::HashMap::new(),
-    )));
-    let secrets =
-        Arc::new(SecretRequests::new(store, ledger.clone(), None, system_clock()).unwrap());
-    let tid = ThreadId::new("t");
-    ledger.0.lock().unwrap().insert(
-        "req-login".to_owned(),
-        SecretRequest {
-            request_id: RequestId::from("req-login"),
-            kind: SecretRequestKind::Login,
-            label: "cred".into(),
-            reason: "login".into(),
-            placeholder: None,
-            delivery: None,
-            status: SecretRequestStatus::Pending,
-            site_origin: Some("https://app.example".into()),
-            requested_by: tid.clone(),
-            device: None,
-        },
-    );
-    secrets
-        .answer(SecretRequestAnswerInput {
-            thread_id: tid.clone(),
-            request_id: RequestId::from("req-login"),
-            answer: SecretRequestAnswer::SaveLogin {
+    let fixture = SecretFixture::new();
+    let login_ref = fixture
+        .save(
+            "req-login",
+            SecretRequestKind::Login,
+            SecretRequestAnswer::SaveLogin {
                 username: "canary-user".into(),
                 password: "CANARY-NONE-PW-444".into(),
                 authenticator_setup_key: None,
             },
-        })
-        .await
-        .unwrap();
-    let login_ref = secrets
-        .saved_ref(&tid, &RequestId::from("req-login"))
-        .unwrap();
+        )
+        .await;
 
     let relay = relay();
     let _desktop = FakeDesktop::attach(&relay, move |req| match req {
@@ -3915,7 +3254,7 @@ async fn tab_fill_login_answered_none_spends_the_ref() {
         }
         other => desktop(other),
     });
-    let s = supervisor(&relay, None).with_secret_requests(Some(secrets.clone()));
+    let s = supervisor(&relay, None).with_secret_requests(Some(fixture.secrets.clone()));
 
     let res = cell(
         &s,
@@ -3985,44 +3324,26 @@ async fn tab_upload_enforces_authorized_roots_and_o_nofollow_before_dispatch() {
     let mut initial_bindings = super::super::child::Bindings::default();
     initial_bindings.turn = "turn".to_owned();
     let bindings = std::sync::Mutex::new(initial_bindings);
-    let images = std::sync::Mutex::new(Vec::new());
+    let direct = DirectCalls::new(&relay);
     let open_ctx = super::TabCallCtx {
-        thread: "t",
-        run_id: "run",
         turn_id: "turn",
         cell_id: "c",
-        call_id: 1,
-        deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
-        return_bytes: 65_536,
         image_bytes: 2 * 1024 * 1024,
-        cursor_phases: None,
-        secret_requests: None,
-        binding_hints: &crate::screen::ScreenBindingHints::EMPTY,
-        upload_roots: &[],
-        site_notes: None,
-        browser_policy: &crate::screen::browser_policy::AllowAllBrowserPolicy,
+        ..direct_ctx(65_536)
     };
-    let (opened, _) = super::call(
-        Some(relay.as_ref()),
-        &open_ctx,
-        super::TabMethod::Open,
-        &json!({"method":"open_tab","args":[{"url":"https://example.test"}]}),
-        &bindings,
-        &images,
-    )
-    .await;
+    let (opened, _) = direct
+        .call(
+            &open_ctx,
+            &bindings,
+            super::TabMethod::Open,
+            &json!({"method":"open_tab","args":[{"url":"https://example.test"}]}),
+        )
+        .await;
     let tab_ref = opened["result"]["v"]["targetRef"].clone();
     assert_eq!(tab_ref["kind"], "tab");
 
     // 1. Empty upload_roots fails closed even for a valid regular file
-    let (denied_no_root, landed) = super::call(
-        Some(relay.as_ref()),
-        &open_ctx,
-        super::TabMethod::Upload,
-        &json!({"method":"tab_upload","targetRef":tab_ref,"args":[{"targetRef":tab_ref,"selector":"#f","files":[good_file.to_str().unwrap()]}]}),
-        &bindings,
-        &images,
-    )
+    let (denied_no_root, landed) = direct.call(&open_ctx, &bindings, super::TabMethod::Upload, &json!({"method":"tab_upload","targetRef":tab_ref,"args":[{"targetRef":tab_ref,"selector":"#f","files":[good_file.to_str().unwrap()]}]}))
     .await;
     assert!(!landed);
     assert_eq!(denied_no_root["error"]["code"], "upload_path_not_allowed");
@@ -4034,14 +3355,7 @@ async fn tab_upload_enforces_authorized_roots_and_o_nofollow_before_dispatch() {
     };
 
     // 2. Outside-root file is refused before touching TabPort
-    let (denied_outside, landed) = super::call(
-        Some(relay.as_ref()),
-        &scoped_ctx,
-        super::TabMethod::Upload,
-        &json!({"method":"tab_upload","targetRef":tab_ref,"args":[{"targetRef":tab_ref,"selector":"#f","files":[outside_file.to_str().unwrap()]}]}),
-        &bindings,
-        &images,
-    )
+    let (denied_outside, landed) = direct.call(&scoped_ctx, &bindings, super::TabMethod::Upload, &json!({"method":"tab_upload","targetRef":tab_ref,"args":[{"targetRef":tab_ref,"selector":"#f","files":[outside_file.to_str().unwrap()]}]}))
     .await;
     assert!(!landed);
     let told = &denied_outside["error"];
@@ -4076,14 +3390,7 @@ async fn tab_upload_enforces_authorized_roots_and_o_nofollow_before_dispatch() {
         (workspace.path().join("../doc.txt"), "invalid_argument"),
         ("doc.txt".into(), "invalid_argument"),
     ] {
-        let (denied, landed) = super::call(
-            Some(relay.as_ref()),
-            &scoped_ctx,
-            super::TabMethod::Upload,
-            &json!({"method":"tab_upload","targetRef":tab_ref,"args":[{"targetRef":tab_ref,"selector":"#f","files":[path.to_str().unwrap()]}]}),
-            &bindings,
-            &images,
-        )
+        let (denied, landed) = direct.call(&scoped_ctx, &bindings, super::TabMethod::Upload, &json!({"method":"tab_upload","targetRef":tab_ref,"args":[{"targetRef":tab_ref,"selector":"#f","files":[path.to_str().unwrap()]}]}))
         .await;
         assert!(!landed);
         assert_eq!(denied["error"]["code"], code, "{path:?}");
@@ -4092,14 +3399,7 @@ async fn tab_upload_enforces_authorized_roots_and_o_nofollow_before_dispatch() {
     // 3. Symlink escape inside root is refused via O_NOFOLLOW before touching TabPort
     #[cfg(unix)]
     {
-        let (denied_symlink, landed) = super::call(
-            Some(relay.as_ref()),
-            &scoped_ctx,
-            super::TabMethod::Upload,
-            &json!({"method":"tab_upload","targetRef":tab_ref,"args":[{"targetRef":tab_ref,"selector":"#f","files":[symlink_escape.to_str().unwrap()]}]}),
-            &bindings,
-            &images,
-        )
+        let (denied_symlink, landed) = direct.call(&scoped_ctx, &bindings, super::TabMethod::Upload, &json!({"method":"tab_upload","targetRef":tab_ref,"args":[{"targetRef":tab_ref,"selector":"#f","files":[symlink_escape.to_str().unwrap()]}]}))
         .await;
         assert!(!landed);
         assert_eq!(denied_symlink["error"]["code"], "invalid_argument");
@@ -4112,14 +3412,7 @@ async fn tab_upload_enforces_authorized_roots_and_o_nofollow_before_dispatch() {
 
     // 4. Valid regular file strictly inside upload_roots succeeds and sends an immutable staged
     // copy (immune to subsequent workspace TOCTOU swaps) preserving filename and bytes.
-    let (allowed, _) = super::call(
-        Some(relay.as_ref()),
-        &scoped_ctx,
-        super::TabMethod::Upload,
-        &json!({"method":"tab_upload","targetRef":tab_ref,"args":[{"targetRef":tab_ref,"selector":"#f","files":[good_file.to_str().unwrap()]}]}),
-        &bindings,
-        &images,
-    )
+    let (allowed, _) = direct.call(&scoped_ctx, &bindings, super::TabMethod::Upload, &json!({"method":"tab_upload","targetRef":tab_ref,"args":[{"targetRef":tab_ref,"selector":"#f","files":[good_file.to_str().unwrap()]}]}))
     .await;
     assert!(
         allowed.get("error").is_none(),
@@ -4217,11 +3510,7 @@ async fn site_notes_deliver_once_on_tab_bind_observe_read_status_and_keep_deskto
     // 1. openTab delivers the GitHub seed note once; second select_tab on same origin gets none;
     //    explicit desktop-supplied siteNote is never clobbered.
     //    goto + observe / read / status each deliver their new origin's note into tab.note once.
-    let r1 = cell(
-        &s,
-        "turn-notes",
-        "n1",
-        "const t1 = await screen.openTab({url: 'https://github.com/org/repo'}); \
+    let code = "const t1 = await screen.openTab({url: 'https://github.com/org/repo'}); \
              const openNote = t1.note ?? null; \
              const t2 = await screen.tab('tab-2'); \
              const secondSameOrigin = t2.note ?? null; \
@@ -4234,10 +3523,8 @@ async fn site_notes_deliver_once_on_tab_bind_observe_read_status_and_keep_deskto
              const afterRead = t1.note ?? null; \
              await t1.status(); \
              const afterStatus = t1.note ?? null; \
-             return { openNote, secondSameOrigin, desktopNote, afterObserve, afterRead, afterStatus };",
-    )
-    .await;
-    assert_eq!(r1.frame["status"], json!("completed"), "{}", r1.frame);
+             return { openNote, secondSameOrigin, desktopNote, afterObserve, afterRead, afterStatus };";
+    let r1 = completed_cell(&s, "turn-notes", "n1", code).await;
     let val = &r1.frame["value"];
     assert!(
         val["openNote"]
@@ -4285,13 +3572,8 @@ async fn site_notes_deliver_once_on_tab_bind_observe_read_status_and_keep_deskto
         .unwrap();
 
     // A second cell on the same thread gets no repeat delivery for https://next.example.
-    let r2 = cell(
-        &s,
-        "turn-notes",
-        "n2",
-        "const t = await screen.openTab({url: 'https://next.example/other'}); return t.note ?? null;",
-    )
-    .await;
+    let code = "const t = await screen.openTab({url: 'https://next.example/other'}); return t.note ?? null;";
+    let r2 = cell(&s, "turn-notes", "n2", code).await;
     assert_eq!(r2.frame["value"], Value::Null, "{}", r2.frame);
 }
 
@@ -4324,37 +3606,22 @@ async fn site_notes_omitted_when_return_budget_too_small_and_delivered_later() {
     let mut bindings_inner = crate::screen::child::Bindings::default();
     bindings_inner.turn = "turn-tight".to_owned();
     let tabs = std::sync::Mutex::new(bindings_inner);
-    let images = std::sync::Mutex::new(Vec::new());
+    let direct = DirectCalls::new(&relay);
     // Budget large enough for open_tab's {targetRef, tab} (~220 bytes), too small for the 400+ byte siteNote.
     let open_ctx = super::TabCallCtx {
-        thread: "t",
         run_id: "r",
         turn_id: "turn-tight",
         cell_id: "c1",
-        call_id: 1,
-        deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
-        return_bytes: 320,
-        image_bytes: 1_048_576,
-        cursor_phases: None,
-        secret_requests: None,
-        binding_hints: &crate::screen::ScreenBindingHints::EMPTY,
-        upload_roots: &[],
         site_notes: Some(store.as_ref()),
-        browser_policy: &crate::screen::browser_policy::AllowAllBrowserPolicy,
+        ..direct_ctx(320)
     };
     let open_frame = json!({
         "method": "open_tab",
         "args": [{"url": "https://tight.example/page"}]
     });
-    let (open_body, _effecting) = super::call(
-        Some(relay.as_ref()),
-        &open_ctx,
-        super::TabMethod::Open,
-        &open_frame,
-        &tabs,
-        &images,
-    )
-    .await;
+    let (open_body, _effecting) = direct
+        .call(&open_ctx, &tabs, super::TabMethod::Open, &open_frame)
+        .await;
     assert!(
         open_body.get("result").is_some(),
         "open_tab must succeed by omitting oversized siteNote: {open_body}"
@@ -4367,35 +3634,21 @@ async fn site_notes_omitted_when_return_budget_too_small_and_delivered_later() {
 
     // A later status() with generous return_bytes must still receive the undelivered siteNote.
     let status_ctx = super::TabCallCtx {
-        thread: "t",
         run_id: "r",
         turn_id: "turn-tight",
         cell_id: "c2",
         call_id: 2,
-        deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
-        return_bytes: 4_096,
-        image_bytes: 1_048_576,
-        cursor_phases: None,
-        secret_requests: None,
-        binding_hints: &crate::screen::ScreenBindingHints::EMPTY,
-        upload_roots: &[],
         site_notes: Some(store.as_ref()),
-        browser_policy: &crate::screen::browser_policy::AllowAllBrowserPolicy,
+        ..direct_ctx(4_096)
     };
     let status_frame = json!({
         "method": "tab_status",
         "targetRef": target_ref,
         "args": [{"targetRef": target_ref}]
     });
-    let (status_body, _) = super::call(
-        Some(relay.as_ref()),
-        &status_ctx,
-        super::TabMethod::Status,
-        &status_frame,
-        &tabs,
-        &images,
-    )
-    .await;
+    let (status_body, _) = direct
+        .call(&status_ctx, &tabs, super::TabMethod::Status, &status_frame)
+        .await;
     assert!(
         status_body["result"]["v"]["siteNote"]
             .as_str()
@@ -4437,16 +3690,10 @@ async fn site_notes_unverified_open_does_not_touch_while_desktop_sitenote_with_v
     });
 
     let s = supervisor(&relay, None).with_site_notes(Some(store.clone()));
-    let r = cell(
-        &s,
-        "turn-verified",
-        "v1",
-        "const t1 = await screen.openTab({url: 'https://github.com/org/repo'}); \
+    let code = "const t1 = await screen.openTab({url: 'https://github.com/org/repo'}); \
              const t2 = await screen.tab('tab-desktop-verified'); \
-             return { openNote: t1.note ?? null, desktopNote: t2.note ?? null };",
-    )
-    .await;
-    assert_eq!(r.frame["status"], json!("completed"), "{}", r.frame);
+             return { openNote: t1.note ?? null, desktopNote: t2.note ?? null };";
+    let r = completed_cell(&s, "turn-verified", "v1", code).await;
     assert!(
         r.frame["value"]["openNote"].is_null(),
         "open without verified desktop url must not deliver siteNote: {}",
@@ -4486,11 +3733,7 @@ async fn site_notes_read_and_write_via_tab_methods_enforce_touch_secrets_and_una
     });
 
     let s = supervisor(&relay, None).with_site_notes(Some(store.clone()));
-    let r = cell(
-        &s,
-        "turn-rw",
-        "rw1",
-        "const t = await screen.openTab({url: 'https://github.com/org/repo'}); \
+    let code = "const t = await screen.openTab({url: 'https://github.com/org/repo'}); \
              const seedRead = await t.readSiteNote(); \
              await t.goto('https://alpha.example/docs'); \
              const emptyRead = await t.readSiteNote(); \
@@ -4506,10 +3749,8 @@ async fn site_notes_read_and_write_via_tab_methods_enforce_touch_secrets_and_una
              try { await t.writeSiteNote('password is hunter2'); } catch (e) { secretErr = { code: e.code, message: e.message }; } \
              await t.writeSiteNote('Cross-origin github note', 'https://github.com'); \
              const noteAfterCrossWrite = t.note ?? null; \
-             return { seedRead, emptyRead, writeRes, updatedNote, afterRead, ghRead, untouchedReadErr, untouchedWriteErr, secretErr, noteAfterCrossWrite };",
-    )
-    .await;
-    assert_eq!(r.frame["status"], json!("completed"), "{}", r.frame);
+             return { seedRead, emptyRead, writeRes, updatedNote, afterRead, ghRead, untouchedReadErr, untouchedWriteErr, secretErr, noteAfterCrossWrite };";
+    let r = completed_cell(&s, "turn-rw", "rw1", code).await;
     let v = &r.frame["value"];
     assert_eq!(v["seedRead"]["note"]["author"], json!("seed"));
     assert!(v["emptyRead"]["note"].is_null(), "{}", v["emptyRead"]);
@@ -4540,18 +3781,13 @@ async fn site_notes_read_and_write_via_tab_methods_enforce_touch_secrets_and_una
     // closed on BOTH explicit readSiteNote() and writeSiteNote() with storage_unavailable.
     let degraded = Arc::new(SiteNotesStore::unavailable("sqlite open denied"));
     let s_degraded = supervisor(&relay, None).with_site_notes(Some(degraded));
-    let r_degraded = cell(
-        &s_degraded,
-        "turn-degraded",
-        "d1",
-        "const t = await screen.openTab({url: 'https://github.com/org/repo'}); \
+    let code = "const t = await screen.openTab({url: 'https://github.com/org/repo'}); \
              let readErr = null; \
              try { await t.readSiteNote(); } catch (e) { readErr = e.code; } \
              let err = null; \
              try { await t.writeSiteNote('cannot persist'); } catch (e) { err = e.code; } \
-             return { passiveNote: t.note ?? null, readErr, err };",
-    )
-    .await;
+             return { passiveNote: t.note ?? null, readErr, err };";
+    let r_degraded = cell(&s_degraded, "turn-degraded", "d1", code).await;
     assert_eq!(
         r_degraded.frame["status"],
         json!("completed"),
@@ -4598,19 +3834,13 @@ async fn site_notes_open_without_url_queries_verified_status_and_tracks_redirect
     });
 
     let s = supervisor(&relay, None).with_site_notes(Some(store.clone()));
-    let r = cell(
-        &s,
-        "turn-redirect",
-        "rd1",
-        "const t = await screen.openTab({url: 'http://example.test/start'}); \
+    let code = "const t = await screen.openTab({url: 'http://example.test/start'}); \
              const openNote = t.note ?? null; \
              const readRes = await t.readSiteNote(); \
              const writeRes = await t.writeSiteNote('Redirected origin guide'); \
              const updatedNote = t.note ?? null; \
-             return { openNote, readRes, writeRes, updatedNote };",
-    )
-    .await;
-    assert_eq!(r.frame["status"], json!("completed"), "{}", r.frame);
+             return { openNote, readRes, writeRes, updatedNote };";
+    let r = completed_cell(&s, "turn-redirect", "rd1", code).await;
     let v = &r.frame["value"];
     assert!(
         v["openNote"]
@@ -4655,16 +3885,11 @@ async fn site_notes_open_without_url_queries_verified_status_and_tracks_redirect
     });
     let store_blank = Arc::new(SiteNotesStore::new());
     let s_blank = supervisor(&relay_blank, None).with_site_notes(Some(store_blank.clone()));
-    let r_blank = cell(
-        &s_blank,
-        "turn-blank",
-        "b1",
-        "const t = await screen.openTab({url: 'https://github.com/org/repo'}); \
+    let code = "const t = await screen.openTab({url: 'https://github.com/org/repo'}); \
              let readErr = null; \
              try { await t.readSiteNote(); } catch (e) { readErr = e.code; } \
-             return { tabId: t.tabId, note: t.note ?? null, readErr };",
-    )
-    .await;
+             return { tabId: t.tabId, note: t.note ?? null, readErr };";
+    let r_blank = cell(&s_blank, "turn-blank", "b1", code).await;
     assert_eq!(
         r_blank.frame["status"],
         json!("completed"),
@@ -4694,19 +3919,13 @@ async fn site_notes_write_marks_landed_and_preserves_possible_commit_on_small_bu
     });
 
     let s = supervisor(&relay, None).with_site_notes(Some(store.clone()));
-    let r = cell(
-        &s,
-        "turn-landed",
-        "l1",
-        "const t = await screen.openTab({url: 'https://landed.example/home'}); \
+    let code = "const t = await screen.openTab({url: 'https://landed.example/home'}); \
              await t.writeSiteNote('persisted guidance'); \
              let errCode = null; \
              let errEffectStarted = null; \
              try { await t.writeSiteNote('password is hunter2'); } catch (e) { errCode = e.code; errEffectStarted = e.effectStarted; } \
-             return { errCode, errEffectStarted };",
-    )
-    .await;
-    assert_eq!(r.frame["status"], json!("completed"), "{}", r.frame);
+             return { errCode, errEffectStarted };";
+    let r = completed_cell(&s, "turn-landed", "l1", code).await;
     assert_eq!(r.frame["value"]["errCode"], json!("invalid_argument"));
     assert_eq!(r.frame["value"]["errEffectStarted"], json!(false));
     // open_tab (call 1) and committed write_site_note (call 2) are both landed;
@@ -4719,20 +3938,11 @@ async fn site_notes_write_marks_landed_and_preserves_possible_commit_on_small_bu
     let tabs = std::sync::Mutex::new(bindings_inner);
     let images = std::sync::Mutex::new(Vec::new());
     let open_ctx = super::TabCallCtx {
-        thread: "t",
         run_id: "r",
         turn_id: "turn-tight-write",
         cell_id: "cw1",
-        call_id: 1,
-        deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
-        return_bytes: 4_096,
-        image_bytes: 1_048_576,
-        cursor_phases: None,
-        secret_requests: None,
-        binding_hints: &crate::screen::ScreenBindingHints::EMPTY,
-        upload_roots: &[],
         site_notes: Some(store.as_ref()),
-        browser_policy: &crate::screen::browser_policy::AllowAllBrowserPolicy,
+        ..direct_ctx(4_096)
     };
     let open_reply = super::call_with_delivery(
         Some(relay.as_ref()),
@@ -4792,33 +4002,22 @@ async fn df804_list_tabs_fast_fails_within_bounded_timeout_instead_of_hanging_30
     let mut bindings_inner = crate::screen::child::Bindings::default();
     bindings_inner.turn = "turn-df804".to_owned();
     let tabs = std::sync::Mutex::new(bindings_inner);
-    let images = std::sync::Mutex::new(Vec::new());
+    let direct = DirectCalls::new(&relay);
     let start = tokio::time::Instant::now();
     let ctx = super::TabCallCtx {
-        thread: "t",
         run_id: "r1",
         turn_id: "turn-df804",
         cell_id: "c1",
-        call_id: 1,
-        deadline: start + std::time::Duration::from_secs(30),
-        return_bytes: 16_384,
-        image_bytes: 1_048_576,
-        cursor_phases: None,
-        secret_requests: None,
-        binding_hints: &crate::screen::ScreenBindingHints::EMPTY,
-        upload_roots: &[],
-        site_notes: None,
-        browser_policy: &crate::screen::browser_policy::AllowAllBrowserPolicy,
+        ..direct_ctx_until(16_384, start + std::time::Duration::from_secs(30))
     };
-    let (body, may_have_landed) = super::call(
-        Some(relay.as_ref()),
-        &ctx,
-        super::TabMethod::ListTabs,
-        &json!({"method": "list_tabs", "args": [{}]}),
-        &tabs,
-        &images,
-    )
-    .await;
+    let (body, may_have_landed) = direct
+        .call(
+            &ctx,
+            &tabs,
+            super::TabMethod::ListTabs,
+            &json!({"method": "list_tabs", "args": [{}]}),
+        )
+        .await;
     let elapsed = start.elapsed();
     assert!(!may_have_landed);
     assert_eq!(body["error"]["code"], json!("no_answer"));
@@ -4852,33 +4051,22 @@ async fn df804_list_tabs_recovers_on_retry_after_transient_relay_stall() {
     let mut bindings_inner = crate::screen::child::Bindings::default();
     bindings_inner.turn = "turn-df804-retry".to_owned();
     let tabs = std::sync::Mutex::new(bindings_inner);
-    let images = std::sync::Mutex::new(Vec::new());
+    let direct = DirectCalls::new(&relay);
     let start = tokio::time::Instant::now();
     let ctx = super::TabCallCtx {
-        thread: "t",
         run_id: "r1",
         turn_id: "turn-df804-retry",
         cell_id: "c1",
-        call_id: 1,
-        deadline: start + std::time::Duration::from_secs(30),
-        return_bytes: 16_384,
-        image_bytes: 1_048_576,
-        cursor_phases: None,
-        secret_requests: None,
-        binding_hints: &crate::screen::ScreenBindingHints::EMPTY,
-        upload_roots: &[],
-        site_notes: None,
-        browser_policy: &crate::screen::browser_policy::AllowAllBrowserPolicy,
+        ..direct_ctx_until(16_384, start + std::time::Duration::from_secs(30))
     };
-    let (body, may_have_landed) = super::call(
-        Some(relay.as_ref()),
-        &ctx,
-        super::TabMethod::ListTabs,
-        &json!({"method": "list_tabs", "args": [{}]}),
-        &tabs,
-        &images,
-    )
-    .await;
+    let (body, may_have_landed) = direct
+        .call(
+            &ctx,
+            &tabs,
+            super::TabMethod::ListTabs,
+            &json!({"method": "list_tabs", "args": [{}]}),
+        )
+        .await;
     assert!(!may_have_landed);
     assert_eq!(
         body["result"]["v"]["tabs"][0]["tabId"],
@@ -5054,83 +4242,27 @@ async fn post_evaluate_unknown_preserves_evaluation_failed_and_redaction_codes_w
 
 #[tokio::test]
 async fn tab_observe_selector_diff_scroll_coords_drag_path_and_over_16_calls_in_one_cell() {
-    use goat2_contracts::screen_relay::{
-        ScreenTabCoordinateSpace, ScreenTabPoint, ScreenTabTarget,
-    };
-    let relay = relay();
-    let captured_observe = Arc::new(std::sync::Mutex::new(Vec::<Option<String>>::new()));
-    let captured_scroll = Arc::new(std::sync::Mutex::new(Vec::<(
-        Option<ScreenTabTarget>,
-        Option<i32>,
-        Option<i32>,
-    )>::new()));
-    let captured_drag = Arc::new(std::sync::Mutex::new(Vec::<(
-        ScreenTabTarget,
-        ScreenTabTarget,
-    )>::new()));
-    let obs_step = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-
-    let obs_c = captured_observe.clone();
-    let scr_c = captured_scroll.clone();
-    let drg_c = captured_drag.clone();
-    let step_c = obs_step.clone();
-
-    let _desktop = FakeDesktop::attach(&relay, move |req| match req {
-        ScreenTabRequest::Observe { scope, .. } => {
-            obs_c
-                .lock()
-                .unwrap()
-                .push(scope.as_ref().map(|s| s.as_str().to_owned()));
-            let n = step_c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            let payload = if n == 0 {
-                json!({
-                    "version": 1, "surfaceGeneration": 1, "url": "https://grid.example/", "title": "Grid", "frames": [],
-                    "elements": [
-                        {"frameId": "f", "backendNodeId": 10, "role": "button", "name": "Add to cart"},
-                        {"frameId": "f", "backendNodeId": 20, "role": "button", "name": "Add to cart"}
-                    ],
-                    "truncated": false, "omitted": {"total": 0, "byReason": {}}
-                })
-            } else {
-                json!({
-                    "version": 1, "surfaceGeneration": 1, "url": "https://grid.example/", "title": "Grid", "frames": [],
-                    "elements": [
-                        {"frameId": "f", "backendNodeId": 10, "role": "button", "name": "Add to cart"},
-                        {"frameId": "f", "backendNodeId": 20, "role": "button", "name": "Remove"}
-                    ],
-                    "truncated": false, "omitted": {"total": 0, "byReason": {}}
-                })
-            };
-            Some(ok(Some(payload)))
+    let step = std::sync::atomic::AtomicUsize::new(0);
+    let (s, recorded) = tab_session(move |req| match req {
+        ScreenTabRequest::Observe { .. } => {
+            let n = step.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let second = if n == 0 { "Add to cart" } else { "Remove" };
+            Some(ok(Some(json!({
+                "version": 1, "surfaceGeneration": 1, "url": "https://grid.example/", "title": "Grid", "frames": [],
+                "elements": [
+                    {"frameId": "f", "backendNodeId": 10, "role": "button", "name": "Add to cart"},
+                    {"frameId": "f", "backendNodeId": 20, "role": "button", "name": second}
+                ],
+                "truncated": false, "omitted": {"total": 0, "byReason": {}}
+            }))))
         }
-        ScreenTabRequest::Scroll {
-            target,
-            delta_x,
-            delta_y,
-            ..
-        } => {
-            scr_c
-                .lock()
-                .unwrap()
-                .push((target.clone(), *delta_x, *delta_y));
-            Some(ok(Some(json!({}))))
-        }
-        ScreenTabRequest::Drag { from, to, .. } => {
-            drg_c.lock().unwrap().push((from.clone(), to.clone()));
+        ScreenTabRequest::Scroll { .. } | ScreenTabRequest::Drag { .. } => {
             Some(ok(Some(json!({}))))
         }
         other => desktop(other),
     });
-    let s = supervisor(&relay, None);
 
-    // Single cell executes > 20 host calls (well above the old 16-call cap) including
-    // observe({ selector, diff: true }), coordinate-targeted scroll, multi-point drag,
-    // and semantic locators.
-    let res = cell(
-        &s,
-        "turn-w5",
-        "cell-w5-e2e",
-        r#"
+    let code = r#"
             const t = await screen.openTab({ url: 'https://grid.example/' });
             const o1 = await t.observe({ selector: '.ag-header' });
             const o2 = await t.observe({ selector: '.ag-header', diff: true });
@@ -5153,10 +4285,8 @@ async fn tab_observe_selector_diff_scroll_coords_drag_path_and_over_16_calls_in_
               o2Mode: o2.mode,
               o2Text: o2.text,
             };
-            "#,
-    )
-    .await;
-    assert_eq!(res.frame["status"], json!("completed"), "{}", res.frame);
+            "#;
+    let res = completed_cell(&s, "turn-w5", "cell-w5-e2e", code).await;
     assert_eq!(res.frame["value"]["o1Scope"], json!(".ag-header"));
     assert_eq!(res.frame["value"]["o2Mode"], json!("diff"));
     assert!(
@@ -5167,42 +4297,26 @@ async fn tab_observe_selector_diff_scroll_coords_drag_path_and_over_16_calls_in_
         "{}",
         res.frame
     );
+    let observes = sent_ops(&recorded, "observe");
+    assert_eq!(observes[0]["scope"], ".ag-header");
+    assert_eq!(observes[1]["scope"], ".ag-header");
+    let scrolls = sent_ops(&recorded, "scroll");
+    assert_eq!(scrolls.len(), 1);
     assert_eq!(
-        &captured_observe.lock().unwrap()[..2],
-        &[Some(".ag-header".to_owned()), Some(".ag-header".to_owned())]
+        scrolls[0]["target"],
+        json!({"kind":"point","point":{"x":450,"y":770}})
+    );
+    assert_eq!(scrolls[0]["deltaX"], 0);
+    assert_eq!(scrolls[0]["deltaY"], 1260);
+    let drags = sent_ops(&recorded, "drag");
+    assert_eq!(drags.len(), 1);
+    assert_eq!(
+        drags[0]["from"],
+        json!({"kind":"point","point":{"x":311,"y":263,"coordinateSpace":"css"}})
     );
     assert_eq!(
-        *captured_scroll.lock().unwrap(),
-        vec![(
-            Some(ScreenTabTarget::Point {
-                point: ScreenTabPoint {
-                    x: 450,
-                    y: 770,
-                    coordinate_space: None,
-                },
-            }),
-            Some(0),
-            Some(1260),
-        )]
-    );
-    assert_eq!(
-        *captured_drag.lock().unwrap(),
-        vec![(
-            ScreenTabTarget::Point {
-                point: ScreenTabPoint {
-                    x: 311,
-                    y: 263,
-                    coordinate_space: Some(ScreenTabCoordinateSpace::Css),
-                },
-            },
-            ScreenTabTarget::Point {
-                point: ScreenTabPoint {
-                    x: 524,
-                    y: 263,
-                    coordinate_space: Some(ScreenTabCoordinateSpace::Css),
-                },
-            },
-        )]
+        drags[0]["to"],
+        json!({"kind":"point","point":{"x":524,"y":263,"coordinateSpace":"css"}})
     );
 }
 
@@ -5211,29 +4325,14 @@ async fn prelude_to_host_preserves_screenshot_coordinate_space_and_keeps_css_xy_
     use goat2_contracts::screen_relay::{
         ScreenTabCoordinateSpace, ScreenTabPoint, ScreenTabTarget,
     };
-    let relay = relay();
-    let captured_clicks = Arc::new(std::sync::Mutex::new(Vec::<ScreenTabTarget>::new()));
-    let captured_scrolls = Arc::new(std::sync::Mutex::new(Vec::<Option<ScreenTabTarget>>::new()));
-    let clicks_cb = Arc::clone(&captured_clicks);
-    let scrolls_cb = Arc::clone(&captured_scrolls);
-    let _desktop = FakeDesktop::attach(&relay, move |req| match req {
-        ScreenTabRequest::Click { target, .. } => {
-            clicks_cb.lock().unwrap().push(target.clone());
-            Some(ok(Some(json!({"ok": true}))))
-        }
-        ScreenTabRequest::Scroll { target, .. } => {
-            scrolls_cb.lock().unwrap().push(target.clone());
-            Some(ok(Some(json!({"ok": true}))))
+    let (s, recorded) = tab_session(|req| match req {
+        ScreenTabRequest::Click { .. } | ScreenTabRequest::Scroll { .. } => {
+            Some(ok(Some(json!({"ok":true}))))
         }
         other => desktop(other),
     });
-    let s = supervisor(&relay, None);
 
-    let res = cell(
-        &s,
-        "turn-coord",
-        "cell-coord",
-        r#"
+    let code = r#"
             const t = await screen.openTab({ url: 'https://retina.example/' });
             await t.screenshot();
             await t.click([140, 100]);
@@ -5241,47 +4340,40 @@ async fn prelude_to_host_preserves_screenshot_coordinate_space_and_keeps_css_xy_
             await t.scroll({ target: [140, 100], deltaY: 120 });
             await t.scroll({ x: 140, y: 100, deltaY: 120 });
             return { ok: true };
-        "#,
-    )
-    .await;
-    assert_eq!(res.frame["status"], json!("completed"), "{}", res.frame);
-    assert_eq!(
-        *captured_clicks.lock().unwrap(),
-        vec![ScreenTabTarget::Point {
-            point: ScreenTabPoint {
-                x: 140,
-                y: 100,
-                coordinate_space: Some(ScreenTabCoordinateSpace::Screenshot),
-            },
-        }]
-    );
-    assert_eq!(
-        *captured_scrolls.lock().unwrap(),
-        vec![
-            Some(ScreenTabTarget::Point {
-                point: ScreenTabPoint {
-                    x: 140,
-                    y: 100,
-                    coordinate_space: Some(ScreenTabCoordinateSpace::Screenshot),
-                },
-            }),
-            Some(ScreenTabTarget::Point {
-                point: ScreenTabPoint {
-                    x: 140,
-                    y: 100,
-                    coordinate_space: None,
-                },
-            }),
-        ]
-    );
-    // Wire serialization check: screenshot point emits coordinateSpace="screenshot", CSS point omits it.
-    let shot_json = serde_json::to_value(&captured_clicks.lock().unwrap()[0]).unwrap();
+        "#;
+    completed_cell(&s, "turn-coord", "cell-coord", code).await;
+    let target = |space| ScreenTabTarget::Point {
+        point: ScreenTabPoint {
+            x: 140,
+            y: 100,
+            coordinate_space: space,
+        },
+    };
+    let shot = target(Some(ScreenTabCoordinateSpace::Screenshot));
+    let css = target(None);
+    let requests = recorded.requests();
+    let clicks: Vec<_> = requests
+        .iter()
+        .filter_map(|(_, _, req)| match req {
+            ScreenTabRequest::Click { target, .. } => Some(target),
+            _ => None,
+        })
+        .collect();
+    let scrolls: Vec<_> = requests
+        .iter()
+        .filter_map(|(_, _, req)| match req {
+            ScreenTabRequest::Scroll { target, .. } => Some(target.as_ref()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(clicks, [&shot]);
+    assert_eq!(scrolls, [Some(&shot), Some(&css)]);
+    let shot_json = serde_json::to_value(clicks[0]).unwrap();
     assert_eq!(
         shot_json,
         json!({"kind": "point", "point": {"x": 140, "y": 100, "coordinateSpace": "screenshot"}})
     );
-    let css_json =
-        serde_json::to_value(captured_scrolls.lock().unwrap()[1].as_ref().unwrap()).unwrap();
+    let css_json = serde_json::to_value(scrolls[1].unwrap()).unwrap();
     assert_eq!(
         css_json,
         json!({"kind": "point", "point": {"x": 140, "y": 100}})
@@ -5293,7 +4385,7 @@ async fn host_tabs_validates_drag_path_steps_observe_selector_and_scroll_conflic
     let relay = relay();
     let _desktop = FakeDesktop::attach(&relay, desktop);
     let tabs = std::sync::Mutex::new(crate::screen::child::Bindings::default());
-    let images = std::sync::Mutex::new(Vec::new());
+    let direct = DirectCalls::new(&relay);
     let tab_ref = goat2_contracts::screen_relay::ScreenTabRef {
         thread_id: goat2_contracts::ThreadId::new("t"),
         tab_id: goat2_contracts::screen_relay::ScreenRelayTabId::new("tab-val").unwrap(),
@@ -5309,20 +4401,13 @@ async fn host_tabs_validates_drag_path_steps_observe_selector_and_scroll_conflic
         Some("https://example.test/"),
     );
     let ctx = super::TabCallCtx {
-        thread: "t",
         run_id: "r1",
         turn_id: "turn-val",
         cell_id: "c1",
-        call_id: 1,
-        deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(10),
-        return_bytes: 16_384,
-        image_bytes: 1_048_576,
-        cursor_phases: None,
-        secret_requests: None,
-        binding_hints: &crate::screen::ScreenBindingHints::EMPTY,
-        upload_roots: &[],
-        site_notes: None,
-        browser_policy: &crate::screen::browser_policy::AllowAllBrowserPolicy,
+        ..direct_ctx_until(
+            16_384,
+            tokio::time::Instant::now() + std::time::Duration::from_secs(10),
+        )
     };
 
     for (method, arg) in [
@@ -5356,8 +4441,7 @@ async fn host_tabs_validates_drag_path_steps_observe_selector_and_scroll_conflic
         ),
     ] {
         let frame = json!({"targetRef": target_ref, "args": [arg]});
-        let (body, landed) =
-            super::call(Some(relay.as_ref()), &ctx, method, &frame, &tabs, &images).await;
+        let (body, landed) = direct.call(&ctx, &tabs, method, &frame).await;
         assert!(!landed, "invalid {method:?} must not land: {body}");
         assert_eq!(body["error"]["code"], json!("invalid_argument"), "{body}");
         assert_eq!(body["error"]["effectStarted"], json!(false), "{body}");
@@ -5368,50 +4452,6 @@ fn rendered_row(element: &Value) -> String {
     let mut row = String::new();
     super::render_element_body(&mut row, element);
     row
-}
-
-#[test]
-fn b4_render_element_body_annotates_file_inputs_without_changing_non_file_elements() {
-    let file_el = json!({
-        "role": "button",
-        "name": "Choose File",
-        "field": { "kind": "file", "filled": false }
-    });
-    assert_eq!(rendered_row(&file_el), "button (type=file) \"Choose File\"");
-
-    let normal_button = json!({
-        "role": "button",
-        "name": "Submit"
-    });
-    assert_eq!(rendered_row(&normal_button), "button \"Submit\"");
-
-    let text_field = json!({
-        "role": "textbox",
-        "name": "Email",
-        "field": { "kind": "email", "filled": false }
-    });
-    assert_eq!(rendered_row(&text_field), "textbox \"Email\"");
-}
-
-#[test]
-fn render_element_body_shows_an_empty_fields_placeholder_after_its_name() {
-    let hinted = json!({
-        "role": "textbox",
-        "name": "Email",
-        "field": { "kind": "email", "filled": false, "placeholder": "name@example.com" }
-    });
-    assert_eq!(
-        rendered_row(&hinted),
-        "textbox \"Email\" placeholder=\"name@example.com\""
-    );
-    let unnamed = json!({
-        "role": "searchbox",
-        "field": { "kind": "search", "filled": false, "placeholder": "Search docs" }
-    });
-    assert_eq!(
-        rendered_row(&unnamed),
-        "searchbox placeholder=\"Search docs\""
-    );
 }
 
 #[test]
@@ -5516,10 +4556,9 @@ async fn agent_url_and_auth_wall_refusals_send_nothing_and_observe_notes_the_wal
 /// page after one first reads the tab's status; typing on a sign-in page reached by goto or by a click is refused.
 #[tokio::test]
 async fn auth_wall_sees_pages_reached_by_goto_or_click_without_a_reply_url() {
-    let relay = relay();
     let page_now = Arc::new(std::sync::Mutex::new("http://localhost:3000/".to_owned()));
     let page = page_now.clone();
-    let desktop = FakeDesktop::attach(&relay, move |req| match req {
+    let (s, desktop) = tab_session(move |req| match req {
         ScreenTabRequest::Navigate { url, .. } => {
             *page.lock().unwrap() = url.as_str().to_owned();
             Some(ok(None))
@@ -5533,12 +4572,7 @@ async fn auth_wall_sees_pages_reached_by_goto_or_click_without_a_reply_url() {
         }
         other => desktop(other),
     });
-    let s = supervisor(&relay, None);
-    let res = cell(
-        &s,
-        "turn-moved",
-        "c-moved",
-        r#"
+    let code = r#"
             const t = await screen.openTab({url: 'http://localhost:3000'});
             const out = [];
             const typeOnce = async () => {
@@ -5552,10 +4586,8 @@ async fn auth_wall_sees_pages_reached_by_goto_or_click_without_a_reply_url() {
             await t.goto('http://localhost:3000/home');
             await typeOnce();
             return out;
-        "#,
-    )
-    .await;
-    assert_eq!(res.frame["status"], "completed", "{}", res.frame);
+        "#;
+    let res = completed_cell(&s, "turn-moved", "c-moved", code).await;
     assert_eq!(
         res.frame["value"],
         json!(["auth_wall", "auth_wall", "typed"]),
@@ -5594,7 +4626,7 @@ async fn b3_host_evaluate_refuses_cookie_expressions_before_relay_and_allows_ben
     let relay = relay();
     let _desktop = FakeDesktop::attach(&relay, desktop);
     let tabs = std::sync::Mutex::new(crate::screen::child::Bindings::default());
-    let images = std::sync::Mutex::new(Vec::new());
+    let direct = DirectCalls::new(&relay);
     let tab_ref = goat2_contracts::screen_relay::ScreenTabRef {
         thread_id: goat2_contracts::ThreadId::new("t"),
         tab_id: goat2_contracts::screen_relay::ScreenRelayTabId::new("tab-b3").unwrap(),
@@ -5610,20 +4642,13 @@ async fn b3_host_evaluate_refuses_cookie_expressions_before_relay_and_allows_ben
         Some("https://example.test/"),
     );
     let ctx = super::TabCallCtx {
-        thread: "t",
         run_id: "r1",
         turn_id: "turn-b3",
         cell_id: "c1",
-        call_id: 1,
-        deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(10),
-        return_bytes: 16_384,
-        image_bytes: 1_048_576,
-        cursor_phases: None,
-        secret_requests: None,
-        binding_hints: &crate::screen::ScreenBindingHints::EMPTY,
-        upload_roots: &[],
-        site_notes: None,
-        browser_policy: &crate::screen::browser_policy::AllowAllBrowserPolicy,
+        ..direct_ctx_until(
+            16_384,
+            tokio::time::Instant::now() + std::time::Duration::from_secs(10),
+        )
     };
 
     for expr in [
@@ -5665,15 +4690,9 @@ async fn b3_host_evaluate_refuses_cookie_expressions_before_relay_and_allows_ben
         "performance.getEntries()",
     ] {
         let frame = json!({"targetRef": target_ref, "args": [{"targetRef": target_ref, "expression": expr}]});
-        let (body, landed) = super::call(
-            Some(relay.as_ref()),
-            &ctx,
-            super::TabMethod::Evaluate,
-            &frame,
-            &tabs,
-            &images,
-        )
-        .await;
+        let (body, landed) = direct
+            .call(&ctx, &tabs, super::TabMethod::Evaluate, &frame)
+            .await;
         assert!(
             !landed,
             "blocked expression must not land: {expr} -> {body}"
@@ -5699,15 +4718,9 @@ async fn b3_host_evaluate_refuses_cookie_expressions_before_relay_and_allows_ben
         "`${Object.getOwnPropertyDescriptor(window, 'innerWidth')?.value}`",
     ] {
         let frame = json!({"targetRef": target_ref, "args": [{"targetRef": target_ref, "expression": expr}]});
-        let (body, _landed) = super::call(
-            Some(relay.as_ref()),
-            &ctx,
-            super::TabMethod::Evaluate,
-            &frame,
-            &tabs,
-            &images,
-        )
-        .await;
+        let (body, _landed) = direct
+            .call(&ctx, &tabs, super::TabMethod::Evaluate, &frame)
+            .await;
         assert_ne!(
             body["error"]["code"],
             json!("redaction_refused"),
@@ -5756,39 +4769,62 @@ fn chrome_access_refusal_says_nothing_was_sent() {
     assert!(body["error"]["nextStep"].as_str().is_some());
 }
 
-/// Some supported browsers (GOAT's pinned headless one among them) refuse document.getElementById in
-/// waitForFunction as a side effect, so the step names a read that they accept.
-#[test]
-fn evaluation_failed_step_names_a_replacement_for_get_element_by_id() {
-    let step = super::refusal_step("evaluation_failed");
-    assert!(
-        step.contains("waitForFunction")
-            && step.contains("document.getElementById")
-            && step.contains("document.querySelector"),
-        "expected the replacement, got: {step}"
-    );
+fn monitor_tab_cancellation(
+    relay: &TabRelay,
+    matches_request: fn(&ScreenTabRequest) -> bool,
+) -> (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>, u64) {
+    use goat2_contracts::screen_relay::ScreenRelayEpoch;
+    use goat2_contracts::subscribe::HostFrame;
+
+    let request_arrived = Arc::new(tokio::sync::Notify::new());
+    let cancel_received = Arc::new(tokio::sync::Notify::new());
+    let req_notify = request_arrived.clone();
+    let cancel_notify = cancel_received.clone();
+    let sink: crate::screen::relay::RelaySink = Arc::new(move |frame, gate| {
+        let req_notify = req_notify.clone();
+        let cancel_notify = cancel_notify.clone();
+        tokio::spawn(async move {
+            let mut frame = frame;
+            if gate.admit(&mut frame).is_none() {
+                return;
+            }
+            match frame {
+                HostFrame::ScreenTabRequest { ref request, .. } if matches_request(request) => {
+                    req_notify.notify_waiters()
+                }
+                HostFrame::ScreenTabCancel { .. } => cancel_notify.notify_waiters(),
+                _ => {}
+            }
+        });
+        true
+    });
+    let seq = relay.attach(ScreenRelayEpoch::new(EPOCH).unwrap(), sink);
+    (request_arrived, cancel_received, seq)
 }
 
-#[test]
-fn emergency_stop_refusal_step_directs_explicit_resume() {
-    let step = super::refusal_step("computer_use_emergency_stopped");
-    assert!(
-        step.contains("Resume computer use explicitly"),
-        "expected resume guidance, got: {step}"
-    );
+fn code_request<'a>(
+    cell_id: &'a str,
+    code: &'a str,
+    lineage_id: &str,
+    port: Arc<dyn GoatCallPort>,
+    journal: Arc<CellJournalStore>,
+) -> CellRequest<'a> {
+    CellRequest {
+        mode: CellMode::Code,
+        code_ctx: Some(CodeCellRunContext {
+            lineage_id: lineage_id.to_owned(),
+            port,
+            journal,
+            turn_task_count: Arc::new(AtomicU32::new(0)),
+        }),
+        ..screen_request("turn", cell_id, code)
+    }
 }
 
 #[tokio::test]
 async fn emergency_stop_cancels_inflight_screen_cell_with_tab_cancel_and_spares_code_cell() {
-    use crate::screen::goat_port::{
-        CellMode, CodeCellCallMeta, CodeCellRunContext, GoatCallOutcome, GoatCallPort,
-    };
-    use crate::screen::journal::CellJournalStore;
     use crate::screen::supervisor::SupervisorError;
     use goat2_contracts::ComputerUseControlState;
-    use goat2_contracts::screen_relay::ScreenRelayEpoch;
-    use goat2_contracts::subscribe::HostFrame;
-    use std::sync::atomic::AtomicU32;
     use std::time::Duration;
 
     struct BlockingGoatPort {
@@ -5822,30 +4858,10 @@ async fn emergency_stop_cancels_inflight_screen_cell_with_tab_cancel_and_spares_
     }
 
     let relay = relay();
-    let tab_request_arrived = Arc::new(tokio::sync::Notify::new());
-    let tab_cancel_received = Arc::new(tokio::sync::Notify::new());
-    let req_notify = tab_request_arrived.clone();
-    let cancel_notify = tab_cancel_received.clone();
-    let sink: crate::screen::relay::RelaySink = Arc::new(move |frame, gate| {
-        let req_notify = req_notify.clone();
-        let cancel_notify = cancel_notify.clone();
-        tokio::spawn(async move {
-            let mut frame = frame;
-            if gate.admit(&mut frame).is_none() {
-                return;
-            }
-            match frame {
-                HostFrame::ScreenTabRequest {
-                    request: ScreenTabRequest::ListTabs {},
-                    ..
-                } => req_notify.notify_waiters(),
-                HostFrame::ScreenTabCancel { .. } => cancel_notify.notify_waiters(),
-                _ => {}
-            }
+    let (tab_request_arrived, tab_cancel_received, seq) =
+        monitor_tab_cancellation(&relay, |request| {
+            matches!(request, ScreenTabRequest::ListTabs {})
         });
-        true
-    });
-    let seq = relay.attach(ScreenRelayEpoch::new(EPOCH).unwrap(), sink);
 
     let (estop_tx, estop_rx) = tokio::sync::watch::channel(ComputerUseControlState::default());
     let s = Arc::new(supervisor(&relay, None).with_emergency_stop(Some(estop_rx)));
@@ -5870,18 +4886,12 @@ async fn emergency_stop_cancels_inflight_screen_cell_with_tab_cancel_and_spares_
     let s_screen = s.clone();
     let screen_handle = tokio::spawn(async move {
         let req = CellRequest {
-            brain_deadline: None,
-            binding_hints: &crate::screen::ScreenBindingHints::EMPTY,
-            upload_roots: &[],
             run_id: "run-screen",
-            turn_id: "turn-screen",
-            cell_id: "cell-screen",
-            code: "return await screen.listTabs()",
-            reset: false,
-            limits: json!({}),
-            wall_ms: 30_000,
-            mode: CellMode::Screen,
-            code_ctx: None,
+            ..screen_request(
+                "turn-screen",
+                "cell-screen",
+                "return await screen.listTabs()",
+            )
         };
         s_screen.run(s_screen.admit("screen-t").unwrap(), req).await
     });
@@ -5889,23 +4899,15 @@ async fn emergency_stop_cancels_inflight_screen_cell_with_tab_cancel_and_spares_
     let s_code = s.clone();
     let code_handle = tokio::spawn(async move {
         let req = CellRequest {
-            brain_deadline: None,
-            binding_hints: &crate::screen::ScreenBindingHints::EMPTY,
-            upload_roots: &[],
             run_id: "run-code",
             turn_id: "turn-code",
-            cell_id: "cell-code",
-            code: "return await goat.call('test.hold', {})",
-            reset: false,
-            limits: json!({}),
-            wall_ms: 30_000,
-            mode: CellMode::Code,
-            code_ctx: Some(CodeCellRunContext {
-                lineage_id: "lin-code".to_owned(),
-                port: goat_port,
+            ..code_request(
+                "cell-code",
+                "return await goat.call('test.hold', {})",
+                "lin-code",
+                goat_port,
                 journal,
-                turn_task_count: Arc::new(AtomicU32::new(0)),
-            }),
+            )
         };
         s_code.run(s_code.admit("code-t").unwrap(), req).await
     });
@@ -5965,7 +4967,6 @@ async fn emergency_stop_cancels_inflight_screen_cell_with_tab_cancel_and_spares_
 
 #[tokio::test]
 async fn emergency_stop_refuses_screen_cell_admission_until_resumed() {
-    use crate::screen::goat_port::CellMode;
     use crate::screen::supervisor::SupervisorError;
     use goat2_contracts::ComputerUseControlState;
 
@@ -5981,20 +4982,7 @@ async fn emergency_stop_refuses_screen_cell_admission_until_resumed() {
     let blocked = s
         .run(
             s.admit("t").unwrap(),
-            CellRequest {
-                brain_deadline: None,
-                binding_hints: &crate::screen::ScreenBindingHints::EMPTY,
-                upload_roots: &[],
-                run_id: "run",
-                turn_id: "turn",
-                cell_id: "blocked",
-                code: "return await screen.listTabs()",
-                reset: false,
-                limits: json!({}),
-                wall_ms: 30_000,
-                mode: CellMode::Screen,
-                code_ctx: None,
-            },
+            screen_request("turn", "blocked", "return await screen.listTabs()"),
         )
         .await;
     assert!(
@@ -6020,12 +5008,7 @@ async fn emergency_stop_refuses_screen_cell_admission_until_resumed() {
 #[tokio::test]
 async fn emergency_stop_refuses_live_tab_calls_inside_running_cell_without_sending_or_landing_then_resumes()
  {
-    use crate::screen::goat_port::{
-        CellMode, CodeCellCallMeta, CodeCellRunContext, GoatCallOutcome, GoatCallPort,
-    };
-    use crate::screen::journal::CellJournalStore;
     use goat2_contracts::ComputerUseControlState;
-    use std::sync::atomic::AtomicU32;
 
     struct ToggleEstopPort {
         estop_tx: tokio::sync::watch::Sender<ComputerUseControlState>,
@@ -6110,25 +5093,7 @@ async fn emergency_stop_refuses_live_tab_calls_inside_running_cell_without_sendi
     let result = s
         .run(
             s.admit("code-t").unwrap(),
-            CellRequest {
-                brain_deadline: None,
-                binding_hints: &crate::screen::ScreenBindingHints::EMPTY,
-                upload_roots: &[],
-                run_id: "run",
-                turn_id: "turn",
-                cell_id: "live-estop",
-                code,
-                reset: false,
-                limits: json!({}),
-                wall_ms: 30_000,
-                mode: CellMode::Code,
-                code_ctx: Some(CodeCellRunContext {
-                    lineage_id: "lin-live-estop".to_owned(),
-                    port: goat_port,
-                    journal,
-                    turn_task_count: Arc::new(AtomicU32::new(0)),
-                }),
-            },
+            code_request("live-estop", code, "lin-live-estop", goat_port, journal),
         )
         .await
         .expect("code cell should complete");
@@ -6170,68 +5135,38 @@ async fn emergency_stop_refuses_live_tab_calls_inside_running_cell_without_sendi
     );
 }
 
-#[tokio::test]
-async fn emergency_stop_aborts_already_dispatched_tab_call_inside_code_cell_and_sends_cancel() {
-    use crate::screen::goat_port::{
-        CellMode, CodeCellCallMeta, CodeCellRunContext, GoatCallOutcome, GoatCallPort,
-    };
-    use crate::screen::journal::CellJournalStore;
-    use goat2_contracts::ComputerUseControlState;
-    use goat2_contracts::screen_relay::ScreenRelayEpoch;
-    use goat2_contracts::subscribe::HostFrame;
-    use std::sync::atomic::AtomicU32;
-    use std::time::Duration;
-    use tokio::sync::watch;
+struct NoopPort;
+#[async_trait::async_trait]
+impl GoatCallPort for NoopPort {
+    fn is_read_only(&self, _path: &str) -> Option<bool> {
+        Some(true)
+    }
 
-    struct NoopPort;
-    #[async_trait::async_trait]
-    impl GoatCallPort for NoopPort {
-        fn is_read_only(&self, _path: &str) -> Option<bool> {
-            Some(true)
-        }
-
-        async fn call(
-            &self,
-            _path: &str,
-            _args: Value,
-            _idempotency_key: Option<String>,
-            _meta: CodeCellCallMeta,
-        ) -> GoatCallOutcome {
-            GoatCallOutcome::Ok {
-                value: json!({ "ok": true }),
-            }
-        }
-
-        fn redact_text(&self, text: &str) -> String {
-            text.to_owned()
+    async fn call(
+        &self,
+        _path: &str,
+        _args: Value,
+        _idempotency_key: Option<String>,
+        _meta: CodeCellCallMeta,
+    ) -> GoatCallOutcome {
+        GoatCallOutcome::Ok {
+            value: json!({ "ok": true }),
         }
     }
 
+    fn redact_text(&self, text: &str) -> String {
+        text.to_owned()
+    }
+}
+
+#[tokio::test]
+async fn emergency_stop_aborts_already_dispatched_tab_call_inside_code_cell_and_sends_cancel() {
+    use goat2_contracts::ComputerUseControlState;
+    use std::time::Duration;
+    use tokio::sync::watch;
+
     let relay = relay();
-    let request_arrived = Arc::new(tokio::sync::Notify::new());
-    let cancel_received = Arc::new(tokio::sync::Notify::new());
-    let req_notify = request_arrived.clone();
-    let cancel_notify = cancel_received.clone();
-    let sink: crate::screen::relay::RelaySink = Arc::new(move |frame, gate| {
-        let req_notify = req_notify.clone();
-        let cancel_notify = cancel_notify.clone();
-        tokio::spawn(async move {
-            let mut frame = frame;
-            if gate.admit(&mut frame).is_none() {
-                return;
-            }
-            match frame {
-                HostFrame::ScreenTabRequest { .. } => req_notify.notify_waiters(),
-                HostFrame::ScreenTabCancel { .. } => cancel_notify.notify_waiters(),
-                _ => {}
-            }
-        });
-        true
-    });
-    let seq = relay.attach(
-        ScreenRelayEpoch::new(crate::screen::relay::fake::EPOCH).unwrap(),
-        sink,
-    );
+    let (request_arrived, cancel_received, seq) = monitor_tab_cancellation(&relay, |_| true);
 
     let (estop_tx, estop_rx) = watch::channel(ComputerUseControlState::default());
     let s = Arc::new(supervisor(&relay, None).with_emergency_stop(Some(estop_rx)));
@@ -6244,14 +5179,9 @@ async fn emergency_stop_aborts_already_dispatched_tab_call_inside_code_cell_and_
         s_code
             .run(
                 s_code.admit("code-inflight-tab").unwrap(),
-                CellRequest {
-                    brain_deadline: None,
-                    binding_hints: &crate::screen::ScreenBindingHints::EMPTY,
-                    upload_roots: &[],
-                    run_id: "run",
-                    turn_id: "turn",
-                    cell_id: "code-inflight-tab",
-                    code: r#"
+                code_request(
+                    "code-inflight-tab",
+                    r#"
                         let openErr = null;
                         try {
                             await screen.openTab({ url: 'http://localhost:3000/' });
@@ -6265,17 +5195,10 @@ async fn emergency_stop_aborts_already_dispatched_tab_call_inside_code_cell_and_
                         const afterTool = await goat.call('test.noop', {});
                         return { openErr, afterTool };
                     "#,
-                    reset: false,
-                    limits: json!({}),
-                    wall_ms: 30_000,
-                    mode: CellMode::Code,
-                    code_ctx: Some(CodeCellRunContext {
-                        lineage_id: "lin-code-inflight".to_owned(),
-                        port: goat_port,
-                        journal,
-                        turn_task_count: Arc::new(AtomicU32::new(0)),
-                    }),
-                },
+                    "lin-code-inflight",
+                    goat_port,
+                    journal,
+                ),
             )
             .await
     });
@@ -6325,66 +5248,12 @@ async fn emergency_stop_aborts_already_dispatched_tab_call_inside_code_cell_and_
 
 #[tokio::test]
 async fn stop_then_resume_before_poll_still_aborts_inflight_code_cell_tab_call() {
-    use crate::screen::goat_port::{
-        CellMode, CodeCellCallMeta, CodeCellRunContext, GoatCallOutcome, GoatCallPort,
-    };
-    use crate::screen::journal::CellJournalStore;
     use goat2_contracts::ComputerUseControlState;
-    use goat2_contracts::screen_relay::ScreenRelayEpoch;
-    use goat2_contracts::subscribe::HostFrame;
-    use std::sync::atomic::AtomicU32;
     use std::time::Duration;
     use tokio::sync::watch;
 
-    struct NoopPort;
-    #[async_trait::async_trait]
-    impl GoatCallPort for NoopPort {
-        fn is_read_only(&self, _path: &str) -> Option<bool> {
-            Some(true)
-        }
-
-        async fn call(
-            &self,
-            _path: &str,
-            _args: Value,
-            _idempotency_key: Option<String>,
-            _meta: CodeCellCallMeta,
-        ) -> GoatCallOutcome {
-            GoatCallOutcome::Ok {
-                value: json!({ "ok": true }),
-            }
-        }
-
-        fn redact_text(&self, text: &str) -> String {
-            text.to_owned()
-        }
-    }
-
     let relay = relay();
-    let request_arrived = Arc::new(tokio::sync::Notify::new());
-    let cancel_received = Arc::new(tokio::sync::Notify::new());
-    let req_notify = request_arrived.clone();
-    let cancel_notify = cancel_received.clone();
-    let sink: crate::screen::relay::RelaySink = Arc::new(move |frame, gate| {
-        let req_notify = req_notify.clone();
-        let cancel_notify = cancel_notify.clone();
-        tokio::spawn(async move {
-            let mut frame = frame;
-            if gate.admit(&mut frame).is_none() {
-                return;
-            }
-            match frame {
-                HostFrame::ScreenTabRequest { .. } => req_notify.notify_waiters(),
-                HostFrame::ScreenTabCancel { .. } => cancel_notify.notify_waiters(),
-                _ => {}
-            }
-        });
-        true
-    });
-    let seq = relay.attach(
-        ScreenRelayEpoch::new(crate::screen::relay::fake::EPOCH).unwrap(),
-        sink,
-    );
+    let (request_arrived, cancel_received, seq) = monitor_tab_cancellation(&relay, |_| true);
 
     let (estop_tx, estop_rx) = watch::channel(ComputerUseControlState::default());
     let s = Arc::new(supervisor(&relay, None).with_emergency_stop(Some(estop_rx)));
@@ -6397,14 +5266,9 @@ async fn stop_then_resume_before_poll_still_aborts_inflight_code_cell_tab_call()
         s_code
             .run(
                 s_code.admit("code-stop-resume-coalesce").unwrap(),
-                CellRequest {
-                    brain_deadline: None,
-                    binding_hints: &crate::screen::ScreenBindingHints::EMPTY,
-                    upload_roots: &[],
-                    run_id: "run",
-                    turn_id: "turn",
-                    cell_id: "code-stop-resume-coalesce",
-                    code: r#"
+                code_request(
+                    "code-stop-resume-coalesce",
+                    r#"
                         let openErr = null;
                         try {
                             await screen.openTab({ url: 'http://localhost:3000/' });
@@ -6417,17 +5281,10 @@ async fn stop_then_resume_before_poll_still_aborts_inflight_code_cell_tab_call()
                         }
                         return { openErr };
                     "#,
-                    reset: false,
-                    limits: json!({}),
-                    wall_ms: 30_000,
-                    mode: CellMode::Code,
-                    code_ctx: Some(CodeCellRunContext {
-                        lineage_id: "lin-code-coalesce".to_owned(),
-                        port: goat_port,
-                        journal,
-                        turn_task_count: Arc::new(AtomicU32::new(0)),
-                    }),
-                },
+                    "lin-code-coalesce",
+                    goat_port,
+                    journal,
+                ),
             )
             .await
     });
@@ -6634,25 +5491,13 @@ async fn unavailable_tab_port_reports_structured_reason() {
 
 #[tokio::test]
 async fn tab_emulate_sends_checked_options_and_the_cell_end_resets_the_tab() {
-    let relay = relay();
-    let seen = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
-    let seen_c = seen.clone();
-    let _desktop = FakeDesktop::attach(&relay, move |req| match req {
-        ScreenTabRequest::Emulate { tab_ref, emulation } => {
-            seen_c
-                .lock()
-                .unwrap()
-                .push(json!({"tab": tab_ref.tab_id.as_str(), "emulation": emulation}));
+    let (s, recorded) = tab_session(|req| match req {
+        ScreenTabRequest::Emulate { emulation, .. } => {
             Some(ok(Some(json!({"emulation": emulation}))))
         }
         other => desktop(other),
     });
-    let s = supervisor(&relay, None);
-    let res = cell(
-        &s,
-        "turn-emulate",
-        "c-emulate",
-        r#"
+    let code = r#"
             const t = await screen.openTab({url: 'http://localhost:3000'});
             await t.emulate({ viewport: { width: 390, height: 844, isMobile: true, hasTouch: true }, colorScheme: 'dark' });
             await t.emulate({ reducedMotion: 'reduce', offline: true, latencyMs: 300 });
@@ -6663,10 +5508,8 @@ async fn tab_emulate_sends_checked_options_and_the_cell_end_resets_the_tab() {
             }
             try { await t.emulate({ geolocation: {} }); bad.push('ok'); } catch (e) { bad.push(e.code); }
             return bad;
-            "#,
-    )
-    .await;
-    assert_eq!(res.frame["status"], "completed", "{}", res.frame);
+            "#;
+    let res = completed_cell(&s, "turn-emulate", "c-emulate", code).await;
     let refused = json!(["invalid_argument", true]);
     assert_eq!(
         res.frame["value"],
@@ -6679,7 +5522,7 @@ async fn tab_emulate_sends_checked_options_and_the_cell_end_resets_the_tab() {
             "invalid_argument"
         ])
     );
-    let seen = seen.lock().unwrap().clone();
+    let seen = sent_ops(&recorded, "emulate");
     assert_eq!(
         seen.len(),
         3,
@@ -6694,16 +5537,16 @@ async fn tab_emulate_sends_checked_options_and_the_cell_end_resets_the_tab() {
         json!({"reducedMotion":"reduce","offline":true,"latencyMs":300})
     );
     assert_eq!(seen[2]["emulation"], json!({"reset": true}));
-    assert_eq!(seen[2]["tab"], seen[0]["tab"]);
+    assert!(seen[0]["tabRef"]["tabId"].is_string());
+    assert_eq!(seen[2]["tabRef"]["tabId"], seen[0]["tabRef"]["tabId"]);
 }
 
 /// The agent sees a picture only after its cell, when the emulated layout is gone.
 #[tokio::test]
 async fn a_picture_of_an_emulated_layout_is_not_clickable_in_the_next_cell() {
-    let relay = relay();
     let clicks = Arc::new(std::sync::Mutex::new(0usize));
     let clicks_c = clicks.clone();
-    let _desktop = FakeDesktop::attach(&relay, move |req| match req {
+    let (s, _desktop) = tab_session(move |req| match req {
         ScreenTabRequest::Emulate { .. } => Some(ok(Some(json!({})))),
         ScreenTabRequest::Click { .. } => {
             *clicks_c.lock().unwrap() += 1;
@@ -6711,7 +5554,6 @@ async fn a_picture_of_an_emulated_layout_is_not_clickable_in_the_next_cell() {
         }
         other => desktop(other),
     });
-    let s = supervisor(&relay, None);
     let click = "try { await t.click([1, 1]); return 'sent'; } catch (e) { return [e.code, e.nothingSent]; }";
     let stale = json!(["stale_reference", true]);
     for (n, (look, then, wanted)) in [
@@ -6781,44 +5623,30 @@ async fn script_reset_refusals_are_retried_before_the_next_cell() {
 
 #[tokio::test]
 async fn tab_emulate_reset_inside_the_cell_needs_no_second_reset_and_reads_send_none() {
-    let relay = relay();
     let emulations = Arc::new(std::sync::Mutex::new(0usize));
     let emulations_c = emulations.clone();
-    let _desktop = FakeDesktop::attach(&relay, move |req| match req {
+    let (s, _desktop) = tab_session(move |req| match req {
         ScreenTabRequest::Emulate { .. } => {
             *emulations_c.lock().unwrap() += 1;
             Some(ok(Some(json!({}))))
         }
         other => desktop(other),
     });
-    let s = supervisor(&relay, None);
-    let res = cell(
-        &s,
-        "turn-emulate-reset",
-        "c-emulate-reset",
-        r#"
+    let code = r#"
             const t = await screen.openTab({url: 'http://localhost:3000'});
             await t.emulate({ colorScheme: 'light' });
             await t.emulate({ reset: true });
             return 'done';
-            "#,
-    )
-    .await;
-    assert_eq!(res.frame["status"], "completed", "{}", res.frame);
+            "#;
+    completed_cell(&s, "turn-emulate-reset", "c-emulate-reset", code).await;
     assert_eq!(*emulations.lock().unwrap(), 2);
 
-    let res = cell(
-        &s,
-        "turn-emulate-reset",
-        "c-reads-only",
-        r#"
+    let code = r#"
             const t = await screen.openTab({url: 'http://localhost:3000'});
             await t.analyze();
             return 'done';
-            "#,
-    )
-    .await;
-    assert_eq!(res.frame["status"], "completed", "{}", res.frame);
+            "#;
+    completed_cell(&s, "turn-emulate-reset", "c-reads-only", code).await;
     assert_eq!(
         *emulations.lock().unwrap(),
         2,
@@ -6828,10 +5656,9 @@ async fn tab_emulate_reset_inside_the_cell_needs_no_second_reset_and_reads_send_
 
 #[tokio::test]
 async fn tab_network_ws_frames_and_analyze_route_filters_and_fit_the_return_budget() {
-    let relay = relay();
     let seen = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
     let seen_c = seen.clone();
-    let _desktop = FakeDesktop::attach(&relay, move |req| match req {
+    let (s, _desktop) = tab_session(move |req| match req {
         ScreenTabRequest::Network { query, .. } => {
             seen_c.lock().unwrap().push(json!({"network": query}));
             let entries: Vec<Value> = (0..200)
@@ -6853,12 +5680,7 @@ async fn tab_network_ws_frames_and_analyze_route_filters_and_fit_the_return_budg
         }
         other => desktop(other),
     });
-    let s = supervisor(&relay, None);
-    let res = cell(
-        &s,
-        "turn-inspect",
-        "c-inspect",
-        r#"
+    let code = r#"
             const t = await screen.openTab({url: 'http://localhost:3000'});
             const net = await t.network({ url: '/api/', method: 'GET', status: 200, resourceType: 'fetch', failedOnly: false, limit: 200 });
             const ws = await t.wsFrames({ direction: 'received', limit: 5 });
@@ -6869,10 +5691,8 @@ async fn tab_network_ws_frames_and_analyze_route_filters_and_fit_the_return_budg
             }
             try { await t.network({ includeBody: true }); bad.push('ok'); } catch (e) { bad.push(e.code); }
             return { kept: net.entries.length, truncated: net.truncated, lastUrl: net.entries[net.entries.length - 1].url, ws: ws.entries.length, origin: site.page.origin, bad };
-            "#,
-    )
-    .await;
-    assert_eq!(res.frame["status"], "completed", "{}", res.frame);
+            "#;
+    let res = completed_cell(&s, "turn-inspect", "c-inspect", code).await;
     let value = &res.frame["value"];
     assert_eq!(value["truncated"], true, "{value}");
     assert!(value["kept"].as_u64().unwrap() < 200, "{value}");
@@ -6912,20 +5732,11 @@ async fn tab_emulate_is_reset_when_the_cell_is_stopped() {
     let s = Arc::new(supervisor(&relay, None));
     let runner = s.clone();
     let run = tokio::spawn(async move {
-        let request = CellRequest {
-            brain_deadline: None,
-            binding_hints: &crate::screen::ScreenBindingHints::EMPTY,
-            upload_roots: &[],
-            run_id: "run",
-            turn_id: "turn-stop",
-            cell_id: "c-stop",
-            code: "const t = await screen.openTab({url: 'http://localhost:3000'}); await t.emulate({ offline: true }); await new Promise(() => {});",
-            reset: false,
-            limits: json!({}),
-            wall_ms: 30_000,
-            mode: crate::screen::goat_port::CellMode::Screen,
-            code_ctx: None,
-        };
+        let request = screen_request(
+            "turn-stop",
+            "c-stop",
+            "const t = await screen.openTab({url: 'http://localhost:3000'}); await t.emulate({ offline: true }); await new Promise(() => {});",
+        );
         runner.run(runner.admit("t").unwrap(), request).await
     });
     // The cell proves it emulated before it is stopped (bounded wait, no fixed sleep).
@@ -7001,24 +5812,13 @@ async fn blocked_browser_host_is_refused_before_the_port_and_read_live() {
 /// Browser-Lean-B: the prelude and host carry observe queries, CSS points, drag steps and paths,
 /// setViewport and clearStorage to the desktop as checked requests, and refuse bad input unsent.
 fn sent_ops(desktop: &FakeDesktop, op: &str) -> Vec<Value> {
-    desktop
-        .requests()
-        .into_iter()
-        .map(|(_, _, request)| serde_json::to_value(&request).unwrap())
-        .filter(|v| v["op"] == op)
-        .collect()
+    wire_requests(desktop).filter(|v| v["op"] == op).collect()
 }
 
 #[tokio::test]
 async fn tab_observe_query_reaches_the_desktop_as_a_fresh_filtered_read() {
-    let relay = relay();
-    let desktop = FakeDesktop::attach(&relay, desktop);
-    let s = supervisor(&relay, None);
-    let res = cell(
-        &s,
-        "turn-query",
-        "c-query",
-        r#"
+    let (s, desktop) = tab_session(desktop);
+    let code = r#"
             const t = await screen.openTab({url: 'http://localhost:3000'});
             await t.observe();
             await t.observe({ query: 'Sign in' });
@@ -7028,10 +5828,8 @@ async fn tab_observe_query_reaches_the_desktop_as_a_fresh_filtered_read() {
                 try { await t.observe(o); bad.push('sent'); } catch (e) { bad.push([e.code, e.nothingSent]); }
             }
             return bad;
-        "#,
-    )
-    .await;
-    assert_eq!(res.frame["status"], "completed", "{}", res.frame);
+        "#;
+    let res = completed_cell(&s, "turn-query", "c-query", code).await;
     let refused = json!(["invalid_argument", true]);
     assert_eq!(
         res.frame["value"],
@@ -7055,14 +5853,8 @@ async fn tab_observe_query_reaches_the_desktop_as_a_fresh_filtered_read() {
 
 #[tokio::test]
 async fn tab_points_survive_an_observe_and_css_points_need_no_screenshot() {
-    let relay = relay();
-    let desktop = FakeDesktop::attach(&relay, desktop);
-    let s = supervisor(&relay, None);
-    let res = cell(
-        &s,
-        "turn-points",
-        "c-points",
-        r#"
+    let (s, desktop) = tab_session(desktop);
+    let code = r#"
             const t = await screen.openTab({url: 'http://localhost:3000'});
             await t.click({ x: 10, y: 20 });
             await t.click({ x: 11, y: 21 }, { count: 2 });
@@ -7074,10 +5866,8 @@ async fn tab_points_survive_an_observe_and_css_points_need_no_screenshot() {
             let typed;
             try { await t.type('hi', { x: 1, y: 1 }); typed = 'sent'; } catch (e) { typed = e.code; }
             return typed;
-        "#,
-    )
-    .await;
-    assert_eq!(res.frame["status"], "completed", "{}", res.frame);
+        "#;
+    let res = completed_cell(&s, "turn-points", "c-points", code).await;
     assert_eq!(res.frame["value"], "invalid_argument");
     let clicks = sent_ops(&desktop, "click");
     assert_eq!(clicks.len(), 3, "{clicks:?}");
@@ -7110,14 +5900,8 @@ async fn tab_points_survive_an_observe_and_css_points_need_no_screenshot() {
 
 #[tokio::test]
 async fn tab_set_viewport_and_clear_storage_send_checked_requests() {
-    let relay = relay();
-    let desktop = FakeDesktop::attach(&relay, desktop);
-    let s = supervisor(&relay, None);
-    let res = cell(
-        &s,
-        "turn-viewport",
-        "c-viewport",
-        r#"
+    let (s, desktop) = tab_session(desktop);
+    let code = r#"
             const t = await screen.openTab({url: 'http://localhost:3000'});
             await t.setViewport(390, 844, { isMobile: true, hasTouch: true });
             await t.clearStorage();
@@ -7129,10 +5913,8 @@ async fn tab_set_viewport_and_clear_storage_send_checked_requests() {
             try { await t.setViewport(50, 50); bad.push('sent'); } catch (e) { bad.push(e.code); }
             try { await t.setViewport(390, 844, { zoom: 2 }); bad.push('sent'); } catch (e) { bad.push(e.code); }
             return bad;
-        "#,
-    )
-    .await;
-    assert_eq!(res.frame["status"], "completed", "{}", res.frame);
+        "#;
+    let res = completed_cell(&s, "turn-viewport", "c-viewport", code).await;
     let refused = json!(["invalid_argument", true]);
     assert_eq!(
         res.frame["value"],
@@ -7221,9 +6003,8 @@ async fn clear_storage_on_identity_provider_or_payment_page_is_refused_before_th
 /// string is never mistaken for the whole.
 #[tokio::test]
 async fn evaluate_surfaces_truncation_metadata_and_keeps_raw_value_when_whole() {
-    let relay = relay();
     let partial = "0123456789".repeat(410);
-    let _desktop = FakeDesktop::attach(&relay, move |req| match req {
+    let (s, _desktop) = tab_session(move |req| match req {
         ScreenTabRequest::Evaluate { expression, .. } if expression.as_str() == "cut()" => {
             Some(ok(Some(json!({
                 "result": partial,
@@ -7235,18 +6016,12 @@ async fn evaluate_surfaces_truncation_metadata_and_keeps_raw_value_when_whole() 
         ScreenTabRequest::Evaluate { .. } => Some(ok(Some(json!({"result": "whole"})))),
         other => desktop(other),
     });
-    let s = supervisor(&relay, None);
-    let res = cell(
-        &s,
-        "turn-eval-cut",
-        "eval-cut",
-        "const t = await screen.openTab({url:'http://localhost:3000'}); \
+    let code = "const t = await screen.openTab({url:'http://localhost:3000'}); \
             const whole = await t.evaluate('ok()'); \
             const cut = await t.evaluate('cut()'); \
             return { whole, truncated: cut.truncated, len: cut.value.length, totalChars: cut.totalChars, \
-              returnedChars: cut.returnedChars, step: typeof cut.nextStep }",
-    )
-    .await;
+              returnedChars: cut.returnedChars, step: typeof cut.nextStep }";
+    let res = cell(&s, "turn-eval-cut", "eval-cut", code).await;
     assert_eq!(
         res.frame["value"],
         json!({"whole": "whole", "truncated": true, "len": 4_100, "totalChars": 10_000, "returnedChars": 4_096, "step": "string"}),
@@ -7341,32 +6116,15 @@ async fn tab_request_for(
     let mut b = crate::screen::child::Bindings::default();
     b.turn = "turn".into();
     let bindings = std::sync::Mutex::new(b);
-    let images = std::sync::Mutex::new(Vec::new());
+    let direct = DirectCalls::new(&relay);
     let ctx = super::TabCallCtx {
-        thread: "t",
-        run_id: "run",
         turn_id: "turn",
         cell_id: "cell",
-        call_id: 1,
-        deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
-        return_bytes: 65_536,
-        image_bytes: 1_048_576,
-        cursor_phases: None,
-        secret_requests: None,
         binding_hints: hints,
-        upload_roots: &[],
-        site_notes: None,
-        browser_policy: &crate::screen::browser_policy::AllowAllBrowserPolicy,
+        ..direct_ctx(65_536)
     };
     let frame = json!({ "args": [args] });
-    let call = super::call(
-        Some(relay.as_ref()),
-        &ctx,
-        method,
-        &frame,
-        &bindings,
-        &images,
-    );
+    let call = direct.call(&ctx, &bindings, method, &frame);
     let (reply, _) = crate::screen::claim_run::scope("run", call).await;
     match desktop.requests().into_iter().next() {
         Some((_, _, request)) => Ok(request),

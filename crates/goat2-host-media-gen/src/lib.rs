@@ -1,8 +1,4 @@
-//! GOAT 2 Layer 2 media generation & editing engine (`goat2-host-media-gen`).
-//!
-//! Strictly ToS-safe official BYOK execution engine (Google GenAI / Vertex AI, OpenAI Images,
-//! xAI Imagine Image & Video) wired directly into `goat2-host-mcp` and `goat2-host-ws` without
-//! adding dependencies, fields, or locks to `goat2-host-core`.
+//! Media generation and editing for MCP and WebSocket hosts via BYOK APIs and subscription CLIs.
 
 pub mod byos;
 pub mod capabilities;

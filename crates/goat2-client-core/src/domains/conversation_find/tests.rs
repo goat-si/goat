@@ -6,6 +6,35 @@ use goat2_contracts::ClientFrame;
 
 use super::*;
 
+fn history_search(
+    req: &str,
+    client_req: &str,
+    query: &str,
+    scope: HistorySearchScope,
+    thread_id: Option<String>,
+) -> HistorySearchRequestInput {
+    HistorySearchRequestInput {
+        req_id: req.into(),
+        client_request_id: client_req.into(),
+        query: query.into(),
+        scope: Some(scope),
+        thread_id,
+        project_ids: None,
+        include_archived: None,
+        titles_only: None,
+        kinds: None,
+        exclude_side_chats: None,
+        limit: None,
+        offset: None,
+        hosts: None,
+        since: None,
+        until: None,
+        roles: None,
+        hits_per_thread: None,
+        context_messages: None,
+    }
+}
+
 #[test]
 fn iso8601_parses_fractional_and_standard_and_rejects_invalid() {
     // Standard Z
@@ -153,26 +182,13 @@ fn closed_schema_find_in_thread_and_history_search_validate_against_client_frame
     }
 
     // 3. Closed-schema search_threads (thread scope & all scope) validate against ClientFrame::SearchThreads
-    let history_thread = build_history_search_frame(&HistorySearchRequestInput {
-        req_id: "req-hist-1".into(),
-        client_request_id: "creq-hist-1".into(),
-        query: "  needle  ".into(),
-        scope: Some(HistorySearchScope::Thread),
-        thread_id: Some("thr-1".into()),
-        project_ids: None,
-        include_archived: None,
-        titles_only: None,
-        kinds: None,
-        exclude_side_chats: None,
-        limit: None,
-        offset: None,
-        hosts: None,
-        since: None,
-        until: None,
-        roles: None,
-        hits_per_thread: None,
-        context_messages: None,
-    })
+    let history_thread = build_history_search_frame(&history_search(
+        "req-hist-1",
+        "creq-hist-1",
+        "  needle  ",
+        HistorySearchScope::Thread,
+        Some("thr-1".into()),
+    ))
     .expect("thread scope history search builds");
     let parsed_hist: ClientFrame =
         serde_json::from_value(history_thread).expect("valid ClientFrame::SearchThreads");
@@ -197,26 +213,13 @@ fn closed_schema_find_in_thread_and_history_search_validate_against_client_frame
     }
 
     // 4. Remote thread rejected for thread/subtree scope (W4-1 invariant)
-    let bad_remote_scope = build_history_search_frame(&HistorySearchRequestInput {
-        req_id: "req-hist-bad".into(),
-        client_request_id: "creq-hist-bad".into(),
-        query: "needle".into(),
-        scope: Some(HistorySearchScope::Subtree),
-        thread_id: Some("goat2-remote:node-1:thr-99".into()),
-        project_ids: None,
-        include_archived: None,
-        titles_only: None,
-        kinds: None,
-        exclude_side_chats: None,
-        limit: None,
-        offset: None,
-        hosts: None,
-        since: None,
-        until: None,
-        roles: None,
-        hits_per_thread: None,
-        context_messages: None,
-    });
+    let bad_remote_scope = build_history_search_frame(&history_search(
+        "req-hist-bad",
+        "creq-hist-bad",
+        "needle",
+        HistorySearchScope::Subtree,
+        Some("goat2-remote:node-1:thr-99".into()),
+    ));
     assert!(bad_remote_scope.is_err());
 }
 
@@ -311,26 +314,7 @@ fn history_search_projection_preserves_bs2_owned_agent_waiting_and_fractional_ti
 #[test]
 fn engine_fences_stale_generations_and_preserves_history_jump_anchor() {
     let mut engine = ConversationFindEngine::new();
-    let req1 = HistorySearchRequestInput {
-        req_id: "req-1".into(),
-        client_request_id: "creq-1".into(),
-        query: "alpha".into(),
-        scope: Some(HistorySearchScope::All),
-        thread_id: None,
-        project_ids: None,
-        include_archived: None,
-        titles_only: None,
-        kinds: None,
-        exclude_side_chats: None,
-        limit: None,
-        offset: None,
-        hosts: None,
-        since: None,
-        until: None,
-        roles: None,
-        hits_per_thread: None,
-        context_messages: None,
-    };
+    let req1 = history_search("req-1", "creq-1", "alpha", HistorySearchScope::All, None);
     let t1 = engine.begin_history_search(&req1, false).expect("ticket 1");
     assert!(t1.should_dispatch);
     assert_eq!(t1.debounce_ms, HISTORY_DEBOUNCE_MS);

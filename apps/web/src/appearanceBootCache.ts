@@ -1,9 +1,5 @@
-// Boot cache for the appearance store (owner report 2026-12-12: Desktop and Web painted the default look for 1-2 s,
-// then switched to the kept host environment theme once the host answered). Two localStorage entries:
-// - goat2:environment-theme: the host's environment theme as last received, so a cold boot resolves a palette id that
-//   points at it on its first frame. Only the theme record: never the review or history.
-// - goat2:theme-boot: the shell colours of the selected palette for each appearance, which public/theme-boot.js paints
-//   on <html> before the stylesheet and the app load. The appearance applier clears them on its first run.
+// Cache the host theme without review or history so its palette resolves before the host replies.
+// public/theme-boot.js paints cached shell colours before styles load. The first palette pass clears them.
 import type { ThemeAppearance } from "@goat2/client/theme-palettes";
 import {
   DEFAULT_THEME_PALETTE_ID,
@@ -17,11 +13,7 @@ import { paletteDeclarations } from "./appearancePaletteTokens.ts";
 export const ENVIRONMENT_THEME_STORAGE_KEY = "goat2:environment-theme";
 export const THEME_BOOT_STORAGE_KEY = "goat2:theme-boot";
 
-/**
- * The properties theme-boot.js may paint: what shows before the app's first render (the page background and the
- * shell's three surfaces with their ink). theme-boot.js keeps the same list; appearanceHostSync.bootCache.test.ts
- * checks that the two match and that the applier clears every one of them.
- */
+/** Keep in sync with theme-boot.js. appearanceHostSync.bootCache.test.ts also checks cleanup. */
 export const THEME_BOOT_CSS_PROPERTIES: ReadonlyArray<string> = [
   "--goat2-bg",
   "--goat2-canvas",
@@ -81,10 +73,7 @@ function bootHalf(
   return Object.keys(half).length > 0 ? half : null;
 }
 
-/**
- * Rewrites goat2:theme-boot for the selected palette (removed for Default or a palette with no colours). Writes only
- * when the content changed. False when storage refused the write.
- */
+/** Skip unchanged colours and clear the cache for Default or empty palettes. False indicates a storage failure. */
 export function writeThemeBootCache(
   paletteId: string,
   customThemes: ReadonlyArray<ImportedThemePalette>,

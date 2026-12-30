@@ -13,7 +13,7 @@ pub(super) enum Command {
     StartTurn {
         inputs: Vec<EngineInput>,
         settings: TurnSettings,
-        /// P0-01.8: the turn/start (or adopting turn/steer) is written only under its permit.
+        /// Hold its permit for turn/start and any adopting turn/steer.
         gate: Option<Arc<dyn SendGate>>,
         reply: oneshot::Sender<TurnStartResult>,
     },
@@ -62,11 +62,9 @@ pub(super) enum Command {
     },
 }
 
-/// The handle the host holds.
 pub struct CodexSession {
     pub(super) commands: mpsc::UnboundedSender<Command>,
-    /// Part 4 P4-D: set by the driver while it is not quiet ([Actor::is_quiet]): a native turn GOAT
-    /// does not own, a native subagent still working, pending work, steers or dispatch.
+    /// Inverse of [Actor::is_quiet], including work outside the current GOAT turn.
     pub(super) busy: Arc<std::sync::atomic::AtomicBool>,
     pub(super) goal_delivery: Arc<std::sync::Mutex<GoalDelivery>>,
     pub(super) goal_ready: tokio::sync::watch::Receiver<GoalKnowledge>,
@@ -164,10 +162,8 @@ impl CodexSession {
         sent.is_ok() && answer.await.unwrap_or(false)
     }
 
-    /// List paginated turn metadata records for this thread (or one turn) via Codex `0.177.4`'s
-    /// `thread/metadata/list` RPC. Uses a bounded 30s optional read so an older or silent server
-    /// never hangs or retires the session, maps `-32601` to [`EngineError::Unsupported`], and
-    /// scrubs both session-scoped secrets and shared credentials from every returned record.
+    /// Read paginated turn metadata with a 30 s timeout that leaves the session alive. Map -32601 to
+    /// [EngineError::Unsupported] and scrub session secrets and shared credentials.
     pub async fn list_thread_metadata(
         &self,
         turn_id: Option<&str>,
@@ -255,8 +251,8 @@ impl EngineSession for CodexSession {
         self.send_start(inputs, settings, None).await
     }
 
-    /// P0-01.8: [Self::start_turn_gated] gates every write that carries GOAT's instructions or
-    /// the turn's memory: turn/start (with additionalContext) and the adopting turn/steer.
+    /// [Self::start_turn_gated] protects instructions and memory in both turn/start and adopting
+    /// turn/steer.
     fn send_gate_support(&self) -> bool {
         true
     }
@@ -423,10 +419,8 @@ impl EngineSession for CodexSession {
             .map_err(|e| redact_error(&self.redactor(), e))
     }
 
-    /// Codex takes the model and runtime mode with every turn/start (v1 CodexTurnStartParams), so
-    /// an in-session switch records the requested settings on the actor immediately: the next
-    /// `start_turn` sends them on `turn/start`, and any mid-turn `steer` whose settings differ
-    /// from the active turn declines cleanly to queue instead of silently dropping them.
+    /// Apply settings on the next turn/start. Queue a steer whose settings differ from the active
+    /// turn.
     async fn set_config(&self, settings: &TurnSettings) -> Result<(), EngineError> {
         let (reply, answer) = oneshot::channel();
         if self
@@ -446,9 +440,8 @@ impl EngineSession for CodexSession {
     }
 
     async fn read_item(&self, locator: &EngineItemLocator) -> Result<TurnItem, EngineError> {
-        // One item of one turn (app-server thread/items/read, schema codex-0.180.0
-        // v2/ThreadItemsReadParams.json), not the whole history (thread/read includeTurns,
-        // deprecated for paginated threads; lane B review). Deadline: transport::deadline_for.
+        // Read one item via thread/items/read. Paginated threads deprecate thread/read with
+        // includeTurns.
         let fail = |what: &str| EngineError::Transport(what.to_string());
         let result: Value = self
             .conn
@@ -523,9 +516,8 @@ impl EngineSession for CodexSession {
                     .diagnostic(&format!("invalid Codex item: {e}")),
             )
         })?;
-        // A tool call's arguments also pass the credential ruleset (lane E): the log keeps only a
-        // goat_call's target, so this expanded view is the one place they show. The output keeps
-        // the live stream's rule, so an expanded output reads as it did live.
+        // Only expanded detail exposes arguments, so apply credential rules here too. Redact output
+        // as in the live stream.
         if let goat2_contracts::TurnItemBody::DynamicTool {
             input, output_meta, ..
         } = &mut item.body
@@ -590,13 +582,12 @@ impl EngineSession for CodexSession {
         self.ended.load(std::sync::atomic::Ordering::Acquire) || self.commands.is_closed()
     }
 
-    /// Part 4 P4-D: a later process continues the thread with thread/resume.
+    /// A later process continues via thread/resume.
     fn is_resumable(&self) -> bool {
         true
     }
 
-    /// Part 4 P4-D: what keeps the driver's own idle exit away keeps the host's idle reclaim away
-    /// too (v1 CodexTurnStartGuard.ts:78-105: a working thread is busy).
+    /// Host reclaim follows the same busy check as driver idle exit.
     fn has_pending_background_work(&self) -> bool {
         self.busy.load(std::sync::atomic::Ordering::Acquire)
     }
@@ -649,15 +640,9 @@ pub(super) fn launch_openai_base_url(launch: &Launch) -> Option<String> {
     std::env::var(NAME).ok()
 }
 
-/// The session's route and the account's limits once, as the session opens (src/usage.rs), so
-/// the composer ring has a value before the first turn. The route read (`config/read` for the
-/// session's cwd) decides whether those limits are the instance's at all: a session Codex sends
-/// to another endpoint (OpenCodex, a gateway) is not gated by the sign-in's limits, whatever
-/// Codex reports for it (`account/rateLimits/read` always reads the ChatGPT backend, and
-/// `account/rateLimits/updated` carries whatever limits the endpoint's response headers name).
-/// Both requests are written before this returns, so they come before anything the actor sends
-/// (a fixed place in the session's frames); their answers arrive as [Internal::UsageRoute] and
-/// [Internal::UsageRead], off the start path.
+/// Queue both usage requests before actor traffic and process [Internal::UsageRoute] and
+/// [Internal::UsageRead] asynchronously. The cwd route decides whether account limits apply. The
+/// read always queries ChatGPT, whereas live updates reflect the active endpoint's headers.
 pub(super) async fn read_usage(
     conn: Connection,
     internal: mpsc::UnboundedSender<Internal>,
@@ -679,7 +664,7 @@ pub(super) async fn read_usage(
     });
     let mut read = Box::pin(async move {
         let read = conn
-            .request::<_, crate::usage::RateLimitsRead>(
+            .request::<_, goat2_usage::codex::usage::RateLimitsRead>(
                 methods::ACCOUNT_RATE_LIMITS_READ,
                 &Value::Null,
             )
@@ -738,14 +723,11 @@ pub(super) async fn read_goal(
     }
 }
 
-// ---- which program a session runs, and whether a new start would run the same one ----
-
 /// Per provider instance: how often its launch settings (program, arguments, environment, homes)
 /// changed since this host started. One host runs per process.
 static LAUNCH_GENERATIONS: LazyLock<Mutex<HashMap<String, Arc<AtomicU64>>>> =
     LazyLock::new(Default::default);
 
-/// The launch settings generation of a provider instance.
 pub fn launch_generation(instance_id: &str) -> Arc<AtomicU64> {
     let mut generations = LAUNCH_GENERATIONS
         .lock()
@@ -834,7 +816,6 @@ impl SpawnedProgram {
     }
 }
 
-/// What a session knows about its own program.
 pub(super) struct SessionProgram {
     running: RunningProgram,
     spawned: SpawnedProgram,

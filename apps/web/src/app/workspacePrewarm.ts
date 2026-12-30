@@ -50,7 +50,6 @@ const RAIL_PRELOADERS: Readonly<Record<WorkspaceRailPrewarmId, () => Promise<unk
   bots: BotChatRoute.preload,
 };
 
-/** Hook 2 (rail-destination): prewarm the lazy route chunk for a rail button on hover/focus intent. */
 export function prewarmRailDestination(id: WorkspaceRailPrewarmId): void {
   void runPerceivedPerfPrewarm("rail-destination", id, RAIL_PRELOADERS[id]).catch(() => undefined);
 }

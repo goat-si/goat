@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.transformLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import si.goat.mobile.core.copyWhileShared
+import si.goat.mobile.core.models.CoreConnectionState
 import si.goat.mobile.core.models.GoatCoreLog
 import si.goat.mobile.core.rpc.LiveGoatCoreClientRuntime
 import si.goat.mobile.core.rpc.LiveGoatCoreClientRuntimeSocketLifecycle
@@ -22,8 +23,6 @@ import si.goat.mobile.core.rpc.LiveGoatCoreClientRuntimeSocketLifecycle
  */
 internal class LiveLinkHealth(private val rt: LiveGoatCoreClientRuntime) {
     private val changes = MutableStateFlow(0L)
-    /** The supervisor's own id of a second socket it asked for. */
-    private val legs = ConcurrentHashMap<String, String>()
     /** Sockets that gave no answer and only stay until the second one is open or failed. */
     private val condemned = ConcurrentHashMap<String, String>()
     private val keysOfSecond = ConcurrentHashMap<String, LiveGoatCoreClientRuntime.DialledKeys>()
@@ -31,6 +30,7 @@ internal class LiveLinkHealth(private val rt: LiveGoatCoreClientRuntime) {
     @Volatile private var provenFromMs = Long.MIN_VALUE
 
     private val link get() = rt.reconnect.link
+    private val legs get() = rt.reconnect.legs
 
     // ---- What the screens say ----
 
@@ -69,8 +69,11 @@ internal class LiveLinkHealth(private val rt: LiveGoatCoreClientRuntime) {
     fun progress(environmentId: String): LinkProgress? {
         val attached = rt.attachedSockets[environmentId] ?: return null
         val socket = rt.bridge.socketLinkHealth(attached.socketId)
-        val idleMs = socket?.idleMs ?: (rt.clockMs() - (rt.lastInboundFrameMsByEnv[environmentId] ?: 0L)).coerceAtLeast(0L)
-        return LinkProgress(idleMs, socket?.uplinkBusy == true || rt.fastRecovery.isSending(environmentId))
+        val now = rt.clockMs()
+        val idleMs = socket?.idleMs ?: (now - (rt.lastInboundFrameMsByEnv[environmentId] ?: 0L)).coerceAtLeast(0L)
+        val wholeAtMs = rt.fastRecovery.lastFrameMs(environmentId)
+        val isPartial = socket != null && idleMs < PARTIAL_STALL_MS && now - idleMs > wholeAtMs
+        return LinkProgress(idleMs, socket?.uplinkBusy == true || rt.fastRecovery.isSending(environmentId), wholeAtMs.takeIf { isPartial })
     }
 
     fun onAsked(environmentId: String) { link.noteAsked(environmentId, rt.clockMs()); changed() }
@@ -80,6 +83,8 @@ internal class LiveLinkHealth(private val rt: LiveGoatCoreClientRuntime) {
         if (askedAtMs < provenFromMs) return
         condemned.remove(environmentId)
         link.onKeepalivePong(environmentId, rt.reconnect.linkSocketId(environmentId), rt.clockMs())
+        // This answer can withdraw the second dial, which is told only to whoever asks for the actions.
+        if (legs.isSecondOut(environmentId)) rt.reconnect.tickSupervisor(rt.clockMs())
         changed()
     }
 
@@ -103,13 +108,13 @@ internal class LiveLinkHealth(private val rt: LiveGoatCoreClientRuntime) {
     fun onDialling(environmentId: String) { link.noteDialling(environmentId, rt.clockMs()); changed() }
     fun onLost(environmentId: String) {
         condemned.remove(environmentId)
-        legs.remove(environmentId) // A dial that goes on from here is an ordinary one.
+        // A dial that goes on from here is an ordinary one.
+        if (rt.hasPendingSocket(environmentId)) legs.onOlderLost(environmentId) else legs.release(environmentId)
         link.noteLost(environmentId, rt.clockMs())
         changed()
     }
 
     fun onAttached(environmentId: String, socketId: String) {
-        legs.remove(environmentId)
         condemned.remove(environmentId)
         keysOfSecond.remove(environmentId)?.takeIf { it.socketId == socketId }?.let { rt.dialledKeysByEnv[environmentId] = it }
         link.noteConnected(environmentId)
@@ -119,7 +124,26 @@ internal class LiveLinkHealth(private val rt: LiveGoatCoreClientRuntime) {
     // ---- The second socket ----
 
     /** The supervisor asked for the second socket that is on its way, and still waits for that one. */
-    fun isSecondAnnounced(environmentId: String): Boolean = legs[environmentId]?.let { it == rt.reconnect.trackedSocketId(environmentId) } == true
+    fun isSecondAnnounced(environmentId: String): Boolean =
+        legs[environmentId]?.let { it.isSecond && it.id == rt.reconnect.trackedSocketId(environmentId) } == true
+
+    /** Whether the supervisor withdrew the dial that [socketId] came of. Asked under the dial lock, before that socket is used. */
+    fun refuses(environmentId: String, socketId: String): Boolean {
+        if (legs[environmentId]?.let { it.socketId == socketId && !it.isOwnDial } != true) return false
+        if (link.ownsKeepaliveDeadline) rt.reconnect.tickSupervisor(rt.clockMs())
+        val now = legs[environmentId] // The tick can have given this socket a newer id.
+        if (now?.socketId == socketId && !now.isWithdrawn) {
+            // Another thread can have read the close before this dial was known here. Without an open socket the supervisor wants any dial.
+            val isWanted = !now.isSecond || !link.ownsKeepaliveDeadline || !countsOnOpenSocket(environmentId) ||
+                now.id == rt.reconnect.trackedSocketId(environmentId)
+            if (isWanted) return false
+            closeSecond(environmentId, WITHDRAWN_REASON)
+        }
+        legs.refuse(environmentId)
+        return true
+    }
+
+    private fun countsOnOpenSocket(environmentId: String) = rt.reconnect.supervisorState(environmentId) is SupervisorHostState.Connected
 
     private fun hasSecond(environmentId: String) = rt.attachedSockets.containsKey(environmentId) && rt.hasPendingSocket(environmentId)
 
@@ -128,11 +152,19 @@ internal class LiveLinkHealth(private val rt: LiveGoatCoreClientRuntime) {
      * never while the relay refuses more (4430). [leg] is the supervisor's id of the socket when it asked for one.
      */
     fun dialSecond(environmentId: String, leg: String?) = synchronized(rt.dialLock(environmentId)) {
+        if (leg != null && !legs.claim(environmentId, leg)) return@synchronized
+        val pending = rt.pendingSockets[environmentId]
+        // The supervisor gave the open socket up and starts over. The dial that is on its way already is the one it asks for.
+        val isAsked = leg != null && leg == rt.reconnect.trackedSocketId(environmentId) // It can have started over while this waited for the lock.
+        if (isAsked && pending != null && !countsOnOpenSocket(environmentId) && legs[environmentId]?.isWithdrawn != true) {
+            legs.adopt(environmentId, leg, pending, isSecond = rt.attachedSockets.containsKey(environmentId))
+            return@synchronized
+        }
         val host = rt.hostLookup(environmentId)
         val isWelcome = host != null && rt.attachedSockets.containsKey(environmentId) && !rt.hasPendingSocket(environmentId) &&
             rt.reconnect.mayDialSecond(environmentId, rt.clockMs()) && progress(environmentId)?.uplinkBusy != true
         if (!isWelcome) return@synchronized tellClosed(environmentId, leg, null, "not_dialled")
-        if (leg != null) legs[environmentId] = leg
+        if (leg != null) legs.expect(environmentId, leg, isSecond = true)
         try {
             rt.dialHost(host!!)
         } catch (cancelled: CancellationException) {
@@ -140,7 +172,61 @@ internal class LiveLinkHealth(private val rt: LiveGoatCoreClientRuntime) {
         } catch (_: Exception) {
             GoatCoreLog.w("Could not dial a second socket env=$environmentId")
         }
-        if (!rt.hasPendingSocket(environmentId) && legs.containsKey(environmentId)) onSecondFailed(environmentId, null, "not_dialled")
+        if (!rt.hasPendingSocket(environmentId) && legs[environmentId] != null) onSecondFailed(environmentId, null, "not_dialled")
+    }
+
+    /** Ends only the Pen socket of [leg]. [next] takes its place under the same lock, so that no other dial comes in between. */
+    fun onWithdrawn(environmentId: String, leg: String, next: String?) = synchronized(rt.dialLock(environmentId)) {
+        val ended = legs.finish(environmentId, leg)
+        val socketId = ended?.socketId
+        val isEnded = socketId != null && rt.pendingSockets.remove(environmentId, socketId)
+        if (socketId != null && isEnded) {
+            rt.pendingSocketOpenedAtMs.remove(environmentId)
+            keysOfSecond.remove(environmentId)
+            runCatching { rt.bridge.closePenSocket(socketId, 1000, WITHDRAWN_REASON) }
+        }
+        if (rt.attachedSockets.containsKey(environmentId)) {
+            if (next != null) dialSecond(environmentId, next)
+            if (!rt.hasPendingSocket(environmentId)) goOnWithOlder(environmentId, WITHDRAWN_REASON)
+        } else {
+            if (next != null && legs.claim(environmentId, next) && !rt.hasPendingSocket(environmentId)) dialReserved(environmentId, next)
+            if (isEnded && !rt.hasPendingSocket(environmentId)) onOnlyDialGone(environmentId, ended?.withdrawnFor)
+        }
+        changed()
+    }
+
+    private fun dialReserved(environmentId: String, leg: String) {
+        val host = rt.hostLookup(environmentId)
+        if (host?.isEnabled == true && rt.reconnect.mayDialSecond(environmentId, rt.clockMs())) {
+            legs.expect(environmentId, leg, isSecond = false, isReserved = true)
+            try {
+                rt.dialHost(host)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                GoatCoreLog.w("Could not dial again env=$environmentId")
+            }
+        }
+        if (rt.hasPendingSocket(environmentId)) return
+        legs.release(environmentId)
+        rt.reconnect.scheduleBackoffIfEligible(environmentId, reason = "not_dialled")
+    }
+
+    private fun onOnlyDialGone(environmentId: String, reason: SupervisorEvictionKind?) {
+        // A replaced one gave its slot to another computer.
+        if (reason == SupervisorEvictionKind.RACE_LOST) rt.reconnect.scheduleBackoffIfEligible(environmentId)
+        if (rt.activeEnvironmentId == environmentId) {
+            rt.workspaceFlow.update { it.copy(connectionState = CoreConnectionState.Disconnected, isOffline = true) }
+        }
+        rt.rebuildHostList()
+        rt.reconnect.armOfflineWatchdog()
+    }
+
+    private fun goOnWithOlder(environmentId: String, reason: String) {
+        val attached = rt.attachedSockets[environmentId] ?: return
+        val isWatched = rt.reconnect.keepalive.sockets[environmentId]?.monitor?.isSameSocketConnected?.invoke() == true
+        if (condemned.remove(environmentId) == attached.socketId) rt.fastRecovery.replace(attached, reason)
+        else if (!isWatched) LiveGoatCoreClientRuntimeSocketLifecycle.startQuietKeepalive(rt, attached)
     }
 
     /** The keys of the open socket stay in use until the second one takes over. */
@@ -161,7 +247,8 @@ internal class LiveLinkHealth(private val rt: LiveGoatCoreClientRuntime) {
     /** The older socket goes on. When it already failed its own question, nothing is left to wait for. */
     fun onSecondFailed(environmentId: String, closeCode: Int?, reason: String) {
         keysOfSecond.remove(environmentId)
-        tellClosed(environmentId, legs.remove(environmentId), closeCode, reason)
+        val leg = legs.release(environmentId)
+        if (leg?.isWithdrawn != true) tellClosed(environmentId, leg?.id, closeCode, reason)
         val attached = rt.attachedSockets[environmentId]
         if (attached != null) {
             if (condemned.remove(environmentId) == attached.socketId) rt.fastRecovery.replace(attached, reason)
@@ -212,5 +299,7 @@ internal class LiveLinkHealth(private val rt: LiveGoatCoreClientRuntime) {
     private companion object {
         const val RECHECK_MS = 1_000L
         const val MIN_RECHECK_MS = 100L
+        const val PARTIAL_STALL_MS = 3_000L
+        const val WITHDRAWN_REASON = "withdrawn"
     }
 }

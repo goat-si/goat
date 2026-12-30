@@ -19,7 +19,6 @@ export interface SetupRefusalCardProps {
   readonly onCancel: (() => void) | null;
 }
 
-/** Displays the setup script or Git hook that prevented workspace preparation, with the person's choices. */
 export function SetupRefusalCard({ name, command, digest, kind = "setup_script", busy, error, worktreePath, branch, onApprove, onSkip, onCancel }: SetupRefusalCardProps) {
   const t = useWebT();
   const hook = kind === "worktree_hook";

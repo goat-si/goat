@@ -324,10 +324,14 @@ pub(super) async fn watch_labels(
                 .await;
             credit = 0;
         }
+        const MAX_LABEL_PENDING_BYTES: usize = 1024 * 1024;
         pending.extend_from_slice(&bytes);
-        while let Some(newline) = pending.iter().position(|&b| b == b'\n') {
-            let line: Vec<u8> = pending.drain(..=newline).collect();
-            let Ok(message) = serde_json::from_slice::<Value>(&line) else {
+        let mut cursor = 0usize;
+        while let Some(rel) = pending[cursor..].iter().position(|&b| b == b'\n') {
+            let line_end = cursor + rel;
+            let line = &pending[cursor..line_end];
+            cursor = line_end + 1;
+            let Ok(message) = serde_json::from_slice::<Value>(line) else {
                 continue;
             };
             let Some(registry) = registry.upgrade() else {
@@ -424,6 +428,19 @@ pub(super) async fn watch_labels(
                 }
                 _ => {}
             }
+        }
+        if cursor == pending.len() {
+            pending.clear();
+            if pending.capacity() > 64 * 1024 {
+                pending.shrink_to(8192);
+            }
+        } else if cursor > 0 {
+            pending.drain(..cursor);
+        }
+        if pending.len() > MAX_LABEL_PENDING_BYTES {
+            // Discard an oversized unterminated line so `pending` cannot grow unboundedly.
+            pending.clear();
+            pending.shrink_to(8192);
         }
     }
 }

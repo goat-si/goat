@@ -48,7 +48,6 @@ export function LiveVoicePill({ snap, visualState, summary }: LiveVoicePillProps
   const [dragging, setDragging] = useState(false);
   const dragRef = useRef<{ pointerId: number; startX: number; startY: number; originX: number; originY: number; x: number; y: number; moved: boolean } | null>(null);
 
-  // Mount-once ref callback: keeps the pill inside the viewport when the window shrinks.
   const [attachPill] = useState(() => (node: HTMLDivElement | null) => {
     pillRef.current = node;
     if (!node) return;

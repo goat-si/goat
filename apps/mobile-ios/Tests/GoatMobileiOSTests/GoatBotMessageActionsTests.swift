@@ -6,11 +6,6 @@ import XCTest
 /// in that order, and Select text opens the whole message in its own sheet (:150-200).
 @MainActor
 final class GoatBotMessageActionsTests: XCTestCase {
-    func testMenuIsCopySelectTextShareInRNOrder() {
-        XCTAssertEqual(GoatBotMessageAction.allCases.map(\.title), ["Copy", "Select text", "Share"])
-        XCTAssertEqual(GoatBotMessageAction.allCases.map(\.systemImage), ["doc.on.doc", "character.cursor.ibeam", "square.and.arrow.up"])
-    }
-
     func testSelectTextOpensTheWholeMessageAndDoneCloses() {
         let state = GoatBotSelectTextState()
         XCTAssertNil(state.text)

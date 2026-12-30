@@ -31,6 +31,7 @@ import si.goat.mobile.core.rpc.LoggedRequest
 import si.goat.mobile.core.rpc.ThreadLogNotes
 import si.goat.mobile.core.rpc.optNullableString
 import si.goat.mobile.core.rpc.stateInWhileSubscribedOnDemand
+import si.goat.mobile.core.transport.joinReads
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.inbox.InboxDecisionOption
 import si.goat.mobile.features.inbox.InboxHandoffAction
@@ -486,13 +487,18 @@ internal class LiveInboxAndThreadsActions(
     override suspend fun stopThread(threadId: String): CoreActionResult =
         threadActionRpc(threadId, LiveGoatCoreClient.METHOD_STOP_THREAD)
 
-    override suspend fun markThreadRead(threadId: String, visitedAtEpochMs: Long): CoreActionResult =
-        threadActionRpc(threadId, LiveGoatCoreClient.METHOD_MARK_READ) { scoped ->
-            put("seq", runtime.latestSeqForThread(scoped.compositeId))
-        }
+    /** Up to the card on screen. A computer that is away gets the read when it is back. */
+    override suspend fun markThreadRead(threadId: String, visitedAtEpochMs: Long): CoreActionResult {
+        val shown = runtime.frames.threadsListMetadata.value[threadId]?.cardSequence ?: 0L
+        return joinReads(runtime.readMarks.note(mapOf(threadId to shown)).map { it to it.send(visitedAtEpochMs) })
+    }
 
-    override suspend fun markThreadUnread(threadId: String): CoreActionResult =
-        threadActionRpc(threadId, LiveGoatCoreClient.METHOD_MARK_READ) { put("seq", 0L) }
+    override suspend fun markThreadUnread(threadId: String): CoreActionResult {
+        cancelWaitingRead(threadId)
+        return threadActionRpc(threadId, LiveGoatCoreClient.METHOD_MARK_READ) { put("seq", 0L) }
+    }
+
+    override fun cancelWaitingRead(threadId: String) = runtime.waitingReads.forget(listOf(runtime.resolveScopedThreadId(threadId).compositeId))
 
     override suspend fun renameThread(threadId: String, title: String): CoreActionResult =
         threadActionRpc(threadId, "rename_thread") { put("title", title.trim()) }

@@ -1,18 +1,13 @@
-// Markdown <-> TipTap 3 codec for the Settings > Memory Live WYSIWYG editor.
-// Zero external deps. Raw HTML is escaped to text, and image syntax stays literal text (nothing loads).
-// Memory pages carry host metadata the editor must keep: a leading YAML frontmatter block (shown as a
-// "frontmatter" code block) and <!-- fact:/mem:/e: --> comments directly above their bullets.
-// createMarkdownSourceMap + serializeEditorMarkdown write every block the person did not change back
-// byte for byte, so editing one line never rewrites the rest of the file.
+// Treat HTML and images as text to prevent loading content.
+// Preserve YAML frontmatter, metadata comments above bullets and every unchanged block byte for byte.
 import type { JSONContent } from "@tiptap/core";
 import {
-  matchMemoryHeading,
-  matchMemoryListItem,
+  matchHeadingLine,
+  matchListItemLine,
   replaceMemoryImages,
-} from "./memoryMarkdownLinear.ts";
+} from "~/lib/markdownLinear.ts";
 import { escapeHtml } from "~/lib/markdownScan.ts";
 
-/** Code block language that marks the file's leading YAML frontmatter inside the editor. */
 export const FRONTMATTER_LANGUAGE = "frontmatter";
 
 function renderInlineMarkdownToHtml(raw: string): string {
@@ -29,7 +24,6 @@ function renderInlineMarkdownToHtml(raw: string): string {
 
   text = escapeHtml(text);
 
-  // Bold (**text** or __text__), strikethrough (~~text~~), italic (*text* or _text_)
   text = text.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
   text = text.replace(/__([^_\n]+)__/g, "<strong>$1</strong>");
   text = text.replace(/~~([^~\n]+)~~/g, "<s>$1</s>");
@@ -80,13 +74,11 @@ function parseSourceBlocks(lines: readonly string[], allowFrontmatter: boolean):
     const line = lines[i] ?? "";
     const start = i;
 
-    // Skip blank lines
     if (line.trim().length === 0) {
       i += 1;
       continue;
     }
 
-    // Fenced code block
     const fenceMatch = /^```([^\s`]*)\s*$/.exec(line.trimStart());
     if (fenceMatch) {
       const lang = (fenceMatch[1] ?? "").trim();
@@ -102,8 +94,7 @@ function parseSourceBlocks(lines: readonly string[], allowFrontmatter: boolean):
       continue;
     }
 
-    // ATX heading
-    const headingMatch = matchMemoryHeading(line);
+    const headingMatch = matchHeadingLine(line);
     if (headingMatch) {
       const level = headingMatch.captures[0]?.length ?? 1;
       const body = headingMatch.captures[1] ?? "";
@@ -112,14 +103,12 @@ function parseSourceBlocks(lines: readonly string[], allowFrontmatter: boolean):
       continue;
     }
 
-    // Horizontal rule
     if (/^\s*(?:---+|\*\*\*+|___+)\s*$/.test(line)) {
       blocks.push({ html: "<hr>", start, end: i });
       i += 1;
       continue;
     }
 
-    // Blockquote
     if (/^\s*>\s?/.test(line)) {
       const quoteLines: string[] = [];
       while (i < lines.length && /^\s*>\s?/.test(lines[i] ?? "")) {
@@ -132,12 +121,12 @@ function parseSourceBlocks(lines: readonly string[], allowFrontmatter: boolean):
     }
 
     // Unordered / Ordered list (supports nested lists via 2-space indentation)
-    if (matchMemoryListItem(line)) {
+    if (matchListItemLine(line)) {
       const stack: ListFrame[] = [];
       const out: string[] = [];
       while (i < lines.length) {
         const current = lines[i] ?? "";
-        const m = matchMemoryListItem(current);
+        const m = matchListItemLine(current);
         if (!m) break;
         const indent = m.captures[0]?.length ?? 0;
         const kind: "ul" | "ol" = m.captures[1] ? "ul" : "ol";
@@ -191,7 +180,7 @@ function parseSourceBlocks(lines: readonly string[], allowFrontmatter: boolean):
         /^#{1,6}\s+/.test(next) ||
         /^\s*(?:---+|\*\*\*+|___+)\s*$/.test(next) ||
         /^\s*>\s?/.test(next) ||
-        matchMemoryListItem(next)
+        matchListItemLine(next)
       ) {
         break;
       }
@@ -208,7 +197,6 @@ function sourceLines(markdown: string): string[] {
   return markdown.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n").split("\n");
 }
 
-/** Convert Markdown text into clean semantic HTML for TipTap StarterKit. */
 export function markdownToEditorHtml(markdown: string): string {
   if (markdown.trim().length === 0) return "<p></p>";
   const html = parseSourceBlocks(sourceLines(markdown), true).map((block) => block.html).join("");
@@ -305,23 +293,16 @@ function isCommentOnly(block: string): boolean {
   return block.length > 0 && block.split("\n").every((line) => COMMENT_LINE.test(line));
 }
 
-/**
- * Text between two serialized blocks. Host metadata comments sit directly above the bullet (or
- * heading line) they describe, so a comment-only block joins a following list without a blank line,
- * and a heading joins a following comment the same way.
- */
+/** Keep host metadata adjacent to its list and any preceding heading without blank lines. */
 function blockSeparator(previous: string, next: string): string {
-  if (isCommentOnly(previous) && (matchMemoryListItem(next.split("\n")[0] ?? "") || isCommentOnly(next))) {
+  if (isCommentOnly(previous) && (matchListItemLine(next.split("\n")[0] ?? "") || isCommentOnly(next))) {
     return "\n";
   }
   if (/^#{1,6} [^\n]*$/.test(previous) && isCommentOnly(next)) return "\n";
   return "\n\n";
 }
 
-/**
- * Top-level nodes that carry content. StarterKit keeps an empty paragraph at the end of the
- * document (TrailingNode); it is editor chrome and never part of the file.
- */
+/** StarterKit adds an empty trailing paragraph for editing. Exclude it from the saved file. */
 function contentNodes(doc: JSONContent): JSONContent[] {
   const nodes = [...(doc.content ?? [])];
   while (nodes.length > 0) {
@@ -338,7 +319,6 @@ function serializeTopLevelBlocks(doc: JSONContent): string[] {
     .filter((block, idx, arr) => !(arr.length === 1 && idx === 0 && block === ""));
 }
 
-/** Serialize a TipTap JSON document back into clean, canonical Markdown. */
 export function tiptapDocToMarkdown(doc: JSONContent): string {
   const blocks = serializeTopLevelBlocks(doc);
   if (blocks.length === 0) return "";
@@ -359,7 +339,6 @@ interface SourceMapBlock {
   readonly list: SourceList | null;
 }
 
-/** One list item as it appears in the file, next to the comparison forms of its editor node. */
 interface SourceItem {
   /** The item's lines, nested items included. */
   readonly raw: string;
@@ -375,7 +354,6 @@ interface SourceItem {
 
 interface SourceList {
   readonly items: readonly SourceItem[];
-  /** Leading whitespace of the list's items. */
   readonly indent: string;
   /** Bullet character of the list's first item ("-" for ordered lists). */
   readonly marker: string;
@@ -397,11 +375,7 @@ function firstParagraphText(item: JSONContent): string {
   return first?.type === "paragraph" ? serializeInline(first.content) : "";
 }
 
-/**
- * Builds the source tree of the list in lines[from..to] (every line is a list item line, as the
- * parser only lets item lines into a list block) next to its editor node. Returns null when the
- * items do not line up one to one, so the caller writes that list in canonical form.
- */
+/** Use canonical Markdown when source items and editor nodes cannot be paired one to one. */
 function buildSourceList(lines: readonly string[], from: number, to: number, node: JSONContent): SourceList | null {
   const levelIndent = leadingIndent(lines[from] ?? "");
   const starts: number[] = [];
@@ -443,7 +417,7 @@ function splitChildLists(lines: readonly string[], from: number, to: number): { 
   let kind: "ul" | "ol" | null = null;
   for (let index = from; index <= to; index++) {
     const line = lines[index] ?? "";
-    const m = matchMemoryListItem(line);
+    const m = matchListItemLine(line);
     if (!m || leadingIndent(line) > levelIndent) continue;
     const lineKind = m.captures[1] ? "ul" : "ol";
     if (kind !== lineKind) ranges.push({ from: index, to: index });
@@ -466,7 +440,6 @@ export interface MarkdownSourceMap {
   readonly crlf: boolean;
 }
 
-/** Records `original` block by block next to the TipTap document the editor built from it. */
 export function createMarkdownSourceMap(original: string, initialDoc: JSONContent): MarkdownSourceMap {
   const lines = sourceLines(original);
   const parsed = original.trim().length === 0 ? [] : parseSourceBlocks(lines, true);
@@ -550,11 +523,7 @@ function alignBlocks(previous: readonly string[], next: readonly string[]): (num
   return result;
 }
 
-/**
- * Markdown for the editor's current document. Unchanged documents return the original text; blocks
- * that still match a block of the original keep its exact source and spacing; only blocks the
- * person changed or added are written in canonical form.
- */
+/** Preserve exact source and spacing for matching blocks so editing one block leaves the rest of the file untouched. */
 export function serializeEditorMarkdown(doc: JSONContent, map: MarkdownSourceMap | null): string {
   if (map === null) return tiptapDocToMarkdown(doc);
   if (JSON.stringify(contentNodes(doc)) === map.initialJson) return map.original;
@@ -613,11 +582,7 @@ export function serializeEditorMarkdown(doc: JSONContent, map: MarkdownSourceMap
   return map.bom ? `\uFEFF${out}` : out;
 }
 
-/**
- * An edited list: unchanged items keep their exact source (nested lines included); an edited item
- * keeps its own marker or number and its head line when only nested items changed, and its nested
- * lists are merged the same way. Items with no source counterpart are written fresh.
- */
+/** Preserve unchanged items verbatim, including the parent’s marker and first line when only nested items change. */
 function mergeList(node: JSONContent, source: SourceList | null, indent: string): string {
   if (source === null) return serializeBlock(node, indent);
   const items = node.content ?? [];

@@ -1,7 +1,4 @@
-// The chords every split surface shares (the thread multiplexer, the Terminals workspace, the bot home's split thread):
-// Cmd+Option+arrow moves to the pane on that side, Cmd+Option+Shift+arrow swaps with it, Cmd+Shift+= evens the panes out,
-// and Cmd+Option+Backslash opens the bot home's thread picker. Cmd is Ctrl off macOS. Matched on KeyboardEvent.code, so
-// Shift and Option never change the key. Pure, and small enough to live in the entry chunk.
+// Match physical key codes so Shift and Option cannot change the key. Use Ctrl outside macOS.
 import type { MuxPaneDirection } from "@goat2/client";
 
 export type PaneChord =
@@ -55,7 +52,6 @@ export function swapPaneKeys(direction: MuxPaneDirection): readonly string[] {
   return ["alt", "shift", ARROW_LABELS[direction]];
 }
 
-/** "Split thread (Cmd+Option+Backslash)": a control's name with its chord, or the name alone when it has none. */
 export function withShortcut(label: string, shortcut: string | null | undefined): string {
   return shortcut ? label + " (" + shortcut + ")" : label;
 }

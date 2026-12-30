@@ -1,9 +1,8 @@
 import { describe, expect, it } from "vitest";
-import type { ClientFrame, LogLine } from "@goat2/contracts-rs";
+import type { ClientFrame } from "@goat2/contracts-rs";
 import type { StoragePort } from "./ports.ts";
 import {
   Outbox,
-  collectAcceptedClientRequestIds,
   createStorageOutbox,
   createThreadConfirmationTracker,
   memoryStorage,
@@ -32,17 +31,6 @@ describe("Outbox", () => {
     const forms = (sent: readonly ClientFrame[]) =>
       sent.map((f) => (f.type === "send_input" ? { text: f.text, quotedMessage: f.quotedMessage } : null));
 
-    it("goes as a field, or above the text for a host that does not know it", () => {
-      for (const supported of [true, false]) {
-        const { sent, open, send } = setup(supported);
-        const box = open();
-        box.add({ threadId: "t" }, "why?", "followup", undefined, undefined, undefined, quote);
-        box.flush(to, send);
-        expect(forms(sent)).toEqual([supported ? { text: "why?", quotedMessage: quote } : { text: "> one\n\nwhy?", quotedMessage: undefined }]);
-        expect(box.list()[0]).toMatchObject({ text: "why?", quotedMessage: quote });
-      }
-    });
-
     it("keeps its first form on a retry after the host was upgraded and the app restarted", () => {
       const { host, sent, open, send } = setup(false);
       const first = open();
@@ -70,11 +58,6 @@ describe("Outbox", () => {
       expect(forms(sent)[1]).toEqual({ text: "> one\n\nwhy?", quotedMessage: undefined });
       expect(refuse()).toBe(false);
       expect(box.list()[0]?.status).toBe("failed");
-    });
-
-    it("leaves a slash command without one", () => {
-      const { open } = setup(true);
-      expect(open().add({ threadId: "t" }, "/goal pause", "followup", undefined, undefined, undefined, quote).quotedMessage).toBeUndefined();
     });
   });
 
@@ -334,55 +317,6 @@ describe("Outbox", () => {
       save: () => { throw new Error("custom save failure"); },
     };
     expect(() => new Outbox(throwingCustom, makeIds())).toThrow("custom load failure");
-  });
-});
-
-describe("collectAcceptedClientRequestIds", () => {
-  const lines = [
-    {
-      v: 1,
-      seq: 1,
-      at: "2026-12-08T00:00:00.000Z",
-      type: "input.accepted",
-      inputId: "i1",
-      from: { kind: "user" },
-      mode: "followup",
-      text: "hi",
-      clientRequestId: "c1",
-    },
-    {
-      v: 1,
-      seq: 2,
-      at: "2026-12-08T00:00:01.000Z",
-      type: "input.accepted",
-      inputId: "i2",
-      from: { kind: "user" },
-      mode: "followup",
-      text: "empty",
-      clientRequestId: "",
-    },
-    {
-      v: 1,
-      seq: 3,
-      at: "2026-12-08T00:00:02.000Z",
-      type: "run.finished",
-      runId: "r1",
-      outcome: "completed",
-    },
-  ] as unknown as LogLine[];
-
-  it("filters empty clientRequestIds by default, preserves them with includeEmpty, and tolerates malformed cached lines", () => {
-    expect([...collectAcceptedClientRequestIds(lines)]).toEqual(["c1"]);
-    expect([...collectAcceptedClientRequestIds(lines, { includeEmpty: true })]).toEqual(["c1", ""]);
-
-    const malformed = [
-      { v: 1, seq: 1, at: "2026-12-08T00:00:00.000Z", type: "input.accepted", inputId: "m1" },
-      { v: 1, seq: 2, at: "2026-12-08T00:00:00.000Z", type: "input.accepted", inputId: "m2", clientRequestId: null },
-      null,
-      ...lines,
-    ] as unknown as LogLine[];
-    expect([...collectAcceptedClientRequestIds(malformed)]).toEqual(["c1"]);
-    expect([...collectAcceptedClientRequestIds(malformed, { includeEmpty: true })]).toEqual(["c1", ""]);
   });
 });
 

@@ -9,10 +9,8 @@ const noSearch = () => null;
 const noSubscribe = () => () => {};
 const SEARCH_ENVIRONMENT_IDS = [GOAT2_ENVIRONMENT_ID] as const;
 
-// HostClient.searchThreads hydrates machine-qualified message hits before returning them.
-// Title search also works for short queries that don't start a message search. Neither
-// path pages the browse cursor. Filter hydrated rows by the sidebar's logical scope,
-// which can include remote checkouts with a different project id.
+// Short queries can search titles alone. Neither search advances the browse cursor,
+// and hydrated message hits need logical scope checks because remote project IDs can differ.
 export function usePagedThreadSearch(
   pager: ProjectCardPager | undefined, rawQuery: string,
   projectIds: readonly ProjectId[] | undefined, pages: readonly ProjectPageState[],

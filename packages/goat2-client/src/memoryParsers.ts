@@ -1,4 +1,3 @@
-// Wire parsers for Memory v2 status, dream reports, and history runs.
 import type {
   MemoryDreamModelConfig,
   MemoryDreamModelMode,

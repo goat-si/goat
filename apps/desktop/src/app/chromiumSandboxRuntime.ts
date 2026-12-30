@@ -1,5 +1,3 @@
-// Electron's side of the Chromium sandbox state: this run's monitor (chromiumSandbox.ts) and, only when the app runs without
-// a sandbox, the gate that asks before external pages open (preview/unsandboxedPageGate.ts).
 import { dirname, join } from "node:path";
 import { app, type BrowserWindow, dialog, webContents } from "electron";
 import { desktopText } from "../i18n/desktopText.ts";

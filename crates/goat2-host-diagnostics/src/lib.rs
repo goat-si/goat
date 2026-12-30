@@ -1,9 +1,6 @@
-//! GOAT 2 host: diagnostics. Structured `host.jsonl` logging, stray process cleanup and the storage
-//! usage/compaction consent guard (CORE-P6-H1), moved out of goat2-host (PART_HOT Wave 1a,
-//! `docs/structure/41_host_crates.md`), and the `HostDiagnostics` service bundling them (Wave 2
-//! W2-boot; its snapshot reads the version from goat2-host-kit's build info), and per-server MCP
-//! telemetry (`mcp_telemetry`, PERF-P0-09), and the opt-in OTLP export (`otlp`, P1-18). goat2-host re-exports this crate as
-//! `goat2_host::diagnostics`.
+//! Host diagnostics, re-exported as `goat2_host::diagnostics`. [HostDiagnostics] combines logs,
+//! stray monitoring and storage consent (CORE-P6-H1). The crate also provides MCP telemetry
+//! (PERF-P0-09) and opt-in OTLP export (P1-18). See `docs/structure/41_host_crates.md`.
 
 pub(crate) use crate as diagnostics;
 pub(crate) use goat2_host_kit::{auth, stall, util};

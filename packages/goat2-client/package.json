@@ -52,10 +52,6 @@
       "types": "./src/shared/fleetMachineDescription.ts",
       "import": "./src/shared/fleetMachineDescription.ts"
     },
-    "./fleet-host-health": {
-      "types": "./src/shared/fleetHostHealth.ts",
-      "import": "./src/shared/fleetHostHealth.ts"
-    },
     "./remote-launches": {
       "types": "./src/shared/remoteLaunches.ts",
       "import": "./src/shared/remoteLaunches.ts"
@@ -344,10 +340,6 @@
       "types": "./src/shared/botFaceMotion.ts",
       "import": "./src/shared/botFaceMotion.ts"
     },
-    "./motion": {
-      "types": "./src/motion/index.ts",
-      "import": "./src/motion/index.ts"
-    },
     "./work-log": {
       "types": "./src/work-log/index.ts",
       "import": "./src/work-log/index.ts"
@@ -436,10 +428,6 @@
       "types": "./src/shared/threadPullRequests.ts",
       "import": "./src/shared/threadPullRequests.ts"
     },
-    "./composer-pull-request-matches": {
-      "types": "./src/shared/composerPullRequestMatches.ts",
-      "import": "./src/shared/composerPullRequestMatches.ts"
-    },
     "./pull-request-composer-trigger": {
       "types": "./src/shared/pullRequestComposerTrigger.ts",
       "import": "./src/shared/pullRequestComposerTrigger.ts"
@@ -464,10 +452,6 @@
       "types": "./src/shared/providerInstanceIds.ts",
       "import": "./src/shared/providerInstanceIds.ts"
     },
-    "./pull-request-editing": {
-      "types": "./src/shared/pullRequestEditing.ts",
-      "import": "./src/shared/pullRequestEditing.ts"
-    },
     "./pull-request-reactions": {
       "types": "./src/shared/pullRequestReactions.ts",
       "import": "./src/shared/pullRequestReactions.ts"
@@ -479,10 +463,6 @@
     "./diff-file-order": {
       "types": "./src/shared/diffFileOrder.ts",
       "import": "./src/shared/diffFileOrder.ts"
-    },
-    "./review-guide-tour": {
-      "types": "./src/shared/reviewGuideTour.ts",
-      "import": "./src/shared/reviewGuideTour.ts"
     },
     "./provider-update-required-models": {
       "types": "./src/shared/providerUpdateRequiredModels.ts",

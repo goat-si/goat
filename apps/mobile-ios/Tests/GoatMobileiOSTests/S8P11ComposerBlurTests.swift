@@ -7,14 +7,6 @@ import XCTest
 /// the question card closes the keyboard (PendingUserInputCard.tsx:198-202, keyboardShouldPersistTaps "handled").
 @MainActor
 final class S8P11ComposerBlurTests: XCTestCase {
-    private func source(_ path: String) throws -> String {
-        try String(
-            contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-                .deletingLastPathComponent().appendingPathComponent(path),
-            encoding: .utf8
-        )
-    }
-
     func testAFeedTapBlursTheComposerOnlyAndEndsNoOtherEditing() async throws {
         let viewModel = ThreadDetailViewModel(threadID: "thr-keychain", machineID: "mac-studio", client: PreviewGoatCoreClient())
         let dismissals = viewModel.keyboardDismissRequests
@@ -23,19 +15,19 @@ final class S8P11ComposerBlurTests: XCTestCase {
         XCTAssertEqual(viewModel.keyboardDismissRequests, dismissals,
                        "no global end-editing: the Find field and the custom answer keep the keyboard")
 
-        let detail = try source("Sources/Features/Threads/Detail/ThreadDetailView.swift")
+        let detail = try ComposerSourceScan.threadDetailFile("ThreadDetailView.swift")
         XCTAssertTrue(detail.contains("ThreadFeedTapRecognizer { viewModel.requestComposerBlur() }"), "the feed tap is a composer blur")
-        let editor = try source("Sources/Features/Threads/Detail/ComposerTextEditor.swift")
+        let editor = try ComposerSourceScan.threadDetailFile("ComposerTextEditor.swift")
         XCTAssertTrue(editor.contains("blurRequests"), "the composer's text view answers blur requests")
         XCTAssertTrue(editor.contains("if view.isFirstResponder { view.resignFirstResponder() }"),
                       "it resigns only when it holds the focus itself")
-        XCTAssertTrue(try source("Sources/Features/Threads/Detail/ThreadComposerBarView.swift").contains("blurRequests: viewModel.composerBlurRequests"))
+        XCTAssertTrue(try ComposerSourceScan.threadDetailFile("ThreadComposerBarView.swift").contains("blurRequests: viewModel.composerBlurRequests"))
     }
 
     // The question card's tap is a behaviour test now: S8P11ComposerSlotIOSTests (fix-check P1-3).
 
     func testTheGapBetweenCardsIsNotAFeedTap() throws {
-        XCTAssertFalse(try source("Sources/Features/Threads/Detail/ThreadComposerColumn.swift").contains(".threadFeedTapArea()"),
+        XCTAssertFalse(try ComposerSourceScan.threadDetailFile("ThreadComposerColumn.swift").contains(".threadFeedTapArea()"),
                        "the card overlay is not inside RN's feed touch view (ThreadDetailScreen.tsx:1441-1447, 1627-1631)")
     }
 }

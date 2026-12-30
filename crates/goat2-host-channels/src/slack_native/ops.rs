@@ -281,25 +281,41 @@ impl Runtime {
         let lease_seq = seq(params, "leaseSeq")?;
         let (ctx, entry) = self.leased(params)?;
         let file = super::download::download_file(&ctx, &url, max_bytes).await?;
-        let partial = format!("{dest}.part-{}", uuid::Uuid::new_v4());
-        let written = write_private(&partial, &file.bytes).await;
-        let published = match written {
-            Ok(()) => match entry.sidecar.assert_active_lease(lease_seq) {
-                // The lease may have been lost while the body streamed: publish nothing then.
-                Err(error) => Err(IpcError::from(error)),
-                Ok(()) => tokio::fs::rename(&partial, &dest)
-                    .await
-                    .map_err(|e| write_error(&e)),
-            },
-            Err(error) => Err(write_error(&error)),
-        };
-        if let Err(error) = published {
-            let _ = tokio::fs::remove_file(&partial).await;
-            return Err(error);
-        }
+        let size_bytes = file.bytes.len();
+        let dest_path = dest.clone();
+        let bytes = file.bytes;
+        let sidecar = entry.sidecar.clone();
+        tokio::task::spawn_blocking(move || {
+            use goat2_host_kit::durable_fs::{AtomicWriteStage, write_file_atomic_observed};
+            let mut lease_error = None;
+            let write_result = write_file_atomic_observed(
+                Path::new(&dest_path),
+                &bytes,
+                Some(0o600),
+                &mut |stage| {
+                    if stage == AtomicWriteStage::Rename
+                        && let Err(err) = sidecar.assert_active_lease(lease_seq)
+                    {
+                        // The lease may have been lost while streaming or staging: abort before
+                        // rename so the staged temp is unlinked and nothing is published.
+                        lease_error = Some(err);
+                        return Err(std::io::Error::other("slack lease no longer active"));
+                    }
+                    Ok(())
+                },
+            );
+            if let Some(err) = lease_error {
+                return Err(IpcError::from(err));
+            }
+            write_result.map_err(|e| write_error(&e))
+        })
+        .await
+        .map_err(|e| {
+            IpcError::new(IpcCode::Transport, format!("could not write the file: {e}"))
+        })??;
         Ok(json!({
             "path": dest,
-            "sizeBytes": file.bytes.len(),
+            "sizeBytes": size_bytes,
             "contentType": file.content_type,
         }))
     }
@@ -310,18 +326,6 @@ fn write_error(error: &std::io::Error) -> IpcError {
         IpcCode::Transport,
         format!("could not write the file: {error}"),
     )
-}
-
-/// Writes `bytes` to a new file readable only by its owner.
-async fn write_private(path: &str, bytes: &[u8]) -> std::io::Result<()> {
-    use tokio::io::AsyncWriteExt;
-    let mut options = tokio::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    options.mode(0o600);
-    let mut file = options.open(path).await?;
-    file.write_all(bytes).await?;
-    file.flush().await
 }
 
 /// The app manifest for the setup screen: JSON, YAML and the create-app deep link.

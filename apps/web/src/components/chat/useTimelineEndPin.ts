@@ -4,16 +4,8 @@ import { observeResize } from "../../lib/observeResize";
 import { createUpwardScrollDetector, observeTimelineLayout } from "./timelineScrollTarget";
 import type { TimelineViewport } from "./timelineViewport";
 
-/**
- * Holds a following timeline at its measured end while content settles.
- *
- * LegendList's maintainScrollAtEnd only re-pins while the end is within its
- * threshold. When rows above and at the end grow in the same few frames (code
- * highlighting, decoded images and sized iframes after a thread opens), its
- * visible-content anchoring moves the scroll by the growth above while the end
- * moves further, and once the gap passes the threshold it never follows again.
- * Re-pinning after each content or viewport resize restores the end before paint.
- */
+/** Simultaneous growth above and at the end can exceed LegendList's follow threshold.
+ * Pin to the measured end before paint after content or viewport resizes. */
 export function useTimelineEndPin({
   listRef,
   scrollNode,
@@ -32,10 +24,7 @@ export function useTimelineEndPin({
   useEffect(() => {
     const content = scrollNode?.firstElementChild;
     if (!scrollNode || !content || !enabled) return;
-    // Follow turns off through a React commit. Stop pinning synchronously when
-    // the viewport releases follow (e.g. upward wheel/key before scrollTop moves)
-    // as well as when a scroll carries the view up, so a ResizeObserver tick in
-    // that frame never snaps the viewport back to the bottom.
+    // Release the pin synchronously on upward navigation so a resize cannot snap back before React commits.
     let released = false;
     let followReleased = false;
     const stopFollowReleased = viewport?.onFollowReleased(() => {

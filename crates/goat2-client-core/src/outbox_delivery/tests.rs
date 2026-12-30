@@ -5,7 +5,7 @@ use crate::outbox_delivery::{
     OutboxUploadedAttachment, OutboxWaitReason, RetryPolicy, UPLOAD_RETRY_EXHAUSTED_MESSAGE,
 };
 
-fn req(
+pub(super) fn req(
     entry_id: &str,
     client_req_id: &str,
     env: &str,
@@ -25,37 +25,33 @@ fn req(
     }
 }
 
+pub(super) fn thread_message(
+    entry: &str,
+    request: &str,
+    scope: &str,
+    text: &str,
+) -> OutboxEnqueueRequest {
+    req(
+        entry,
+        request,
+        "env-1",
+        scope,
+        OutboxEntryKind::ThreadMessage,
+        text,
+    )
+}
+
 #[test]
 fn idempotent_enqueue_and_ack_prevent_duplicate_sends() {
     let mut engine = OutboxDeliveryEngine::default();
     let first = engine
-        .enqueue(
-            req(
-                "e1",
-                "req-1",
-                "env-1",
-                "thr-1",
-                OutboxEntryKind::ThreadMessage,
-                "hi",
-            ),
-            1_000,
-        )
+        .enqueue(thread_message("e1", "req-1", "thr-1", "hi"), 1_000)
         .unwrap();
     assert!(matches!(first, OutboxEnqueueOutcome::Enqueued { .. }));
 
     // Re-enqueuing same client_request_id while active returns DuplicateIgnored.
     let dup = engine
-        .enqueue(
-            req(
-                "e1-dup",
-                "req-1",
-                "env-1",
-                "thr-1",
-                OutboxEntryKind::ThreadMessage,
-                "hi",
-            ),
-            1_050,
-        )
+        .enqueue(thread_message("e1-dup", "req-1", "thr-1", "hi"), 1_050)
         .unwrap();
     assert!(matches!(
         dup,
@@ -89,17 +85,7 @@ fn idempotent_enqueue_and_ack_prevent_duplicate_sends() {
 
     // Re-enqueuing same client_request_id after delivery is still deduplicated!
     let post_ack_dup = engine
-        .enqueue(
-            req(
-                "e1-late",
-                "req-1",
-                "env-1",
-                "thr-1",
-                OutboxEntryKind::ThreadMessage,
-                "hi",
-            ),
-            1_300,
-        )
+        .enqueue(thread_message("e1-late", "req-1", "thr-1", "hi"), 1_300)
         .unwrap();
     assert!(matches!(
         post_ack_dup,
@@ -114,43 +100,13 @@ fn idempotent_enqueue_and_ack_prevent_duplicate_sends() {
 fn strict_fifo_per_thread_and_concurrent_dispatch_across_threads() {
     let mut engine = OutboxDeliveryEngine::default();
     engine
-        .enqueue(
-            req(
-                "e1",
-                "req-1",
-                "env-1",
-                "thr-A",
-                OutboxEntryKind::ThreadMessage,
-                "first A",
-            ),
-            1_000,
-        )
+        .enqueue(thread_message("e1", "req-1", "thr-A", "first A"), 1_000)
         .unwrap();
     engine
-        .enqueue(
-            req(
-                "e2",
-                "req-2",
-                "env-1",
-                "thr-A",
-                OutboxEntryKind::ThreadMessage,
-                "second A",
-            ),
-            1_010,
-        )
+        .enqueue(thread_message("e2", "req-2", "thr-A", "second A"), 1_010)
         .unwrap();
     engine
-        .enqueue(
-            req(
-                "e3",
-                "req-3",
-                "env-1",
-                "thr-B",
-                OutboxEntryKind::ThreadMessage,
-                "first B",
-            ),
-            1_020,
-        )
+        .enqueue(thread_message("e3", "req-3", "thr-B", "first B"), 1_020)
         .unwrap();
 
     // First dispatch takes head of thr-A (e1) AND head of thr-B (e3), holding e2 behind e1!
@@ -247,17 +203,7 @@ fn bounded_exponential_backoff_and_max_attempts_transition_to_failed_permanent()
 fn socket_reconnect_requeues_stale_in_flight_and_ignores_stale_generation_failures() {
     let mut engine = OutboxDeliveryEngine::default();
     engine
-        .enqueue(
-            req(
-                "e1",
-                "req-rc",
-                "env-1",
-                "thr-1",
-                OutboxEntryKind::ThreadMessage,
-                "hello",
-            ),
-            1_000,
-        )
+        .enqueue(thread_message("e1", "req-rc", "thr-1", "hello"), 1_000)
         .unwrap();
 
     // Dispatched on socket gen 1.
@@ -303,17 +249,7 @@ fn cancel_edit_before_send_migration_gate_and_tombstone_floor() {
     // Migration gate blocks enqueue & dispatch when incomplete.
     engine.set_migration_cleanup_complete(false);
     assert!(matches!(
-        engine.enqueue(
-            req(
-                "e0",
-                "req-0",
-                "env-1",
-                "thr-1",
-                OutboxEntryKind::ThreadMessage,
-                "blocked"
-            ),
-            1_000
-        ),
+        engine.enqueue(thread_message("e0", "req-0", "thr-1", "blocked"), 1_000),
         Err(OutboxDeliveryError::MigrationCleanupPending)
     ));
     engine.set_migration_cleanup_complete(true);
@@ -337,14 +273,7 @@ fn cancel_edit_before_send_migration_gate_and_tombstone_floor() {
     // Edit-before-send works while Queued (attempt_count == 0).
     engine
         .enqueue(
-            req(
-                "e-edit",
-                "req-edit",
-                "env-1",
-                "thr-1",
-                OutboxEntryKind::ThreadMessage,
-                "draft",
-            ),
+            thread_message("e-edit", "req-edit", "thr-1", "draft"),
             1_100,
         )
         .unwrap();
@@ -539,17 +468,7 @@ fn snapshot_round_trip_reconciles_in_flight_and_edit_reservations_and_preserves_
 
     // 1. Delivered entry -> acked ledger.
     engine
-        .enqueue(
-            req(
-                "e-ack",
-                "req-ack",
-                "env-1",
-                "thr-1",
-                OutboxEntryKind::ThreadMessage,
-                "done",
-            ),
-            1_000,
-        )
+        .enqueue(thread_message("e-ack", "req-ack", "thr-1", "done"), 1_000)
         .unwrap();
     engine
         .take_ready_for_dispatch("env-1", 4, 1_010, 4)
@@ -559,14 +478,7 @@ fn snapshot_round_trip_reconciles_in_flight_and_edit_reservations_and_preserves_
     // 2. Attempted + cancelled entry -> retired fence.
     engine
         .enqueue(
-            req(
-                "e-ret",
-                "req-ret",
-                "env-1",
-                "thr-1",
-                OutboxEntryKind::ThreadMessage,
-                "cancelled",
-            ),
+            thread_message("e-ret", "req-ret", "thr-1", "cancelled"),
             1_030,
         )
         .unwrap();
@@ -579,14 +491,7 @@ fn snapshot_round_trip_reconciles_in_flight_and_edit_reservations_and_preserves_
     // 3. In-flight entry at crash time.
     engine
         .enqueue(
-            req(
-                "e-inflight",
-                "req-inflight",
-                "env-1",
-                "thr-2",
-                OutboxEntryKind::ThreadMessage,
-                "mid-send",
-            ),
+            thread_message("e-inflight", "req-inflight", "thr-2", "mid-send"),
             1_070,
         )
         .unwrap();
@@ -597,14 +502,7 @@ fn snapshot_round_trip_reconciles_in_flight_and_edit_reservations_and_preserves_
     // 4. Queued entry with an ephemeral composer edit reservation.
     engine
         .enqueue(
-            req(
-                "e-editing",
-                "req-editing",
-                "env-1",
-                "thr-3",
-                OutboxEntryKind::ThreadMessage,
-                "editing",
-            ),
+            thread_message("e-editing", "req-editing", "thr-3", "editing"),
             1_090,
         )
         .unwrap();
@@ -643,17 +541,7 @@ fn snapshot_round_trip_reconciles_in_flight_and_edit_reservations_and_preserves_
     // Acked dedup, retired fence, and tombstone floor all survived restoration.
     assert!(matches!(
         restored
-            .enqueue(
-                req(
-                    "e-ack-2",
-                    "req-ack",
-                    "env-1",
-                    "thr-1",
-                    OutboxEntryKind::ThreadMessage,
-                    "dup",
-                ),
-                2_010,
-            )
+            .enqueue(thread_message("e-ack-2", "req-ack", "thr-1", "dup"), 2_010,)
             .unwrap(),
         OutboxEnqueueOutcome::DuplicateIgnored {
             status: OutboxEntryStatus::Delivered,
@@ -662,14 +550,7 @@ fn snapshot_round_trip_reconciles_in_flight_and_edit_reservations_and_preserves_
     ));
     assert!(matches!(
         restored.enqueue(
-            req(
-                "e-ret-2",
-                "req-ret",
-                "env-1",
-                "thr-1",
-                OutboxEntryKind::ThreadMessage,
-                "reuse",
-            ),
+            thread_message("e-ret-2", "req-ret", "thr-1", "reuse"),
             2_020,
         ),
         Err(OutboxDeliveryError::Contract(

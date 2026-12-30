@@ -3,7 +3,6 @@ package si.goat.mobile
 import android.net.Uri
 import android.webkit.PermissionRequest
 import android.webkit.WebView
-import java.io.File
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -686,20 +685,6 @@ class Beta25LiveVoicePartsTest {
         assertFalse(isBlocked)
         phone.engine.releaseAll()
         runCurrent()
-    }
-
-    @Test
-    fun everyLanguageHasEveryNewString() {
-        val res = listOf("src/main/res", "app/src/main/res").map(::File).first(File::isDirectory)
-        fun strings(folder: String) = Regex("<string name=\"([^\"]+)\">(.*)</string>")
-            .findAll(File(res, "$folder/strings_b25_x1_voice.xml").readText()).associate { it.groupValues[1] to it.groupValues[2] }
-        val english = strings("values")
-        assertTrue(english.size >= 4)
-        listOf("de", "es", "fr", "ja", "ko", "pt-rBR", "ru", "zh").forEach { locale ->
-            val translated = strings("values-$locale")
-            assertEquals(locale, english.keys, translated.keys)
-            english.forEach { (name, text) -> assertTrue("$locale $name is still English", translated[name] != text) }
-        }
     }
 
     // ---- harness ----

@@ -10,7 +10,7 @@ import type { ConnectionState, Transport } from '../host/transport'
 import type { ClientFrame, DiffFileStat, HostFrame, ThreadCard } from '../host/wire'
 import { V1Boundary } from '../V1Boundary'
 import { V1ChangesSurface } from '../changes/V1ChangesSurface'
-import { collectGarbage, frames, longTaskRecorder, startProfile } from './mainThreadProbe'
+import { collectGarbage, frames, longTaskRecorder, startProfile } from '../test/mainThreadProbe'
 
 vi.setConfig({ testTimeout: 120_000, expect: { poll: { timeout: 60_000, interval: 10 } } })
 

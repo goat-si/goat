@@ -1,7 +1,6 @@
 import type { SourceControlIcon } from "@goat2/client/forge-definitions";
 import { useId, type SVGProps } from "react";
 
-/** Draws a host's mark from its definition's artwork. */
 export function SourceControlIconArtwork({
   icon,
   ...props

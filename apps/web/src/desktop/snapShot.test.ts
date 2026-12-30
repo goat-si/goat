@@ -68,14 +68,31 @@ function sampleCapture(overrides: Partial<SnapShotCaptureSuccess> = {}): SnapSho
   };
 }
 
-beforeEach(() => {
+function macDesktop(methods: Omit<SnapShotBridge, "platform">): SnapShotBridge {
+  return { platform: "darwin", ...methods };
+}
+
+function captured(source: "shortcut" | "composer", result: SnapShotCaptureSuccess) {
+  handleIncomingSnapShotEvent({ type: "captured", source, result });
+}
+
+function mountComposer() {
+  const received: DesktopSnapShotCaptureResult[] = [];
+  const unregister = registerActiveSnapShotComposer((result) => {
+    received.push(result);
+  });
+  return { received, unregister };
+}
+
+function resetDesktop() {
   delete (window as { goat2Desktop?: unknown }).goat2Desktop;
   resetSnapShotStoreForTest();
-});
+}
+
+beforeEach(resetDesktop);
 
 afterEach(() => {
-  delete (window as { goat2Desktop?: unknown }).goat2Desktop;
-  resetSnapShotStoreForTest();
+  resetDesktop();
   vi.restoreAllMocks();
 });
 
@@ -98,13 +115,14 @@ describe("desktop/snapShot store & helpers", () => {
   });
 
   it("formats structured SnapShot context blocks cleanly for full and partial metadata", () => {
+    const capturedAt = "2026-12-02T14:22:57.000Z";
     expect(
       formatSnapShotContextBlock({
         appName: "Safari",
         windowTitle: "GOAT Docs",
         bundleId: "com.apple.Safari",
         accessibilitySummary: "Address bar focused",
-        capturedAt: "2026-12-02T14:22:57.000Z",
+        capturedAt,
       }),
     ).toBe(
       [
@@ -116,18 +134,8 @@ describe("desktop/snapShot store & helpers", () => {
       ].join("\n"),
     );
 
-    expect(
-      formatSnapShotContextBlock({
-        appName: "Terminal",
-        capturedAt: "2026-12-02T14:22:57.000Z",
-      }),
-    ).toBe("[SnapShot Context]\nApp: Terminal");
-
-    expect(
-      formatSnapShotContextBlock({
-        capturedAt: "2026-12-02T14:22:57.000Z",
-      }),
-    ).toBe("[SnapShot Context · 2026-12-02T14:22:57.000Z]");
+    expect(formatSnapShotContextBlock({ appName: "Terminal", capturedAt })).toBe("[SnapShot Context]\nApp: Terminal");
+    expect(formatSnapShotContextBlock({ capturedAt })).toBe("[SnapShot Context · 2026-12-02T14:22:57.000Z]");
   });
 
   it("formats shortcut labels for macOS glyphs and non-macOS text", () => {
@@ -172,11 +180,10 @@ describe("desktop/snapShot store & helpers", () => {
     });
 
     resetSnapShotStoreForTest();
-    const macBridge: SnapShotBridge = {
-      platform: "darwin",
+    const macBridge = macDesktop({
       captureMacSnapShot: vi.fn(async () => sampleCapture()),
       getSnapShotState: vi.fn(async () => sampleState()),
-    };
+    });
     expect(getDesktopSnapShotPlatformInfo(macBridge)).toEqual({
       isDesktop: true,
       isMac: true,
@@ -203,12 +210,7 @@ describe("desktop/snapShot store & helpers", () => {
     const openSystemSettings = vi.fn(async () => true);
     const captureMacSnapShot = vi.fn<NonNullable<SnapShotBridge["captureMacSnapShot"]>>();
 
-    const bridge: SnapShotBridge = {
-      platform: "darwin",
-      captureMacSnapShot,
-      openPermissionGuide,
-      openSystemSettings,
-    };
+    const bridge = macDesktop({ captureMacSnapShot, openPermissionGuide, openSystemSettings });
 
     // 1. Permission denied
     captureMacSnapShot.mockResolvedValueOnce({
@@ -231,12 +233,7 @@ describe("desktop/snapShot store & helpers", () => {
     expect(openSystemSettings).not.toHaveBeenCalled();
 
     // Falls back to openSystemSettings when openPermissionGuide is absent
-    expect(
-      await openSnapShotPermissionSettings("accessibility", {
-        platform: "darwin",
-        openSystemSettings,
-      }),
-    ).toBe(true);
+    expect(await openSnapShotPermissionSettings("accessibility", macDesktop({ openSystemSettings }))).toBe(true);
     expect(openSystemSettings).toHaveBeenCalledWith("accessibility", { self: true });
 
     // 2. Cancelled
@@ -272,11 +269,10 @@ describe("desktop/snapShot store & helpers", () => {
     const updated = sampleState({
       settings: { ...initial.settings, defaultMode: "window" },
     });
-    const bridge: SnapShotBridge = {
-      platform: "darwin",
+    const bridge = macDesktop({
       getSnapShotState: vi.fn(async () => initial),
       updateSnapShotSettings: vi.fn(async () => updated),
-    };
+    });
 
     expect(await refreshSnapShotState(bridge)).toEqual(initial);
     expect(getSnapShotUiState().state).toEqual(initial);
@@ -285,12 +281,11 @@ describe("desktop/snapShot store & helpers", () => {
     expect(res).toEqual({ ok: true, state: updated });
     expect(getSnapShotUiState().state?.settings.defaultMode).toBe("window");
 
-    const failingBridge: SnapShotBridge = {
-      platform: "darwin",
+    const failingBridge = macDesktop({
       updateSnapShotSettings: vi.fn(async () => {
         throw new Error("shortcut rejected");
       }),
-    };
+    });
     const errRes = await updateDesktopSnapShotSettings({ shortcut: "Bad" }, failingBridge);
     expect(errRes).toEqual({ ok: false, message: "shortcut rejected" });
     expect(getSnapShotUiState().status).toBe("error");
@@ -298,67 +293,40 @@ describe("desktop/snapShot store & helpers", () => {
   });
 
   it("delivers shortcut captures to active composer stack, queues pending captures when unmounted, and ignores duplicate composer events", () => {
-    const firstCapture = sampleCapture({
-      context: { appName: "Terminal", capturedAt: "2026-12-02T14:25:00.000Z" },
-    });
-    const secondCapture = sampleCapture({
-      context: { appName: "Finder", capturedAt: "2026-12-02T14:26:00.000Z" },
-    });
-    const thirdCapture = sampleCapture({
-      context: { appName: "Safari", capturedAt: "2026-12-02T14:27:00.000Z" },
-    });
+    const capture = (appName: string, capturedAt: string) => sampleCapture({ context: { appName, capturedAt } });
+    const firstCapture = capture("Terminal", "2026-12-02T14:25:00.000Z");
+    const secondCapture = capture("Finder", "2026-12-02T14:26:00.000Z");
+    const thirdCapture = capture("Safari", "2026-12-02T14:27:00.000Z");
 
     // No composer mounted: shortcut capture queues in pendingDeliveries
-    handleIncomingSnapShotEvent({
-      type: "captured",
-      source: "shortcut",
-      result: firstCapture,
-    });
+    captured("shortcut", firstCapture);
     expect(getSnapShotUiState().pendingDeliveries).toEqual([firstCapture]);
     expect(getSnapShotUiState().feedbackMessage).toBe(
       "Snapshot captured — open a thread to attach it.",
     );
 
     // Parent composer mounts -> immediately flushes pendingDeliveries
-    const parentReceived: DesktopSnapShotCaptureResult[] = [];
-    const unregisterParent = registerActiveSnapShotComposer((result) => {
-      parentReceived.push(result);
-    });
-    expect(parentReceived).toEqual([firstCapture]);
+    const parent = mountComposer();
+    expect(parent.received).toEqual([firstCapture]);
     expect(getSnapShotUiState().pendingDeliveries).toEqual([]);
 
     // Side composer mounts on top of parent -> receives next shortcut capture
-    const sideReceived: DesktopSnapShotCaptureResult[] = [];
-    const unregisterSide = registerActiveSnapShotComposer((result) => {
-      sideReceived.push(result);
-    });
-    handleIncomingSnapShotEvent({
-      type: "captured",
-      source: "shortcut",
-      result: secondCapture,
-    });
-    expect(sideReceived).toEqual([secondCapture]);
-    expect(parentReceived).toEqual([firstCapture]);
+    const side = mountComposer();
+    captured("shortcut", secondCapture);
+    expect(side.received).toEqual([secondCapture]);
+    expect(parent.received).toEqual([firstCapture]);
 
     // Unmounting side composer restores parent composer as active target
-    unregisterSide();
-    handleIncomingSnapShotEvent({
-      type: "captured",
-      source: "shortcut",
-      result: thirdCapture,
-    });
-    expect(parentReceived).toEqual([firstCapture, thirdCapture]);
+    side.unregister();
+    captured("shortcut", thirdCapture);
+    expect(parent.received).toEqual([firstCapture, thirdCapture]);
 
     // source === "composer" updates lastCapture without duplicate delivery to composer handler
-    handleIncomingSnapShotEvent({
-      type: "captured",
-      source: "composer",
-      result: secondCapture,
-    });
-    expect(parentReceived).toHaveLength(2);
+    captured("composer", secondCapture);
+    expect(parent.received).toHaveLength(2);
     expect(getSnapShotUiState().lastCapture?.context?.appName).toBe("Finder");
 
-    unregisterParent();
+    parent.unregister();
   });
 
   it("plays Web Audio feedback when playSound is enabled, stays silent when disabled, and preserves capturing status across overlapping state refresh", async () => {
@@ -396,34 +364,24 @@ describe("desktop/snapShot store & helpers", () => {
     Object.defineProperty(window, "AudioContext", { configurable: true, writable: true, value: FakeAudioContext });
 
     try {
-      const gate: { release: ((res: DesktopSnapShotCaptureResult) => void) | null } = { release: null };
-      const baseState = {
-        supported: true,
-        platform: "darwin",
-        unsupportedReason: null,
-        screenRecordingStatus: "granted" as const,
-        accessibilityGranted: true,
+      const gate: { release?: (result: DesktopSnapShotCaptureResult) => void } = {};
+      const baseState = sampleState({
         shortcutRegistered: false,
-        shortcutError: null,
-        capturing: false,
-        settings: {
-          enabled: false,
-          shortcut: "CommandOrControl+Shift+2",
-          includeAccessibility: true,
-          defaultMode: "interactive" as const,
-          playSound: true,
-        },
-      };
-      const bridge = {
-        platform: "darwin",
+        settings: { ...sampleState().settings, enabled: false },
+      });
+      const bridge = macDesktop({
         getSnapShotState: vi.fn().mockResolvedValue(baseState),
-        captureMacSnapShot: vi.fn(
-          () =>
-            new Promise<DesktopSnapShotCaptureResult>((resolve) => {
-              gate.release = resolve;
-            }),
-        ),
-      };
+        captureMacSnapShot: vi.fn(() => new Promise<DesktopSnapShotCaptureResult>((resolve) => {
+          gate.release = resolve;
+        })),
+      });
+      const captureWithoutContext = (): SnapShotCaptureSuccess => ({
+        ok: true,
+        mimeType: "image/png",
+        mode: "interactive",
+        byteLength: 12,
+        base64: PNG_HEADER_BASE64,
+      });
 
       const capturePromise = captureDesktopSnapShot({ mode: "interactive" }, bridge);
       expect(getSnapShotUiState().status).toBe("capturing");
@@ -432,13 +390,7 @@ describe("desktop/snapShot store & helpers", () => {
       await refreshSnapShotState(bridge);
       expect(getSnapShotUiState().status).toBe("capturing");
 
-      gate.release?.({
-        ok: true,
-        mimeType: "image/png",
-        mode: "interactive",
-        byteLength: 12,
-        base64: "iVBORw0KGgo=",
-      });
+      gate.release?.(captureWithoutContext());
       await capturePromise;
       expect(getSnapShotUiState().status).toBe("captured");
       expect(audioCtxCreated).toBe(1);
@@ -448,16 +400,9 @@ describe("desktop/snapShot store & helpers", () => {
         type: "state",
         state: { ...baseState, settings: { ...baseState.settings, playSound: false } },
       });
-      const silentBridge = {
-        platform: "darwin",
-        captureMacSnapShot: vi.fn().mockResolvedValue({
-          ok: true,
-          mimeType: "image/png",
-          mode: "interactive",
-          byteLength: 12,
-          base64: "iVBORw0KGgo=",
-        }),
-      };
+      const silentBridge = macDesktop({
+        captureMacSnapShot: vi.fn().mockResolvedValue(captureWithoutContext()),
+      });
       await captureDesktopSnapShot({ mode: "interactive" }, silentBridge);
       expect(audioCtxCreated).toBe(1);
     } finally {
@@ -484,17 +429,9 @@ describe("SnapShot copy in another language", () => {
   it("keeps translated snapshot size units and decimal precision in French", async () => {
     setWebLocaleForTest("fr");
     await loadWebLocale("fr");
-    handleIncomingSnapShotEvent({
-      type: "captured",
-      source: "composer",
-      result: sampleCapture({ byteLength: Math.round(1.5 * 1024 * 1024) }),
-    });
+    captured("composer", sampleCapture({ byteLength: Math.round(1.5 * 1024 * 1024) }));
     expect(getSnapShotUiState().feedbackMessage).toContain("1,50 Mo");
-    handleIncomingSnapShotEvent({
-      type: "captured",
-      source: "composer",
-      result: sampleCapture({ byteLength: 2048 }),
-    });
+    captured("composer", sampleCapture({ byteLength: 2048 }));
     expect(getSnapShotUiState().feedbackMessage).toContain("2,0 Ko");
   });
 });

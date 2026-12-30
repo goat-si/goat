@@ -7,6 +7,9 @@ let xcframeworkPath = packageDir.appendingPathComponent("Vendor/GoatClientCoreFF
 let uniffiSwiftPath = packageDir.appendingPathComponent("Vendor/GoatClientCore/GoatClientCore.swift").path
 let hasLocalGoatClientCore = FileManager.default.fileExists(atPath: xcframeworkPath)
     && FileManager.default.fileExists(atPath: uniffiSwiftPath)
+// The tests run on macOS. They use the core when the xcframework was built with a macOS slice (build-goat-pen-rs.sh macos, or ios --with-macos).
+let hasMacOSCore = FileManager.default.fileExists(atPath: xcframeworkPath + "/macos-arm64")
+let corePlatforms: [Platform] = hasMacOSCore ? [.iOS, .macOS] : [.iOS]
 
 // Xcode does not pass the settings in project.yml to package targets, so the Release size optimization is repeated here.
 // Debug and swift test keep their fast builds.
@@ -35,7 +38,7 @@ if hasLocalGoatClientCore {
     packageTargets.append(
         .target(
             name: "GoatClientCore",
-            dependencies: [.target(name: "GoatClientCoreFFI", condition: .when(platforms: [.iOS]))],
+            dependencies: [.target(name: "GoatClientCoreFFI", condition: .when(platforms: corePlatforms))],
             path: "Vendor/GoatClientCore",
             swiftSettings: [
                 .swiftLanguageMode(.v5),
@@ -43,7 +46,7 @@ if hasLocalGoatClientCore {
             ]
         )
     )
-    coreDependencies.append(.target(name: "GoatClientCore", condition: .when(platforms: [.iOS])))
+    coreDependencies.append(.target(name: "GoatClientCore", condition: .when(platforms: corePlatforms)))
 }
 
 var coreExcludes: [String] = [

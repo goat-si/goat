@@ -1,7 +1,7 @@
 package si.goat.mobile.features.settings.provideraccounts
 
+import si.goat.mobile.core.rpc.freshCid
 import java.lang.ref.WeakReference
-import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -199,8 +199,6 @@ internal class LiveProviderAuthClient(
             }
         }
     }
-
-    private fun freshCid(): String = "crq-${UUID.randomUUID()}"
 
     fun syncSnapshots(): Map<String, ProviderEnvironmentSnapshot> {
         val ws = runtime.workspaceFlow.value

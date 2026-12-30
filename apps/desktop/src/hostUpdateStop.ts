@@ -1,5 +1,3 @@
-// The host's part of a full desktop update (HostSupervisor.stopForUpdate): the app is about to quit into the new version,
-// so its host stops now, whether this app started it or is only attached to it. Loaded only then. No Electron imports.
 import { healthOf, readHostRecord } from "./hostAttach.ts";
 import { sleep } from "./hostProcessGroup.ts";
 import { requestAttachedStop, sendStop, updateReplacement, waitForAttachedEnd } from "./hostReplacement.ts";
@@ -8,7 +6,6 @@ import type { HostStopResult, HostSupervisorOptions } from "./hostSupervisorCont
 export interface UpdateStopRequest {
   readonly options: HostSupervisorOptions;
   readonly ownerId: string;
-  /** Release tag of the version the app updates to. */
   readonly target: string;
   readonly force: boolean;
   /** Nobody watches: the host refuses a forced stop while it installs something. */
@@ -16,11 +13,9 @@ export interface UpdateStopRequest {
   readonly attachedPid: () => number | null;
   /** A lookup for a running host is under way: not attached now does not mean that none runs. */
   readonly looking: () => boolean;
-  /** The ready host this app started, or null. */
   readonly owned: { readonly pid: number; readonly token: string | null } | null;
   readonly stillOurs: () => boolean;
   readonly attachedWork: () => Promise<{ readonly busyThreads: number } | null>;
-  /** The host accepted the stop; called before anything else can react to it going away. */
   readonly accepted: (attached: boolean) => void;
 }
 
@@ -50,8 +45,7 @@ async function stopAttached(request: UpdateStopRequest): Promise<HostStopResult>
   if (stop.kind === "refused") {
     options.log?.(`the attached host was not stopped for the update: ${stop.reason}`);
     if (!stop.foreign) return { kind: "refused", reason: stop.reason };
-    // Not this app's to stop, or newer than the update. Idle, it does not hold the app's update back; on Windows the update helper ends the
-    // host of this install folder itself, so a person who agreed to stop the work gets the full update there too.
+    // The Windows update helper can stop this installation's host itself after the user consents.
     const work = await attachedWork();
     if (work?.busyThreads === 0 || (force && process.platform === "win32")) return { kind: "none" };
     return force || work === null ? { kind: "refused", reason: stop.reason } : { kind: "busy", busyThreads: work.busyThreads };
@@ -62,8 +56,7 @@ async function stopAttached(request: UpdateStopRequest): Promise<HostStopResult>
   return { kind: "stopped" };
 }
 
-/** The stop of the ready host this app spawned, right before an update quits the app. Idle: the host closes run
- * admission while it tests idle, so a run starting after a UI count cannot be lost. */
+// Only the host can check idle atomically with closing admission to new runs.
 async function stopOwned(owned: {
   readonly dataDir: string;
   readonly pid: number;

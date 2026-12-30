@@ -41,6 +41,14 @@ internal object DirectPenHttpMediaUniFfi {
             service.uploadBytes(requestJson, body, null, completion(onSuccess, onFailure))
         }
 
+        override fun uploadFile(
+            requestJson: String,
+            onSuccess: (String) -> Unit,
+            onFailure: (String) -> Unit,
+        ) {
+            service.upload(requestJson, completion(onSuccess, onFailure))
+        }
+
         override fun registerMediaProxyRoute(
             requestJson: String,
             onSuccess: (String) -> Unit,
@@ -55,6 +63,10 @@ internal object DirectPenHttpMediaUniFfi {
 
         override fun cancel(requestId: String) {
             service.cancel(requestId)
+        }
+
+        override fun evict() {
+            service.evict()
         }
 
         private fun completion(

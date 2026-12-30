@@ -1,8 +1,5 @@
-// N-2 cross-device dismiss: the desktop main process owns the OS notifications the renderer asks for, so they
-// outlive a renderer reload (clicks still land, a dismissal still closes them) and Electron never garbage-collects a
-// shown notification (which drops its click). Pure: Electron's Notification comes in through `create`.
+// Main retains notifications across renderer reloads because garbage collection drops pending clicks.
 
-/** What the renderer asks main to show (validated by desktopNotificationIpc.ts). */
 export interface DesktopNotificationRequest {
   readonly id: string;
   readonly title: string;
@@ -25,19 +22,13 @@ export interface DesktopNotificationLike {
 export interface DesktopNotificationDeps {
   readonly platform: NodeJS.Platform;
   readonly create: (request: DesktopNotificationRequest) => DesktopNotificationLike;
-  /** A click: the request it belongs to and the renderer that asked (by webContents id). */
   readonly onClick: (request: DesktopNotificationRequest, ownerId: number) => void;
   readonly log?: (message: string) => void;
 }
 
-/** Retained notifications at most; the oldest goes first. */
 export const MAX_RETAINED_NOTIFICATIONS = 64;
 
-/**
- * Electron's Notification options for a request. Linux gets the app icon file: notification servers other than GNOME
- * show no icon without one, and the tarball's desktop entry names an icon theme entry that is not installed. Windows
- * takes the icon from the AppUserModelID registration and macOS from the bundle.
- */
+// Some Linux notification servers require an icon file. The tarball has no installed theme icon.
 export function electronNotificationOptions(
   request: DesktopNotificationRequest,
   platform: NodeJS.Platform,
@@ -125,7 +116,6 @@ export function createDesktopNotificationService(deps: DesktopNotificationDeps) 
     close(id: string): void {
       closeEntry(id);
     },
-    /** Closes the thread's retained notifications of one kind (asks, or replies and completions). */
     dismiss(threadId: string, kind: "ask" | "other"): number {
       let closed = 0;
       for (const [id, entry] of [...retained]) {

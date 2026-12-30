@@ -5,6 +5,7 @@ use super::super::outcome::{lost_channel, refused};
 use super::super::pierce::{self, CLOSED_SHADOW_ID_OFFSET};
 use super::super::scripts;
 use super::super::tab::{FrameScope, OpError, TabHandle};
+use super::dispatch::RICH_EDITORS;
 use super::{Effect, Target, expired, resolve_clicked, resolve_element};
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -15,6 +16,27 @@ const MAX_FRAME_HOPS: usize = 8;
 /// A frame of another process scrolls the page around it a moment after its own scroll was answered.
 const OUTER_SCROLL_SETTLE: Duration = Duration::from_millis(500);
 const OUTER_SCROLL_POLL: Duration = Duration::from_millis(25);
+/// How long a page may take to put the focus into a field that was clicked.
+const FOCUS_SETTLE: Duration = Duration::from_millis(100);
+
+/// Whether the keyboard goes to a text field or to the editor around it. True for anything else: a canvas or a
+/// custom control may keep its focus elsewhere.
+pub(crate) const HOLDS_FOCUS_FN: &str = r#"(function(args, node) {
+  var ref = node ? null : globalThis.__goat2_isolated_reg__.idToEl.get(args.backendNodeId);
+  var el = node || (ref instanceof WeakRef ? ref.deref() : ref);
+  if (el && el.nodeType === 3) el = el.parentElement;
+  if (!el || !el.isConnected) return false;
+  var field = el.tagName === "INPUT" || el.tagName === "TEXTAREA";
+  var editor = field ? null : el.closest(args.editors);
+  if (!editor && !field && !el.isContentEditable) return true;
+  var at = el.getRootNode().activeElement;
+  if (!at || !((editor || el).contains(at) || (el.isContentEditable && at.isContentEditable && at.contains(el)))) return false;
+  for (var win = el.ownerDocument.defaultView; win && win !== window; win = win.parent) {
+    var frame = win.frameElement;
+    if (frame && frame.getRootNode().activeElement !== frame) return false;
+  }
+  return true;
+})"#;
 
 /// The click a target is hit-tested for.
 #[derive(Clone, Copy, Debug)]
@@ -148,6 +170,26 @@ pub(super) struct Landing {
 }
 
 impl Landing {
+    /// Whether the keys typed now reach the element. A page may move the focus a moment after the click. An answer
+    /// that does not come counts as no.
+    pub(super) async fn holds_focus(&self) -> bool {
+        let Some(element) = self.element else {
+            return true;
+        };
+        let until = (Instant::now() + FOCUS_SETTLE).min(self.on.deadline);
+        loop {
+            let args = json!({"editors": RICH_EDITORS});
+            let held = element.call(&self.on, HOLDS_FOCUS_FN, args).await;
+            if matches!(held, Ok(Value::Bool(true))) {
+                return true;
+            }
+            if Instant::now() >= until {
+                return false;
+            }
+            tokio::time::sleep(OUTER_SCROLL_POLL).await;
+        }
+    }
+
     /// Reads the element's point again where it is now, after something else scrolled the page. False when it is
     /// no longer in view.
     pub(super) async fn refresh(&mut self) -> bool {
@@ -324,6 +366,24 @@ async fn closed_verdict(
         "not_in_viewport" => Some(("not_in_viewport", false)),
         _ => None,
     }
+}
+
+/// [resolve_point] for an input that types: the click that focuses the target must land on it. Unlike a click it
+/// never reaches a sensitive field of a child frame.
+pub(super) async fn resolve_typed(
+    handle: &TabHandle,
+    target: &Target,
+    effect: &mut Effect,
+) -> Result<Landing, Value> {
+    if matches!(target, Target::Point(..) | Target::ScreenshotPoint(..)) {
+        return resolve_point(handle, target, None, effect).await;
+    }
+    let (on, id) = resolve_element(handle, target).await?;
+    let hit = HitTest {
+        button: "left",
+        file_input: false,
+    };
+    resolve_point(&on, &Target::Ref(id), Some(hit), effect).await
 }
 
 /// The landing point of a target; scrolling an element into view starts the effect. With hit the target must

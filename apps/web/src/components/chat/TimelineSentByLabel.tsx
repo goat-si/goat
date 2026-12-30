@@ -29,13 +29,9 @@ export type SentBySender =
   /** Delivered without a sender, such as a send from another machine. */
   | { readonly kind: "unrecorded" };
 
-/**
- * A message another thread's agent sent into this one: that bot's or thread's row, with the message below when opened.
- * Open goes to the call that sent it; a bot opens its own chat. A thread that cannot be opened says why.
- */
+/** Open jumps to the sending call unless the sender is a bot, which opens its own chat. */
 export function AgentMessageRow(props: {
   readonly sender: SentBySender;
-  /** The sender's bot when its thread belongs to one. */
   readonly bot: BotIdentity | null;
   /** The thread the log names as the sender, on the bot's machine. */
   readonly senderThreadId: ThreadId | null;

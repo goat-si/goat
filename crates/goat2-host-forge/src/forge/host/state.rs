@@ -18,18 +18,15 @@ fn source_error(failure: SourceFailure) -> ForgeHostError {
 }
 
 impl ForgeHost {
-    /// True when this host has a forge service configured and wired (`host_status.forge`,
-    /// PART1.md split-feature capability switch).
+    /// Whether `host_status.forge` can advertise a configured service.
     pub fn serves_forge(&self) -> bool {
         self.service.is_some()
     }
 
-    /// The folder a call that names its pull request runs from: `cwd` when it is a folder on this
-    /// host, else the host's data folder. The host's own forge logins and stored credentials resolve
-    /// there without a checkout, as they do for provider status and the glab login.
+    /// Run named PR requests from a local `cwd` or fall back to the data folder, where host
+    /// credentials resolve without a checkout.
     pub async fn credential_context_cwd(&self, cwd: &Path) -> PathBuf {
-        // The data folder itself is this host's by definition: no disk check for it, so links
-        // and watches already moved to the credential context cost nothing on each sweep.
+        // Skip repeated disk probes for watches already using the data folder.
         if cwd == self.data_dir || is_local_folder(cwd).await {
             cwd.to_path_buf()
         } else {
@@ -37,8 +34,7 @@ impl ForgeHost {
         }
     }
 
-    /// [Self::credential_context_cwd] for a sweep nobody asked for. It also answers the data folder while macOS has not
-    /// allowed the external volume of `cwd`: a forge program started there would make macOS ask a person.
+    /// Use the data folder for unattended reads that would prompt for macOS volume access.
     pub async fn background_context_cwd(&self, cwd: &Path) -> PathBuf {
         if goat2_engine_api::external_volume::background_may_read(cwd) {
             self.credential_context_cwd(cwd).await
@@ -47,9 +43,8 @@ impl ForgeHost {
         }
     }
 
-    /// True when headless PR discovery may call `pr_driver` (true whenever a forge service is
-    /// configured or a test injected an explicit PR driver; false on isolated default test hosts
-    /// so unit tests never spawn ambient `gh`).
+    /// Headless discovery needs a service or injected PR driver to avoid ambient `gh` in
+    /// isolation.
     pub fn can_discover_prs(&self) -> bool {
         self.service.is_some() || self.has_explicit_pr_driver
     }
@@ -66,9 +61,8 @@ impl ForgeHost {
         self.credentials.clone()
     }
 
-    /// GitHub App sign-in for this host (Settings frame `forge_github_app`; lane F's lookup order
-    /// may use [GithubAppCredentials::source_for_host]). None only when the credential store is
-    /// unavailable or a test config leaves it off.
+    /// Sign-in for `forge_github_app` and [GithubAppCredentials::source_for_host]. Absent if the
+    /// store is unavailable or disabled in tests.
     pub fn github_app(&self) -> Option<&GithubAppCredentials> {
         self.github_app.as_ref()
     }
@@ -85,9 +79,8 @@ impl ForgeHost {
         self.pr_refresh_tx.subscribe()
     }
 
-    /// Advance the host-wide PR refresh epoch and notify `subscribe_pull_request_refreshes`
-    /// subscribers (v1 `PullRequestService.subscribeRefreshes`). Uses `send_modify` so updates
-    /// are strictly serialized and retained even when zero receivers are currently subscribed.
+    /// Serialize updates with `send_modify` to retain the epoch even without receivers (v1
+    /// `PullRequestService.subscribeRefreshes`).
     pub fn bump_refresh_epoch(&self) -> u64 {
         let mut next = 0;
         self.pr_refresh_tx.send_modify(|epoch| {
@@ -99,15 +92,14 @@ impl ForgeHost {
         next
     }
 
-    /// Cleanly drain and retire the lazy forge-helper child process (if ever started) and every
-    /// native forge backend.
+    /// Shut down all native forge backends.
     pub async fn shutdown(&self) {
         if let Some(router) = &self.router {
             router.shutdown().await;
         }
     }
 
-    /// The publish journal's pending stage, for git_status (lane right panel row 19).
+    /// Pending publish stage for `git_status`.
     pub(super) async fn pending_publish(
         &self,
         cwd: &Path,
@@ -161,8 +153,7 @@ impl ForgeHost {
         self.repo_lock(key)
     }
 
-    /// Resolve a credential source for a scoped `ForgeService` request: the stored credential for
-    /// the host, else the user's GitHub login (GH_TOKEN / `gh auth token`, cli_credentials.rs).
+    /// Prefer stored credentials over provider logins.
     pub(super) async fn resolve_credential_source(
         &self,
         host: Option<&str>,
@@ -173,8 +164,7 @@ impl ForgeHost {
             .map_err(source_error)
     }
 
-    /// The credential source for `(host, repository)` and the snapshot to use now. A CLI login is
-    /// read once: the snapshot its resolution read (or `sweep` holds) is the one returned.
+    /// Reuse the CLI snapshot from selection or `sweep` to avoid a second login read.
     pub(super) async fn resolve_credential_snapshot(
         &self,
         host: &str,
@@ -203,8 +193,6 @@ impl ForgeHost {
         Ok((source, authority))
     }
 
-    /// The selected source, its authority, and the snapshot when selecting it already read a CLI
-    /// login.
     async fn resolve_credential(
         &self,
         host: Option<&str>,
@@ -230,8 +218,8 @@ impl ForgeHost {
                     ));
                 }
             }
-            // Azure DevOps Services hosts: the Azure login only (docs/design/forge-azure-devops.md);
-            // the organization comes from the PR repository and is checked before any child runs.
+            // Validate the organization before spawning Azure CLI
+            // (`docs/design/forge-azure-devops.md`).
             if is_azure_devops_host(&normalized) {
                 return Ok((
                     self.azure_credential_source(&normalized, repository)
@@ -240,8 +228,7 @@ impl ForgeHost {
                     None,
                 ));
             }
-            // A host the user's tea login or Gitea environment names (gitea_credentials.rs). Other
-            // hosts get None here and keep every step below unchanged.
+            // Only hosts named by tea or the Gitea environment qualify.
             if let Some(gitea) = &self.gitea_credentials
                 && let Some(source) = gitea.source_for(&normalized).await
             {
@@ -266,9 +253,8 @@ impl ForgeHost {
                     .await?;
                 return Ok((source, Some(normalized), Some(snapshot)));
             }
-            // The glab login through the side that serves GitLab (the forge helper by default, which
-            // proves the glab binary refuses cross-origin redirects and checks the account before any
-            // token is used: apps/forge-helper/src/drivers/gitlab.ts).
+            // Require cross-origin redirect refusal and account verification for glab (formerly
+            // `apps/forge-helper/src/drivers/gitlab.ts`).
             if let Some(source) = self.router.as_ref().and_then(|router| {
                 router.gitlab_cli_source(
                     self.data_dir.clone(),
@@ -325,9 +311,8 @@ impl ForgeHost {
         ))
     }
 
-    /// The user's CLI login for `(host, repository)`: one snapshot, read now (or held by `sweep`),
-    /// which also reports a missing login with what to run, and the source that reads the login
-    /// again for every later snapshot.
+    /// Return the current or sweep login with a source for fresh snapshots. Missing logins
+    /// include recovery instructions.
     pub(super) async fn cli_credential_source_for(
         &self,
         host: &str,
@@ -369,9 +354,7 @@ impl ForgeHost {
         }
     }
 
-    /// The user's Azure login for 'host' and the organization 'repository' names. One snapshot is
-    /// read first only to report a missing login with what to run; the returned source reads the
-    /// login again for every snapshot.
+    /// Probe the organization's Azure login for actionable errors. Each snapshot rereads it.
     pub(super) async fn azure_credential_source(
         &self,
         host: &str,

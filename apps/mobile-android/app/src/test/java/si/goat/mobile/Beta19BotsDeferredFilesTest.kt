@@ -1,5 +1,6 @@
 package si.goat.mobile
 
+import si.goat.mobile.testsupport.InMemorySecretStore
 import android.util.Base64
 import android.view.View
 import android.view.ViewGroup
@@ -37,7 +38,6 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowDialog
 import org.robolectric.shadows.ShadowLooper
-import java.io.File
 import java.time.ZoneOffset
 import java.util.Locale
 import java.util.concurrent.TimeUnit
@@ -48,7 +48,6 @@ import si.goat.mobile.core.ffi.NativeClientChange
 import si.goat.mobile.core.ffi.NativeRpcOutboundFrame
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
-import si.goat.mobile.core.storage.SecureSecretStore
 import si.goat.mobile.core.transport.LiveGoatCoreClientPairing
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
@@ -91,16 +90,6 @@ import si.goat.mobile.features.threads.find.findExcerpt
 @Config(sdk = [34])
 class Beta19BotsDeferredFilesTest {
 
-    private class InMemorySecretStore : SecureSecretStore {
-        private val map = java.util.concurrent.ConcurrentHashMap<String, String>()
-        override fun getString(key: String): String? = map[key]
-        override fun putString(key: String, value: String): Boolean {
-            map[key] = value
-            return true
-        }
-        override fun remove(key: String): Boolean = map.remove(key) != null
-        override fun contains(key: String): Boolean = map.containsKey(key)
-    }
 
     private val mainDispatcher = UnconfinedTestDispatcher()
 
@@ -300,15 +289,6 @@ class Beta19BotsDeferredFilesTest {
                     .put("defaultModelSelection", sel),
             )
             .toString()
-    }
-
-    private fun readMainSource(relativePath: String): String {
-        val candidates = listOf(
-            File("app/src/main/java/si/goat/mobile/$relativePath"),
-            File("src/main/java/si/goat/mobile/$relativePath"),
-        )
-        return candidates.firstOrNull { it.exists() }?.readText()
-            ?: error("Missing main source: $relativePath")
     }
 
     // ---- S1-P0-14: Descriptor options, Extra High, generation-fenced override, deferred switch UX ----
@@ -1144,10 +1124,6 @@ class Beta19BotsDeferredFilesTest {
             controller.pause().stop().destroy()
         }
 
-        // Verify GoatBotChatChrome delegates to ConversationFindBar (FocusRequester auto-focus + excerpt).
-        val chromeSrc = readMainSource("features/bots/chat/GoatBotChatChrome.kt")
-        assertTrue("GoatBotChatChrome must use ConversationFindBar", chromeSrc.contains("ConversationFindBar("))
-
         // P1-#4 regression: opening Home sheet closes Find AND clears focusedFindMatch so auto-scroll is never stuck.
         assertNotNull(vm.uiState.value.focusedFindMatch)
         vm.openHomeSheet()
@@ -1162,12 +1138,6 @@ class Beta19BotsDeferredFilesTest {
 
     @Test
     fun s2p113_botChatTranscriptSupportsPullToRefreshAndForcesReadPage() = runTest {
-        val transcriptSrc = readMainSource("features/bots/chat/GoatBotChatTranscript.kt")
-        assertTrue(
-            "GoatBotChatTranscript.kt must wire Material 3 PullToRefreshBox",
-            transcriptSrc.contains("PullToRefreshBox"),
-        )
-
         val dispatcher = UnconfinedTestDispatcher(testScheduler)
         val bridge = FakeNativeClientBridge()
         val store = InMemorySecretStore()

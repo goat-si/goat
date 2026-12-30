@@ -1,9 +1,5 @@
-//! Windows restricted-token (`WRITE_RESTRICTED`) fail-closed policy validation.
-//!
-//! On Windows, `CreateRestrictedToken(..., WRITE_RESTRICTED, ...)` evaluates restricting SIDs
-//! ONLY for write access checks; read access checks bypass restricting SIDs. Consequently, a
-//! `WRITE_RESTRICTED` token CANNOT enforce deny-read or credential-mask paths. Any attempt to
-//! use `WRITE_RESTRICTED` when deny-read or masked paths are configured MUST fail closed cleanly.
+//! `CreateRestrictedToken` checks restricting SIDs only for writes under `WRITE_RESTRICTED`. Reject
+//! that mode whenever policy requires read denials or credential masking.
 
 use std::path::{Path, PathBuf};
 

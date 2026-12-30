@@ -1,22 +1,8 @@
 import { webT, useWebT } from "../../i18n/index";
 import { useTimelineThreadId } from "../../timeline/threadContext.ts";
-// Seam (lane P3-F): replaces v1 apps/web/src/components/files/useDirectoryEntries.ts @916b5cc. Same hook, same result
-// shape and the same request rules (at most 4 listings at once, a folder read once until refreshed, a refresh reads the
-// root and marks the rest stale for `revalidate`, an unchanged listing publishes nothing), but listings come from the
-// GOAT 2 host (`workspace_list_entries`) instead of v1's environment RPC atoms.
-// New in GOAT 2 (PRD part3/files.md 4, "watch only open folders"): the hook watches the root plus every folder the tree
-// has open and listed (`subscribe_workspace`). It learns which folders are open from v1's own expansion record
-// (fileTreeExpansion.ts readExpandedDirectories, written by FileBrowserPanel on every expand and collapse) each time
-// the tree draws rows (`revalidate`), keeping only folders whose every ancestor is open too (Pierre keeps a child's
-// open flag when its parent folds). That record keeps the 100 open folders nearest the root; deeper open folders are
-// read again by Refresh. A folder that leaves the watch is marked stale, so it is read again when it shows again.
-// Host-driven reads (`workspace_watching`, `workspace_changed`) do not spin the refresh button. A refused watch shows
-// as the panel's error ("Live updates stopped"), and Refresh subscribes again; a folder the host could not watch is
-// marked stale.
-// Also new: `gitStatus`, the workspace's changed paths for the tree's git colours (PRD part3/files.md; v1's tree only
-// dimmed ignored files). Asked of the host (`workspace_git_status`) after the root is read, on Refresh and after a
-// watched folder changes (a burst asks once). A failed ask keeps the last colours.
-// Listed in docs/PROVENANCE.md (v1 bridge table).
+// Pierre keeps children expanded under collapsed parents. Watch the root and listed folders with
+// open ancestors from the 100 saved expansions. Refresh retries failed watches and revalidates
+// deeper folders on demand. Watch updates run silently so the refresh button stays idle.
 import type { EnvironmentId, ProjectEntry } from "@goat2/contracts";
 import {
   isAbsoluteWorkspacePath,
@@ -41,10 +27,8 @@ export interface WorkspaceGitStatusRow {
   readonly status: "added" | "deleted" | "modified" | "renamed" | "untracked";
 }
 const TREE_GIT_STATUSES = new Set(["added", "deleted", "modified", "renamed", "untracked"]);
-/** How long a burst of folder changes waits before the git status is asked again. */
 const GIT_STATUS_SETTLE_MS = 300;
 
-/** Runs one bounded directory listing task while guaranteeing concurrency slot release on any throw. */
 async function runWithConcurrencySlot<T>(
   running: { current: number },
   waiting: { current: Array<() => void> },
@@ -137,9 +121,8 @@ export function useDirectoryEntries(
   const [gitStatusPartial, setGitStatusPartial] = useState(false);
   const gitStatusTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // One ask at a time (lane C review: each ask is a git run of up to 10 s): an ask while one runs is kept
-  // for when it ends, so the last change is always covered. A newer status not yet known to this tree is
-  // left uncoloured.
+  // A git run can take 10 s. Coalesce changes into one follow-up and keep the last colors on failure.
+  // Ignore statuses the tree does not recognize.
   const gitStatusRunning = useRef(false);
   const gitStatusAgain = useRef(false);
   const askGitStatus = () => {
@@ -377,12 +360,10 @@ export function useDirectoryEntries(
       if (gitStatusTimer.current !== null) clearTimeout(gitStatusTimer.current);
       gitStatusTimer.current = null;
     };
-    // v1 keys this effect on its request function; the panel remounts for another cwd. The request helpers it calls
-    // read only refs and the inputs listed here.
+    // Request helpers read only refs and the dependencies below.
   }, [client, cwd, threadId, isRemoteThread, listCwd, baseDirectory]);
 
-  // A folder read fails at once while the host is unreachable; read it again once the connection is back
-  // rather than leaving the error until someone retries by hand (v1 followed the session generation).
+  // Key this retry on reconnect so each failed listing does not trigger another attempt.
   useEffect(() => {
     if (connection !== "open") return;
     for (const path of errors.keys()) void loadRef.current(path);

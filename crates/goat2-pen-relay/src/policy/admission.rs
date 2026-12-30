@@ -1,12 +1,6 @@
-//! Entitlement admission: what a socket's entitlement lets it do at the upgrade (`verifyClientEntitlement`,
-//! `verifyUplinkEntitlement`), the upgrade's revocation JWT, revocation and owner-lineage checks, the in-band renewal
-//! of an uplink's entitlement, and revoking entitlements with the kicks that follow.
-//!
-//! Ports: `pen/internal/relayserver/relayserver.go` (`entitlementRequired`, `multiTenantEntitlement`,
-//! `verifyEntitlementTokenFor`, `verifyClientEntitlement`, `verifyUplinkEntitlement`, `uplinkScopeOK`,
-//! `RevokeEntitlement`, `RevokeAccountEntitlements*`, `RevokeNodeEntitlements*`, the JWT and owner-lineage steps of
-//! the upgrade, lines 610-650, and the re-check after a socket joins, lines 782-800), `authrefresh.go`
-//! (`authRefreshOffered`, `renewUplinkAuth`), `observe.go` (`reasonEntitlementRequired`).
+//! Check entitlements, revocation JWTs and owner lineage at upgrade, then recheck after join
+//! (`pen/internal/relayserver/relayserver.go:610-650,782-800`). See `authrefresh.go` for uplink renewal and
+//! `observe.go` for entitlement refusals.
 
 use goat2_pen_proto::renewal;
 use goat2_pen_proto::wire::close_code;
@@ -78,9 +72,8 @@ pub enum Renewal {
     Fail,
     /// Send this `auth-no:<seq>:<reason>` text; nothing changes.
     No(String),
-    /// Verified. Under the core's lock, refuse with `revoked` when [`Policy::renewal_revoked`] says so; else make
-    /// `ent` the uplink's entitlement, rebind its quota, re-arm its expiry and, if that leaves the uplink open, send
-    /// `ok`.
+    /// Under the core lock refuse with `revoked` if [`Policy::renewal_revoked`] is true. Otherwise install
+    /// `ent`, rebind quota and rearm expiry. Send `ok` only if still open.
     Accept {
         ent: Box<Entitlement>,
         ok: String,
@@ -113,8 +106,7 @@ impl Policy {
                 .is_some_and(|v| v.expected_room.is_empty())
     }
 
-    /// `verifyEntitlementTokenFor`: verify `token` presented on a socket whose request origin is `origin`; an `aud`
-    /// claim must name that origin unless the verifier fixes the audience itself.
+    /// Require `aud`, when present, to match the request origin unless the verifier fixes the audience.
     pub fn verify_entitlement_token_for(
         &self,
         token: &[u8],
@@ -134,8 +126,7 @@ impl Policy {
         Ok(ent)
     }
 
-    /// `verifyClientEntitlement`: the entitlement of a client or tunnel upgrade (`None` for an anonymous one), or
-    /// the close it gets.
+    /// Return the client or tunnel entitlement, `None` for anonymous upgrades, or the refusal close.
     pub fn verify_client_entitlement(
         &self,
         headers: &HeaderMap,
@@ -234,8 +225,7 @@ impl Policy {
         }
     }
 
-    /// Whether a client or tunnel that declared the control channel (`?channel=control`) gets it: with entitlements in
-    /// play only a non-onboarding entitlement with the control scope does; on an anonymous relay every one does.
+    /// Anonymous relays allow control. Otherwise require control scope and exclude onboarding grants.
     pub fn control_channel(&self, ent: Option<&Entitlement>) -> bool {
         if self.entitlement_required() || ent.is_some() {
             ent.is_some_and(|e| !e.onboarding() && e.has_control_scope())
@@ -303,9 +293,8 @@ impl Policy {
         Ok(out)
     }
 
-    /// The re-check once a socket joined (`relayserver.go:782-800`), so a revocation or transfer racing the handshake
-    /// still ends it: the close code, or `None` to keep it. `competing_owner` is what the core saw when it registered
-    /// the socket.
+    /// Recheck after join for racing revocations or transfers (`relayserver.go:782-800`). Use the competing
+    /// owner observed at registration. `None` keeps the socket open.
     pub fn recheck_joined(
         &self,
         node_id: &str,
@@ -338,8 +327,7 @@ impl Policy {
         None
     }
 
-    /// `authRefreshOffered`: the relay takes in-band renewals, checks entitlements, the uplink authenticated with one,
-    /// and no JWT expiry bounds it.
+    /// Offer in-band renewal only to entitled uplinks without a JWT expiry when refresh is enabled.
     pub fn auth_refresh_offered(&self, has_entitlement: bool, jwt_expires_at: GoTime) -> bool {
         !self.config.no_auth_refresh
             && self.entitlements.is_some()
@@ -435,8 +423,7 @@ impl Policy {
             .is_some_and(|v| v.is_revoked_at(ent, self.entitlement_now()))
     }
 
-    /// `RevokeEntitlement`: revoke `jti` until `until` (zero: indefinitely) and end every socket and account room
-    /// authenticated with it. Returns how many were ended.
+    /// Revoke `jti` until `until` (zero means forever) and return the count of sockets and room members ended.
     pub fn revoke_entitlement(&self, jti: &str, until: GoTime, kicks: &dyn SocketKicks) -> usize {
         if jti.is_empty() {
             return 0;
@@ -447,8 +434,7 @@ impl Policy {
         kicks.kick_entitlements(&|e| e.jti == jti)
     }
 
-    /// `RevokeAccountEntitlementsBefore`: revoke the account's entitlements issued at or before `revoked_at` (zero:
-    /// now) and end the sockets holding one.
+    /// Revoke account grants issued through `revoked_at` (zero means now) and close affected sockets.
     pub fn revoke_account_entitlements_before(
         &self,
         account_id: &str,

@@ -8,7 +8,7 @@ import { createLiveWorkCards } from '../threads/liveWorkCards.ts'
 import { loadNativeAgentDetail } from './loadNativeDetail.ts'
 import { projectAgents } from './project.ts'
 import { StopAgentsController } from './stopAgents.ts'
-import { cardRevision, changedCardKeys, publishCardRevision } from '../host/cardRevisions.ts'
+import { cardRevision, changedCardKeys, publishCardRevision } from '@goat2/client/card-sync'
 import { findAgentEntry, workflowSiblings } from './workflowAgents.ts'
 
 const at = (second: number) => `2026-12-27T10:00:${String(second).padStart(2, '0')}Z`

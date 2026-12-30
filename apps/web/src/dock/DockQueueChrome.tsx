@@ -1,7 +1,4 @@
-// Unified request dock queue chrome:
-// 1. Pager bar (1 / N) with Show all <-> One at a time toggle and quiet Not now deferral.
-// 2. Deferred 1-line cap when the user clicks Not now or types in the composer (zero focus steal).
-// 3. Expanded stack container for viewing / jumping across all queued requests without nested cards.
+// Deferring a request while the user types must leave focus in the composer.
 import { goatBotPreviewText } from "@goat2/client/goat-bot-preview-text";
 import type { KeyboardEvent, ReactNode, RefObject } from "react";
 import type { RuntimeRequestId } from "@goat2/contracts";
@@ -74,7 +71,6 @@ export function buildUnifiedDockQueue(dock: Goat2DockRequests): ReadonlyArray<Do
   ];
 }
 
-/** One line that says what a request is about. */
 export function dockQueueSummary(entry: DockQueueEntry): string {
   if (entry.kind === "approval") return entry.item.detail ?? entry.item.reason ?? "";
   if (entry.kind === "permission") return entry.item.missingPermissions ?? entry.item.detail ?? "";

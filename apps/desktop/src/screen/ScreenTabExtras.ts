@@ -1,5 +1,3 @@
-// Extracted S2-01 (fetch, fill_secret, fill_login, fill_card), S2-06 (select_tab), S2-07 (read_page),
-// and S2-08 (screenshot) handlers for ScreenTabOps.ts so every module stays well below 950 lines.
 import { createHash } from "node:crypto";
 import type { AgentTabRef, AutomationPort } from "../preview/automation/AutomationPort.ts";
 import type { Observation } from "../preview/automation/Observation.ts";
@@ -8,7 +6,6 @@ import { formatInlinePdfFallback, isLikelyPdfUrl, isPdfContentType } from "./Inl
 import { PDF_TEXT_LIMITS } from "./PdfText.ts";
 import { runCredentialFillWithDiagnostics } from "./ScreenTabAuthFill.ts";
 
-/** tab.read() of a PDF tab asks for the whole extracted text, then pages it like any page text. */
 const PDF_READ_MAX_CHARS = PDF_TEXT_LIMITS.maxTextChars;
 import {
   attachVerification,
@@ -31,7 +28,6 @@ export interface ExtraOpInput {
   readonly maxReplyBytes: number;
 }
 
-/** Handles tabless ops (`list_tabs`, `select_tab`, claims of the person's tabs). Returns null if op requires a `tabRef`. */
 export async function serveTablessOp(
   port: AutomationPort,
   op: string,
@@ -198,9 +194,7 @@ export async function serveReadPageOp(input: ExtraOpInput): Promise<ScreenTabOut
   let detectedContentType: string | undefined;
   let pdfTruncated = false;
 
-  // BT-K09: Chromium renders an inline PDF in a viewer whose DOM/AX text is empty or only stub chrome (rules, page
-  // counters). A PDF tab is read from the document itself: its extracted text, else structured PDF metadata with the
-  // reason no text came out. A .pdf URL whose page shows no words is checked the same way.
+  // Chromium's PDF viewer may expose only its controls. Read the document directly.
   const obsIsPdf = isPdfContentType(obs.contentType);
   if (obsIsPdf || (isLikelyPdfUrl(obs.url) && !/[\p{L}\p{N}]/u.test(fullText))) {
     let confirmedPdf = obsIsPdf;
@@ -366,7 +360,6 @@ export async function serveScreenshotOp(input: ExtraOpInput): Promise<ScreenTabO
 }
 
 const LIVE_FRAME_MAX_WIDTH = 960;
-/** The widest frame of a viewer that sent a frameCap (its fields are checked in AutomationLiveFrameAction.ts). */
 const LIVE_FRAME_HD_MAX_WIDTH = 1920;
 const LIVE_FRAME_MIN_WIDTH = 16;
 const LIVE_FRAME_DEFAULT_QUALITY = 70;

@@ -273,8 +273,9 @@ pub(super) async fn cards_answer(
     // deletion included. The newest card's seq would sit below a later deletion, and every
     // answer for that cursor would be a reset.
     // Local cards at or below the store's cursor are covered by this answer (CardsSeen::floor);
-    // remote cards keep their own positions (RemoteSide).
-    seen.floor = seen.floor.max(cursor.card_seq);
+    // prune redundant per-thread entries covered by the raised floor so bootstrap does not retain
+    // thousands of `ThreadId` allocations per subscription.
+    seen.advance_floor(cursor.card_seq);
     match remote {
         None => {
             if let Some(pages) = &mut client.pages {

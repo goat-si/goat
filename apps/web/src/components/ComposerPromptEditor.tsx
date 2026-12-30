@@ -1,7 +1,4 @@
-// Thin seam bridge for v1 apps/web/src/components/ComposerPromptEditor.tsx (@916b5ccc1b2).
-// Used exclusively by verbatim-lifted SettingsFontPreviews.tsx (PromptFontPreview) to render an editable
-// TipTap preview backed by GOAT 2's ComposerPromptEditor while honoring --font-composer / --font-sans
-// and --font-size-prompt CSS custom properties live.
+// Use the composer editor in Settings so font changes apply live to the editable preview.
 import type { ClipboardEvent, RefObject } from "react";
 import type { ServerProviderSkill } from "@goat2/contracts";
 import { cn } from "../lib/utils";

@@ -1,7 +1,5 @@
-// Loading for the Files panel document viewer, which fetches a document instead of letting a frame load it. A host
-// asset already says charset=utf-8; a blob: document (a draft attachment, the hosted web's Pen path) says nothing, so
-// it is decoded as a frame would sniff it: byte order mark, then the declared charset, then a <meta charset> in the
-// first 1024 bytes, then UTF-8.
+// Blob attachments may omit the charset. Match frame decoding order with a BOM first,
+// then the declared charset, HTML metadata in the first 1024 bytes and finally UTF-8.
 import { DOC_VIEWER_MAX_DOCUMENT_BYTES } from "@goat2/client";
 
 export type DocumentText =

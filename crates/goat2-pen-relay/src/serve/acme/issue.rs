@@ -1,19 +1,8 @@
-//! One ACME order for the host: autocert's authorizedCert and verifyRFC (autocert.go:652-758) with acmeClient and
-//! accountKey (autocert.go:933-1010), on instant-acme.
-//!
-//! - The account key is "acme_account+key" (or the legacy "acme_account.key") from the cache, or a new P-256 key
-//!   written there first; the account is registered with termsOfServiceAgreed (Prompt: AcceptTOS) and no contact,
-//!   and an existing registration of that key is reused (RFC 8555 7.3.1; Go treats 409 as success). The account
-//!   stays registered for the life of the loop, as Go keeps m.client.
-//! - The order names the host only. A pending authorization is answered with tls-alpn-01, the only challenge type
-//!   the Manager tries (no HTTPHandler is installed, autocert.go:770-777); without that type the order fails with
-//!   Go's "no viable challenge type found". The challenge certificate is served until the order is ready (Go
-//!   deletes it when verifyRFC returns).
-//! - The CSR is for the host as subject CN and only SAN (certRequest, autocert.go:1059-1067), signed with the
-//!   current certificate's key when there is one (renewal keeps dr.key) or a new P-256 key.
-//! - The returned chain must pass validCert before it is served or cached.
-//! - When the order fails, its pending authorizations are deactivated, best effort (deactivatePendingAuthz,
-//!   autocert.go:787-801).
+//! Single-host ACME orders (`autocert.go:652-758`, `autocert.go:933-1010`). Persist the P-256 account key
+//! before registering with accepted terms and no contact. Reuse existing accounts (RFC 8555 §7.3.1). Serve
+//! only TLS-ALPN-01 until ready (`autocert.go:770-777`). Use the host for CN and sole SAN, preserving the
+//! renewal key (`autocert.go:1059-1067`). Validate before serving or caching. On failure try to deactivate
+//! pending authorizations (`autocert.go:787-801`).
 
 use instant_acme::{
     Account, AuthorizationStatus, ChallengeType, Identifier, Key, NewOrder, Order, OrderStatus,

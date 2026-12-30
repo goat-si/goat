@@ -265,6 +265,22 @@ fn match_line_start_close_protocol_tag<'a>(line: &'a str, tag: &str) -> Option<&
     None
 }
 
+/// Whether a line holds nothing but protocol blocks, the last of which may still be open. A sentence about two tags has words after them.
+fn is_only_blocks(mut line: &str, reply: bool) -> bool {
+    while let Some((tag, after_open)) = match_line_start_open_protocol_tag(line, reply) {
+        let body = &line[after_open..];
+        let close = format!("</{tag}>");
+        let Some(at) = find_ascii_ci(body, &close) else {
+            return body.trim().is_empty();
+        };
+        line = &body[at + close.len()..];
+        if line.trim().is_empty() {
+            return true;
+        }
+    }
+    false
+}
+
 fn find_ascii_ci(haystack: &str, needle: &str) -> Option<usize> {
     let h = haystack.as_bytes();
     let n = needle.as_bytes();
@@ -544,10 +560,9 @@ pub(super) fn strip_protocol_blocks(text: &str, rules: BlockRules) -> StrippedBl
             let upper_trimmed = trimmed_line.to_ascii_uppercase();
             let open_literal = format!("<{opened_tag}>");
             let close_literal = format!("</{opened_tag}>");
-            let is_standalone_open = upper_trimmed == open_literal;
             let is_whole_line_block =
                 upper_trimmed.starts_with(&open_literal) && upper_trimmed.ends_with(&close_literal);
-            let proven = is_standalone_open
+            let proven = is_only_blocks(line, rules.reply)
                 || is_whole_line_block
                 || is_host_envelope_inline(line, after_open_idx, rules);
             let after_open = &line[after_open_idx..];

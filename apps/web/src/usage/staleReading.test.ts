@@ -8,9 +8,9 @@ const badge = () => webT("usage.remaining.noCurrentReadingAge", { age: staleRead
 afterEach(() => setWebLocaleForTest(null));
 
 it("says how old the last reading is with one word for ago in every language", async () => {
+  await Promise.all(SUPPORTED_WEB_LOCALES.map(loadWebLocale));
   const texts: Record<string, string> = {};
   for (const locale of SUPPORTED_WEB_LOCALES) {
-    await loadWebLocale(locale);
     setWebLocaleForTest(locale);
     texts[locale] = badge().split(" · ")[1] ?? "";
   }

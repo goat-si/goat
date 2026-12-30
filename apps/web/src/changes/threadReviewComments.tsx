@@ -17,7 +17,6 @@ import { HintTooltip } from "../HintTooltip.tsx";
 
 const NO_COMMENTS: ReadonlyArray<ReviewCommentContext> = [];
 
-/** The composer draft target the Changes tab saves a thread's comments under (V1ChangesSurface threadRef). */
 export function threadCommentTarget(threadId: string): ScopedThreadRef {
   return scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadId));
 }
@@ -91,7 +90,6 @@ export function joinReviewComments(text: string, blocks: string): string {
   return text.trim() === "" ? blocks : text.trimEnd() + "\n\n" + blocks;
 }
 
-/** What a queue row or an outbox line shows for a sent message: its text and how many line comments ride with it. */
 export function reviewCommentsSummary(message: string): string {
   const { text, count } = splitReviewComments(message);
   if (count === 0) return message;

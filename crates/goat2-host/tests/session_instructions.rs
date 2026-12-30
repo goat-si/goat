@@ -6,6 +6,12 @@
 //!    (including `$cxc-loop`, `$goat:*`, `$goat-discipline`) and wires `SessionSpec.skills` safely.
 //! 4. Bot threads retain their existing bot persona/instructions without regression.
 
+#[path = "support/start_thread.rs"]
+mod start_thread;
+
+#[path = "support/send_input.rs"]
+mod send_input;
+
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
 use goat2_host_mcp_dispatch::HostMcp as _;
 use goat2_host_testkit as _;
@@ -16,7 +22,7 @@ use std::time::{Duration, Instant};
 
 use goat2_contracts::{
     Actor, BotFace, ClientFrame, CreationSource, InputMode, LogEvent, ModelSelection,
-    ProviderOptionSelection, ProviderOptionSelectionValue, StartMode, ThreadId, ThreadKind,
+    ProviderOptionSelection, ProviderOptionSelectionValue, StartMode, ThreadId,
 };
 use goat2_host::api::{Caller, McpHost, SurfaceResult, ThreadSendArgs, WsHost, thread_start_input};
 use goat2_host::core::instructions::ImageTools;
@@ -59,31 +65,13 @@ async fn start_user_thread(
     options: Option<Vec<ProviderOptionSelection>>,
 ) -> ThreadId {
     let resp = host
-        .command(ClientFrame::StartThread {
-            additional_workspace_roots: None,
-            context_records: None,
-            interaction_mode: None,
-            attachments: None,
-            machine: None,
-            req_id: req_id.into(),
-            client_request_id: format!("start-{req_id}"),
-            kind: ThreadKind::User,
-            title: Some("rules".into()),
-            bot_id: None,
-            parent: None,
-            side_chat_of: None,
-            model_selection: Some(ModelSelection {
-                instance_id: "codex".into(),
-                model: "gpt-6.1-terra".into(),
-                options,
+        .command(start_thread::start_thread(
+            &format!("start-{req_id}"),
+            serde_json::json!({
+                "reqId": req_id, "title": "rules", "text": text, "cwd": cwd,
+                "modelSelection": {"instanceId": "codex", "model": "gpt-6.1-terra", "options": options}
             }),
-            runtime_mode: None,
-            cwd: Some(cwd.into()),
-            text: Some(text.into()),
-            mode: None,
-            workspace_strategy: None,
-            project_id: None,
-        })
+        ))
         .await
         .unwrap();
     resp.thread_id.expect("threadId")
@@ -660,20 +648,13 @@ async fn bot_threads_retain_existing_bot_persona_and_brief_without_regression() 
     .await
     .unwrap();
 
-    host.command(ClientFrame::SendInput {
-        machine: None,
-        context_records: None,
-        req_id: "bot-send".into(),
-        client_request_id: "bot-send".into(),
-        thread_id: bot_thread_id.clone(),
-        text: "Check status".into(),
-        attachments: None,
-        mode: InputMode::Followup,
-        workspace_strategy: None,
-        expected_pool_owner: None,
-        model_override: None,
-        quoted_message: None,
-    })
+    host.command(send_input::send_input(
+        &bot_thread_id,
+        "bot-send",
+        "bot-send",
+        "Check status",
+        InputMode::Followup,
+    ))
     .await
     .unwrap();
 
@@ -704,20 +685,13 @@ async fn queued_followup_unblocks_on_fresh_resumed_session_when_previous_session
     assert_eq!(turns[0][0], "first turn");
 
     // Queue an async follow-up while Turn 1 is still active.
-    host.command(ClientFrame::SendInput {
-        machine: None,
-        context_records: None,
-        req_id: "r-exited-2".into(),
-        client_request_id: "followup-after-recycle".into(),
-        thread_id: tid.clone(),
-        text: "queued async report".into(),
-        attachments: None,
-        mode: InputMode::Followup,
-        workspace_strategy: None,
-        expected_pool_owner: None,
-        model_override: None,
-        quoted_message: None,
-    })
+    host.command(send_input::send_input(
+        &tid,
+        "r-exited-2",
+        "followup-after-recycle",
+        "queued async report",
+        InputMode::Followup,
+    ))
     .await
     .unwrap();
 

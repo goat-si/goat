@@ -15,6 +15,7 @@ import expo.modules.goatpenrs.core.artifactDefaultCacheLimits as nativeArtifactD
 import expo.modules.goatpenrs.core.artifactResolveExportSpec as nativeArtifactResolveExportSpec
 import expo.modules.goatpenrs.core.artifactValidateWireFrame as nativeArtifactValidateWireFrame
 import expo.modules.goatpenrs.core.richBuildLiveHtmlDocumentJson as nativeRichBuildLiveHtmlDocumentJson
+import expo.modules.goatpenrs.core.richBuildLiveHtmlScriptJson as nativeRichBuildLiveHtmlScriptJson
 import expo.modules.goatpenrs.core.richExtractSegmentsJson as nativeRichExtractSegmentsJson
 import expo.modules.goatpenrs.core.richNavigationDecisionJson as nativeRichNavigationDecisionJson
 import expo.modules.goatpenrs.core.richParseChartJson as nativeRichParseChartJson
@@ -74,6 +75,9 @@ internal object Wave2DirectRichAndMediaUniFfi {
 
         override fun richBuildLiveHtmlDocumentJson(fragment: String, optionsJson: String): String =
             nativeRichBuildLiveHtmlDocumentJson(fragment, optionsJson)
+
+        override fun richBuildLiveHtmlScriptJson(fragment: String, optionsJson: String): String =
+            nativeRichBuildLiveHtmlScriptJson(fragment, optionsJson)
 
         override fun richNavigationDecisionJson(inputJson: String): String =
             nativeRichNavigationDecisionJson(inputJson)

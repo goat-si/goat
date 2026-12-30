@@ -33,7 +33,6 @@ export interface DevelopmentLoadController {
   dispose(): void;
 }
 
-/** Unpackaged dev loads retry while Vite is still starting; a crash error page must not cancel that retry. */
 export function createDevelopmentLoadController(input: {
   readonly win: BrowserWindow;
   readonly applicationUrl: string;

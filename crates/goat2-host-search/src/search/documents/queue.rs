@@ -217,23 +217,23 @@ pub(in crate::search) fn enqueue(
     documents: &[DocumentRef],
     delivered: bool,
 ) -> SearchResult<()> {
+    let mut stmt = tx.prepare_cached(
+        "INSERT OR IGNORE INTO documents
+           (thread_id, message_id, run_id, source, name, format, role, created_at, state)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+    )?;
     for document in documents {
-        tx.execute(
-            "INSERT OR IGNORE INTO documents
-               (thread_id, message_id, run_id, source, name, format, role, created_at, state)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-            params![
-                thread,
-                message,
-                run,
-                document.source,
-                document.name,
-                document.format.as_str(),
-                role,
-                at,
-                if delivered { TO_READ } else { WAITING },
-            ],
-        )?;
+        stmt.execute(params![
+            thread,
+            message,
+            run,
+            document.source,
+            document.name,
+            document.format.as_str(),
+            role,
+            at,
+            if delivered { TO_READ } else { WAITING },
+        ])?;
     }
     Ok(())
 }
@@ -244,11 +244,11 @@ pub(in crate::search) fn deliver(
     thread: &str,
     message: &str,
 ) -> SearchResult<()> {
-    tx.execute(
+    tx.prepare_cached(
         "UPDATE documents SET state = ?3
          WHERE thread_id = ?1 AND message_id = ?2 AND run_id = '' AND state = ?4",
-        params![thread, message, TO_READ, WAITING],
-    )?;
+    )?
+    .execute(params![thread, message, TO_READ, WAITING])?;
     Ok(())
 }
 
@@ -258,11 +258,11 @@ pub(in crate::search) fn cancel(
     thread: &str,
     message: &str,
 ) -> SearchResult<()> {
-    tx.execute(
+    tx.prepare_cached(
         "DELETE FROM documents
          WHERE thread_id = ?1 AND message_id = ?2 AND run_id = '' AND state = ?3",
-        params![thread, message, WAITING],
-    )?;
+    )?
+    .execute(params![thread, message, WAITING])?;
     Ok(())
 }
 
@@ -281,7 +281,8 @@ pub(in crate::search) fn remove_of_message(
         .collect::<Result<_, _>>()?;
     for id in ids {
         remove_pieces(tx, id)?;
-        tx.execute("DELETE FROM documents WHERE id = ?1", [id])?;
+        tx.prepare_cached("DELETE FROM documents WHERE id = ?1")?
+            .execute([id])?;
     }
     Ok(())
 }
@@ -308,7 +309,8 @@ pub(in crate::search) fn remove_of_thread(conn: &Connection, thread: &str) -> ru
     for id in ids {
         remove_pieces(conn, id)?;
     }
-    conn.execute("DELETE FROM documents WHERE thread_id = ?1", [thread])?;
+    conn.prepare_cached("DELETE FROM documents WHERE thread_id = ?1")?
+        .execute([thread])?;
     Ok(())
 }
 
@@ -519,19 +521,16 @@ impl SearchIndex {
             .prepare_cached("SELECT coalesce(sum(text_bytes), 0) FROM documents WHERE state = ?1")?
             .query_row([INDEXED], |r| r.get(0))?;
         job.give_up = attempts >= MAX_ATTEMPTS || held >= MAX_INDEXED_BYTES;
-        conn.execute(
-            "UPDATE documents SET attempts = attempts + 1 WHERE id = ?1",
-            [job.id],
-        )?;
+        conn.prepare_cached("UPDATE documents SET attempts = attempts + 1 WHERE id = ?1")?
+            .execute([job.id])?;
         Ok(Some(job))
     }
 
     /// The host stopped during the read: the attempt does not count.
     fn untake_document(&self, id: i64) -> SearchResult<()> {
-        lock(&self.write).execute(
-            "UPDATE documents SET attempts = attempts - 1 WHERE id = ?1",
-            [id],
-        )?;
+        lock(&self.write)
+            .prepare_cached("UPDATE documents SET attempts = attempts - 1 WHERE id = ?1")?
+            .execute([id])?;
         Ok(())
     }
 

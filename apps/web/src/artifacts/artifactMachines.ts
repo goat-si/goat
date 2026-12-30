@@ -1,8 +1,5 @@
-// GOAT 2 (ART-UX, owner 2026-12-08): which machines the Artifacts views read, in one fixed order. The page listed only
-// the machines the fleet showed online at that moment, so every machine that came online, went offline or answered
-// reshuffled the list and dropped and reopened every machine's feed (the flicker the owner saw). Now the list is every
-// machine the fleet knows, this machine first and then by name and node id, whatever its state; a machine's state only
-// changes what its own section and the footer count say.
+// Keep offline machines in the same order. Reordering on status changes restarts every
+// machine's feed and makes the library flicker.
 import { useEffect, useState } from "react";
 import type { FleetSnapshot, MachineRef } from "@goat2/contracts-rs";
 import { useFleetFeed } from "../fleet/useFleetFeed.ts";
@@ -63,10 +60,7 @@ export function useArtifactMachines(): readonly (MachineRef | null)[] {
   return list;
 }
 
-/**
- * The fleet lists this other machine as not online (false for this machine, while the fleet has not answered or when
- * it does not list the machine). Holds only the boolean, so a fleet update re-renders nothing unless it flips.
- */
+// Unknown and local machines count as online here. Subscribe only to changes in the offline flag.
 export function useArtifactMachineOffline(machine: MachineRef | null): boolean {
   const client = useOptionalHostClient();
   const [offline, setOffline] = useState(false);
@@ -74,7 +68,8 @@ export function useArtifactMachineOffline(machine: MachineRef | null): boolean {
   // oxlint-disable-next-line goat/react-effect-budget -- Follows the host's fleet feed for one machine's online state.
   useEffect(() => {
     if (!client || nodeId === null) { setOffline(false); return; }
-    return client.watchFleet((feed) => {
+    const watch = typeof client.watchFleetSummary === "function" ? client.watchFleetSummary.bind(client) : client.watchFleet.bind(client);
+    return watch((feed) => {
       const listed = feed.snapshot?.machines.find((m) => m.status.machine.nodeId === nodeId);
       setOffline(listed !== undefined && !fleetMachineOnline(listed.status));
     });

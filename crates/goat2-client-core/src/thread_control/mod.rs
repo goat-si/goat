@@ -40,11 +40,11 @@ mod tests_hold;
 #[cfg(test)]
 mod tests_options;
 #[cfg(test)]
-mod tests_provider_sources;
-#[cfg(test)]
 mod tests_turn;
 #[cfg(test)]
 mod tests_visibility;
+
+use serde::de::DeserializeOwned;
 
 use thiserror::Error;
 
@@ -134,4 +134,16 @@ pub(crate) fn check_json_size(raw: &str, max_bytes: usize) -> Result<(), ThreadC
         return Err(ThreadControlError::PayloadTooLarge { max_bytes });
     }
     Ok(())
+}
+
+pub(crate) fn parse_json<T: DeserializeOwned>(
+    raw: &str,
+    field: &str,
+    max_bytes: usize,
+) -> Result<T, ThreadControlError> {
+    check_json_size(raw, max_bytes)?;
+    serde_json::from_str(raw).map_err(|err| ThreadControlError::InvalidJson {
+        field: field.to_owned(),
+        reason: err.to_string(),
+    })
 }

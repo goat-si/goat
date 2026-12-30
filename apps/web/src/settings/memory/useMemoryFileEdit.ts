@@ -61,7 +61,6 @@ export function useMemoryFileEdit(client: HostClient, node: string | null, path:
     saving: running !== undefined && (running.next ?? running).page === page,
     /** The files whose last save failed and whose edit still waits. */
     notSaved,
-    /** Opens the editor on a saved text, as another edit. */
     start: (revision: string | null, content: string) => {
       saves?.dropNoted();
       if (path !== null) setOpened({ path, id: newMemoryId(), baseRevision: revision, baseContent: content, problem: NO_PROBLEM });
@@ -82,7 +81,6 @@ export function useMemoryFileEdit(client: HostClient, node: string | null, path:
       keepEdit((current) => (current ? { ...current, text, file } : { id, text, file, baseRevision, baseContent, problem, unanswered: [] }));
       return true;
     },
-    /** The person throws the edit away. */
     drop,
     dismissShrink: () => change({ shrink: false }),
     /** The edit stays on its own version until a save succeeded, also when this one is sent on another device's. */

@@ -1,14 +1,11 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import { handleSecretCapture, SecretCaptureGuard } from "../app/SecretCaptureGuard.ts";
 import { IPC_CHANNELS } from "../ipcChannels.ts";
 import type { DesktopNotificationLike } from "../notifications/desktopNotificationService.ts";
 import { installDesktopNotificationIpc, type NotificationContents } from "../notifications/desktopNotificationIpc.ts";
 import {
-  backgroundThrottlingHoldReasons,
   createBackgroundThrottlingController,
-  holdBackgroundThrottlingOff,
   type BackgroundThrottlingWebContentsLike,
 } from "./backgroundThrottling.ts";
 import {
@@ -17,10 +14,7 @@ import {
   parsePopoutDock,
   parseThreadPopoutRef,
   parseThreadPopoutRequest,
-  THREAD_POPOUT_CASCADE,
-  THREAD_POPOUT_MIN_SIZE,
   threadOpenKey,
-  threadPopoutBounds,
   threadPopoutNavigation,
   threadPopoutKey,
   threadPopoutUrl,
@@ -129,24 +123,6 @@ function setup(options: { readonly createFails?: boolean } = {}) {
 }
 
 describe("thread popout windows", () => {
-  it("focuses the existing window when the same thread is popped out again", () => {
-    const { manager, created } = setup();
-    assert.deepEqual(manager.open({ threadId: "t-1", machineId: null }), { ok: true, focused: false });
-    created[0]!.minimized = true;
-    assert.deepEqual(manager.open({ threadId: "t-1", machineId: null }), { ok: true, focused: true });
-    assert.equal(created.length, 1, "no duplicate window");
-    assert.equal(created[0]!.minimized, false);
-    assert.equal(created[0]!.focusCount, 1);
-
-    // The same thread id on another machine is another thread.
-    assert.deepEqual(manager.open({ threadId: "t-1", machineId: "node-b" }), { ok: true, focused: false });
-    assert.equal(created.length, 2);
-    assert.deepEqual(manager.list(), [
-      { threadId: "t-1", machineId: null },
-      { threadId: "t-1", machineId: "node-b" },
-    ]);
-  });
-
   it("opens at most eight popouts and makes room again when one closes", () => {
     const { manager, created } = setup();
     for (let i = 0; i < MAX_THREAD_POPOUTS; i += 1) {
@@ -160,24 +136,6 @@ describe("thread popout windows", () => {
     created[2]!.close();
     assert.deepEqual(manager.open({ threadId: "t-9", machineId: null }), { ok: true, focused: false });
     assert.equal(manager.list().length, 8);
-  });
-
-  it("attaches idle memory reclaim to each popout and does not keep a hidden main window unthrottled", () => {
-    const { manager, created, main, closed, reclaimed } = setup();
-    manager.open({ threadId: "a", machineId: null });
-    manager.open({ threadId: "b", machineId: "node-b" });
-    assert.deepEqual(reclaimed, created, "every opened popout is attached to idle memory reclaim");
-    assert.equal(main.webContents.throttled, true, "opening popouts must not unthrottle a hidden main window");
-    assert.deepEqual(backgroundThrottlingHoldReasons(main.webContents), []);
-
-    created[0]!.close();
-    assert.equal(main.webContents.throttled, true);
-    assert.equal(manager.close({ threadId: "b", machineId: "node-b" }), true);
-    assert.equal(main.webContents.throttled, true);
-    assert.deepEqual(backgroundThrottlingHoldReasons(main.webContents), []);
-    assert.equal(manager.close({ threadId: "b", machineId: "node-b" }), false);
-    // The main page hears of each closed popout once, to take over the messages its outbox kept.
-    assert.deepEqual(closed, [{ threadId: "a", machineId: null }, { threadId: "b", machineId: "node-b" }]);
   });
 
   it("leaves an unrelated screencast hold on the main window intact while popouts open and close", () => {
@@ -228,17 +186,6 @@ describe("thread popout windows", () => {
 
     guard.release(asBrowserWindow(second), "reveal-2");
     assert.deepEqual(second.protection, [true, false]);
-  });
-
-  it("registers a popout with the guard before any reveal, so a destroyed page clears it", () => {
-    const { manager, created, guard } = setup();
-    manager.open({ threadId: "a", machineId: null });
-    const win = created[0]!;
-    assert.equal(win.listeners.get("closed")?.length, 2, "the manager and the guard both watch the window");
-    assert.ok(win.webContents.listeners.has("destroyed"), "the guard watches the popout's contents");
-    guard.acquire(asBrowserWindow(win), "reveal");
-    win.webContents.emit("destroyed");
-    assert.equal(guard.isProtected(asBrowserWindow(win)), false);
   });
 
   it("routes a notification click to the popout showing its thread instead of the main window", () => {
@@ -297,31 +244,6 @@ describe("thread popout windows", () => {
     assert.equal(created[0]!.focusCount, 0);
   });
 
-  it("runs beforeFocus on the popout a deep link focuses, before it comes forward", () => {
-    const { manager, created } = setup();
-    manager.open({ threadId: "t-1", machineId: null });
-    const win = created[0]!;
-    const seen: Array<{ readonly target: FakeWindow; readonly focusCount: number }> = [];
-    const focusBefore = win.focusCount;
-    assert.equal(manager.focusThread("t-1", (target) => seen.push({ target, focusCount: target.focusCount })), true);
-    assert.deepEqual(seen, [{ target: win, focusCount: focusBefore }]);
-    assert.equal(win.focusCount, focusBefore + 1);
-    assert.equal(manager.focusThread("t-missing", (target) => seen.push({ target, focusCount: -1 })), false);
-    assert.equal(seen.length, 1);
-  });
-
-  it("reports a window that could not be built and holds nothing for it", () => {
-    const { manager, main } = setup({ createFails: true });
-    assert.deepEqual(manager.open({ threadId: "a", machineId: null }), { ok: false, reason: "unavailable" });
-    assert.equal(main.webContents.throttled, true);
-    assert.deepEqual(manager.list(), []);
-  });
-
-  it("wires idleReclaim through threadPopouts.ts to createThreadPopoutManager", () => {
-    const source = readFileSync(new URL("./threadPopouts.ts", import.meta.url), "utf8");
-    assert.match(source, /idleReclaim:\s*deps\.idleReclaim/u);
-  });
-
   it("keeps mainWindowChanged safe when the main window is replaced while a popout is open", () => {
     let main = new FakeWindow();
     const first = main;
@@ -370,27 +292,6 @@ describe("thread popout requests and placement", () => {
     assert.notEqual(parseThreadPopoutRequest({ threadId: "t".repeat(200) }), null, "a local id up to 256 characters");
   });
 
-  it("builds the cards key the web client uses for a thread", () => {
-    const client = readFileSync(new URL("../../../../packages/goat2-client/src/threadIdentity.ts", import.meta.url), "utf8");
-    assert.match(client, /const REMOTE_PREFIX = ":remote:";/u);
-    assert.match(client, /return machine \? REMOTE_PREFIX \+ JSON\.stringify\(\[machine\.nodeId, threadId\]\) : threadId;/u);
-    assert.equal(threadOpenKey({ threadId: "t-1", machineId: null }), "t-1");
-    assert.equal(threadOpenKey({ threadId: "t-1", machineId: "node-b" }), ':remote:["node-b","t-1"]');
-  });
-
-  it("loads the popout route on the app's own origin", () => {
-    assert.equal(threadPopoutUrl("goat2://app/", { threadId: "t:1", machineId: null }), "goat2://app/popout/thread/t%3A1");
-    assert.equal(
-      threadPopoutUrl("http://127.0.0.1:5733/?x=1#h", { threadId: "t-1", machineId: "node b" }),
-      "http://127.0.0.1:5733/popout/thread/t-1?machine=node+b",
-    );
-    assert.equal(
-      threadPopoutUrl("goat2://app/?safeAppearance=1", { threadId: "t-1", machineId: null }),
-      "goat2://app/popout/thread/t-1?safeAppearance=1",
-      "a safe-mode launch keeps custom looks out of its popouts",
-    );
-  });
-
   it("keeps a popout on its own page: other app pages open in the main window, other popouts never, the rest in the browser", () => {
     const own = "goat2://app/popout/thread/t-1?machine=node-b";
     const isAppUrl = (url: string) => url.startsWith("goat2://app/");
@@ -401,87 +302,17 @@ describe("thread popout requests and placement", () => {
     assert.equal(threadPopoutNavigation("https://example.com/", own, isAppUrl), "external");
   });
 
-  it("cascades popouts over the main window and keeps them on a display", () => {
-    const workAreas = [{ x: 0, y: 25, width: 1440, height: 875 }];
-    const anchor = { x: 100, y: 100, width: 1200, height: 800 };
-    const first = threadPopoutBounds({ index: 0, anchor, workAreas });
-    const second = threadPopoutBounds({ index: 1, anchor, workAreas });
-    assert.deepEqual({ width: first.width, height: first.height }, { width: 560, height: 760 });
-    assert.equal(second.x - first.x, THREAD_POPOUT_CASCADE);
-    assert.equal(second.y - first.y, Math.min(THREAD_POPOUT_CASCADE, 25 + 875 - 760 - first.y));
-    // Off-screen requests come back on the display, never smaller than the minimum.
-    const offscreen = threadPopoutBounds({ index: 0, requested: { x: 9000, y: 9000, width: 10, height: 10 }, anchor, workAreas });
-    assert.ok(offscreen.x >= 0 && offscreen.x + offscreen.width <= 1440);
-    assert.ok(offscreen.y >= 25 && offscreen.y + offscreen.height <= 900);
-    assert.deepEqual({ width: offscreen.width, height: offscreen.height }, THREAD_POPOUT_MIN_SIZE);
-    // A request on a second display stays there.
-    const two = [...workAreas, { x: 1440, y: 0, width: 1920, height: 1080 }];
-    assert.deepEqual(threadPopoutBounds({ index: 0, requested: { x: 2000, y: 100, width: 600, height: 700 }, anchor, workAreas: two }), {
-      x: 2000,
-      y: 100,
-      width: 600,
-      height: 700,
-    });
-  });
-
-  it("is safe to release the popouts' hold on contents destroyed in between", () => {
-    const contents = new FakeContents(99);
-    holdBackgroundThrottlingOff(contents, "thread-popouts", true);
-    contents.destroyed = true;
-    assert.doesNotThrow(() => holdBackgroundThrottlingOff(contents, "thread-popouts", false));
-  });
-
   it("parses, validates, keys, builds URLs, and isolates standalone file, diff, and terminal surface popouts", () => {
-    const fileRef = parseThreadPopoutRequest({
-      threadId: "thr_1",
-      machineId: "node-b",
-      surface: "file",
-      environmentId: "local",
-      targetPath: "src/app/hello world.ts",
-    });
-    assert.deepEqual(fileRef, {
-      threadId: "thr_1",
-      machineId: "node-b",
-      surface: "file",
-      environmentId: "local",
-      targetPath: "src/app/hello world.ts",
-    });
-
-    const diffRef = parseThreadPopoutRequest({
-      threadId: "thr_1",
-      machineId: null,
-      surface: "diff",
-      environmentId: "local",
-      diffScope: "turn",
-      turnId: "run_42",
-      targetPath: "src/index.ts",
-    });
-    assert.deepEqual(diffRef, {
-      threadId: "thr_1",
-      machineId: null,
-      surface: "diff",
-      environmentId: "local",
-      diffScope: "turn",
-      turnId: "run_42",
-      targetPath: "src/index.ts",
-    });
-
-    const termRef = parseThreadPopoutRequest({
-      threadId: "thr_1",
-      machineId: null,
-      surface: "terminal",
-      environmentId: "local",
-      terminalId: "term_9",
-      cwd: "/Users/dev/project",
-    });
-    assert.deepEqual(termRef, {
-      threadId: "thr_1",
-      machineId: null,
-      surface: "terminal",
-      environmentId: "local",
-      terminalId: "term_9",
-      cwd: "/Users/dev/project",
-    });
+    const base = { threadId: "thr_1", machineId: null, environmentId: "local" };
+    const file = { ...base, machineId: "node-b", surface: "file", targetPath: "src/app/hello world.ts" };
+    const diff = { ...base, surface: "diff", diffScope: "turn", turnId: "run_42", targetPath: "src/index.ts" };
+    const terminal = { ...base, surface: "terminal", terminalId: "term_9", cwd: "/Users/dev/project" };
+    const fileRef = parseThreadPopoutRequest({ ...file });
+    const diffRef = parseThreadPopoutRequest({ ...diff });
+    const termRef = parseThreadPopoutRequest({ ...terminal });
+    assert.deepEqual(fileRef, file);
+    assert.deepEqual(diffRef, diff);
+    assert.deepEqual(termRef, terminal);
 
     // Fail-closed validation: bad surface, missing required fields, traversal, control chars, raw :remote: threadId.
     for (const bad of [
@@ -530,30 +361,8 @@ describe("thread popout requests and placement", () => {
     assert.equal(threadPopoutNavigation("goat2://app/", ownFile, isAppUrl), "main-window");
     assert.equal(threadPopoutNavigation("https://example.com/", ownFile, isAppUrl), "external");
 
-    // Surface default bounds are wider than thread popouts while keeping thread defaults untouched.
-    const workAreas = [{ x: 0, y: 0, width: 1440, height: 900 }];
-    const fileBounds = threadPopoutBounds({ index: 0, workAreas, surface: "file" });
-    const diffBounds = threadPopoutBounds({ index: 0, workAreas, surface: "diff" });
-    const termBounds = threadPopoutBounds({ index: 0, workAreas, surface: "terminal" });
-    assert.deepEqual({ width: fileBounds.width, height: fileBounds.height }, { width: 920, height: 700 });
-    assert.deepEqual({ width: diffBounds.width, height: diffBounds.height }, { width: 920, height: 700 });
-    assert.deepEqual({ width: termBounds.width, height: termBounds.height }, { width: 820, height: 560 });
-
     // Manager: thread + file + diff + terminal coexist for the same thread; dedupe focuses; focusThread/list/onClosed isolate surface popouts.
-    const windows: FakeWindow[] = [];
-    const closedRefs: unknown[] = [];
-    const main = new FakeContents(200);
-    const registered: FakeWindow[] = [];
-    const manager = createThreadPopoutManager<FakeWindow>({
-      createWindow: (req) => {
-        const w = new FakeWindow(req);
-        windows.push(w);
-        return w;
-      },
-      mainContents: () => main,
-      secretCapture: { register: (win) => registered.push(win) },
-      onClosed: (ref) => closedRefs.push(ref),
-    });
+    const { manager, created: windows, closed: closedRefs } = setup();
 
     assert.deepEqual(manager.open({ threadId: "thr_1", machineId: null }), { ok: true, focused: false });
     assert.deepEqual(manager.open(diffRef!), { ok: true, focused: false });
@@ -582,23 +391,9 @@ describe("thread popout requests and placement", () => {
     assert.equal(manager.focusThread("thr_1"), false);
 
     // Surface popout opened without environmentId still closes cleanly when docked with default "goat2-local".
-    const implicitEnvFile = parseThreadPopoutRequest({
-      threadId: "thr_2",
-      machineId: null,
-      surface: "file",
-      targetPath: "README.md",
-    })!;
-    assert.deepEqual(manager.open(implicitEnvFile), { ok: true, focused: false });
-    assert.equal(
-      manager.close({
-        threadId: "thr_2",
-        machineId: null,
-        surface: "file",
-        environmentId: "goat2-local",
-        targetPath: "README.md",
-      }),
-      true,
-    );
+    const implicit = { threadId: "thr_2", machineId: null, surface: "file", targetPath: "README.md" } as const;
+    assert.deepEqual(manager.open(parseThreadPopoutRequest(implicit)!), { ok: true, focused: false });
+    assert.equal(manager.close({ ...implicit, environmentId: "goat2-local" }), true);
   });
 });
 

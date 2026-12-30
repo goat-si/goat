@@ -1,8 +1,8 @@
 //! Where to export to, from the two environment variables.
 
 use std::fmt;
-use std::net::IpAddr;
 
+use goat2_host_kit::primitives::{hex_nibble, is_loopback_host};
 use reqwest::Url;
 use reqwest::header::{CONTENT_LENGTH, CONTENT_TYPE, HOST, HeaderMap, HeaderName, HeaderValue};
 
@@ -76,7 +76,7 @@ impl Config {
             || url.query().is_some()
             || url.fragment().is_some();
         let host = url.host_str().filter(|host| !host.is_empty() && !extra);
-        let loopback = is_loopback(host.ok_or(ConfigError::Endpoint)?);
+        let loopback = is_loopback_host(host.ok_or(ConfigError::Endpoint)?);
         if plain && !loopback {
             return Err(ConfigError::PlainHttp);
         }
@@ -90,14 +90,6 @@ impl Config {
     pub(super) fn url(&self, signal: &str) -> String {
         format!("{}/v1/{signal}", self.base)
     }
-}
-
-fn is_loopback(host: &str) -> bool {
-    host == "localhost"
-        || host
-            .trim_matches(['[', ']'])
-            .parse::<IpAddr>()
-            .is_ok_and(|ip| ip.is_loopback())
 }
 
 fn parse_headers(text: &str) -> Option<HeaderMap> {
@@ -124,8 +116,7 @@ fn percent_decoded(text: &str) -> Option<Vec<u8>> {
     let mut decoded = Vec::with_capacity(text.len());
     while let Some(byte) = bytes.next() {
         decoded.push(if byte == b'%' {
-            let mut digit = || char::from(bytes.next()?).to_digit(16);
-            u8::try_from(digit()? * 16 + digit()?).ok()?
+            (hex_nibble(bytes.next()?)? << 4) | hex_nibble(bytes.next()?)?
         } else {
             byte
         });

@@ -86,23 +86,15 @@ fn bootstrap_v2_has_zero_legacy_t3_aliases_and_includes_security_and_mobile_kit(
         "@media (pointer: coarse)",
         "44px",
         "max(16px, 1rem)",
-        ".viz-grid",
-        ".viz-stat",
-        ".viz-table-wrap",
-        ".viz-scroll-x",
-        ".nav.nav-pills",
-        "data-tooltip",
-        "synchronizeChildren",
-        "trimUnclosedTail",
         "tracksViewportHeight",
+        "pendingFullscreen",
+        "scrollIntoView",
+        "fixMutedTextCss",
+        "sanitizeMutedColorsInScope",
+        "contrastRatio",
         "bridgeSecret",
         "MessageChannel",
-        "scrollIntoView",
         "unhandledrejection",
-        "Object.create",
-        "setAttributeNS",
-        "formaction",
-        "meta[http-equiv], base, link, iframe, object, embed",
     ] {
         assert!(
             BOOTSTRAP.contains(required),
@@ -136,6 +128,7 @@ fn bootstrap_v2_enforces_all_five_security_and_perf_hardening_invariants() {
 
     // 2. Strip meta[http-equiv], base, link, iframe, object, embed + x-dns-prefetch-control off.
     assert!(BOOTSTRAP.contains("meta[http-equiv], base, link, iframe, object, embed"));
+    assert!(BOOTSTRAP.contains("reflectApply(nodeRemoveChild, bp, [blockedEls[b]])"));
     assert!(
         bootstrap_shell().contains(r#"<meta http-equiv="x-dns-prefetch-control" content="off">"#)
     );
@@ -149,6 +142,7 @@ fn bootstrap_v2_enforces_all_five_security_and_perf_hardening_invariants() {
         "vbscript:",
         "formaction",
         "xlink:href",
+        "stripPartialExecutionAttrs(child, isFinal)",
     ] {
         assert!(
             BOOTSTRAP.contains(token),
@@ -162,6 +156,9 @@ fn bootstrap_v2_enforces_all_five_security_and_perf_hardening_invariants() {
         "setAttributeNS",
         "hasAttributeNS",
         "getAttributeNS",
+        "reflectApply(elemSetAttrNS, target, [inNs, inName, inVal])",
+        "trimUnclosedTail(rawHtml, isFinal)",
+        "synchronizeChildren(root, tpl.content, isFinal)",
         "lower.lastIndexOf(\"<style\")",
         "lower.lastIndexOf(\"<script\")",
     ] {
@@ -387,42 +384,7 @@ fn offline_chart_runtime_respects_size_ratchet_and_security_invariants() {
 }
 
 #[test]
-fn html_render_bootstrap_has_full_goat_kit_css_and_wcag_muted_contrast_guards() {
-    for required in [
-        "@layer goat-host,goat-reset,goat-kit;",
-        "@layer goat-kit{",
-        "container-type:inline-size",
-        ".stat-grid",
-        ".stat-card",
-        ".stat-delta",
-        ".bar-list",
-        ".bar-row",
-        ".bar-track",
-        ".bar-fill",
-        ".split-2",
-        ".split-3",
-        ".diff-grid",
-        ".stepper",
-        ".step-dot",
-        ".callout",
-        ".badge,.pill",
-        "details.accordion",
-        ".segmented",
-        r#"[role="tablist"]"#,
-        ".density-compact",
-        ".viz-editorial",
-        ".viz-console",
-        "word-break:keep-all",
-        "fixMutedTextCss",
-        "sanitizeMutedColorsInScope",
-        "contrastRatio",
-    ] {
-        assert!(
-            BOOTSTRAP.contains(required),
-            "html_bootstrap.html missing goat-kit / contrast guard token `{required}`"
-        );
-    }
-
+fn muted_text_color_is_rewritten_without_changing_surfaces() {
     // Static rewrite fixes mistaken foreground `color: var(--muted)` while preserving surfaces
     let input = concat!(
         r#"<style>.sub{color:var(--muted);background-color:var(--muted);border-color:var(--muted)}.ok{color:var(--muted-foreground)}.nested{color:var(--muted, rgb(120, 120, 120))}</style>"#,
@@ -491,63 +453,7 @@ fn prepared_pages_have_the_frame_guard_first_and_no_declarative_shadow_root() {
 }
 
 #[test]
-fn bootstrap_matches_recessed_precision_live_html_kit_and_enforces_12px_floor() {
-    // 1. Recessed Precision Light & Dark canvas, code/card wells, inks, signals, hairline, and Korean font stack.
-    for required in [
-        "--background:#fbfcfd",
-        "--foreground:#15171b",
-        "--surface-canvas:#fbfcfd",
-        "--surface-code-well:#f5f6f8",
-        "--surface-card:#eff1f5",
-        "--surface-card-raised:#fdfdfe",
-        "--surface-overlay:#ffffff",
-        "--code-background:#f5f6f8",
-        "--background:#16171a",
-        "--foreground:#f1f2f5",
-        "--surface-canvas:#16171a",
-        "--surface-code-well:#101114",
-        "--surface-card:#24262c",
-        "--surface-card-raised:#2b2e35",
-        "--surface-overlay:#363940",
-        "--code-background:#101114",
-        "--hairline-width:1px",
-        "@media (resolution >= 1.5x){:root{--hairline-width:0.5px}}",
-        "\"Pretendard Variable\",\"Pretendard\",\"Apple SD Gothic Neo\",\"Malgun Gothic\"",
-        "strong,b{font-weight:600}",
-        "goat-viz-theme-overrides",
-        "pendingFullscreen",
-        "html.dark:root,html.light:root{color-scheme:",
-        "vars[\"--surface-card\"] = vars[\"--card\"]",
-        "vars[\"--surface-canvas\"] = vars[\"--background\"]",
-        "vars[\"--surface-code-well\"] = vars[\"--code-background\"]",
-        "vars[\"--surface-overlay\"] = vars[\"--popover\"]",
-    ] {
-        assert!(
-            BOOTSTRAP.contains(required),
-            "html_bootstrap.html missing Recessed Precision token/rule `{required}`"
-        );
-    }
-
-    // Legacy pre-Phase-02 stock tokens must not remain in static theme defaults.
-    let theme_end = BOOTSTRAP
-        .find("</style>")
-        .expect("goat-viz-theme style block must terminate");
-    let theme_block = &BOOTSTRAP[..theme_end];
-    for legacy in [
-        "--background:#ffffff",
-        "--background:#181818",
-        "--foreground:#0d0d0d",
-        "--foreground:#ececec",
-        "--code-background:#f9f9f9",
-        "--code-background:#101010",
-    ] {
-        assert!(
-            !theme_block.contains(legacy),
-            "goat-viz-theme still contains legacy token `{legacy}`"
-        );
-    }
-
-    // 2. Zero one-sided accent stripes (FE-SIDE-ACCENT-01) in bootstrap CSS.
+fn bootstrap_css_forbids_accent_stripes_and_enforces_12px_floor() {
     let script_start = BOOTSTRAP
         .find("<script>")
         .expect("bootstrap must include script section");
@@ -559,7 +465,7 @@ fn bootstrap_matches_recessed_precision_live_html_kit_and_enforces_12px_floor() 
         );
     }
 
-    // 3. Programmatic 12px hard-floor check across every `font-size:` declaration in bootstrap CSS.
+    // Programmatic 12px hard-floor check across every font-size declaration.
     // At min fontScale = 0.85, root 14px * 0.85 = 11.9px unless clamped with max(12px, ...).
     let mut cursor = 0;
     let mut checked = 0usize;

@@ -1,18 +1,11 @@
-//! GOAT's host-side cover recheck for a ref tap the sidecar refused with an AX cover/occlusion
-//! error (`target_covered`, `occluded_by_higher_window`, `target_obscured_by_ime`).
-//!
-//! Real SwiftUI, UIKit, React Native, and Android accessibility trees constantly contain
-//! overlapping chrome, full-screen backdrops, floating bars, sibling badges, scroll-bar sliders,
-//! and parent/child boxes. Non-secure UI overlaps must never block taps; only real security and
-//! target-validity guards fail closed here (disabled or secure targets, degenerate bounds,
-//! missing/ambiguous refs, truncated/malformed trees, or a secure/password element covering the
-//! target center).
+//! Recheck AX tap refusals (`target_covered`, `occluded_by_higher_window`,
+//! `target_obscured_by_ime`). Ignore ordinary overlap. Reject ambiguous or invalid refs, disabled
+//! or secure targets, degenerate bounds, unsafe trees and secure center covers.
 
 use serde_json::Value;
 
 use crate::protocol::BoundingBox;
 
-/// One snapshot element as the cover check needs it.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct CoverElement {
     pub ref_id: String,
@@ -22,8 +15,7 @@ pub(crate) struct CoverElement {
     pub enabled: bool,
     pub is_secure: bool,
     pub focused: bool,
-    /// One of two text views in the same place, where one's value is the other's label. iOS lists a
-    /// read-only text (a chat bubble) that way; an editor's label is its name, never its text.
+    /// iOS mirrors a read-only value as a colocated label. Editors use labels for names.
     pub mirrored_text: bool,
     /// A view a photo picker draws in that says it is not secure.
     pub picker_host: bool,
@@ -34,7 +26,6 @@ impl CoverElement {
         contains_point(&self.bounds, x, y)
     }
 
-    /// The role without prefix, separators and case.
     pub(crate) fn plain_role(&self) -> String {
         norm(&self.role)
     }
@@ -43,9 +34,7 @@ impl CoverElement {
 /// GOAT's verdict on a ref tap the sidecar refused with an AX cover/occlusion error.
 #[derive(Debug, Clone, PartialEq)]
 pub enum CoverRecheck {
-    /// No secure element covers the target's center. Tap the point `(x, y)` (the element's
-    /// center); `ignored_containers` names the roles of the non-secure overlapping elements set
-    /// aside, in tree order.
+    /// Tap `(x, y)` only with a clear center. Record ignored non-secure roles in tree order.
     Clear {
         x: f64,
         y: f64,
@@ -57,16 +46,12 @@ pub enum CoverRecheck {
         by_role: String,
         reason: &'static str,
     },
-    /// GOAT cannot judge (no matching snapshot, incomplete tree, disabled/secure target, or
-    /// unknown/degenerate target); the refusal stands.
+    /// Keep the refusal on missing or incomplete evidence or invalid targets.
     Unknown(&'static str),
 }
 
-/// Reads the snapshot elements from an observe receipt's `detail`. `None` when the list is
-/// missing, malformed, has an entry without a ref, role or bounds, or is truncated without
-/// explicit full-screen security attestation (`locked: false`, `secureScreenDetected: false`,
-/// `privacyCurtainActive: false`, `hasPasswordField: false`, `surfaceAttested: true`, and zero
-/// secure elements in the returned slice).
+/// Require refs, roles and bounds. Truncated trees need `surfaceAttested: true`, explicit false
+/// lock, secure-screen, curtain and password flags, and no returned secure elements.
 pub(crate) fn parse_cover_elements(detail: &Value) -> Option<Vec<CoverElement>> {
     let non_false = |key: &str| matches!(detail.get(key), Some(v) if v != &Value::Bool(false));
     if non_false("elementsMalformed") {
@@ -86,7 +71,6 @@ pub(crate) fn parse_cover_elements(detail: &Value) -> Option<Vec<CoverElement>> 
             return None;
         }
     }
-    // Kept as one list, so every element stays next to the entry it was read from.
     let raw: Vec<&Value> = detail
         .get("elements")?
         .as_array()?
@@ -173,15 +157,13 @@ fn mark_mirrored_texts(elements: &mut [CoverElement], raw: &[&Value]) {
     }
 }
 
-/// The view a photo picker draws in: the remote picker itself, or the Metal canvas that shows its
-/// grid. Its cells are listed on their own.
+/// Remote picker or Metal grid canvas. Cells have separate entries.
 fn is_picker_host(role: &str) -> bool {
     !is_secure_role(role) && (role == "mtkview" || role.starts_with("phpicker"))
 }
 
-/// A picker host that reports no bounds. It says where nothing is, so it is left out instead of
-/// making the whole screen unreadable. This holds only when the host is explicitly not secure and
-/// nothing on the screen is locked, secure or a password field.
+/// Skip a boundless picker host only if explicitly non-secure on an unlocked screen free of secure
+/// content and password fields.
 fn is_boundless_picker_host(detail: &Value, el: &Value) -> bool {
     let clear = |from: &Value, key: &str| from.get(key).is_none_or(|v| v == &Value::Bool(false));
     el.get("role")
@@ -201,9 +183,7 @@ fn is_boundless_picker_host(detail: &Value, el: &Value) -> bool {
         .all(|key| clear(detail, key))
 }
 
-/// A cell that a picker draws. A cell at the edge juts out of the picker, and the part outside lies
-/// under other controls, so the picker must not count as covering it. A larger target, such as the
-/// dismiss area behind the picker, is really covered.
+/// Edge cells may extend beyond their picker. Larger targets behind it remain covered.
 fn is_drawn_by_picker(target: &CoverElement, host: &CoverElement) -> bool {
     let t = &target.bounds;
     let role = norm(&target.role);
@@ -250,9 +230,7 @@ fn is_passive_label_or_icon(role: &str) -> bool {
     matches!(role, "statictext" | "text" | "label" | "image" | "icon")
 }
 
-/// True when `o` is a non-enclosing partial occluder of `t` (for example a side drawer or sheet
-/// covering part of a dismiss scrim while leaving an exposed strip). Enclosing ancestors and small
-/// contained children (button labels/icons, nested switches inside a row) return `false`.
+/// Partial overlap excludes enclosing ancestors and contained controls.
 fn is_partial_occluder(target: &CoverElement, o: &CoverElement) -> bool {
     let t = &target.bounds;
     if !positive(&o.bounds) || encloses(&o.bounds, t) || is_drawn_by_picker(target, o) {
@@ -287,14 +265,9 @@ fn collect_ignored_containers_at(
     ignored
 }
 
-/// Decides whether a security guard blocks tapping `target_ref` and picks an exposed tap point.
-///
-/// Non-secure overlapping UI elements (containers, backdrops, floating bars, badges, scroll bars,
-/// nested controls, modals, keyboards) never block taps; their roles are recorded in
-/// `ignored_containers` for auditability. When one or more non-enclosing sibling elements cover
-/// the target's center (such as a navigation drawer over a fullscreen dismiss scrim), probes
-/// candidate points inside `target` (inset from edges) to return an exposed non-occluded tap point
-/// while staying fail-closed if a secure element covers either the center or the exposed region.
+/// Record non-secure overlaps in `ignored_containers` without blocking taps. For a partial center
+/// cover, probe inset points such as the exposed strip beside a drawer. Reject secure covers at the
+/// center or proposed tap point.
 pub(crate) fn recheck_ref_tap_cover(elements: &[CoverElement], target_ref: &str) -> CoverRecheck {
     let mut matches = elements
         .iter()
@@ -362,8 +335,7 @@ pub(crate) fn recheck_ref_tap_cover(elements: &[CoverElement], target_ref: &str)
         let q1_y = (t.y + t.height * 0.25).clamp(min_y, max_y);
         let q3_y = (t.y + t.height * 0.75).clamp(min_y, max_y);
 
-        // First probe exposed horizontal/vertical strips outside each partial occluder covering
-        // the center (for example the exposed right strip beside a left drawer).
+        // Probe exposed strips before searching the grid.
         for o in &center_partial_occluders {
             let o_right = o.bounds.x + o.bounds.width;
             if o_right < max_x {
@@ -537,10 +509,9 @@ fn is_non_text_role(role: &str) -> bool {
     )
 }
 
-/// Whether typing into `target_ref` cannot work on iOS: a role that takes no text, or a read-only
-/// text view, with no text field over its center. Anything unclear is left to the driver.
-/// Safari's address button turns into a field when it is tapped, so buttons pass there. A mirrored
-/// text view passes while the keyboard is open: a tap that opened it shows that text can be typed.
+/// Reject iOS non-input roles and read-only views only without a field over their center. Defer
+/// uncertain cases, Safari buttons that become fields and mirrored text with an open keyboard to
+/// the driver.
 pub(crate) fn takes_no_text(
     elements: &[CoverElement],
     target_ref: &str,
@@ -572,7 +543,6 @@ fn center(b: &BoundingBox) -> (f64, f64) {
     (b.x + b.width / 2.0, b.y + b.height / 2.0)
 }
 
-/// What names a text field again after the keyboard moved it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FieldIdentity {
     pub(crate) app: Option<String>,
@@ -594,8 +564,7 @@ fn is_open_field(element: &CoverElement) -> bool {
         && is_editable_text_role(&norm(&element.role))
 }
 
-/// The field `target_ref` in `app`, when it is a plain text field without focus and no other field
-/// has its role and label.
+/// Identify an unfocused plain field by unique role and label in `app`.
 pub(crate) fn unfocused_field(
     elements: &[CoverElement],
     target_ref: &str,
@@ -617,13 +586,11 @@ pub(crate) fn unfocused_field(
     (elements.iter().filter(|e| field.fits(e)).count() == 1).then_some(field)
 }
 
-/// Where a field is after it was tapped.
 #[derive(Debug, Clone, PartialEq)]
 pub enum RefoundField {
     /// The field moved, and every key is listed and lies below it.
     Clear { ref_id: String },
-    /// Nothing speaks against the field, but the keyboard may still open or move it. A second look
-    /// with the same bounds settles that.
+    /// Confirm unchanged bounds on a second read while the keyboard settles.
     LookAgain { ref_id: String, bounds: BoundingBox },
     /// The keyboard covers the place the driver reports for the field, or probably does.
     UnderKeyboard,
@@ -633,7 +600,6 @@ pub enum RefoundField {
     Missing,
 }
 
-/// The on-screen keyboard of one frame.
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct KeyboardView {
     /// The driver reported an open keyboard, or listed a key.
@@ -646,7 +612,6 @@ pub(crate) struct KeyboardView {
 }
 
 impl KeyboardView {
-    /// The height `y` is known to belong to the keyboard.
     pub(crate) fn reaches(&self, y: f64) -> bool {
         self.top.is_some_and(|top| y >= top)
     }
@@ -678,8 +643,7 @@ impl KeyboardView {
 /// Lowest place, as a part of the screen height, that no iOS keyboard reaches.
 const ABOVE_ANY_KEYBOARD: f64 = 0.5;
 
-/// Finds the tapped field in a newer frame of the same app: the one field with its role and label,
-/// and with the focus if the driver reports any.
+/// Match unique role and label in the same app, requiring focus if reported.
 pub(crate) fn refind_field(
     elements: &[CoverElement],
     keyboard: KeyboardView,
@@ -715,12 +679,8 @@ pub(crate) fn refind_field(
     }
 }
 
-/// Finds a safe text-area focus point inside `target_ref` that prefers avoiding interactive child
-/// controls (such as inline attachment chips inside a composer, #6590) while strictly refusing
-/// disabled/secure/non-editable targets and any point covered by a secure element.
-///
-/// Non-secure overlapping overlays (backdrops, chrome, modals, keyboards, etc.) never block
-/// focusing the editable field.
+/// Prefer focus points away from child controls (#6590). Ignore ordinary overlays but reject
+/// disabled, secure or non-editable targets and points covered by secure elements.
 pub(crate) fn find_safe_fill_focus_point(
     elements: &[CoverElement],
     target_ref: &str,
@@ -780,9 +740,7 @@ pub(crate) fn find_safe_fill_focus_point(
         (t.x + t.width * 0.75, t.y + t.height * 0.5),
         (t.x + t.width * 0.25, t.y + t.height * 0.5),
     ];
-    // Prefer a point inside the editable target that avoids inline interactive children (e.g.
-    // attachment chips inside a composer); if every candidate hits an inner child, fall back to
-    // any candidate not covered by a secure element so non-secure UI never blocks typing.
+    // If every candidate hits a child, still require a point free of secure covers.
     candidates
         .into_iter()
         .find(|&(px, py)| avoids_secure(px, py) && avoids_inner_interactive_child(px, py))

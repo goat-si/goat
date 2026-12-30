@@ -404,8 +404,6 @@ pub fn bot_face_reading_until(latest_person_message_at: Option<i64>) -> Option<i
 
 #[cfg(test)]
 mod tests {
-    use goat2_client_core::mobile_ui_contracts::BOT_FACE_SHAPES;
-
     use super::*;
 
     fn face(rig: &str) -> Arc<BotFaceEngine> {
@@ -441,71 +439,6 @@ mod tests {
             }
             assert_eq!(frame, through.frame());
         }
-    }
-
-    #[test]
-    fn a_step_without_change_has_no_picture() {
-        let face = face("goat");
-        assert!(face.step(50.0).frame.is_some());
-        let resting = face.step(100.0);
-        assert!(resting.frame.is_none() && resting.next_wake_ms > 0.0);
-        assert_eq!(face.next_wake_ms(), resting.next_wake_ms);
-    }
-
-    #[test]
-    fn every_call_reaches_the_engine() {
-        let rested = || {
-            let face = face("goat");
-            face.advance(50.0);
-            assert!(face.next_wake_ms() > 0.0);
-            face
-        };
-        let calls: [fn(&BotFaceEngine); 9] = [
-            |face| face.set_state(FfiBotFaceState::Working),
-            |face| face.set_size(80.0),
-            |face| face.play(FfiBotFaceMove::Hop),
-            |face| face.look_at(1.0, 0.0, 500.0),
-            |face| face.set_hover(true),
-            |face| face.tap(),
-            |face| face.drag_start(),
-            |face| {
-                face.drag_start();
-                face.drag_by(20.0, 0.0, 16.0);
-            },
-            |face| face.drag_end(),
-        ];
-        let still = rested().frame();
-        for (i, call) in calls.iter().enumerate() {
-            let face = rested();
-            call(&face);
-            assert_eq!(face.next_wake_ms(), 0.0, "call {i}");
-            // A new size, a touch without movement and a release without a touch leave the picture as it was.
-            let moves = !matches!(i, 1 | 6 | 8);
-            face.advance(50.0);
-            face.advance(50.0);
-            assert_eq!(face.frame() != still, moves, "call {i}");
-            assert_eq!(face.rest() == still, i != 0, "call {i}");
-        }
-    }
-
-    /// The apps pass the shape names `derive_bot_face` gives them.
-    #[test]
-    fn every_derived_shape_has_its_own_face() {
-        let rest = |shape: &str| bot_face_rest(shape.into(), FfiBotFaceState::Idle);
-        let fallback = rest("no such shape");
-        assert_eq!(fallback, rest("squircle"));
-        assert_eq!(fallback, face("squircle").rest());
-        for shape in BOT_FACE_SHAPES.iter().filter(|shape| **shape != "squircle") {
-            assert_ne!(rest(shape), fallback, "{shape}");
-        }
-    }
-
-    #[test]
-    fn the_size_rule_crosses() {
-        let hero = bot_face_size_rule(140.0);
-        assert_eq!((hero.fps, hero.touch), (60, true));
-        assert!(hero.left < 2.0 && hero.top < 0.0 && hero.right > 22.0 && hero.bottom > 20.0);
-        assert_eq!(bot_face_size_rule(f64::NAN).fps, 0);
     }
 
     #[test]

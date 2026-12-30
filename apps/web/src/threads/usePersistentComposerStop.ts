@@ -1,3 +1,4 @@
+import { subscribeToSet } from "../lib/subscribeToSet.ts";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import type { ServerProviderEntry, ThreadCard } from "@goat2/contracts-rs";
 import type { V1ComposerRunStopBannerInput as ComposerRunStopBannerInput } from "../surfaces.ts";
@@ -112,10 +113,7 @@ function notifyListeners() {
   for (const cb of listeners) cb();
 }
 
-function subscribe(listener: () => void): () => void {
-  listeners.add(listener);
-  return () => listeners.delete(listener);
-}
+const subscribe = subscribeToSet(listeners);
 
 function isInFlightMatch(
   entry: InFlightComposerStop | null | undefined,

@@ -561,12 +561,10 @@ fn write_synced(path: &Path, text: &str) -> Result<(), String> {
         .map_err(|e| format!("{}: {e}", path.display()))
 }
 
-fn file_digest(path: &Path) -> Result<[u8; 32], String> {
-    use sha2::{Digest, Sha256};
-    let mut file = fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let mut hasher = Sha256::new();
-    io::copy(&mut file, &mut hasher).map_err(|e| format!("{}: {e}", path.display()))?;
-    Ok(hasher.finalize().into())
+fn file_digest(path: &Path) -> Result<String, String> {
+    goat2_host_kit::primitives::sha256_file(path)
+        .map(|(_, hex)| hex)
+        .map_err(|e| format!("{}: {e}", path.display()))
 }
 
 fn c_path(path: &Path) -> io::Result<std::ffi::CString> {

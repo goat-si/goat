@@ -105,15 +105,12 @@ struct HubPhone {
 impl HubPhone {
     async fn new() -> Self {
         let mesh = Mesh::new().await;
-        let hub = BoundHost {
-            fleet_machines: mesh.fleet_machines.clone(),
-            cards: mesh.cards.clone(),
-            host: mesh.a.host.clone(),
-            binding: Mutex::new(None),
-            child_machines: Mutex::new(Vec::new()),
-            artifact_subscribed: tokio::sync::Notify::new(),
-            tamper_artifact: std::sync::atomic::AtomicBool::new(false),
-        };
+        let hub = BoundHost::new(
+            &mesh.a.host,
+            None,
+            mesh.cards.clone(),
+            mesh.fleet_machines.clone(),
+        );
         let owner_cards = mesh
             .cards
             .attach(serde_json::from_value(json!({"nodeId":"device-b","name":"B"})).unwrap())
@@ -189,11 +186,7 @@ async fn inbox_item(ws: &mut UiSocket, id: &ThreadId, kind: &str) -> Value {
 
 /// Everything the phone reads when it opens the thread through the hub.
 async fn opened_thread(ws: &mut UiSocket, id: &ThreadId, sub: &str) -> String {
-    send(
-        ws,
-        json!({"type":"subscribe_thread","subId":sub,"threadId":id,"machine":remote()}),
-    )
-    .await;
+    subscribe_thread(ws, sub, id.as_str(), None).await;
     let mut seen = String::new();
     loop {
         let frame = receive(ws).await;
@@ -202,7 +195,7 @@ async fn opened_thread(ws: &mut UiSocket, id: &ThreadId, sub: &str) -> String {
             seen.push_str(&frame.to_string());
         }
         if frame["type"] == "thread_caught_up" && frame["subId"] == sub {
-            send(ws, json!({"type":"unsubscribe","subId":sub})).await;
+            unsubscribe(ws, sub).await;
             return seen;
         }
     }
@@ -296,15 +289,10 @@ async fn a_phone_answers_resend_and_drop_from_the_hub_s_inbox_item() {
         assert_ne!(item["truncated"], true, "{item}");
         let pending = &item["pending"];
         assert_eq!(pending["requestId"], request.as_str(), "{item}");
-        send(
-            &mut ws,
-            json!({
+        let answer = command(&mut ws, json!({
                 "type":"resolve_request","reqId":outcome,"clientRequestId":outcome,"outcome":outcome,
                 "threadId":pending["threadId"],"requestId":pending["requestId"],"machine":item["machine"],
-            }),
-        )
-        .await;
-        let answer = command_result(&mut ws, outcome).await;
+            })).await;
         assert_eq!(answer["ok"], true, "{answer}");
         hub.answered(&mut ws, &id, &request).await;
         let expected = if outcome == "resend" {
@@ -411,8 +399,7 @@ async fn a_phone_answers_a_question_an_approval_and_a_decision_after_opening_the
             assert!(opened.contains("Every machine at once"));
         }
 
-        send(&mut ws, resolve(&name, &id, &request, answer)).await;
-        let reply = command_result(&mut ws, &name).await;
+        let reply = command(&mut ws, resolve(&name, &id, &request, answer)).await;
         assert_eq!(reply["ok"], true, "{name}: {reply}");
         let done = resolution(&hub.mesh.b.host, &id, &request);
         assert_eq!(done.outcome, expected, "{name}");
@@ -470,12 +457,7 @@ async fn a_phone_takes_over_and_finishes_a_handoff_after_opening_the_thread() {
     let opened = opened_thread(&mut ws, &id, "thread").await;
     assert!(opened.contains("ho-desktop"));
     assert!(opened.contains("Finish a step in System Settings"));
-    send(
-        &mut ws,
-        json!({"type":"handoff_take_over","reqId":"take","clientRequestId":"take","threadId":id,"requestId":"ho-desktop","machine":remote()}),
-    )
-    .await;
-    let taken = command_result(&mut ws, "take").await;
+    let taken = command(&mut ws, json!({"type":"handoff_take_over","reqId":"take","clientRequestId":"take","threadId":id,"requestId":"ho-desktop","machine":remote()})).await;
     assert_eq!(taken["ok"], true, "{taken}");
     assert_eq!(
         taken["value"]["handoffTakeOver"]["takenOver"], true,
@@ -485,12 +467,11 @@ async fn a_phone_takes_over_and_finishes_a_handoff_after_opening_the_thread() {
         hub.is_open(&id, "ho-desktop"),
         "taking over does not finish it"
     );
-    send(
+    let finished = command(
         &mut ws,
         resolve("finish", &id, "ho-desktop", json!({"outcome":"accept"})),
     )
     .await;
-    let finished = command_result(&mut ws, "finish").await;
     assert_eq!(finished["ok"], true, "{finished}");
     assert_eq!(
         resolution(&hub.mesh.b.host, &id, "ho-desktop").outcome,
@@ -535,8 +516,7 @@ async fn a_phone_that_may_not_operate_and_a_temporary_web_session_are_refused_by
                 json!({"type":"answer_secret_request","reqId":"secret","clientRequestId":"secret","threadId":id,"requestId":request,"machine":remote(),"answer":{"type":"save","secret":"123456"}}),
             ),
         ] {
-            send(&mut ws, frame).await;
-            let refused = command_result(&mut ws, key).await;
+            let refused = command(&mut ws, frame).await;
             assert_eq!(refused["ok"], false, "{who} {key}: {refused}");
             assert_eq!(
                 refused["error"]["reason"], "not_authorized",
@@ -570,12 +550,11 @@ async fn a_hub_that_is_no_full_peer_of_the_owner_is_refused_by_the_owner() {
     ] {
         hub.mesh.access.set_member_role("node-a", role);
         let mut ws = hub.door.connect(paired(OWNER_PHONE)).await;
-        send(
+        let refused = command(
             &mut ws,
             resolve(key, &id, &request, json!({"outcome":"resend"})),
         )
         .await;
-        let refused = command_result(&mut ws, key).await;
         assert_eq!(refused["ok"], false, "{key}: {refused}");
         assert!(hub.is_open(&id, &request), "{key}");
         drop(ws);
@@ -583,12 +562,11 @@ async fn a_hub_that_is_no_full_peer_of_the_owner_is_refused_by_the_owner() {
     // The same phone, hub and request with the full role: the role was the only reason.
     hub.mesh.access.set_member_role("node-a", PeerRole::Peer);
     let mut ws = hub.door.connect(paired(OWNER_PHONE)).await;
-    send(
+    let answer = command(
         &mut ws,
         resolve("full", &id, &request, json!({"outcome":"dropped"})),
     )
     .await;
-    let answer = command_result(&mut ws, "full").await;
     assert_eq!(answer["ok"], true, "{answer}");
     assert!(!hub.is_open(&id, &request));
     drop(ws);
@@ -632,8 +610,7 @@ async fn an_escalation_is_answered_by_no_other_device() {
 
     let mut desktop = hub.mesh.connect().await;
     for (who, ws) in [("phone", &mut phone), ("hub desktop", &mut desktop)] {
-        send(ws, resolve(who, &id, &request, json!({"outcome":"accept"}))).await;
-        let refused = command_result(ws, who).await;
+        let refused = command(ws, resolve(who, &id, &request, json!({"outcome":"accept"}))).await;
         assert_eq!(refused["ok"], false, "{who}: {refused}");
         // The hub refuses it itself: only its own open escalations get past this check there.
         assert_eq!(
@@ -672,8 +649,7 @@ async fn an_escalation_is_answered_by_no_other_device() {
     let mut direct = owner_door.connect(paired(OWNER_PHONE)).await;
     let mut frame = resolve("direct", &id, &request, json!({"outcome":"accept"}));
     frame.as_object_mut().unwrap().remove("machine");
-    send(&mut direct, frame).await;
-    let refused = command_result(&mut direct, "direct").await;
+    let refused = command(&mut direct, frame).await;
     assert_eq!(refused["ok"], false, "{refused}");
     assert_eq!(refused["error"]["reason"], "not_allowed", "{refused}");
     // Refused for who answers, before the approval is looked up.

@@ -73,7 +73,7 @@ export class HostSupervisor {
   #looking = false;
   #attachTimer: ReturnType<typeof setTimeout> | null = null;
   #blockedTimer: ReturnType<typeof setTimeout> | null = null;
-  #clearWatch: (() => void) | null = null;
+  #clearWatch: ((stopOptions?: { readonly keepStderr?: boolean }) => void) | null = null;
   #watchMod: typeof import("./hostErrorRedaction.ts") | null = null;
   #watchLoading: Promise<typeof import("./hostErrorRedaction.ts")> | null = null;
   #timedOutGeneration: number | null = null;
@@ -96,6 +96,8 @@ export class HostSupervisor {
   readonly #ownerId: string;
   /** An update stopped the host and the app is about to quit; resumeAfterUpdateStop() takes it back. */
   #stoppedForUpdate = false;
+  /** Optional readiness gate awaited only before spawning a new host (never blocks attaching to a live host). */
+  #spawnReady: Promise<unknown> | null = null;
 
   constructor(options: HostSupervisorOptions) {
     this.#opts = options;
@@ -111,6 +113,11 @@ export class HostSupervisor {
 
   get state(): HostState {
     return this.#state;
+  }
+
+  /** Sets a readiness gate awaited only on the spawn path, so attaching to a running host never stalls. */
+  setSpawnReady(ready: Promise<unknown> | null): void {
+    this.#spawnReady = ready;
   }
 
   /** Starts the host; also ends a crash-loop pause (the "Start Host" menu item). */
@@ -144,7 +151,7 @@ export class HostSupervisor {
   #attachOrSpawn(): void {
     this.#clearBlocked();
     const dataDir = this.#opts.dataDir;
-    if (dataDir === undefined) {
+    if (dataDir === undefined && this.#spawnReady === null) {
       this.#spawn();
       return;
     }
@@ -153,45 +160,51 @@ export class HostSupervisor {
     this.#set({ ...NO_HOST, phase: "starting" });
     void (async () => {
       try {
-        const probe = await probeHost(dataDir);
-        if (lookup !== this.#lookup || this.#stopping) return;
-        if (probe.kind === "live") {
-          const expected = this.#opts.expectedVersion ?? null;
-          const mismatch = expected !== null && probe.record.version !== expected;
-          if (probe.record.token === null) {
+        if (dataDir !== undefined) {
+          const probe = await probeHost(dataDir);
+          if (lookup !== this.#lookup || this.#stopping) return;
+          if (probe.kind === "live") {
+            const expected = this.#opts.expectedVersion ?? null;
+            const mismatch = expected !== null && probe.record.version !== expected;
+            if (probe.record.token === null) {
+              this.#looking = false;
+              // Answers as itself but gives no token: it cannot be used, and it holds the data dir.
+              this.#waitBlocked(`host pid ${probe.record.pid} answers but its host.json has no token`);
+              return;
+            }
+            const { canReplaceHost, hostReleaseChannel } = await import("./hostReleaseOrder.ts");
+            if (lookup !== this.#lookup || this.#stopping) return;
             this.#looking = false;
-            // Answers as itself but gives no token: it cannot be used, and it holds the data dir.
-            this.#waitBlocked(`host pid ${probe.record.pid} answers but its host.json has no token`);
+            if (expected && hostReleaseChannel(probe.record.version) !== null &&
+                (!this.#observedRelease || canReplaceHost(this.#observedRelease, probe.record.version))) {
+              this.#observedRelease = probe.record.version;
+              this.#observedReleaseBlocked = !canReplaceHost(this.#observedRelease, expected);
+            }
+            const stale = mismatch && canReplaceHost(probe.record.version, expected);
+            this.#attach(probe.record, mismatch, stale ? { running: probe.record.version, shipped: expected } : null);
+            if (stale && this.#ownerId && !this.#stopping && this.#state.mode === "attached") {
+              // Slice 2: replaced without asking once proven ours and idle; both ends are logged so a
+              // restart seen in host.log can be traced to this app start (lane G P3 on 1f87891225).
+              this.#log(`automatic replacement of host pid=${probe.record.pid} version=${probe.record.version} queued (replaced only when proven ours and idle)`);
+              void this.replaceAttachedWhenIdle(this.#ownerId, false).then((outcome) => {
+                const why = outcome.kind === "refused" ? `: ${outcome.reason}` : "";
+                this.#log(`automatic replacement of host pid=${probe.record.pid}: ${outcome.kind}${why}`);
+              });
+            }
             return;
           }
-          const { canReplaceHost, hostReleaseChannel } = await import("./hostReleaseOrder.ts");
+          if (probe.kind === "legacy") {
+            // An older goat2-host may have been started by hand: never signalled by the app. A start
+            // below finds out whether it still holds the data dir (exit 75 -> blocked, named).
+            this.#log(`host.json is from an older goat2-host (pid ${probe.record.pid}); starting a host to see whether it still holds the data dir`);
+          }
+          if (probe.kind === "silent") {
+            this.#log(`host.json names pid ${probe.record.pid}, which does not answer on port ${probe.record.port}; starting a host`);
+          }
+        }
+        if (this.#spawnReady !== null) {
+          try { await this.#spawnReady; } catch (error) { this.#log(`host spawn gate rejected; continuing: ${String(error)}`); }
           if (lookup !== this.#lookup || this.#stopping) return;
-          this.#looking = false;
-          if (expected && hostReleaseChannel(probe.record.version) !== null &&
-              (!this.#observedRelease || canReplaceHost(this.#observedRelease, probe.record.version))) {
-            this.#observedRelease = probe.record.version;
-            this.#observedReleaseBlocked = !canReplaceHost(this.#observedRelease, expected);
-          }
-          const stale = mismatch && canReplaceHost(probe.record.version, expected);
-          this.#attach(probe.record, mismatch, stale ? { running: probe.record.version, shipped: expected } : null);
-          if (stale && this.#ownerId && !this.#stopping && this.#state.mode === "attached") {
-            // Slice 2: replaced without asking once proven ours and idle; both ends are logged so a
-            // restart seen in host.log can be traced to this app start (lane G P3 on 1f87891225).
-            this.#log(`automatic replacement of host pid=${probe.record.pid} version=${probe.record.version} queued (replaced only when proven ours and idle)`);
-            void this.replaceAttachedWhenIdle(this.#ownerId, false).then((outcome) => {
-              const why = outcome.kind === "refused" ? `: ${outcome.reason}` : "";
-              this.#log(`automatic replacement of host pid=${probe.record.pid}: ${outcome.kind}${why}`);
-            });
-          }
-          return;
-        }
-        if (probe.kind === "legacy") {
-          // An older goat2-host may have been started by hand: never signalled by the app. A start
-          // below finds out whether it still holds the data dir (exit 75 -> blocked, named).
-          this.#log(`host.json is from an older goat2-host (pid ${probe.record.pid}); starting a host to see whether it still holds the data dir`);
-        }
-        if (probe.kind === "silent") {
-          this.#log(`host.json names pid ${probe.record.pid}, which does not answer on port ${probe.record.port}; starting a host`);
         }
         this.#looking = false;
         this.#spawn();
@@ -255,23 +268,28 @@ export class HostSupervisor {
     }, this.#opts.attachWatchMs ?? 5_000);
   }
 
-  #clearReadyTimer(): void {
-    this.#clearWatch?.();
-    this.#clearWatch = null;
+  #clearReadyTimer(keepStderr = false): void {
+    this.#clearWatch?.(keepStderr ? { keepStderr: true } : undefined);
+    if (!keepStderr) this.#clearWatch = null;
   }
 
   #watchStart(generation: number, child: ChildProcess): void {
     let cancelled = false;
+    let keepStderrOnCancel = false;
     const chunks: string[] = [];
     let ended = false;
     const onData = (b: Buffer) => chunks.push(b.toString("utf8"));
     const onEnd = () => { ended = true; };
     const offEarly = () => { child.stderr?.off("data", onData); child.stderr?.off("end", onEnd); };
-    this.#clearWatch = () => { cancelled = true; offEarly(); };
+    this.#clearWatch = (stopOptions) => {
+      cancelled = true;
+      keepStderrOnCancel = stopOptions?.keepStderr === true;
+      if (!keepStderrOnCancel) offEarly();
+    };
     const attach = (mod: typeof import("./hostErrorRedaction.ts"), early: string[]) => {
-      if (generation !== this.#generation) return;
+      if (generation !== this.#generation || (cancelled && !keepStderrOnCancel)) return;
       const clearTimer = mod.attachHostStartWatch({
-        stderr: child.stderr, earlyChunks: early, isCurrent: () => generation === this.#generation,
+        stderr: ended ? null : child.stderr, earlyChunks: early, isCurrent: () => generation === this.#generation,
         activeToken: () => this.#state.token, onError: (line) => this.#set({ lastError: line }),
         readyTimeoutMs: cancelled ? 0 : (this.#opts.readyTimeoutMs ?? 30_000),
         onTimeout: (fallback) => {
@@ -288,7 +306,12 @@ export class HostSupervisor {
           }
         },
       });
-      if (cancelled) clearTimer(); else this.#clearWatch = clearTimer;
+      if (cancelled) {
+        clearTimer(keepStderrOnCancel ? { keepStderr: true } : undefined);
+        if (keepStderrOnCancel) this.#clearWatch = clearTimer;
+      } else {
+        this.#clearWatch = clearTimer;
+      }
     };
     if (this.#watchMod !== null) { attach(this.#watchMod, []); return; }
     child.stderr?.on("data", onData);
@@ -763,8 +786,12 @@ export class HostSupervisor {
     }
     this.#watchStart(generation, child);
     let pending = "";
-    child.stdout?.on("data", (chunk: Buffer) => {
-      if (this.#state.announce !== null || generation !== this.#generation) return;
+    const onStdout = (chunk: Buffer) => {
+      if (this.#state.announce !== null || generation !== this.#generation) {
+        pending = "";
+        child.stdout?.off("data", onStdout);
+        return;
+      }
       pending += chunk.toString("utf8");
       let newline = pending.indexOf("\n");
       while (newline !== -1) {
@@ -772,6 +799,7 @@ export class HostSupervisor {
         pending = pending.slice(newline + 1);
         if (announce !== null) {
           pending = "";
+          child.stdout?.off("data", onStdout);
           this.#log(`host announced ${announce.wsUrl}`);
           this.#set({ announce });
           void this.#waitReady(generation, announce);
@@ -780,7 +808,8 @@ export class HostSupervisor {
         newline = pending.indexOf("\n");
       }
       if (pending.length > 64 * 1024) pending = "";
-    });
+    };
+    child.stdout?.on("data", onStdout);
     // EPIPE on our end of stdin after the host exits must not crash the shell.
     child.stdin?.on("error", () => {});
     let settled = false;
@@ -871,13 +900,13 @@ export class HostSupervisor {
 
   #onExit(generation: number, reason: string, pid: number | null): void {
     if (generation !== this.#generation) return;
-    this.#clearReadyTimer();
+    const wasUp = this.#reachedReady;
+    this.#clearReadyTimer(!wasUp);
     if (this.#timedOutGeneration === generation) {
       this.#child = null;
       this.#set({ lastExit: reason, pid: null });
       return;
     }
-    const wasUp = this.#reachedReady;
     this.#child = null;
     this.#log(`host exited ${reason}`);
     if (this.#stopping) {

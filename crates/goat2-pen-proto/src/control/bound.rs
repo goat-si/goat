@@ -12,9 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const ERR_BAD_REQUEST: &str = "bad request";
 /// boundExpiry's refusals (boundinvite.go:199-214).
 pub const ERR_MINT_WITH_EXPIRY: &str = "mintId and expiresAt go together";
-/// See [ERR_MINT_WITH_EXPIRY].
 pub const ERR_EXPIRY_AND_TTL: &str = "expiresAt replaces ttlMs; send one of them";
-/// See [ERR_MINT_WITH_EXPIRY].
 pub const ERR_EXPIRY_TOO_FAR: &str = "expiresAt is more than 24 hours ahead";
 /// controlBound's refusal of a new invite while the account is being deleted (boundinvite.go:150-153).
 pub const ERR_ACCOUNT_DELETING: &str = "account deletion is in progress";
@@ -109,7 +107,6 @@ pub struct BoundInviteRequest {
     pub op: String,
     /// Lifetime in ms.
     pub ttl_ms: i64,
-    /// Wait for the outcome.
     pub wait: bool,
     /// The one machine the invite admits.
     pub subject: Option<Subject>,
@@ -137,7 +134,6 @@ impl GoStruct for BoundInviteRequest {
 /// inviteRef (boundinvite.go:59-63).
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct InviteRef {
-    /// The op.
     pub op: String,
     /// A bound invite's id.
     pub invite_id: String,
@@ -172,11 +168,8 @@ pub fn valid_ref(reference: &InviteRef, has: &BTreeSet<String>) -> bool {
 /// The ops that take an [InviteRef].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RefOp {
-    /// invite.cancel.
     Cancel,
-    /// invite.status.
     Status,
-    /// invite.ack.
     Ack,
 }
 
@@ -185,7 +178,6 @@ pub enum RefOp {
 pub enum BoundRequest {
     /// A bound invite and the member names its line carries.
     Invite {
-        /// The request.
         request: BoundInviteRequest,
         /// presentMembers.
         has: BTreeSet<String>,
@@ -199,8 +191,8 @@ pub enum BoundRequest {
     },
 }
 
-/// controlBound's decoding (boundinvite.go:99-160) of a line [is_bound_op] accepted, up to the first state it reads:
-/// the error is the {"error"} message Go answers.
+/// Decode a line accepted by [is_bound_op] up to the first state lookup in `controlBound`.
+/// Errors contain Go's reply text (boundinvite.go:99-160).
 pub fn decode_bound(line: &[u8], account_deleting: bool) -> Result<BoundRequest, &'static str> {
     let value = gojson::parse(line).map_err(|Error| ERR_BAD_REQUEST)?;
     let op = op_of(&value).unwrap_or_default();
@@ -272,13 +264,10 @@ pub fn bound_expiry(
 pub struct InviteCancelReply {
     /// "invite-cancel" or "invite-ack".
     pub t: String,
-    /// The invite id the request named.
     #[serde(rename = "inviteId", skip_serializing_if = "String::is_empty")]
     pub invite_id: String,
-    /// The mint id the request named.
     #[serde(rename = "mintId", skip_serializing_if = "String::is_empty")]
     pub mint_id: String,
-    /// The invite's state.
     pub state: String,
 }
 
@@ -287,18 +276,14 @@ pub struct InviteCancelReply {
 pub struct InviteStatus {
     /// "invite-status".
     pub t: String,
-    /// Invite id.
     #[serde(rename = "inviteId", skip_serializing_if = "String::is_empty")]
     pub invite_id: String,
-    /// Mint id.
     #[serde(rename = "mintId", skip_serializing_if = "String::is_empty")]
     pub mint_id: String,
-    /// State.
     pub state: String,
     /// Expiry, Unix ms.
     #[serde(rename = "expiresAt", skip_serializing_if = "is_zero")]
     pub expires_at: i64,
-    /// Nonce.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub nonce: String,
     /// The admit record.
@@ -313,7 +298,6 @@ fn is_zero(n: &i64) -> bool {
     *n == 0
 }
 
-/// A struct with only Go's op field.
 #[derive(Default)]
 pub(crate) struct OpOnly(pub(crate) String);
 

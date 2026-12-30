@@ -1,5 +1,3 @@
-// HostClient layer 4: workspace files and watches, terminals, ref listing and thread search. The commands and terminal
-// input queue are the shared core (@goat2/client workspaceCommands.ts); this layer keeps the watches and dispatch.
 import type { ClientFrame, TerminalProgramState } from "@goat2/contracts-rs";
 import { createWorkspaceCommands, writeTerminalInput, type WorkspaceCommands } from "../workspaceCommands.ts";
 import { terminalScopeKey } from "../commandDispatch.ts";

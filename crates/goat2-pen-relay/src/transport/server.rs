@@ -1,8 +1,4 @@
-//! The relay core (Go's `Server` with `ServeHTTP`, `AdminHandler`, `reserve`, `evict`, `release`, `Close`,
-//! `DropUplink`, `Online`, `Rooms`; `relayserver.go:111-1310`) and its [`RelayService`].
-//!
-//! Wires together all four Phase 3 lanes: P3-A (`transport`, `budget`, `room`), P3-B (`tunnel`), P3-C (`policy`,
-//! `accounting`), and P3-D (`serve`, `extensions`).
+//! Relay socket lifecycle and [`RelayService`] implementation (`relayserver.go:111-1310`).
 
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
@@ -584,11 +580,8 @@ impl Core {
         }
     }
 
-    /// `kickSockets`: snapshot matching sockets under `s.mu`, then end clients/tunnels before uplinks.
-    /// Sockets already registered in `st.socks` whose room has not yet been published receive an atomic
-    /// `pending_kick` stamp under `s.mu`, which `publish_room` observes before admission. Sockets that already
-    /// carry a `pending_kick` stamp are skipped so a second pass before `close_joined` cannot double-count or
-    /// overwrite the close code.
+    /// Snapshot under `s.mu`, then close clients and tunnels before uplinks. Stamp unpublished sockets once
+    /// under that lock so admission sees the first kick and later scans cannot count it twice.
     pub(crate) fn kick_matching_sockets(&self, code: u16, matches: &SocketMatch<'_>) -> usize {
         let (clients, uplinks, pending_kicked) = {
             let st = self.lock();
@@ -637,9 +630,8 @@ impl Core {
         kicked
     }
 
-    /// `kickEntitlements`: snapshot matching sockets, re-check under room lock, then kick account rooms.
-    /// Unpublished sockets in `st.socks` receive a `pending_kick` (`4403`) atomically under `s.mu`; sockets already
-    /// carrying a `pending_kick` are skipped to prevent double-counting across publication.
+    /// Recheck matches under the room lock before kicking account rooms. Stamp unpublished sockets once with
+    /// 4403 under `s.mu` to avoid double counting.
     pub(crate) fn kick_matching_entitlements(&self, matches: &EntitlementMatch<'_>) -> usize {
         let (clients, uplinks, pending_kicked) = {
             let st = self.lock();
@@ -752,9 +744,8 @@ impl Core {
         (room, closing, competing)
     }
 
-    /// Makes `room` the socket's under the server lock, and atomically reports whether a newer uplink evicted it
-    /// or a live revocation/kick matched it before publication. Leaves `pending_kick` set so subsequent kick scans
-    /// before `close_joined` skip this socket instead of double-counting it.
+    /// Publish under the server lock and report racing eviction or revocation. Keep `pending_kick` set so scans
+    /// skip this socket until `close_joined`.
     pub(super) fn publish_room(&self, k: &Arc<Sock>, room: &Arc<Room>) -> (bool, Option<u16>) {
         let _st = self.lock();
         let _ = k.room.set(Arc::clone(room));

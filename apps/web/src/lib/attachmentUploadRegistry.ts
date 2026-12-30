@@ -35,11 +35,7 @@ function requestFor<Request>(key: UploadKey<Request>): Request {
   return key.request;
 }
 
-/**
- * Every upload of a composer attachment, shared by key: the composer holds the attachments it
- * shows or has queued, and a send joins the upload already running instead of starting another.
- * An upload is interrupted once nothing holds it.
- */
+/** Sends share the composer's upload, which can stop only after the last holder releases it. */
 export function createAttachmentUploadRegistry<
   Request,
   UploadError extends { readonly message: string },

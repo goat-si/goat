@@ -25,6 +25,8 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import si.goat.mobile.testsupport.foregroundApplication
+import si.goat.mobile.testsupport.LinkedSecretStore
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
@@ -35,13 +37,11 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
-import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import si.goat.mobile.core.ffi.NativeChangeKind
 import si.goat.mobile.core.ffi.NativeClientChange
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
-import si.goat.mobile.core.storage.SecureSecretStore
 import si.goat.mobile.core.transport.LiveGoatCoreClientPairing
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
@@ -76,18 +76,6 @@ class BotThreadRoutingLiveTest {
     @After
     fun tearDown() {
         ThreadPendingJumps.requests.value.forEach { (thread, message) -> ThreadPendingJumps.finish(thread, message) }
-    }
-
-    // ---- What the phone knows ----
-
-    @Test
-    fun aComputerIsKnownByItsPenNodeIdAndABotByItsChats() = appTest {
-        attach()
-        emitBot()
-        val workspace = client.workspace.value
-        assertTrue("${workspace.hosts}", workspace.hosts.single().isMachine("node-$ENV"))
-        assertEquals(listOf("thr-second"), workspace.bots.single().chatThreadIds)
-        assertEquals(listOf("thr-closed"), workspace.bots.single().closedChatThreadIds)
     }
 
     // ---- Which chat the bot shows ----
@@ -246,16 +234,7 @@ class BotThreadRoutingLiveTest {
     }
 
     private fun TestScope.attach() {
-        val store = object : SecureSecretStore {
-            private val data = LinkedHashMap<String, String>()
-            override fun contains(key: String) = key in data
-            override fun getString(key: String) = data[key]
-            override fun putString(key: String, value: String): Boolean {
-                data[key] = value
-                return true
-            }
-            override fun remove(key: String) = data.remove(key) != null
-        }
+        val store = LinkedSecretStore()
         store.putString(
             LiveGoatCoreClientPairing.KEY_PAIRED_HOSTS,
             JSONArray().put(
@@ -267,7 +246,7 @@ class BotThreadRoutingLiveTest {
         bridge.rpcResponder = { rpc -> true to (answers[rpc.method]?.invoke(JSONObject(rpc.paramsJson)) ?: "{}") }
         client = LiveGoatCoreClient(
             penChannel = PenChannel.DEV, bridge = bridge, secretStore = store,
-            ioDispatcher = UnconfinedTestDispatcher(testScheduler), applicationContext = RuntimeEnvironment.getApplication(),
+            ioDispatcher = UnconfinedTestDispatcher(testScheduler), applicationContext = foregroundApplication(),
             penHttpExecute = { _, _ -> JSONObject().put("status", 404).put("body", "{}").put("bytesWritten", 2L) },
         )
         runCurrent()

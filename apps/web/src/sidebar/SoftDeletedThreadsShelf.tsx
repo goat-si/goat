@@ -59,17 +59,11 @@ export function computeRetentionRemaining(expiresAt: string, nowMs: number): Ret
 
 export interface SoftDeletedThreadsShelfProps {
   readonly receipts: ReadonlyArray<SoftDeletedThreadReceipt>;
-  /** Optional clock override (epoch ms) for deterministic retention countdowns. */
   readonly nowMs?: number | undefined;
-  /** Whether the collapsible shelf starts expanded (defaults to true). */
   readonly defaultExpanded?: boolean | undefined;
-  /** True while initially fetching soft-deleted thread receipts. */
   readonly loading?: boolean | undefined;
-  /** Receipt ID currently undergoing restore or permanent deletion. */
   readonly pendingReceiptId?: string | null | undefined;
-  /** Which operation is in flight for `pendingReceiptId`. */
   readonly pendingAction?: "restore" | "delete" | null | undefined;
-  /** Optional error banner message from the last fetch, restore, or delete attempt. */
   readonly error?: string | null | undefined;
   readonly onRetry?: (() => void) | undefined;
   readonly onDismissError?: (() => void) | undefined;

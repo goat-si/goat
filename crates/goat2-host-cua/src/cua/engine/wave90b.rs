@@ -1,8 +1,5 @@
-//! Host window-stack safety gate wiring on [CuaAppEngine].
-//!
-//! Live OS window-stack probing, AX PID lifecycle teardown, and surrogate-safe multi-chunk typing
-//! are owned by `cua-driver`. The host retains baseline target guards, injectable probe policy
-//! evaluation, and redacted refusal mapping.
+//! The driver owns live stack probes, AX PID teardown and surrogate-safe chunking. The host
+//! checks the target, evaluates supplied stacks and redacts refusals.
 
 use std::sync::Arc;
 
@@ -161,7 +158,3 @@ impl CuaAppEngine {
         }
     }
 }
-
-#[cfg(all(test, unix))]
-#[path = "wave90b_tests.rs"]
-mod tests;

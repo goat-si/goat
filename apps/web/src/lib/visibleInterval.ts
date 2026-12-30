@@ -1,10 +1,5 @@
-// An interval that runs only while the page is visible (document.visibilityState): a hidden window, a minimized app or a
-// background tab stops it, so a page left open in the background stops polling its host. When the page shows again the
-// callback runs once at once (to catch up on what it missed; `onShow` instead when given) and the interval starts over.
-// Without a document (node, workers) it is a plain interval. Returns the stop function.
-//
-// Known limit: Electron reports the page visible while background throttling is off (an active screen capture), so a
-// hidden window that is being captured keeps polling.
+// Pause polling while hidden and catch up once on return.
+// Electron still reports captured windows as visible when background throttling is off, so polling continues.
 export function visibleInterval(callback: () => void, ms: number, options: { readonly onShow?: () => void } = {}): () => void {
   const doc = typeof document === "undefined" ? null : document;
   let timer: ReturnType<typeof setInterval> | null = null;

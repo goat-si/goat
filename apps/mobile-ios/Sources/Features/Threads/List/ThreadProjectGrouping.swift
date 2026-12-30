@@ -278,6 +278,13 @@ public struct ThreadProjectRepositoryCatalog: Sendable, Equatable {
         return false
     }
 
+    /// The same for a project of one machine, also when none of its threads is listed.
+    func matches(project: ProjectOnMachine, selectedProjectKey: String) -> Bool {
+        if "\(project.machineID):\(project.projectID)" == selectedProjectKey { return true }
+        guard let targetIdentity = Self.repositoryIdentity(fromUnifiedKey: selectedProjectKey) else { return false }
+        return repositoryIdentity(environmentId: project.machineID, projectId: project.projectID, cwd: nil) == targetIdentity
+    }
+
     /// Filters pending unsent drafts under unified repository grouping as well as legacy per-machine keys.
     func filteredPendingDrafts(
         _ drafts: [NewTaskPendingDraft],

@@ -33,20 +33,21 @@ import si.goat.mobile.designsystem.components.GoatSelectionContainer
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.designsystem.theme.GoatType
+import si.goat.mobile.features.richcontent.Wave2LiveHtmlRenderMode
+import si.goat.mobile.features.richcontent.Wave2LiveHtmlSurface
 
 /**
- * Finished HTML that fills the space it is given and scrolls by itself, without a card around it. With [page] it is a page
- * of its own and is loaded as written ([buildLiveVisualPage]). Otherwise it gets the styles and theme a visual in a chat has.
+ * Finished HTML that fills the space it is given and scrolls by itself, without a card around it. With [document] it is a page
+ * of its own, loaded as written, or an SVG. Otherwise it is a fragment and gets the styles and theme a visual in a chat has.
  * The caller checks [exceedsLiveVisualLimit] first and shows [LiveVisualTooLargeNotice] instead.
  */
 @Composable
 fun LiveVisualDocument(
     id: String,
     html: String,
-    page: Boolean,
+    document: Wave2LiveHtmlRenderMode?,
     title: String,
     modifier: Modifier = Modifier,
-    maxBytes: Int = ARTIFACT_PREVIEW_MAX_BYTES,
 ) {
     val context = LocalContext.current
     val colors = GoatTheme.colors
@@ -69,8 +70,8 @@ fun LiveVisualDocument(
                 fullscreen = true,
                 compact = false,
                 visible = true,
-                maxBytes = maxBytes,
-                page = page,
+                surface = Wave2LiveHtmlSurface.ARTIFACT_DOCUMENT,
+                document = document,
                 onError = {
                     // The renderer is gone for good: this is shown even when an earlier error was closed.
                     if (it.message == stopped) errorsHidden = false

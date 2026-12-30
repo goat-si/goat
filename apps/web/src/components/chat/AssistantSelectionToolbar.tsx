@@ -44,7 +44,6 @@ export function AssistantSelectionToolbar({
   const toolbarRef = useRef<HTMLButtonElement>(null);
   const actionsRef = useRef<ReturnType<typeof observeSelectionActions> | null>(null);
 
-  // Kept inside the window: measured when the button is attached, before the browser paints it.
   const placeToolbar = (toolbar: HTMLButtonElement | null) => {
     toolbarRef.current = toolbar;
     if (!toolbar || !selection) return;

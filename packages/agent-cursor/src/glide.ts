@@ -7,7 +7,7 @@ export interface CursorPoint {
   readonly y: number;
 }
 
-export interface CursorSample extends CursorPoint {
+interface CursorSample extends CursorPoint {
   readonly vx: number;
   readonly vy: number;
 }

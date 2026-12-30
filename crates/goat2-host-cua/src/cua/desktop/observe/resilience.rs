@@ -71,6 +71,7 @@ async fn read(
             observations: &mut ScreenObservations::default(),
             known_windows: None,
             epoch: &mut 1,
+            secure_fields: &mut Default::default(),
         },
         bound,
         &ObserveCall {

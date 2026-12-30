@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, createElement, useRef } from "react";
-import { createRoot } from "react-dom/client";
+import { createTestDom } from "../test/virtualListLayout.ts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RailMorePopover } from "../surfaces.ts";
 import { isImeComposingEvent } from "./ime.ts";
@@ -17,20 +17,8 @@ import type { ServerProviderEntry } from "../providers/wire.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
-let cleanup: (() => void) | null = null;
+const { cleanup, render } = createTestDom();
 const origMatchMedia = window.matchMedia;
-
-function render(node: ReturnType<typeof createElement>) {
-  const host = document.createElement("div");
-  document.body.appendChild(host);
-  const root = createRoot(host);
-  act(() => root.render(node));
-  cleanup = () => {
-    act(() => root.unmount());
-    host.remove();
-  };
-  return host;
-}
 
 function keyDownEvent(
   key: string,
@@ -69,8 +57,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  cleanup?.();
-  cleanup = null;
+  cleanup();
   window.matchMedia = origMatchMedia;
   vi.restoreAllMocks();
 });

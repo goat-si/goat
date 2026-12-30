@@ -1,12 +1,7 @@
 import { cardProjectLabel } from "@goat2/contracts-rs";
 import { localizeHostError } from "../i18n/hostErrors";
-// Settings › Archived threads (P5-T; owner 2026-11-30): v1's ArchivedThreadsPanel
-// (components/settings/ArchivedThreadsPanel.tsx at 916b5ccc1b2): the archived threads grouped by project, newest archive
-// first (:120-127), each with Unarchive (archive_thread {archived: false}) and confirmed Delete (delete_thread). The
-// list is the cards with archivedAt. The host leaves most of them out of the card feed, so the page reads them while it is
-// open (sidebar/archivedThreads.ts).
-// Also mounts the 7-day "Recently deleted" restore list (Verdict #36, UX-P5-SAFETY-DOCK) backed by
-// person-only list_delete_receipts / restore_deleted_thread / purge_delete_receipt commands.
+// The host omits most archives from the card feed, so read them while the page is open.
+// Recovery uses the person-only commands list_delete_receipts, restore_deleted_thread and purge_delete_receipt.
 import { useEffect, useRef, useState } from "react";
 import type { ThreadCard, ThreadDeleteReceipt } from "../host/wire.ts";
 import { threadKey } from "../host/threadIdentity.ts";
@@ -39,9 +34,7 @@ function newestArchived(cards: Readonly<Record<string, ThreadCard>>): ThreadCard
     .toSorted((a, b) => (b.archivedAt ?? "").localeCompare(a.archivedAt ?? "") || b.id.localeCompare(a.id));
 }
 
-/** Archived thread cards (bots excluded, as the thread list excludes them), grouped by project, newest archive first.
- * A group is keyed by the project id, or by the thread's full folder when it has none (two folders with one name stay
- * apart); its label is the host project's title (v1 shows project.title), else the checkout name. */
+/** Group non-bot archives by project ID, falling back to the full path to distinguish same-named folders. */
 export function archivedGroups(
   cards: Readonly<Record<string, ThreadCard>>,
   projectTitles: ReadonlyMap<string, string> = new Map(),

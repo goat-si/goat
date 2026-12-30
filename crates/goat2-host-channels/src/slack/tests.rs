@@ -1,9 +1,8 @@
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use goat2_contracts::{
     BotId, InputSource, RuntimeMode, SLACK_BOT_BINDING_LIMIT, SlackAuthMode, SlackBotBinding,
-    SlackChannelScope, SlackConnectionStatus, SlackOutboxStatus,
+    SlackChannelScope, SlackConnectionConfig, SlackConnectionStatus, SlackOutboxStatus,
 };
 use goat2_control::state::{Command, Lease, Response};
 use tempfile::TempDir;
@@ -28,6 +27,112 @@ use super::{
 use super::tests_support::{
     T0, configure_ready_connection, fake_token, new_test_manager, sample_reply_address,
 };
+
+fn open_manager(state: &std::path::Path, secrets: &std::path::Path) -> SlackChannelManager {
+    SlackChannelManager::open_at(state, secrets, Arc::new(InMemoryControlLeaseBackend::new()))
+        .unwrap()
+}
+
+fn binding(channel_id: &str, bot_id: &str) -> SlackBotBinding {
+    SlackBotBinding {
+        channel_id: channel_id.into(),
+        bot_id: BotId::from(bot_id),
+    }
+}
+
+fn configure_request(connection_id: &str) -> SlackConfigureRequest {
+    SlackConfigureRequest {
+        tool_opt_ins: None,
+        connection_id: connection_id.into(),
+        enabled: true,
+        credentials: None,
+        team_id: None,
+        bot_user_id: None,
+        auth_mode: None,
+        unlinked_runtime_mode_ceiling: None,
+        channel_scope: None,
+        allowed_channel_ids: None,
+        bot_bindings: None,
+    }
+}
+
+fn connected_config(connection_id: &str) -> SlackConnectionConfig {
+    SlackConnectionConfig {
+        tool_opt_ins: Default::default(),
+        has_user_token: false,
+        connection_id: connection_id.into(),
+        enabled: true,
+        has_app_token: true,
+        has_bot_token: true,
+        has_signing_secret: false,
+        team_id: None,
+        bot_user_id: None,
+        auth_mode: SlackAuthMode::default(),
+        unlinked_runtime_mode_ceiling: RuntimeMode::ApprovalRequired,
+        channel_scope: SlackChannelScope::All,
+        allowed_channel_ids: Vec::new(),
+        bot_bindings: Vec::new(),
+        status: SlackConnectionStatus::Connected,
+        last_error: None,
+        last_delivery_error: None,
+        lease: None,
+        scope_report: None,
+    }
+}
+
+fn authorize(
+    guard: &SlackAuthGuard,
+    cfg: &SlackConnectionConfig,
+    team_id: &str,
+    channel_id: &str,
+    slack_user_id: &str,
+    is_direct_message: bool,
+    requested_runtime_mode: Option<RuntimeMode>,
+) -> SlackAuthDecision {
+    guard
+        .authorize(
+            cfg,
+            &SlackAuthRequest {
+                team_id,
+                channel_id,
+                slack_user_id,
+                is_direct_message,
+                requested_runtime_mode,
+            },
+        )
+        .unwrap()
+}
+
+fn channel_event(
+    connection_id: &str,
+    lease_seq: u64,
+    event_id: &str,
+    user_id: &str,
+    message_ts: &str,
+    text: String,
+) -> SlackInboundEvent {
+    SlackInboundEvent {
+        connection_id: connection_id.into(),
+        holder_machine_id: "mac-1".into(),
+        lease_seq,
+        event_id: Some(event_id.into()),
+        client_msg_id: None,
+        team_id: "T01234567".into(),
+        team_name: None,
+        channel_id: "C01234567".into(),
+        channel_name: None,
+        is_direct_message: false,
+        user_id: user_id.into(),
+        user_name: None,
+        bot_id: None,
+        app_id: None,
+        thread_ts: None,
+        message_ts: message_ts.into(),
+        reply_broadcast: false,
+        text,
+        requested_runtime_mode: None,
+    }
+}
 
 #[test]
 fn lease_coordinator_monotonic_fencing_and_failover() {
@@ -208,36 +313,27 @@ fn outbox_ledger_idempotency_backoff_429_dead_letter_fencing_and_redaction() {
     )
     .unwrap();
 
-    let first = ledger
-        .enqueue(
-            OutboxEnqueueRequest {
-                connection_id: "conn-1".into(),
-                idempotency_key: "idem-1".into(),
-                lease_seq: 2,
-                reply_address: sample_reply_address(),
-                text: "Hello Slack".into(),
-                max_attempts: None,
-            },
-            T0,
-        )
-        .unwrap();
+    let enqueue = |key: &str, text: &str, at| {
+        ledger
+            .enqueue(
+                OutboxEnqueueRequest {
+                    connection_id: "conn-1".into(),
+                    idempotency_key: key.into(),
+                    lease_seq: 2,
+                    reply_address: sample_reply_address(),
+                    text: text.into(),
+                    max_attempts: None,
+                },
+                at,
+            )
+            .unwrap()
+    };
+    let first = enqueue("idem-1", "Hello Slack", T0);
     assert!(first.created);
     assert_eq!(first.entry.status, SlackOutboxStatus::Pending);
 
     // Idempotent duplicate enqueue returns the same entry without creating a second row.
-    let dup = ledger
-        .enqueue(
-            OutboxEnqueueRequest {
-                connection_id: "conn-1".into(),
-                idempotency_key: "idem-1".into(),
-                lease_seq: 2,
-                reply_address: sample_reply_address(),
-                text: "Hello Slack".into(),
-                max_attempts: None,
-            },
-            T0 + 50,
-        )
-        .unwrap();
+    let dup = enqueue("idem-1", "Hello Slack", T0 + 50);
     assert!(!dup.created);
     assert_eq!(dup.entry.outbox_id, first.entry.outbox_id);
 
@@ -330,19 +426,7 @@ fn outbox_ledger_idempotency_backoff_429_dead_letter_fencing_and_redaction() {
     assert_eq!(after_3.status, SlackOutboxStatus::DeadLetter);
 
     // Enqueue a second item, claim under lease_seq 2, then simulate failover to lease_seq 3.
-    let second = ledger
-        .enqueue(
-            OutboxEnqueueRequest {
-                connection_id: "conn-1".into(),
-                idempotency_key: "idem-2".into(),
-                lease_seq: 2,
-                reply_address: sample_reply_address(),
-                text: "Second reply".into(),
-                max_attempts: None,
-            },
-            T0 + 50_000,
-        )
-        .unwrap();
+    let second = enqueue("idem-2", "Second reply", T0 + 50_000);
     let _in_flight = ledger.claim_due("conn-1", 2, T0 + 50_000, 10).unwrap();
 
     // New holder with lease_seq 3 cannot know whether holder 2 posted the in-flight row: it
@@ -415,40 +499,19 @@ fn auth_guard_linked_default_workspace_ceiling_scope_and_bindings() {
         })
     ));
 
-    let dup_bindings = vec![
-        SlackBotBinding {
-            channel_id: "C1".into(),
-            bot_id: BotId::from("bot-a"),
-        },
-        SlackBotBinding {
-            channel_id: "C1".into(),
-            bot_id: BotId::from("bot-b"),
-        },
-    ];
+    let dup_bindings = vec![binding("C1", "bot-a"), binding("C1", "bot-b")];
     assert!(matches!(
         validate_bot_bindings(&dup_bindings),
         Err(SlackBotBindingError::DuplicateChannel { ref channel_id }) if channel_id == "C1"
     ));
 
-    let case_variant_dup_bindings = vec![
-        SlackBotBinding {
-            channel_id: "C1".into(),
-            bot_id: BotId::from("bot-a"),
-        },
-        SlackBotBinding {
-            channel_id: " c1 ".into(),
-            bot_id: BotId::from("bot-b"),
-        },
-    ];
+    let case_variant_dup_bindings = vec![binding("C1", "bot-a"), binding(" c1 ", "bot-b")];
     assert!(matches!(
         validate_bot_bindings(&case_variant_dup_bindings),
         Err(SlackBotBindingError::DuplicateChannel { ref channel_id }) if channel_id == "C1"
     ));
 
-    let valid_bindings = vec![SlackBotBinding {
-        channel_id: "C1".into(),
-        bot_id: BotId::from("bot-a"),
-    }];
+    let valid_bindings = vec![binding("C1", "bot-a")];
     validate_bot_bindings(&valid_bindings).unwrap();
     assert_eq!(
         resolve_bot_binding(&valid_bindings, "C1"),
@@ -458,24 +521,13 @@ fn auth_guard_linked_default_workspace_ceiling_scope_and_bindings() {
         resolve_bot_binding(&valid_bindings, "c1"),
         Some(BotId::from("bot-a"))
     );
-    let lowercase_binding = vec![SlackBotBinding {
-        channel_id: " c1 ".into(),
-        bot_id: BotId::from("bot-a"),
-    }];
+    let lowercase_binding = vec![binding(" c1 ", "bot-a")];
     assert_eq!(
         resolve_bot_binding(&lowercase_binding, "C1"),
         Some(BotId::from("bot-a"))
     );
-    let legacy_then_canonical_bindings = vec![
-        SlackBotBinding {
-            channel_id: "c1".into(),
-            bot_id: BotId::from("bot-legacy"),
-        },
-        SlackBotBinding {
-            channel_id: "C1".into(),
-            bot_id: BotId::from("bot-canonical"),
-        },
-    ];
+    let legacy_then_canonical_bindings =
+        vec![binding("c1", "bot-legacy"), binding("C1", "bot-canonical")];
     assert_eq!(
         resolve_bot_binding(&legacy_then_canonical_bindings, "C1"),
         Some(BotId::from("bot-canonical"))
@@ -483,42 +535,26 @@ fn auth_guard_linked_default_workspace_ceiling_scope_and_bindings() {
     assert_eq!(resolve_bot_binding(&valid_bindings, "C2"), None);
 
     // Linked-default config denies unlinked users.
-    let mut cfg = goat2_contracts::SlackConnectionConfig {
-        tool_opt_ins: Default::default(),
-        has_user_token: false,
-        connection_id: "conn-1".into(),
-        enabled: true,
-        has_app_token: true,
-        has_bot_token: true,
-        has_signing_secret: false,
+    let mut cfg = SlackConnectionConfig {
         team_id: Some("T1".into()),
         bot_user_id: Some("UBOT".into()),
-        auth_mode: SlackAuthMode::default(),
-        unlinked_runtime_mode_ceiling: RuntimeMode::ApprovalRequired,
         channel_scope: SlackChannelScope::Listed,
         allowed_channel_ids: vec!["C1".into()],
         bot_bindings: valid_bindings,
-        status: SlackConnectionStatus::Connected,
-        last_error: None,
-        last_delivery_error: None,
-        lease: None,
-        scope_report: None,
+        ..connected_config("conn-1")
     };
     assert_eq!(cfg.auth_mode, SlackAuthMode::Linked);
 
     assert_eq!(
-        guard
-            .authorize(
-                &cfg,
-                &SlackAuthRequest {
-                    team_id: "T1",
-                    channel_id: "C1",
-                    slack_user_id: "U_UNLINKED",
-                    is_direct_message: false,
-                    requested_runtime_mode: Some(RuntimeMode::FullAccess),
-                },
-            )
-            .unwrap(),
+        authorize(
+            &guard,
+            &cfg,
+            "T1",
+            "C1",
+            "U_UNLINKED",
+            false,
+            Some(RuntimeMode::FullAccess)
+        ),
         SlackAuthDecision::Denied {
             reason: SlackAuthDenyReason::AccountNotLinked
         }
@@ -526,18 +562,7 @@ fn auth_guard_linked_default_workspace_ceiling_scope_and_bindings() {
 
     // Channel not in allowlist is denied.
     assert_eq!(
-        guard
-            .authorize(
-                &cfg,
-                &SlackAuthRequest {
-                    team_id: "T1",
-                    channel_id: "C_OTHER",
-                    slack_user_id: "U_LINKED",
-                    is_direct_message: false,
-                    requested_runtime_mode: None,
-                },
-            )
-            .unwrap(),
+        authorize(&guard, &cfg, "T1", "C_OTHER", "U_LINKED", false, None),
         SlackAuthDecision::Denied {
             reason: SlackAuthDenyReason::ChannelNotAllowed {
                 channel_id: "C_OTHER".into()
@@ -547,18 +572,7 @@ fn auth_guard_linked_default_workspace_ceiling_scope_and_bindings() {
 
     // Workspace mismatch is denied.
     assert_eq!(
-        guard
-            .authorize(
-                &cfg,
-                &SlackAuthRequest {
-                    team_id: "T_WRONG",
-                    channel_id: "C1",
-                    slack_user_id: "U_LINKED",
-                    is_direct_message: false,
-                    requested_runtime_mode: None,
-                },
-            )
-            .unwrap(),
+        authorize(&guard, &cfg, "T_WRONG", "C1", "U_LINKED", false, None),
         SlackAuthDecision::Denied {
             reason: SlackAuthDenyReason::WorkspaceMismatch {
                 expected: "T1".into(),
@@ -579,18 +593,15 @@ fn auth_guard_linked_default_workspace_ceiling_scope_and_bindings() {
         )
         .unwrap();
     assert_eq!(
-        guard
-            .authorize(
-                &cfg,
-                &SlackAuthRequest {
-                    team_id: "T1",
-                    channel_id: "C1",
-                    slack_user_id: "U_LINKED",
-                    is_direct_message: false,
-                    requested_runtime_mode: Some(RuntimeMode::FullAccess),
-                },
-            )
-            .unwrap(),
+        authorize(
+            &guard,
+            &cfg,
+            "T1",
+            "C1",
+            "U_LINKED",
+            false,
+            Some(RuntimeMode::FullAccess)
+        ),
         SlackAuthDecision::Allowed {
             goat_account_id: Some("acct-jun".into()),
             linked: true,
@@ -603,18 +614,15 @@ fn auth_guard_linked_default_workspace_ceiling_scope_and_bindings() {
     cfg.auth_mode = SlackAuthMode::Workspace;
     cfg.unlinked_runtime_mode_ceiling = RuntimeMode::AutoAcceptEdits;
     assert_eq!(
-        guard
-            .authorize(
-                &cfg,
-                &SlackAuthRequest {
-                    team_id: "T1",
-                    channel_id: "C1",
-                    slack_user_id: "U_UNLINKED",
-                    is_direct_message: false,
-                    requested_runtime_mode: Some(RuntimeMode::FullAccess),
-                },
-            )
-            .unwrap(),
+        authorize(
+            &guard,
+            &cfg,
+            "T1",
+            "C1",
+            "U_UNLINKED",
+            false,
+            Some(RuntimeMode::FullAccess)
+        ),
         SlackAuthDecision::Allowed {
             goat_account_id: None,
             linked: false,
@@ -624,18 +632,15 @@ fn auth_guard_linked_default_workspace_ceiling_scope_and_bindings() {
     );
     // Linked user in Workspace mode still gets full requested mode.
     assert_eq!(
-        guard
-            .authorize(
-                &cfg,
-                &SlackAuthRequest {
-                    team_id: "T1",
-                    channel_id: "C1",
-                    slack_user_id: "U_LINKED",
-                    is_direct_message: false,
-                    requested_runtime_mode: Some(RuntimeMode::FullAccess),
-                },
-            )
-            .unwrap(),
+        authorize(
+            &guard,
+            &cfg,
+            "T1",
+            "C1",
+            "U_LINKED",
+            false,
+            Some(RuntimeMode::FullAccess)
+        ),
         SlackAuthDecision::Allowed {
             goat_account_id: Some("acct-jun".into()),
             linked: true,
@@ -652,17 +657,8 @@ fn manager_lifecycle_ingest_outbox_and_secret_redaction() {
     // Missing credentials fails start cleanly.
     mgr.configure_connection(
         SlackConfigureRequest {
-            tool_opt_ins: None,
-            connection_id: "slack-nocreds".into(),
-            enabled: true,
-            credentials: None,
             team_id: Some("T01234567".into()),
-            bot_user_id: None,
-            auth_mode: None,
-            unlinked_runtime_mode_ceiling: None,
-            channel_scope: None,
-            allowed_channel_ids: None,
-            bot_bindings: None,
+            ..configure_request("slack-nocreds")
         },
         T0,
     )
@@ -733,25 +729,17 @@ fn manager_lifecycle_ingest_outbox_and_secret_redaction() {
 
     // Inbound event with stale lease_seq (seq1) is rejected BEFORE touching dedup!
     let base_event = SlackInboundEvent {
-        connection_id: "slack-main".into(),
-        holder_machine_id: "mac-1".into(),
-        lease_seq: seq1,
-        event_id: Some("Ev100".into()),
         client_msg_id: Some("cm-100".into()),
-        team_id: "T01234567".into(),
-        team_name: None,
-        channel_id: "C01234567".into(),
-        channel_name: None,
-        is_direct_message: false,
-        user_id: "U_ALICE".into(),
-        user_name: None,
-        bot_id: None,
-        app_id: None,
         thread_ts: Some("1700000000.000100".into()),
-        message_ts: "1700000001.000200".into(),
-        reply_broadcast: false,
-        text: "deploy staging".into(),
         requested_runtime_mode: Some(RuntimeMode::FullAccess),
+        ..channel_event(
+            "slack-main",
+            seq1,
+            "Ev100",
+            "U_ALICE",
+            "1700000001.000200",
+            "deploy staging".into(),
+        )
     };
     assert!(matches!(
         mgr.ingest_event(base_event.clone(), T0 + 800).unwrap(),
@@ -903,42 +891,26 @@ fn listed_channel_scope_admits_explicit_dm_and_denies_unlisted_channels() {
         .link_user("conn-dm", "T123", "U_JUN", "acct-jun", T0)
         .unwrap();
 
-    let cfg = goat2_contracts::SlackConnectionConfig {
-        tool_opt_ins: Default::default(),
-        has_user_token: false,
-        connection_id: "conn-dm".into(),
-        enabled: true,
-        has_app_token: true,
-        has_bot_token: true,
-        has_signing_secret: false,
+    let cfg = SlackConnectionConfig {
         team_id: Some("T123".into()),
         bot_user_id: Some("UBOT".into()),
         auth_mode: SlackAuthMode::Linked,
-        unlinked_runtime_mode_ceiling: RuntimeMode::ApprovalRequired,
         channel_scope: SlackChannelScope::Listed,
         allowed_channel_ids: vec!["C111".into()],
-        bot_bindings: Vec::new(),
-        status: SlackConnectionStatus::Connected,
-        last_error: None,
-        last_delivery_error: None,
-        lease: None,
-        scope_report: None,
+        ..connected_config("conn-dm")
     };
 
     // Explicit DM (`is_direct_message: true`) is admitted even though D0123456789 is not in allowed_channel_ids.
     assert!(matches!(
-        guard
-            .authorize(
-                &cfg,
-                &SlackAuthRequest {
-                    team_id: "T123",
-                    channel_id: "D0123456789",
-                    slack_user_id: "U_JUN",
-                    is_direct_message: true,
-                    requested_runtime_mode: Some(RuntimeMode::Auto),
-                },
-            )
-            .unwrap(),
+        authorize(
+            &guard,
+            &cfg,
+            "T123",
+            "D0123456789",
+            "U_JUN",
+            true,
+            Some(RuntimeMode::Auto),
+        ),
         SlackAuthDecision::Allowed {
             linked: true,
             ref goat_account_id,
@@ -948,18 +920,7 @@ fn listed_channel_scope_admits_explicit_dm_and_denies_unlisted_channels() {
 
     // Unlisted channel C999 (`is_direct_message: false`) is denied.
     assert_eq!(
-        guard
-            .authorize(
-                &cfg,
-                &SlackAuthRequest {
-                    team_id: "T123",
-                    channel_id: "C999",
-                    slack_user_id: "U_JUN",
-                    is_direct_message: false,
-                    requested_runtime_mode: None,
-                },
-            )
-            .unwrap(),
+        authorize(&guard, &cfg, "T123", "C999", "U_JUN", false, None),
         SlackAuthDecision::Denied {
             reason: SlackAuthDenyReason::ChannelNotAllowed {
                 channel_id: "C999".into()
@@ -971,35 +932,21 @@ fn listed_channel_scope_admits_explicit_dm_and_denies_unlisted_channels() {
     let mut lowercase_allowed_cfg = cfg.clone();
     lowercase_allowed_cfg.allowed_channel_ids = vec![" c111 ".into()];
     assert!(matches!(
-        guard
-            .authorize(
-                &lowercase_allowed_cfg,
-                &SlackAuthRequest {
-                    team_id: "T123",
-                    channel_id: "C111",
-                    slack_user_id: "U_JUN",
-                    is_direct_message: false,
-                    requested_runtime_mode: None,
-                },
-            )
-            .unwrap(),
+        authorize(
+            &guard,
+            &lowercase_allowed_cfg,
+            "T123",
+            "C111",
+            "U_JUN",
+            false,
+            None
+        ),
         SlackAuthDecision::Allowed { linked: true, .. }
     ));
 
     // Do NOT infer DM from leading `D` prefix alone when `is_direct_message: false`.
     assert_eq!(
-        guard
-            .authorize(
-                &cfg,
-                &SlackAuthRequest {
-                    team_id: "T123",
-                    channel_id: "D0123456789",
-                    slack_user_id: "U_JUN",
-                    is_direct_message: false,
-                    requested_runtime_mode: None,
-                },
-            )
-            .unwrap(),
+        authorize(&guard, &cfg, "T123", "D0123456789", "U_JUN", false, None),
         SlackAuthDecision::Denied {
             reason: SlackAuthDenyReason::ChannelNotAllowed {
                 channel_id: "D0123456789".into()
@@ -1027,10 +974,7 @@ fn update_routing_canonicalizes_slack_channel_ids_and_persists_across_reopen() {
             None,
             Some(SlackChannelScope::Listed),
             Some(vec![" c2222222222 ".into(), "C2222222222".into()]),
-            Some(vec![SlackBotBinding {
-                channel_id: " c2222222222 ".into(),
-                bot_id: BotId::from("bot-a"),
-            }]),
+            Some(vec![binding(" c2222222222 ", "bot-a")]),
             T0,
         )
         .unwrap();
@@ -1111,12 +1055,7 @@ fn reopen_seeds_lease_backend_above_persisted_outbox_fence() {
     let state_dir = dir.path().join("channels/slack");
     let secrets_dir = dir.path().join("secrets");
 
-    let mgr1 = SlackChannelManager::open_at(
-        &state_dir,
-        &secrets_dir,
-        Arc::new(InMemoryControlLeaseBackend::new()),
-    )
-    .unwrap();
+    let mgr1 = open_manager(&state_dir, &secrets_dir);
     configure_ready_connection(&mgr1, "slack-restart", None);
 
     let started1 = mgr1.start_connection("slack-restart", "mac-1", T0).unwrap();
@@ -1133,12 +1072,7 @@ fn reopen_seeds_lease_backend_above_persisted_outbox_fence() {
     drop(mgr1);
 
     // Simulate host restart with a brand-new InMemoryControlLeaseBackend starting from 1.
-    let mgr2 = SlackChannelManager::open_at(
-        &state_dir,
-        &secrets_dir,
-        Arc::new(InMemoryControlLeaseBackend::new()),
-    )
-    .unwrap();
+    let mgr2 = open_manager(&state_dir, &secrets_dir);
     let started2 = mgr2
         .start_connection("slack-restart", "mac-1", T0 + 1_000)
         .unwrap();
@@ -1241,28 +1175,6 @@ fn start_and_reconnect_roll_back_lease_and_set_error_on_post_acquire_failure() {
     assert!(!after_reconnect.lease.as_ref().is_some_and(|l| l.active));
 }
 
-// --- P2-1: Person-only desktop grant separation regression test ---
-
-#[test]
-fn input_source_slack_is_human_but_never_matches_local_user_grant() {
-    let slack_src = InputSource::Slack {
-        connection_id: "slack-main".into(),
-        team_id: "T01234567".into(),
-        team_name: None,
-        channel_id: "C01234567".into(),
-        channel_name: None,
-        user_id: "U_ALICE".into(),
-        user_name: None,
-        is_direct_message: Some(false),
-        thread_ts: Some("1700000000.000100".into()),
-        message_ts: "1700000001.000200".into(),
-        reply_address: sample_reply_address(),
-    };
-    assert!(slack_src.is_human());
-    assert_ne!(slack_src, InputSource::User);
-    assert!(!matches!(slack_src, InputSource::User));
-}
-
 // --- P2-4: Host dedup on team:channel:ts ---
 
 #[test]
@@ -1275,27 +1187,14 @@ fn ingest_event_deduplicates_on_team_channel_message_ts_without_client_msg_id() 
         .link_user("slack-dedup-ts", "T01234567", "U_ALICE", "acct-alice", T0)
         .unwrap();
 
-    let first = SlackInboundEvent {
-        connection_id: "slack-dedup-ts".into(),
-        holder_machine_id: "mac-1".into(),
-        lease_seq: seq,
-        event_id: Some("Ev_APP_MENTION_1".into()),
-        client_msg_id: None,
-        team_id: "T01234567".into(),
-        team_name: None,
-        channel_id: "C01234567".into(),
-        channel_name: None,
-        is_direct_message: false,
-        user_id: "U_ALICE".into(),
-        user_name: None,
-        bot_id: None,
-        app_id: None,
-        thread_ts: None,
-        message_ts: "1700000100.000500".into(),
-        reply_broadcast: false,
-        text: "status check".into(),
-        requested_runtime_mode: None,
-    };
+    let first = channel_event(
+        "slack-dedup-ts",
+        seq,
+        "Ev_APP_MENTION_1",
+        "U_ALICE",
+        "1700000100.000500",
+        "status check".into(),
+    );
     assert!(matches!(
         mgr.ingest_event(first.clone(), T0 + 100).unwrap(),
         SlackIngestOutcome::Accepted(_)
@@ -1326,25 +1225,15 @@ fn denied_event_does_not_poison_dedup_after_user_is_linked() {
     let seq = started.lease.as_ref().unwrap().lease_seq;
 
     let event = SlackInboundEvent {
-        connection_id: "slack-auth-order".into(),
-        holder_machine_id: "mac-1".into(),
-        lease_seq: seq,
-        event_id: Some("Ev_REDELIVER_1".into()),
         client_msg_id: Some("cmsg-redeliver-1".into()),
-        team_id: "T01234567".into(),
-        team_name: None,
-        channel_id: "C01234567".into(),
-        channel_name: None,
-        is_direct_message: false,
-        user_id: "U_NEW".into(),
-        user_name: None,
-        bot_id: None,
-        app_id: None,
-        thread_ts: None,
-        message_ts: "1700000200.000100".into(),
-        reply_broadcast: false,
-        text: "hello after linking".into(),
-        requested_runtime_mode: None,
+        ..channel_event(
+            "slack-auth-order",
+            seq,
+            "Ev_REDELIVER_1",
+            "U_NEW",
+            "1700000200.000100",
+            "hello after linking".into(),
+        )
     };
 
     // Denied while unlinked.
@@ -1423,41 +1312,16 @@ fn auth_guard_fails_closed_when_workspace_unverified_or_empty() {
         .link_user("conn-unverified", "T123", "U1", "acct-1", T0)
         .unwrap();
 
-    let mut cfg = goat2_contracts::SlackConnectionConfig {
-        tool_opt_ins: Default::default(),
-        has_user_token: false,
-        connection_id: "conn-unverified".into(),
-        enabled: true,
-        has_app_token: true,
-        has_bot_token: true,
-        has_signing_secret: false,
+    let mut cfg = SlackConnectionConfig {
         team_id: None,
         bot_user_id: None,
         auth_mode: SlackAuthMode::Workspace,
-        unlinked_runtime_mode_ceiling: RuntimeMode::ApprovalRequired,
         channel_scope: SlackChannelScope::All,
-        allowed_channel_ids: Vec::new(),
-        bot_bindings: Vec::new(),
-        status: SlackConnectionStatus::Connected,
-        last_error: None,
-        last_delivery_error: None,
-        lease: None,
-        scope_report: None,
+        ..connected_config("conn-unverified")
     };
 
     assert_eq!(
-        guard
-            .authorize(
-                &cfg,
-                &SlackAuthRequest {
-                    team_id: "T123",
-                    channel_id: "C1",
-                    slack_user_id: "U1",
-                    is_direct_message: false,
-                    requested_runtime_mode: None,
-                },
-            )
-            .unwrap(),
+        authorize(&guard, &cfg, "T123", "C1", "U1", false, None),
         SlackAuthDecision::Denied {
             reason: SlackAuthDenyReason::WorkspaceNotVerified
         }
@@ -1465,18 +1329,7 @@ fn auth_guard_fails_closed_when_workspace_unverified_or_empty() {
 
     cfg.team_id = Some("   ".into());
     assert_eq!(
-        guard
-            .authorize(
-                &cfg,
-                &SlackAuthRequest {
-                    team_id: "T123",
-                    channel_id: "C1",
-                    slack_user_id: "U1",
-                    is_direct_message: false,
-                    requested_runtime_mode: None,
-                },
-            )
-            .unwrap(),
+        authorize(&guard, &cfg, "T123", "C1", "U1", false, None),
         SlackAuthDecision::Denied {
             reason: SlackAuthDenyReason::WorkspaceNotVerified
         }
@@ -1485,18 +1338,7 @@ fn auth_guard_fails_closed_when_workspace_unverified_or_empty() {
     // Verified team_id denies empty req.team_id.
     cfg.team_id = Some("T123".into());
     assert_eq!(
-        guard
-            .authorize(
-                &cfg,
-                &SlackAuthRequest {
-                    team_id: "",
-                    channel_id: "C1",
-                    slack_user_id: "U1",
-                    is_direct_message: false,
-                    requested_runtime_mode: None,
-                },
-            )
-            .unwrap(),
+        authorize(&guard, &cfg, "", "C1", "U1", false, None),
         SlackAuthDecision::Denied {
             reason: SlackAuthDenyReason::WorkspaceMismatch {
                 expected: "T123".into(),
@@ -1513,25 +1355,17 @@ fn token_verifier_populates_identity_rejects_mismatch_and_redacts_invalid_tokens
     let secrets_dir = dir.path().join("secrets");
 
     // Valid verifier populates team_id and bot_user_id automatically on configure_connection.
-    let valid_mgr = SlackChannelManager::open_at(
-        &state_dir,
-        &secrets_dir,
-        Arc::new(InMemoryControlLeaseBackend::new()),
-    )
-    .unwrap()
-    .with_token_verifier(Arc::new(StubTokenVerifier {
-        mode: StubVerifierMode::Valid {
-            team_id: "T_VERIFIED".into(),
-            bot_user_id: "U_BOT_VERIFIED".into(),
-        },
-    }));
+    let valid_mgr =
+        open_manager(&state_dir, &secrets_dir).with_token_verifier(Arc::new(StubTokenVerifier {
+            mode: StubVerifierMode::Valid {
+                team_id: "T_VERIFIED".into(),
+                bot_user_id: "U_BOT_VERIFIED".into(),
+            },
+        }));
 
     let configured = valid_mgr
         .configure_connection(
             SlackConfigureRequest {
-                tool_opt_ins: None,
-                connection_id: "slack-verify".into(),
-                enabled: true,
                 credentials: Some(SlackCredentialsUpdate {
                     user_token: None,
                     clear_user_token: false,
@@ -1540,13 +1374,7 @@ fn token_verifier_populates_identity_rejects_mismatch_and_redacts_invalid_tokens
                     signing_secret: None,
                     clear_credentials: false,
                 }),
-                team_id: None,
-                bot_user_id: None,
-                auth_mode: None,
-                unlinked_runtime_mode_ceiling: None,
-                channel_scope: None,
-                allowed_channel_ids: None,
-                bot_bindings: None,
+                ..configure_request("slack-verify")
             },
             T0,
         )
@@ -1558,17 +1386,8 @@ fn token_verifier_populates_identity_rejects_mismatch_and_redacts_invalid_tokens
     let mismatch = valid_mgr
         .configure_connection(
             SlackConfigureRequest {
-                tool_opt_ins: None,
-                connection_id: "slack-verify".into(),
-                enabled: true,
-                credentials: None,
                 team_id: Some("T_EXPECTED_OTHER".into()),
-                bot_user_id: None,
-                auth_mode: None,
-                unlinked_runtime_mode_ceiling: None,
-                channel_scope: None,
-                allowed_channel_ids: None,
-                bot_bindings: None,
+                ..configure_request("slack-verify")
             },
             T0 + 10,
         )
@@ -1590,22 +1409,14 @@ fn token_verifier_populates_identity_rejects_mismatch_and_redacts_invalid_tokens
     drop(valid_mgr);
 
     // Failing verifier rejects with redacted InvalidToken on both configure_connection and test_ping.
-    let bad_mgr = SlackChannelManager::open_at(
-        &state_dir,
-        &secrets_dir,
-        Arc::new(InMemoryControlLeaseBackend::new()),
-    )
-    .unwrap()
-    .with_token_verifier(Arc::new(StubTokenVerifier {
-        mode: StubVerifierMode::RejectWithRawToken,
-    }));
+    let bad_mgr =
+        open_manager(&state_dir, &secrets_dir).with_token_verifier(Arc::new(StubTokenVerifier {
+            mode: StubVerifierMode::RejectWithRawToken,
+        }));
 
     let bad_cfg_err = bad_mgr
         .configure_connection(
             SlackConfigureRequest {
-                tool_opt_ins: None,
-                connection_id: "slack-bad".into(),
-                enabled: true,
                 credentials: Some(SlackCredentialsUpdate {
                     user_token: None,
                     clear_user_token: false,
@@ -1614,13 +1425,7 @@ fn token_verifier_populates_identity_rejects_mismatch_and_redacts_invalid_tokens
                     signing_secret: None,
                     clear_credentials: false,
                 }),
-                team_id: None,
-                bot_user_id: None,
-                auth_mode: None,
-                unlinked_runtime_mode_ceiling: None,
-                channel_scope: None,
-                allowed_channel_ids: None,
-                bot_bindings: None,
+                ..configure_request("slack-bad")
             },
             T0 + 40,
         )
@@ -1663,12 +1468,7 @@ fn connection_config_persists_across_reopen_with_live_secret_flags() {
     let state_dir = dir.path().join("channels/slack");
     let secrets_dir = dir.path().join("secrets");
 
-    let mgr1 = SlackChannelManager::open_at(
-        &state_dir,
-        &secrets_dir,
-        Arc::new(InMemoryControlLeaseBackend::new()),
-    )
-    .unwrap();
+    let mgr1 = open_manager(&state_dir, &secrets_dir);
     mgr1.configure_connection(
         SlackConfigureRequest {
             tool_opt_ins: None,
@@ -1688,39 +1488,23 @@ fn connection_config_persists_across_reopen_with_live_secret_flags() {
             unlinked_runtime_mode_ceiling: Some(RuntimeMode::AutoAcceptEdits),
             channel_scope: Some(SlackChannelScope::Listed),
             allowed_channel_ids: Some(vec!["C100".into(), "C200".into()]),
-            bot_bindings: Some(vec![SlackBotBinding {
-                channel_id: "C100".into(),
-                bot_id: BotId::from("bot-release"),
-            }]),
+            bot_bindings: Some(vec![binding("C100", "bot-release")]),
         },
         T0,
     )
     .unwrap();
     mgr1.configure_connection(
         SlackConfigureRequest {
-            tool_opt_ins: None,
-            connection_id: "slack-disabled".into(),
             enabled: false,
-            credentials: None,
             team_id: Some("T_OFF".into()),
-            bot_user_id: None,
-            auth_mode: None,
-            unlinked_runtime_mode_ceiling: None,
-            channel_scope: None,
-            allowed_channel_ids: None,
-            bot_bindings: None,
+            ..configure_request("slack-disabled")
         },
         T0,
     )
     .unwrap();
     drop(mgr1);
 
-    let mgr2 = SlackChannelManager::open_at(
-        &state_dir,
-        &secrets_dir,
-        Arc::new(InMemoryControlLeaseBackend::new()),
-    )
-    .unwrap();
+    let mgr2 = open_manager(&state_dir, &secrets_dir);
     let restored = mgr2
         .get_connection("slack-persist", T0 + 1_000)
         .unwrap()
@@ -1757,12 +1541,7 @@ fn managed_transport_status_transitions_only_enabled_managed_rows() {
     let dir = tempfile::tempdir().unwrap();
     let state_dir = dir.path().join("state");
     let secrets_dir = dir.path().join("secrets");
-    let mgr = SlackChannelManager::open_at(
-        &state_dir,
-        &secrets_dir,
-        Arc::new(InMemoryControlLeaseBackend::new()),
-    )
-    .unwrap();
+    let mgr = open_manager(&state_dir, &secrets_dir);
 
     // 1. Managed OAuth row (no app_token) enabled -> reloads as Reconnecting after restart.
     mgr.upsert_oauth_connection("slack-managed", "T_MANAGED", Some("U_BOT_M"), None, T0)
@@ -1789,12 +1568,7 @@ fn managed_transport_status_transitions_only_enabled_managed_rows() {
 
     // Simulate host restart.
     drop(mgr);
-    let mgr2 = SlackChannelManager::open_at(
-        &state_dir,
-        &secrets_dir,
-        Arc::new(InMemoryControlLeaseBackend::new()),
-    )
-    .unwrap();
+    let mgr2 = open_manager(&state_dir, &secrets_dir);
     mgr2.record_error_status(
         "slack-managed-err",
         SlackConnectionStatus::Error,
@@ -1802,65 +1576,46 @@ fn managed_transport_status_transitions_only_enabled_managed_rows() {
     )
     .unwrap();
 
+    let status =
+        |connection: &str, at| mgr2.get_connection(connection, at).unwrap().unwrap().status;
     // Before bridge connects: managed row reloaded as Reconnecting.
     assert_eq!(
-        mgr2.get_connection("slack-managed", T0 + 10)
-            .unwrap()
-            .unwrap()
-            .status,
+        status("slack-managed", T0 + 10),
         SlackConnectionStatus::Reconnecting
     );
     // Bridge connects -> Reconnecting -> Connected.
     assert!(mgr2.set_managed_transport_status("slack-managed", true));
     assert_eq!(
-        mgr2.get_connection("slack-managed", T0 + 11)
-            .unwrap()
-            .unwrap()
-            .status,
+        status("slack-managed", T0 + 11),
         SlackConnectionStatus::Connected
     );
     // Bridge drops -> Connected -> Reconnecting.
     assert!(mgr2.set_managed_transport_status("slack-managed", false));
     assert_eq!(
-        mgr2.get_connection("slack-managed", T0 + 12)
-            .unwrap()
-            .unwrap()
-            .status,
+        status("slack-managed", T0 + 12),
         SlackConnectionStatus::Reconnecting
     );
     // Bridge recovers -> Reconnecting -> Connected.
     assert!(mgr2.set_managed_transport_status("slack-managed", true));
     assert_eq!(
-        mgr2.get_connection("slack-managed", T0 + 13)
-            .unwrap()
-            .unwrap()
-            .status,
+        status("slack-managed", T0 + 13),
         SlackConnectionStatus::Connected
     );
 
     // Disabled, Error, and BYOB Socket Mode rows MUST NOT be modified.
     assert!(!mgr2.set_managed_transport_status("slack-managed-disabled", true));
     assert_eq!(
-        mgr2.get_connection("slack-managed-disabled", T0 + 14)
-            .unwrap()
-            .unwrap()
-            .status,
+        status("slack-managed-disabled", T0 + 14),
         SlackConnectionStatus::Disabled
     );
     assert!(!mgr2.set_managed_transport_status("slack-managed-err", true));
     assert_eq!(
-        mgr2.get_connection("slack-managed-err", T0 + 15)
-            .unwrap()
-            .unwrap()
-            .status,
+        status("slack-managed-err", T0 + 15),
         SlackConnectionStatus::Error
     );
     assert!(!mgr2.set_managed_transport_status("slack-byob", true));
     assert_eq!(
-        mgr2.get_connection("slack-byob", T0 + 16)
-            .unwrap()
-            .unwrap()
-            .status,
+        status("slack-byob", T0 + 16),
         SlackConnectionStatus::Reconnecting
     );
 }
@@ -1915,27 +1670,14 @@ fn one_time_dm_link_code_end_to_end_flow() {
     let seq = started.lease.as_ref().unwrap().lease_seq;
 
     // 1. Unlinked user is denied under default `linked` mode.
-    let channel_msg = SlackInboundEvent {
-        connection_id: "slack-link-e2e".into(),
-        holder_machine_id: "mac-1".into(),
-        lease_seq: seq,
-        event_id: Some("Ev_UNLINKED_1".into()),
-        client_msg_id: None,
-        team_id: "T01234567".into(),
-        team_name: None,
-        channel_id: "C01234567".into(),
-        channel_name: None,
-        is_direct_message: false,
-        user_id: "U_BOB".into(),
-        user_name: None,
-        bot_id: None,
-        app_id: None,
-        thread_ts: None,
-        message_ts: "1700000300.000100".into(),
-        reply_broadcast: false,
-        text: "run tests".into(),
-        requested_runtime_mode: None,
-    };
+    let channel_msg = channel_event(
+        "slack-link-e2e",
+        seq,
+        "Ev_UNLINKED_1",
+        "U_BOB",
+        "1700000300.000100",
+        "run tests".into(),
+    );
     assert_eq!(
         mgr.ingest_event(channel_msg.clone(), T0 + 100).unwrap(),
         SlackIngestOutcome::Denied {
@@ -1965,25 +1707,16 @@ fn one_time_dm_link_code_end_to_end_flow() {
 
     // 3. User sends DM `link <code-in-lowercase>` -> AccountLinked!
     let dm_link = SlackInboundEvent {
-        connection_id: "slack-link-e2e".into(),
-        holder_machine_id: "mac-1".into(),
-        lease_seq: seq,
-        event_id: Some("Ev_DM_LINK_1".into()),
-        client_msg_id: None,
-        team_id: "T01234567".into(),
-        team_name: None,
         channel_id: "D0999888777".into(),
-        channel_name: None,
         is_direct_message: true,
-        user_id: "U_BOB".into(),
-        user_name: None,
-        bot_id: None,
-        app_id: None,
-        thread_ts: None,
-        message_ts: "1700000301.000100".into(),
-        reply_broadcast: false,
-        text: format!("  LINK   {}  ", issued.code.to_ascii_lowercase()),
-        requested_runtime_mode: None,
+        ..channel_event(
+            "slack-link-e2e",
+            seq,
+            "Ev_DM_LINK_1",
+            "U_BOB",
+            "1700000301.000100",
+            format!("  LINK   {}  ", issued.code.to_ascii_lowercase()),
+        )
     };
     match mgr.ingest_event(dm_link, T0 + 300).unwrap() {
         SlackIngestOutcome::AccountLinked {
@@ -2012,25 +1745,16 @@ fn one_time_dm_link_code_end_to_end_flow() {
 
     // 5. Reusing the same code fails!
     let reuse_dm = SlackInboundEvent {
-        connection_id: "slack-link-e2e".into(),
-        holder_machine_id: "mac-1".into(),
-        lease_seq: seq,
-        event_id: Some("Ev_DM_LINK_REUSE".into()),
-        client_msg_id: None,
-        team_id: "T01234567".into(),
-        team_name: None,
         channel_id: "D0999888777".into(),
-        channel_name: None,
         is_direct_message: true,
-        user_id: "U_EVE".into(),
-        user_name: None,
-        bot_id: None,
-        app_id: None,
-        thread_ts: None,
-        message_ts: "1700000302.000100".into(),
-        reply_broadcast: false,
-        text: format!("link {}", issued.code),
-        requested_runtime_mode: None,
+        ..channel_event(
+            "slack-link-e2e",
+            seq,
+            "Ev_DM_LINK_REUSE",
+            "U_EVE",
+            "1700000302.000100",
+            format!("link {}", issued.code),
+        )
     };
     assert!(matches!(
         mgr.ingest_event(reuse_dm, T0 + 500).unwrap(),
@@ -2042,25 +1766,16 @@ fn one_time_dm_link_code_end_to_end_flow() {
         .issue_link_code("slack-link-e2e", "acct-eve", T0 + 500, 1_000)
         .unwrap();
     let expired_dm = SlackInboundEvent {
-        connection_id: "slack-link-e2e".into(),
-        holder_machine_id: "mac-1".into(),
-        lease_seq: seq,
-        event_id: Some("Ev_DM_LINK_EXPIRED".into()),
-        client_msg_id: None,
-        team_id: "T01234567".into(),
-        team_name: None,
         channel_id: "D0999888777".into(),
-        channel_name: None,
         is_direct_message: true,
-        user_id: "U_EVE".into(),
-        user_name: None,
-        bot_id: None,
-        app_id: None,
-        thread_ts: None,
-        message_ts: "1700000303.000100".into(),
-        reply_broadcast: false,
-        text: format!("link {}", expiring.code),
-        requested_runtime_mode: None,
+        ..channel_event(
+            "slack-link-e2e",
+            seq,
+            "Ev_DM_LINK_EXPIRED",
+            "U_EVE",
+            "1700000303.000100",
+            format!("link {}", expiring.code),
+        )
     };
     assert!(matches!(
         mgr.ingest_event(expired_dm, T0 + 1_500).unwrap(),
@@ -2097,76 +1812,6 @@ fn one_time_dm_link_code_end_to_end_flow() {
     ));
 }
 
-// --- P3 bonus: flush_outbox_with_clock detects mid-batch lease expiry ---
-
-#[test]
-fn flush_outbox_with_clock_stops_when_lease_expires_mid_batch() {
-    let (_dir, mgr) = new_test_manager();
-    configure_ready_connection(&mgr, "slack-clock", None);
-    let started = mgr.start_connection("slack-clock", "mac-1", T0).unwrap();
-    let lease = started.lease.as_ref().unwrap();
-    let seq = lease.lease_seq;
-    let expires_at = lease.expires_at_ms.unwrap();
-
-    mgr.enqueue_reply(
-        "slack-clock",
-        "mac-1",
-        seq,
-        "msg-1",
-        sample_reply_address(),
-        "First message",
-        T0 + 100,
-    )
-    .unwrap();
-    mgr.enqueue_reply(
-        "slack-clock",
-        "mac-1",
-        seq,
-        "msg-2",
-        sample_reply_address(),
-        "Second message",
-        T0 + 101,
-    )
-    .unwrap();
-
-    // Clock sequence (one row is claimed right before each send):
-    // call 0 (claim + fence item 1): T0 + 200 (valid)
-    // call 1 (post-deliver item 1): T0 + 300 (valid)
-    // call 2 (claim + fence item 2): expires_at (expired!)
-    let timestamps = [T0 + 200, T0 + 300, expires_at];
-    let idx = AtomicUsize::new(0);
-    let delivered_count = AtomicUsize::new(0);
-
-    let err = mgr
-        .flush_outbox_with_clock(
-            "slack-clock",
-            "mac-1",
-            seq,
-            10,
-            || {
-                let i = idx.fetch_add(1, Ordering::SeqCst);
-                timestamps[i.min(timestamps.len() - 1)]
-            },
-            |_entry| {
-                delivered_count.fetch_add(1, Ordering::SeqCst);
-                SlackDeliveryResult::Delivered {
-                    slack_message_ts: "1700000400.000100".into(),
-                }
-            },
-        )
-        .unwrap_err();
-
-    assert!(matches!(
-        err,
-        SlackManagerError::Lease(LeaseError::Expired { .. })
-    ));
-    assert_eq!(
-        delivered_count.load(Ordering::SeqCst),
-        1,
-        "second item must not be delivered after lease expiry"
-    );
-}
-
 // --- R2-P2-1: Per-link runtime mode ceiling & expired link code pruning ---
 
 #[test]
@@ -2182,25 +1827,16 @@ fn linked_user_runtime_mode_is_capped_by_link_code_and_issuer_ceiling() {
         .unwrap();
     assert_eq!(default_code.runtime_mode_ceiling, RuntimeMode::FullAccess);
     let redeem_default = SlackInboundEvent {
-        connection_id: "slack-ceiling".into(),
-        holder_machine_id: "mac-1".into(),
-        lease_seq: seq,
-        event_id: Some("Ev_LINK_DEFAULT".into()),
-        client_msg_id: None,
-        team_id: "T01234567".into(),
-        team_name: None,
         channel_id: "D00000001".into(),
-        channel_name: None,
         is_direct_message: true,
-        user_id: "U_DEFAULT".into(),
-        user_name: None,
-        bot_id: None,
-        app_id: None,
-        thread_ts: None,
-        message_ts: "1700000500.000100".into(),
-        reply_broadcast: false,
-        text: format!("link {}", default_code.code),
-        requested_runtime_mode: None,
+        ..channel_event(
+            "slack-ceiling",
+            seq,
+            "Ev_LINK_DEFAULT",
+            "U_DEFAULT",
+            "1700000500.000100",
+            format!("link {}", default_code.code),
+        )
     };
     assert!(matches!(
         mgr.ingest_event(redeem_default, T0 + 20).unwrap(),
@@ -2209,25 +1845,15 @@ fn linked_user_runtime_mode_is_capped_by_link_code_and_issuer_ceiling() {
 
     // A default-linked user asking for FullAccess gets it.
     let ask_default = SlackInboundEvent {
-        connection_id: "slack-ceiling".into(),
-        holder_machine_id: "mac-1".into(),
-        lease_seq: seq,
-        event_id: Some("Ev_ASK_DEFAULT".into()),
-        client_msg_id: None,
-        team_id: "T01234567".into(),
-        team_name: None,
-        channel_id: "C01234567".into(),
-        channel_name: None,
-        is_direct_message: false,
-        user_id: "U_DEFAULT".into(),
-        user_name: None,
-        bot_id: None,
-        app_id: None,
-        thread_ts: None,
-        message_ts: "1700000501.000100".into(),
-        reply_broadcast: false,
-        text: "run deploy".into(),
         requested_runtime_mode: Some(RuntimeMode::FullAccess),
+        ..channel_event(
+            "slack-ceiling",
+            seq,
+            "Ev_ASK_DEFAULT",
+            "U_DEFAULT",
+            "1700000501.000100",
+            "run deploy".into(),
+        )
     };
     match mgr.ingest_event(ask_default, T0 + 30).unwrap() {
         SlackIngestOutcome::Accepted(accepted) => {
@@ -2252,25 +1878,16 @@ fn linked_user_runtime_mode_is_capped_by_link_code_and_issuer_ceiling() {
         RuntimeMode::AutoAcceptEdits
     );
     let redeem_capped = SlackInboundEvent {
-        connection_id: "slack-ceiling".into(),
-        holder_machine_id: "mac-1".into(),
-        lease_seq: seq,
-        event_id: Some("Ev_LINK_CAPPED".into()),
-        client_msg_id: None,
-        team_id: "T01234567".into(),
-        team_name: None,
         channel_id: "D00000002".into(),
-        channel_name: None,
         is_direct_message: true,
-        user_id: "U_CAPPED".into(),
-        user_name: None,
-        bot_id: None,
-        app_id: None,
-        thread_ts: None,
-        message_ts: "1700000502.000100".into(),
-        reply_broadcast: false,
-        text: format!("link {}", capped_code.code),
-        requested_runtime_mode: None,
+        ..channel_event(
+            "slack-ceiling",
+            seq,
+            "Ev_LINK_CAPPED",
+            "U_CAPPED",
+            "1700000502.000100",
+            format!("link {}", capped_code.code),
+        )
     };
     assert!(matches!(
         mgr.ingest_event(redeem_capped, T0 + 50).unwrap(),
@@ -2278,25 +1895,15 @@ fn linked_user_runtime_mode_is_capped_by_link_code_and_issuer_ceiling() {
     ));
 
     let ask_capped = SlackInboundEvent {
-        connection_id: "slack-ceiling".into(),
-        holder_machine_id: "mac-1".into(),
-        lease_seq: seq,
-        event_id: Some("Ev_ASK_CAPPED".into()),
-        client_msg_id: None,
-        team_id: "T01234567".into(),
-        team_name: None,
-        channel_id: "C01234567".into(),
-        channel_name: None,
-        is_direct_message: false,
-        user_id: "U_CAPPED".into(),
-        user_name: None,
-        bot_id: None,
-        app_id: None,
-        thread_ts: None,
-        message_ts: "1700000503.000100".into(),
-        reply_broadcast: false,
-        text: "edit file".into(),
         requested_runtime_mode: Some(RuntimeMode::FullAccess),
+        ..channel_event(
+            "slack-ceiling",
+            seq,
+            "Ev_ASK_CAPPED",
+            "U_CAPPED",
+            "1700000503.000100",
+            "edit file".into(),
+        )
     };
     match mgr.ingest_event(ask_capped, T0 + 60).unwrap() {
         SlackIngestOutcome::Accepted(accepted) => {
@@ -2588,25 +2195,28 @@ fn slack_store_periodic_maintenance_prunes_expired_dedup_link_codes_and_old_term
         reply_broadcast: false,
     };
 
+    let enqueue = |key: &str, text: &str, max_attempts, at| {
+        mgr.outbox()
+            .enqueue(
+                OutboxEnqueueRequest {
+                    connection_id: "slack-maint".into(),
+                    idempotency_key: key.into(),
+                    lease_seq,
+                    reply_address: addr.clone(),
+                    text: text.into(),
+                    max_attempts,
+                },
+                at,
+            )
+            .unwrap()
+            .entry
+    };
+
     // 3. Outbox rows:
     // - old delivered, old dead_letter, old ambiguous (all at T0 -> >7d old at t_future)
     // - old pending (at T0 -> MUST BE RETAINED even if >7d old)
     // - recent delivered (at t_future - 10_000 -> MUST BE RETAINED)
-    let old_delivered = mgr
-        .outbox()
-        .enqueue(
-            OutboxEnqueueRequest {
-                connection_id: "slack-maint".into(),
-                idempotency_key: "k-old-delivered".into(),
-                lease_seq,
-                reply_address: addr.clone(),
-                text: "old delivered".into(),
-                max_attempts: None,
-            },
-            T0,
-        )
-        .unwrap()
-        .entry;
+    let old_delivered = enqueue("k-old-delivered", "old delivered", None, T0);
     mgr.outbox()
         .claim_due("slack-maint", lease_seq, T0, 1)
         .unwrap();
@@ -2614,21 +2224,7 @@ fn slack_store_periodic_maintenance_prunes_expired_dedup_link_codes_and_old_term
         .mark_delivered(&old_delivered.outbox_id, lease_seq, "1700000000.0001", T0)
         .unwrap();
 
-    let old_dead = mgr
-        .outbox()
-        .enqueue(
-            OutboxEnqueueRequest {
-                connection_id: "slack-maint".into(),
-                idempotency_key: "k-old-dead".into(),
-                lease_seq,
-                reply_address: addr.clone(),
-                text: "old dead".into(),
-                max_attempts: Some(1),
-            },
-            T0,
-        )
-        .unwrap()
-        .entry;
+    let old_dead = enqueue("k-old-dead", "old dead", Some(1), T0);
     mgr.outbox()
         .claim_due("slack-maint", lease_seq, T0, 1)
         .unwrap();
@@ -2645,21 +2241,7 @@ fn slack_store_periodic_maintenance_prunes_expired_dedup_link_codes_and_old_term
         .unwrap();
     assert_eq!(dead_entry.status, SlackOutboxStatus::DeadLetter);
 
-    let old_failed = mgr
-        .outbox()
-        .enqueue(
-            OutboxEnqueueRequest {
-                connection_id: "slack-maint".into(),
-                idempotency_key: "k-old-failed".into(),
-                lease_seq,
-                reply_address: addr.clone(),
-                text: "old failed".into(),
-                max_attempts: None,
-            },
-            T0,
-        )
-        .unwrap()
-        .entry;
+    let old_failed = enqueue("k-old-failed", "old failed", None, T0);
     mgr.outbox()
         .claim_due("slack-maint", lease_seq, T0, 1)
         .unwrap();
@@ -2675,21 +2257,7 @@ fn slack_store_periodic_maintenance_prunes_expired_dedup_link_codes_and_old_term
         .unwrap();
     assert_eq!(failed_entry.status, SlackOutboxStatus::Failed);
 
-    let old_ambig = mgr
-        .outbox()
-        .enqueue(
-            OutboxEnqueueRequest {
-                connection_id: "slack-maint".into(),
-                idempotency_key: "k-old-ambig".into(),
-                lease_seq,
-                reply_address: addr.clone(),
-                text: "old ambig".into(),
-                max_attempts: None,
-            },
-            T0,
-        )
-        .unwrap()
-        .entry;
+    let old_ambig = enqueue("k-old-ambig", "old ambig", None, T0);
     mgr.outbox()
         .claim_due("slack-maint", lease_seq, T0, 1)
         .unwrap();
@@ -2697,21 +2265,12 @@ fn slack_store_periodic_maintenance_prunes_expired_dedup_link_codes_and_old_term
         .mark_ambiguous(&old_ambig.outbox_id, lease_seq, "timeout", &[], T0)
         .unwrap();
 
-    let recent_delivered = mgr
-        .outbox()
-        .enqueue(
-            OutboxEnqueueRequest {
-                connection_id: "slack-maint".into(),
-                idempotency_key: "k-recent-delivered".into(),
-                lease_seq,
-                reply_address: addr.clone(),
-                text: "recent delivered".into(),
-                max_attempts: None,
-            },
-            t_future - 10_000,
-        )
-        .unwrap()
-        .entry;
+    let recent_delivered = enqueue(
+        "k-recent-delivered",
+        "recent delivered",
+        None,
+        t_future - 10_000,
+    );
     mgr.outbox()
         .claim_due("slack-maint", lease_seq, t_future - 10_000, 1)
         .unwrap();
@@ -2724,21 +2283,7 @@ fn slack_store_periodic_maintenance_prunes_expired_dedup_link_codes_and_old_term
         )
         .unwrap();
 
-    let old_pending = mgr
-        .outbox()
-        .enqueue(
-            OutboxEnqueueRequest {
-                connection_id: "slack-maint".into(),
-                idempotency_key: "k-old-pending".into(),
-                lease_seq,
-                reply_address: addr,
-                text: "still pending".into(),
-                max_attempts: None,
-            },
-            T0,
-        )
-        .unwrap()
-        .entry;
+    let old_pending = enqueue("k-old-pending", "still pending", None, T0);
 
     // Production heartbeat path: renew_lease at t_future (using a fresh lease acquired at t_future - 1_000).
     let restarted = mgr

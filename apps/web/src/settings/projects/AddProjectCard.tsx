@@ -86,7 +86,6 @@ export function AddProjectCard({
   const [suggestions, setSuggestions] = useState<ReadonlyArray<DirectoryBrowseEntry>>([]);
   const browseSeq = useRef(0);
   const lastPickedPath = useRef<string | null>(null);
-  // Add project's New folder: the folder it goes in and the name it starts with, while its field is open.
   const [newFolder, setNewFolder] = useState<{ readonly parent: string; readonly name: string } | null>(null);
   const createFolder = async (name: string): Promise<string | null> => {
     if (newFolder === null) return null;

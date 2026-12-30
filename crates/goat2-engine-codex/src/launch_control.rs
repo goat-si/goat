@@ -1,12 +1,6 @@
-//! Codex's model provider, model catalog file and credentials store as launch settings.
-//!
-//! Codex 0.181 has a flag for each (`--model-provider`, `--model-catalog-file`,
-//! `--auth-credentials-store`). Codex 0.180 and older exit on them but take the same settings as `-c`
-//! overrides, which 0.181 still reads and calls deprecated. Launch arguments may use the flags for
-//! any version: every launch gets the `-c` form ([config_form]), and a session on 0.181 or newer
-//! gets the flags back ([dedicated_form]).
-//! Checked with 0.180.0 and 0.181.0-alpha.18
-//! (docs/design/devlog/2026-12-24-codex-claude-grok-launch-hardening.md).
+//! Codex 0.180 and earlier reject dedicated model provider, catalog and credential-store flags.
+//! Start with compatible `-c` overrides ([config_form]) and restore [dedicated_form] for sessions on
+//! 0.181 or newer.
 
 use std::ffi::OsString;
 use std::path::Path;
@@ -24,7 +18,6 @@ const SETTINGS: [(&str, &str); 3] = [
 ];
 const CREDENTIAL_STORES: [&str; 4] = ["file", "keyring", "auto", "ephemeral"];
 
-/// One launch setting that was given as a flag.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Setting {
     flag: &'static str,

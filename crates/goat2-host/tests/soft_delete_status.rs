@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
-use goat2_contracts::{ClientFrame, ModelSelection, ThreadKind};
+use goat2_contracts::ClientFrame;
 use goat2_host::api::WsHost;
 use goat2_host::core::{Host, HostOptions};
 use goat2_host::engine::fake::{FakeEngine, FakeScript};
@@ -18,6 +18,10 @@ use goat2_host::store::LaneAStore;
 use goat2_host::ws::router;
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message;
+
+#[path = "support/start_thread.rs"]
+mod start_thread;
+use start_thread::start_thread;
 
 async fn open(soft_delete_receipts: Option<bool>) -> (tempfile::TempDir, Host) {
     let dir = tempfile::tempdir().unwrap();
@@ -68,31 +72,13 @@ async fn host_status(host: &Host) -> Value {
 /// Starts a thread and deletes it as a person does; true when the delete kept a recovery receipt.
 async fn delete_keeps_receipt(host: &Host, key: &str) -> bool {
     let id = host
-        .command(ClientFrame::StartThread {
-            additional_workspace_roots: None,
-            context_records: None,
-            interaction_mode: None,
-            attachments: None,
-            machine: None,
-            req_id: format!("start-{key}"),
-            client_request_id: format!("start-{key}"),
-            kind: ThreadKind::User,
-            title: Some("Delete me".into()),
-            bot_id: None,
-            parent: None,
-            side_chat_of: None,
-            model_selection: Some(ModelSelection {
-                instance_id: "codex".into(),
-                model: "gpt-6.1-terra".into(),
-                options: None,
+        .command(start_thread(
+            &format!("start-{key}"),
+            json!({
+                "title": "Delete me",
+                "modelSelection": {"instanceId": "codex", "model": "gpt-6.1-terra"}
             }),
-            runtime_mode: None,
-            cwd: Some("/tmp".into()),
-            text: None,
-            mode: None,
-            workspace_strategy: None,
-            project_id: None,
-        })
+        ))
         .await
         .unwrap()
         .thread_id

@@ -42,7 +42,6 @@ pub(super) fn parse_cursor(raw: Option<&str>) -> Option<DiffCursor> {
     })
 }
 
-/// Both sides of one file.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct FileTexts {
     pub old_contents: String,
@@ -50,7 +49,6 @@ pub(super) struct FileTexts {
     pub binary: bool,
 }
 
-/// One file's section of the slice.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct FilePatch {
     pub section: String,

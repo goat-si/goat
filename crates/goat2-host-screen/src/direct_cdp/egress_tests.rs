@@ -64,17 +64,18 @@ fn an_own_public_address_is_blocked() {
 
 #[test]
 fn addresses_and_loopback_subrequests() {
-    for (ip, expected) in [
-        ("169.254.169.254", AddressClass::Blocked),
-        ("fd00:ec2::254", AddressClass::Blocked),
-        ("100.100.100.200", AddressClass::Blocked),
-        ("::ffff:10.0.0.1", AddressClass::Blocked),
-        ("64:ff9b::7f00:1", AddressClass::Blocked),
-        ("2002:7f00:1::", AddressClass::Blocked),
-        ("8.8.8.8", AddressClass::Public),
-        ("2606:4700::1111", AddressClass::Public),
+    let cases: std::collections::HashMap<String, Vec<IpAddr>> = serde_json::from_str(include_str!(
+        "../../../../packages/secret-redaction/test/networkRangeCases.json"
+    ))
+    .unwrap();
+    for (kind, expected) in [
+        ("loopback", AddressClass::Loopback),
+        ("blocked", AddressClass::Blocked),
+        ("public", AddressClass::Public),
     ] {
-        assert_eq!(classify_ip(ip.parse().unwrap(), &[]), expected, "{ip}");
+        for ip in &cases[kind] {
+            assert_eq!(classify_ip(*ip, &[]), expected, "{ip}");
+        }
     }
     let opts = EgressOptions {
         allow_loopback: true,

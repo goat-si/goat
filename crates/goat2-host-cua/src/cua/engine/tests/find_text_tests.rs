@@ -71,14 +71,11 @@ impl FindRig {
     }
 
     async fn make_save_a_password_field(&self) {
-        self.with_bound(|bound| {
-            for element in bound.elements_by_token.as_mut().unwrap().values_mut() {
-                if element.identifier == "save" {
-                    element.subrole = "AXSecureTextField".into();
-                }
-            }
-        })
-        .await;
+        let mut inner = self.rig.engine.inner.lock().await;
+        let generation = inner.generation;
+        let mut read = inner.bound.values().next().unwrap().last_tree.clone().unwrap().state;
+        read["elements"][1] = json!({"element_index": 9, "role": "AXSecureTextField", "frame": {"x": 20, "y": 20, "w": 80, "h": 30}});
+        inner.secure_fields.note((42, 7), generation, &read, false, None);
     }
 }
 
@@ -202,6 +199,7 @@ async fn find_text_refuses_while_password_fields_are_not_known() {
         .await
         .expect("observe");
     rig.find(json!({"query": "Save"})).await.expect("read again");
+    assert_eq!(rig.asked.lock().unwrap()[0]["redactRects"], json!([]), "the new read has no such field");
 }
 
 #[cfg(unix)]
@@ -216,7 +214,7 @@ async fn find_text_refuses_a_password_field_without_a_known_place() {
         h: 400.0,
     };
     rig.with_bound(|bound| bound.frames_basis = Some(other)).await;
-    assert_eq!(rig.refused_twice().await, "secure_input_active");
+    assert_eq!(rig.refused_twice().await, "stale_reference");
     assert_eq!(rig.requests(), 0);
     // A size kept from before a resize does not stand in the way of the read's own.
     rig.with_bound(|bound| {

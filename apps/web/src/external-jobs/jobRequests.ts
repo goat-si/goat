@@ -1,4 +1,3 @@
-// What the host is asked about jobs when a person opens or changes something. Part of the chunk that jobsCode.ts loads.
 import type { ClientFrame, CommandValue, ExternalJobDetail as WireDetail } from "@goat2/contracts-rs";
 import { awaitHostAnswer } from "@goat2/client";
 import type { HostClient } from "../host/client.ts";

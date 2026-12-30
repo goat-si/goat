@@ -7,6 +7,7 @@ import remarkParse from "remark-parse";
 import remarkRehype from "remark-rehype";
 import { type PluggableList, unified } from "unified";
 import { VFile } from "vfile";
+import { registerIdleReclaimer } from "../../lib/idleMemoryReclaim";
 import { HTML_PARSER_MISSING } from "../../lib/markdown/markdownPipeline.ts";
 
 import { remarkParseWithoutUnusedSyntax } from "./markdownSyntaxGates";
@@ -36,6 +37,12 @@ const unmounted = new Map<string, ReactElement>();
 let unmountedBytes = 0;
 let nextRendererId = 0;
 
+registerIdleReclaimer(({ reason }) => {
+  if (reason !== "memory-watchdog" && reason !== "window-hidden" && globalThis.document?.visibilityState !== "hidden") return;
+  unmounted.clear();
+  unmountedBytes = 0;
+});
+
 function forget(key: string) {
   if (unmounted.delete(key)) unmountedBytes -= entryBytes(key);
 }
@@ -50,11 +57,6 @@ function keepUnmounted(key: string, element: ReactElement) {
     if (unmounted.size <= MAX_UNMOUNTED_ENTRIES && unmountedBytes <= MAX_UNMOUNTED_BYTES) break;
     forget(oldest);
   }
-}
-
-/** What the cache holds for text nobody shows. */
-export function unmountedMarkdownForTest(): { readonly entries: number; readonly bytes: number } {
-  return { entries: unmounted.size, bytes: unmountedBytes };
 }
 
 // Elements drawn before the HTML parser arrived (lib/markdown/markdownHtmlParser.ts): never cached, drawn again after it.
@@ -112,7 +114,6 @@ export function createMarkdownRenderer({
     if (shown) return shown.element;
     const cached = unmounted.get(key);
     if (cached !== undefined) {
-      // Refresh its place in the eviction order.
       unmounted.delete(key);
       unmounted.set(key, cached);
       return cached;

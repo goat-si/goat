@@ -456,3 +456,50 @@ fn whole_reads_beside_appends_and_compactions_are_complete() {
     });
     assert!(sealed(&store).len() > 3);
 }
+
+/// Regression (P0 #3): paging backwards through multi-page compacted `.jsonl.zst` segments must
+/// decompress each segment once (single-snapshot backward reader), not O(P^2) times.
+#[test]
+fn paging_backwards_through_compacted_segments_decompresses_each_segment_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = compacted(dir.path());
+    let segments = sealed(&store);
+    assert!(segments.len() >= 3);
+    let (paged_opens, by_page) = opens(|| paged(&store, 0).unwrap());
+    let whole = store.read_after(&tid("t"), 0).unwrap();
+    assert_eq!(only_lines(by_page), whole);
+    assert_eq!(
+        paged_opens,
+        segments.len(),
+        "paging through {} segments opened zstd {paged_opens} times instead of once per segment",
+        segments.len()
+    );
+    // Repeated forward `read_raw` paging across the same segments also hits the cached snapshots.
+    let (raw_opens, raw_first_page) = opens(|| store.read_raw(&tid("t"), 0, 200).unwrap());
+    let (raw_opens_2, raw_second_page) = opens(|| store.read_raw(&tid("t"), 200, 200).unwrap());
+    assert_eq!(raw_opens, 0);
+    assert_eq!(raw_opens_2, 0);
+    assert_eq!(raw_first_page.len(), 200);
+    assert_eq!(raw_second_page.len(), 200);
+    // Rewriting a segment in place invalidates the cached snapshot immediately.
+    let seg = &segments[1];
+    let saved = std::fs::read(&seg.path).unwrap();
+    let mut tampered = raw_lines(seg);
+    let mid = tampered.len() / 2;
+    tampered[mid] = b"{corrupt".to_vec();
+    reseal(seg, &tampered);
+    assert!(matches!(
+        paged(&store, 0),
+        Err(StoreError::CorruptLog { .. })
+    ));
+    std::fs::write(&seg.path, &saved).unwrap();
+    assert_eq!(only_lines(paged(&store, 0).unwrap()), whole);
+    // Equal-length in-place rewrite also invalidates the cached snapshot (head/tail checksum + id).
+    let mut same_len = saved.clone();
+    let last = same_len.len() - 1;
+    same_len[last] ^= 0xff;
+    std::fs::write(&seg.path, &same_len).unwrap();
+    assert!(paged(&store, 0).is_err());
+    std::fs::write(&seg.path, &saved).unwrap();
+    assert_eq!(only_lines(paged(&store, 0).unwrap()), whole);
+}

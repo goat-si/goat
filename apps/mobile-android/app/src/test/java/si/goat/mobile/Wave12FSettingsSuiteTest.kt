@@ -1,76 +1,30 @@
 package si.goat.mobile
 
-import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.test.StandardTestDispatcher
-import kotlinx.coroutines.test.advanceUntilIdle
-import kotlinx.coroutines.test.runTest
-import kotlinx.coroutines.test.setMain
-import kotlinx.coroutines.test.resetMain
-import kotlinx.coroutines.test.TestScope
-import kotlinx.coroutines.Dispatchers
-import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
-import org.junit.Before
 import org.junit.Test
-import si.goat.mobile.features.settings.M4CResult
-import si.goat.mobile.features.settings.M4CServiceError
-import si.goat.mobile.features.settings.PreviewSettingsSuiteService
 import si.goat.mobile.features.settings.SettingsAccountDeletion
 import si.goat.mobile.features.settings.SettingsAccountState
-import si.goat.mobile.features.settings.pages.SettingsActionEffect
-import si.goat.mobile.features.settings.SettingsAppearancePrefs
 import si.goat.mobile.features.settings.SettingsChecklist
 import si.goat.mobile.features.settings.SettingsChecklistStep
-import si.goat.mobile.features.settings.SettingsColorScheme
-import si.goat.mobile.features.settings.SettingsConfirmation
-import si.goat.mobile.features.settings.pages.SettingsControl
-import si.goat.mobile.features.settings.pages.SettingsControlIds
 import si.goat.mobile.features.settings.SettingsDeletionForm
 import si.goat.mobile.features.settings.SettingsEnvironment
 import si.goat.mobile.features.settings.SettingsEnvironmentKind
-import si.goat.mobile.features.settings.SettingsFollowUpBehavior
 import si.goat.mobile.features.settings.SettingsHub
 import si.goat.mobile.features.settings.SettingsHubInputs
 import si.goat.mobile.features.settings.SettingsHubSection
 import si.goat.mobile.features.settings.SettingsHubSectionRows
-import si.goat.mobile.features.settings.SettingsLocale
-import si.goat.mobile.features.settings.pages.SettingsMutation
-import si.goat.mobile.features.settings.pages.SettingsPageUi
-import si.goat.mobile.features.settings.pages.SettingsPages
 import si.goat.mobile.features.settings.SettingsProjectGroup
-import si.goat.mobile.features.settings.SettingsProjectGrouping
 import si.goat.mobile.features.settings.SettingsRoute
 import si.goat.mobile.features.settings.SettingsScope
 import si.goat.mobile.features.settings.SettingsScopeFilter
 import si.goat.mobile.features.settings.SettingsSearch
-import si.goat.mobile.preview.SettingsSuiteFixtures
-import si.goat.mobile.features.settings.SettingsSuiteLoadState
-import si.goat.mobile.features.settings.SettingsSuiteService
-import si.goat.mobile.features.settings.SettingsSuiteSnapshot
-import si.goat.mobile.features.settings.SettingsSuiteViewModel
 import si.goat.mobile.features.settings.SettingsSurface
-import si.goat.mobile.features.settings.SettingsThemePalette
-import si.goat.mobile.features.settings.SettingsToolCallVisibility
-import si.goat.mobile.features.settings.StorageBytes
 
-@OptIn(ExperimentalCoroutinesApi::class)
 class Wave12FSettingsSuiteTest {
-    private val dispatcher = StandardTestDispatcher()
-
-    @Before
-    fun setUp() {
-        Dispatchers.setMain(dispatcher)
-    }
-
-    @After
-    fun tearDown() {
-        Dispatchers.resetMain()
-    }
 
     @Test
     fun s1DefaultPhoneHubOmitsGatedRows() {
@@ -380,66 +334,4 @@ class Wave12FSettingsSuiteTest {
         deletionPending = false,
         activeRunsCount = 0,
     )
-
-    private fun TestScope.loadedModel(service: SettingsSuiteService): SettingsSuiteViewModel {
-        val viewModel = SettingsSuiteViewModel(service)
-        viewModel.load()
-        advanceUntilIdle()
-        return viewModel
-    }
-
-    private fun TestScope.readyDeletion(service: RecordingSuiteService): SettingsSuiteViewModel {
-        val viewModel = loadedModel(service)
-        viewModel.updateDeletionForm(
-            SettingsDeletionForm(
-                acknowledged = true,
-                email = "avery@example.com",
-                phrase = SettingsAccountDeletion.REQUIRED_PHRASE,
-            ),
-        )
-        return viewModel
-    }
-
-    private fun deviceRevoked(viewModel: SettingsSuiteViewModel, id: String): Boolean {
-        val snapshot = (viewModel.uiState.value.loadState as SettingsSuiteLoadState.Loaded).snapshot
-        return snapshot.devices.first { it.id == id }.revoked
-    }
-
-    private fun threadOf(viewModel: SettingsSuiteViewModel) =
-        (viewModel.uiState.value.loadState as SettingsSuiteLoadState.Loaded).snapshot.threadBehavior
-
-    private class RecordingSuiteService(
-        initial: SettingsSuiteSnapshot = SettingsSuiteFixtures.snapshot(),
-        private val deleteResult: M4CResult<SettingsSuiteSnapshot>? = null,
-    ) : SettingsSuiteService {
-        var deleteCalls: Int = 0
-        private var current = initial
-
-        override suspend fun loadSnapshot(): M4CResult<SettingsSuiteSnapshot> = M4CResult.Success(current)
-
-        override suspend fun apply(mutation: SettingsMutation): M4CResult<SettingsSuiteSnapshot> =
-            M4CResult.Success(current)
-
-        override suspend fun deleteAccount(email: String, phrase: String): M4CResult<SettingsSuiteSnapshot> {
-            deleteCalls += 1
-            return deleteResult ?: M4CResult.Success(current)
-        }
-    }
-
-    private class DeferredApplyService(
-        private val initial: SettingsSuiteSnapshot,
-    ) : SettingsSuiteService {
-        val applies = ArrayDeque<CompletableDeferred<M4CResult<SettingsSuiteSnapshot>>>()
-
-        override suspend fun loadSnapshot(): M4CResult<SettingsSuiteSnapshot> = M4CResult.Success(initial)
-
-        override suspend fun apply(mutation: SettingsMutation): M4CResult<SettingsSuiteSnapshot> {
-            val gate = CompletableDeferred<M4CResult<SettingsSuiteSnapshot>>()
-            applies.addLast(gate)
-            return gate.await()
-        }
-
-        override suspend fun deleteAccount(email: String, phrase: String): M4CResult<SettingsSuiteSnapshot> =
-            M4CResult.Success(initial)
-    }
 }

@@ -1,8 +1,5 @@
 //! Credential-bound list cursor scope (`helper/scoped.rs:95-137`).
 
-use serde_json::json;
-use sha2::{Digest, Sha256};
-
 use crate::forge::{
     ExecutionContext, ForgeError, PullRequestListRef, credentials::CredentialIdentity,
 };
@@ -13,53 +10,7 @@ pub(crate) fn list_scope(
     context: &ExecutionContext,
     identity: &CredentialIdentity,
 ) -> Result<(String, String), ForgeError> {
-    let bytes = serde_json::to_vec(&json!([
-        context.execution,
-        request.host.to_ascii_lowercase(),
-        request.repository.to_ascii_lowercase(),
-        identity.provider(),
-        identity.origin(),
-        identity.account(),
-        identity.source_fingerprint(),
-        identity
-            .configured()
-            .map(|(id, generation)| (id.as_str(), generation))
-    ]))
-    .map_err(|_| ForgeError::Transport)?;
-    let scope_id = format!("{:x}", Sha256::digest(bytes));
-    let mut fields = vec![
-        json!(&scope_id),
-        json!(request.query.as_deref().unwrap_or("")),
-        json!(request.state),
-        json!(request.involvement),
-    ];
-    if request.author.is_some()
-        || request.draft.is_some()
-        || request.review.is_some()
-        || request.checks.is_some()
-        || request.labels.is_some()
-    {
-        fields.extend([json!(request.author), json!(request.draft)]);
-    }
-    if request.review.is_some() || request.checks.is_some() || request.labels.is_some() {
-        fields.extend([
-            json!(request.review),
-            json!(request.checks),
-            json!(request.labels),
-        ]);
-    }
-    let scope_hash = format!(
-        "{:x}",
-        Sha256::digest(serde_json::to_vec(&fields).map_err(|_| ForgeError::Transport)?)
-    );
-    if request
-        .cursor
-        .as_ref()
-        .is_some_and(|cursor| cursor.scope_hash != scope_hash)
-    {
-        return Err(ForgeError::BadRequest);
-    }
-    Ok((scope_id, scope_hash))
+    super::super::shared::list_scope::list_scope(request, context, identity)
 }
 
 #[cfg(test)]

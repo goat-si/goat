@@ -10,12 +10,13 @@ final class Build22ThermalInvariantTests: XCTestCase {
         status: ThreadListStatus = .ready,
         updatedAt: Date? = nil,
         botSession: Bool? = nil,
-        parent: String? = nil
+        parent: String? = nil,
+        workKind: String? = nil
     ) -> ThreadSummary {
         ThreadSummary(
             id: id, title: id, projectName: "goat", machineName: "Mac", previewText: "", runState: status.runState,
             unreadCount: 0, isPinned: false, isArchived: false, isOwnedAgent: false, machineID: env, status: status,
-            projectID: "proj-1", updatedAt: updatedAt, botSession: botSession, parentThreadID: parent
+            projectID: "proj-1", updatedAt: updatedAt, botSession: botSession, botWorkKind: workKind, parentThreadID: parent
         )
     }
 
@@ -53,11 +54,6 @@ final class Build22ThermalInvariantTests: XCTestCase {
         let partition = GoatBotHomeWorkPartition(items: [item("run", .working), item("ask", .input), item("fin", .ready)])
         XCTAssertEqual(partition.visibleRows(expanded: false).items.map(\.id), ["run", "ask", "fin"])
         XCTAssertEqual(partition.visibleRows(expanded: false).hiddenCount, 0)
-    }
-
-    func testShowMoreNamesTheHiddenCountInBothLanguages() {
-        XCTAssertEqual(GoatBotHomeL10n.showMore(count: 7, locale: Locale(identifier: "ko")), "더 보기 (7)")
-        XCTAssertEqual(GoatBotHomeL10n.showMore(count: 7, locale: Locale(identifier: "en")), "Show more (7)")
     }
 
     // MARK: - Host-scoped ids
@@ -102,20 +98,18 @@ final class Build22ThermalInvariantTests: XCTestCase {
             thread("c::elsewhere", env: "c", parent: "child-raw"),
             thread("b::plain", env: "b"),
         ]
-        XCTAssertEqual(ThreadGoatBotVisibility.hiddenBotThreadIDs(in: threads), [
+        func hidden(_ threads: [ThreadSummary], known: Set<String> = [], hides: Bool = true) -> Set<String> {
+            ThreadListPartition.botThreads(
+                in: threads, lifecycle: .empty, machineID: nil, hidesGoatBotThreads: hides, knownBotSessionThreadIDs: known, now: .now
+            ).hiddenIDs
+        }
+        XCTAssertEqual(hidden(threads), [
             "a::goat-bot-session:1", "a::child-scoped", "a::child-raw", "a::grandchild", "a::session", "c::elsewhere",
         ])
-        XCTAssertEqual(
-            ThreadGoatBotVisibility.hiddenBotThreadIDs(in: threads, knownBotSessionThreadIDs: ["b::session"])
-                .subtracting(ThreadGoatBotVisibility.hiddenBotThreadIDs(in: threads)),
-            ["b::session", "b::own"]
-        )
-        XCTAssertEqual(
-            ThreadGoatBotVisibility.hiddenBotThreadIDs(
-                in: threads, hidesObservationThreads: false, foldedBotThreadIDs: ["a::child-raw"]
-            ),
-            ["a::child-raw", "a::grandchild", "c::elsewhere"]
-        )
+        XCTAssertEqual(hidden(threads, known: ["b::session"]).subtracting(hidden(threads)), ["b::session", "b::own"])
+        // With bot threads shown, only the fold and what is under it are left out.
+        let folded = threads.map { $0.id == "a::child-raw" ? thread($0.id, env: "a", status: .working, parent: $0.parentThreadID, workKind: "coding") : $0 }
+        XCTAssertEqual(hidden(folded, hides: false), ["a::child-raw", "a::grandchild", "c::elsewhere"])
     }
 
     // MARK: - Pacing

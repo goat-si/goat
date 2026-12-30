@@ -3,25 +3,9 @@ package si.goat.mobile.features.richcontent.genui
 import si.goat.mobile.features.richcontent.livehtml.utf8ByteCountUpTo
 
 /**
- * Pure-Kotlin RFC 8259 JSON reader for the GenUI v1 trust boundary, aligned with Rust `serde_json`
- * deserialization into `crates/goat2-contracts/src/genui/mod.rs`:
- * - UTF-8 payload byte cap ([MAX_CARD_BYTES] = 65,536) checked upfront before parsing.
- * - Rejects leading BOM (`\uFEFF`) and any non-JSON whitespace before/after the JSON value
- *   (only RFC 8259 whitespace ` `, `\t`, `\r`, `\n` is skipped, matching `serde_json::from_str`).
- * - Raw NUL (`\u0000`) and all unescaped control characters `< 0x20` fail with `invalid_json`;
- *   escaped `\u0000` is legal JSON and validated by field-specific rules (`validate.rs`).
- * - Unknown fields are ignored completely: the reader does not globally reject forbidden keys,
- *   duplicate keys, escaped `\u0000`, lone UTF-16 surrogates, or out-of-range numbers (`1e999`).
- *   Instead:
- *   - [GenUiJsonValue.Obj] keeps the last value per key and records `duplicateKeys` and
- *     `keysWithLoneSurrogate` so reading a duplicated struct field fails (`duplicate_key`),
- *     while `BTreeMap` maps (`initialState`, `intents`) keep the last entry.
- *   - [GenUiJsonValue.Str] records `hasLoneSurrogate` so any read string or map key with a lone
- *     surrogate fails (`invalid_json`).
- *   - [GenUiJsonValue.Num] keeps out-of-range numbers lexically (`value = null`) so reading one
- *     in a numeric field fails (`invalid_number`).
- * - Non-recursive iterative parser bounded to [MAX_JSON_DEPTH] = 128 (`serde_json`'s recursion
- *   limit) so deep inputs can never overflow the JVM stack (`max_depth_exceeded`).
+ * RFC 8259 reader for the JSON the app itself reads: answers of the Rust library and messages of visuals.
+ * It skips only JSON whitespace, limits bytes and nesting, and does not recurse, so deep input cannot overflow the stack.
+ * A repeated key keeps its last value.
  */
 internal sealed interface GenUiJsonValue {
     data object Null : GenUiJsonValue
@@ -47,24 +31,7 @@ internal sealed interface GenUiJsonValue {
 
     data class Arr(val items: List<GenUiJsonValue>) : GenUiJsonValue
 
-    data class Obj(
-        val entries: Map<String, GenUiJsonValue>,
-        val duplicateKeys: Set<String> = emptySet(),
-        val keysWithLoneSurrogate: Set<String> = emptySet(),
-        /**
-         * Earlier values of repeated keys, in document order. serde deserializes every occurrence of a map entry before
-         * the map keeps the last, so the two contract maps (initialState, intents) check these for shape.
-         */
-        val overwrittenValues: Map<String, List<GenUiJsonValue>> = emptyMap(),
-    ) : GenUiJsonValue {
-        /** Reads a known struct field, rejecting duplicate keys the way serde rejects duplicate struct fields. */
-        fun field(name: String): GenUiJsonValue? {
-            if (name in duplicateKeys) {
-                failValidation("duplicate_key", "duplicate JSON object key: $name")
-            }
-            return entries[name]
-        }
-    }
+    data class Obj(val entries: Map<String, GenUiJsonValue>) : GenUiJsonValue
 }
 
 internal fun parseStrictGenUiJson(
@@ -78,7 +45,7 @@ internal fun parseStrictGenUiJson(
     val reader = StrictJsonCursor(raw, maxDepth)
     reader.skipWhitespace()
     if (reader.isEof()) {
-        throw GenUiValidationException("empty", "empty card payload", syntaxIncompleteEligible = true)
+        throw GenUiValidationException("empty", "empty card payload")
     }
     val value = reader.readValue()
     reader.skipWhitespace()
@@ -86,7 +53,6 @@ internal fun parseStrictGenUiJson(
         throw GenUiValidationException(
             "invalid_json",
             "trailing content at offset ${reader.pos}",
-            syntaxIncompleteEligible = true,
         )
     }
     return value
@@ -100,9 +66,6 @@ private class StrictJsonCursor(
         class Arr(val items: ArrayList<GenUiJsonValue> = ArrayList()) : Frame
         class Obj(
             val map: LinkedHashMap<String, GenUiJsonValue> = LinkedHashMap(),
-            val duplicates: LinkedHashSet<String> = LinkedHashSet(),
-            val surrogateKeys: LinkedHashSet<String> = LinkedHashSet(),
-            val overwritten: LinkedHashMap<String, MutableList<GenUiJsonValue>> = LinkedHashMap(),
             var pendingKey: String? = null,
         ) : Frame
     }
@@ -193,8 +156,7 @@ private class StrictJsonCursor(
                     is Frame.Obj -> {
                         val key = top.pendingKey!!
                         top.pendingKey = null
-                        val previous = top.map.put(key, completed)
-                        if (previous != null) top.overwritten.getOrPut(key) { ArrayList() }.add(previous)
+                        top.map[key] = completed
                         skipWhitespace()
                         if (pos >= len) syntaxError("unterminated JSON object")
                         when (input[pos]) {
@@ -206,12 +168,7 @@ private class StrictJsonCursor(
                             '}' -> {
                                 pos += 1
                                 stack.removeAt(stack.lastIndex)
-                                completed = GenUiJsonValue.Obj(
-                                    entries = top.map,
-                                    duplicateKeys = if (top.duplicates.isEmpty()) emptySet() else top.duplicates,
-                                    keysWithLoneSurrogate = if (top.surrogateKeys.isEmpty()) emptySet() else top.surrogateKeys,
-                                    overwrittenValues = if (top.overwritten.isEmpty()) emptyMap() else top.overwritten,
-                                )
+                                completed = GenUiJsonValue.Obj(top.map)
                             }
                             else -> syntaxError("expected ',' or '}' at offset $pos")
                         }
@@ -226,14 +183,7 @@ private class StrictJsonCursor(
         if (pos >= len || input[pos] != '"') {
             syntaxError("expected object key string at offset $pos")
         }
-        val keyStr = readString()
-        val key = keyStr.value
-        if (frame.map.containsKey(key)) {
-            frame.duplicates.add(key)
-        }
-        if (keyStr.hasLoneSurrogate) {
-            frame.surrogateKeys.add(key)
-        }
+        val key = readString().value
         skipWhitespace()
         if (pos >= len || input[pos] != ':') {
             syntaxError("expected ':' after object key at offset $pos")
@@ -388,6 +338,6 @@ private class StrictJsonCursor(
     }
 
     private fun syntaxError(message: String): Nothing {
-        throw GenUiValidationException("invalid_json", message, syntaxIncompleteEligible = true)
+        throw GenUiValidationException("invalid_json", message)
     }
 }

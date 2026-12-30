@@ -1,9 +1,4 @@
 import { useWebT } from "../i18n/index";
-// Seam (P3-W): v1 apps/web/src/components/RightPanelTab.tsx @916b5ccc1b2, adapted: an optional tooltip text (a side chat
-// tab's "Side N · <parent title>", PRD part3/side-chat.md section 3) and an optional unread dot on the icon (same section).
-// P13 Wave A: panelTabKeyAction takes the keyboard event and ignores a key that belongs to an IME composition.
-// Everything else verbatim; relative imports point at the
-// lifted modules. docs/PROVENANCE.md bridge table.
 import { ArtifactsIcon } from "../artifacts/ArtifactIcons.tsx";
 import { BoardGlyph } from "../board/BoardGlyph.tsx";
 import { GalleryIcon } from "../media-gen/GalleryIcon.tsx";
@@ -271,14 +266,10 @@ export type PanelTabKeyAction =
   | { readonly type: "activate" }
   | { readonly type: "close" };
 
-/** What the panel tab rule reads from a keydown: the key and its IME composition flags. */
 export type PanelTabKeyEvent = ImeKeyEventLike & { readonly key: string };
 
-/**
- * Keyboard behavior for the panel tab list. Arrows move focus without opening the tab, since a
- * browser or terminal surface is costly to start; Enter or Space opens it and Delete closes it.
- * A key that belongs to an IME composition does nothing.
- */
+// Arrows only move focus because starting a browser or terminal is costly.
+// Leave composition keystrokes to the IME.
 export function panelTabKeyAction(
   event: PanelTabKeyEvent,
   index: number,
@@ -352,9 +343,7 @@ function preventTabMiddleButtonDefault(event: ReactMouseEvent) {
   event.preventDefault();
 }
 
-// One tab owns its sortable state and receives only its own values, so the
-// compiled subtree is reused unless this tab's surface, title or state changed.
-// The handlers must be stable: the tab list re-renders on every parent render.
+// Keep handlers stable so parent renders can reuse each tab's compiled subtree and sortable state.
 export function RightPanelTab(
   props: RightPanelTabHandlers & {
     surface: RightPanelSurface;
@@ -382,8 +371,7 @@ export function RightPanelTab(
     tooltip?: string | undefined;
     /** GOAT 2: an answer not seen yet (a hidden Side tab): the --signal-unread dot on the icon (PRD part3/side-chat.md section 3). */
     unread?: boolean | undefined;
-    /** GOAT 2: a count drawn after the title (the Board tab's needs-you count); it carries its own text under badgeId,
-     * which the tab names in aria-describedby. */
+    /** The badge supplies its own text under badgeId for the tab's aria-describedby. */
     badge?: ReactNode;
     badgeId?: string | undefined;
   },
@@ -495,8 +483,7 @@ export function RightPanelTab(
       data-right-panel-tab=""
       ref={setNodeRef}
       style={{ width: props.width, transform: CSS.Translate.toString(transform), transition }}
-      // Pointer handling stays on the whole visual tab (its padding included), as before the split; the buttons stop
-      // their own events.
+      // The wrapper handles clicks on tab padding. Buttons stop their own events.
       onClick={() => onActivate(surface)}
       onDoubleClick={() => {
         if (surface.kind === "device" && props.canRename) onStartRename(surface.id);

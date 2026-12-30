@@ -14,11 +14,7 @@ export interface TerminalLinkMatch {
   text: string;
   start: number;
   end: number;
-  /**
-   * `text` cut after its `:line:col`, or with its closing `(line,col)` read as one. Only the
-   * filesystem can tell grep's `./a.js:1:function` or MSBuild's `/a.cs(1,2)` from a name that
-   * holds those characters, so this stands in when `text` as a whole is not a file.
-   */
+  /** Try the literal path first because valid filenames can contain grep or MSBuild line and column suffixes. */
   fallback?: { text: string; end: number };
 }
 

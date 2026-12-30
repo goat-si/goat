@@ -8,7 +8,6 @@ import {
   type ComposerContextKind,
   type ComposerContextRecord,
   type ElementContextDetails,
-  type EnvironmentId,
   type KnownComposerContextRecord,
   type TurnCapability,
 } from "@goat2/contracts";
@@ -95,7 +94,6 @@ export function collectComposerContextReferences(
   limit?: number,
 ): ComposerContextReferenceOccurrence[] {
   const occurrences: ComposerContextReferenceOccurrence[] = [];
-  // Skip scanning plain prose without a context link.
   if (limit === undefined && !CONTEXT_HREF_PREFIXES.some((prefix) => text.includes(`](${prefix}`)))
     return occurrences;
   const matches =
@@ -214,11 +212,7 @@ function formatElementDetails(element: ElementContextDetails): string[] {
   return lines;
 }
 
-/**
- * What the agent reads for a capability chip. The chip itself grants nothing: the tools are
- * attached, or not, by the same gates as every other turn, so the note says what to do when
- * they are missing instead of leaving the request silently unmet.
- */
+/** A chip grants no tools. Tell the agent what to do if the usual turn checks leave the capability unavailable. */
 const WEB_PAGE_ROUTING =
   "Web pages, even in a browser the user names such as Chrome, go through GOAT's browser: screen.tab() or screen.openTab() in goat_screen_run, or the GOAT preview tools. screen.app() is for native apps and a browser's own dialogs, never for page content.";
 
@@ -376,10 +370,7 @@ function formatEnvelopeEntry(
 export function projectComposerContextForProvider(input: {
   text: string;
   records: ReadonlyArray<ComposerContextRecord>;
-  /**
-   * Response records the server checked against its own threads. Any other response record is
-   * unavailable, so an unchecked one never becomes a read instruction.
-   */
+  /** Only responses the server verified against its own threads may become read instructions. */
   checkedResponseIds?: ReadonlySet<ComposerContextId>;
 }): string {
   const occurrences = collectComposerContextReferences(input.text);
@@ -417,10 +408,7 @@ export function projectComposerContextForProvider(input: {
 
 const PROVIDER_MARKER = /\[([A-Z][^[\]:;\n]*): ([^[\];\n]*); ref=([^[\]\s]+)\]/g;
 
-/**
- * Readable form of a single-reference `projectComposerContextForProvider` output, as question
- * answers store it. Only an envelope right after its own marker is removed; typed XML stays.
- */
+/** Strip only the envelope immediately after its own marker so XML typed in an answer survives. */
 export function composerContextProviderTextForDisplay(text: string): string {
   const parts: string[] = [];
   let cursor = 0;
@@ -445,8 +433,3 @@ export function composerContextProviderTextForDisplay(text: string): string {
   parts.push(text.slice(cursor));
   return parts.join("");
 }
-
-export type VerifiedThreadHosts = ReadonlyMap<EnvironmentId, string> & {
-  readonly allows?: (environmentId: EnvironmentId, host: string) => boolean;
-};
-

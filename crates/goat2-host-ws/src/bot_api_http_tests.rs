@@ -9,16 +9,14 @@ use goat2_host_core::core::test_hosts::{make_host_with, selection};
 
 const IP: IpAddr = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 9));
 
-async fn api_host(script: FakeScript) -> (Host, tempfile::TempDir, FakeEngine, BotProfile) {
-    let (host, dir, fake) = make_host_with(|_| {}, script).await;
-    fake.set_bot_api_confinement(true);
-    let bot = goat2_host_core::bot::registry::test_create_bot(
-        &host,
-        "Helper".into(),
-        "Answers questions".into(),
+fn create_member(host: &Host, name: &str, purpose: &str, color: &str) -> BotProfile {
+    goat2_host_core::bot::registry::test_create_bot(
+        host,
+        name.into(),
+        purpose.into(),
         BotFace {
             shape: "round".into(),
-            color: "blue".into(),
+            color: color.into(),
             goat: false,
             image_url: None,
             image_crop: None,
@@ -26,7 +24,13 @@ async fn api_host(script: FakeScript) -> (Host, tempfile::TempDir, FakeEngine, B
         selection(),
         BotRole::Member,
     )
-    .unwrap();
+    .unwrap()
+}
+
+async fn api_host(script: FakeScript) -> (Host, tempfile::TempDir, FakeEngine, BotProfile) {
+    let (host, dir, fake) = make_host_with(|_| {}, script).await;
+    fake.set_bot_api_confinement(true);
+    let bot = create_member(&host, "Helper", "Answers questions", "blue");
     (host, dir, fake, bot)
 }
 
@@ -139,6 +143,86 @@ fn api_threads(host: &Host, bot: &BotId) -> Vec<ThreadCard> {
         .collect()
 }
 
+async fn attempts_for(
+    host: &Host,
+    bot: &BotId,
+) -> Vec<goat2_contracts::bot_api::BotApiAttemptView> {
+    let BotApiResult::Attempts { attempts, .. } = settings(
+        host,
+        BotApiOp::ListAttempts {
+            bot_id: bot.clone(),
+        },
+    )
+    .await
+    .unwrap() else {
+        panic!("attempts");
+    };
+    attempts
+}
+
+async fn key_status(host: &Host, bot: &BotId) -> goat2_contracts::bot_api::BotApiKeyStatus {
+    let BotApiResult::Status { status } = settings(
+        host,
+        BotApiOp::Status {
+            bot_id: bot.clone(),
+        },
+    )
+    .await
+    .unwrap() else {
+        panic!("status");
+    };
+    status
+}
+
+fn post_and_wait(
+    s: &BotApiHttp,
+    bot: &BotId,
+    key: &str,
+    message: &'static str,
+) -> tokio::task::JoinHandle<Answer> {
+    let s = s.clone();
+    let bot = bot.clone();
+    let key = key.to_owned();
+    tokio::spawn(async move {
+        post(
+            &s,
+            &bot,
+            &key,
+            serde_json::json!({"message": message, "wait": 30}),
+        )
+        .await
+    })
+}
+
+async fn wait_for_api_thread(host: &Host, bot: &BotId, fake: &FakeEngine) -> Option<ThreadId> {
+    let mut thread = None;
+    for _ in 0..400 {
+        if let Some(card) = api_threads(host, bot).pop()
+            && fake.active_turn(&card.id).is_some()
+        {
+            thread = Some(card.id);
+            break;
+        }
+        // discipline-allow: test-fixed-sleep bounded poll interval of a condition loop
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    thread
+}
+
+async fn poll_reply(s: &BotApiHttp, bot: &BotId, key: &str, thread: &ThreadId) -> Option<Answer> {
+    let mut replied = None;
+    for _ in 0..200 {
+        let answer = get(s, bot, key, thread).await;
+        if answer.status == StatusCode::OK {
+            replied = Some(answer);
+            break;
+        }
+        // discipline-allow: test-fixed-sleep bounded poll interval of a condition loop
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    replied
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_confined_call_replies_from_a_fenced_thread_whose_engine_has_zero_tools() {
     let (host, _dir, fake, bot) = api_host(FakeScript::default()).await;
@@ -198,16 +282,7 @@ async fn a_confined_call_replies_from_a_fenced_thread_whose_engine_has_zero_tool
     assert_eq!(start.cwd, scratch.display().to_string());
     assert!(scratch.is_dir());
     // The audit row.
-    let BotApiResult::Attempts { attempts, .. } = settings(
-        &host,
-        BotApiOp::ListAttempts {
-            bot_id: bot.bot_id.clone(),
-        },
-    )
-    .await
-    .unwrap() else {
-        panic!("attempts");
-    };
+    let attempts = attempts_for(&host, &bot.bot_id).await;
     assert_eq!(attempts[0].status, 200);
     assert_eq!(attempts[0].code, "ok");
     assert!(!attempts[0].as_owner);
@@ -218,21 +293,7 @@ async fn a_confined_call_replies_from_a_fenced_thread_whose_engine_has_zero_tool
 async fn every_bad_key_gets_the_same_401_and_no_thread() {
     let (host, _dir, _fake, bot) = api_host(FakeScript::default()).await;
     let s = http(&host);
-    let other = goat2_host_core::bot::registry::test_create_bot(
-        &host,
-        "Other".into(),
-        "x".into(),
-        BotFace {
-            shape: "round".into(),
-            color: "red".into(),
-            goat: false,
-            image_url: None,
-            image_crop: None,
-        },
-        selection(),
-        BotRole::Member,
-    )
-    .unwrap();
+    let other = create_member(&host, "Other", "x", "red");
     // Not enabled yet.
     let never = keys::mint_key();
     let first = post(
@@ -399,16 +460,7 @@ async fn wait_zero_answers_202_and_get_polls_until_the_reply() {
     let polled = get(&s, &bot.bot_id, &key, &thread).await;
     assert_eq!(polled.status, StatusCode::ACCEPTED);
     assert!(fake.finish_turn(&thread, "the first answer"));
-    let mut replied = None;
-    for _ in 0..200 {
-        let answer = get(&s, &bot.bot_id, &key, &thread).await;
-        if answer.status == StatusCode::OK {
-            replied = Some(answer);
-            break;
-        }
-        // discipline-allow: test-fixed-sleep bounded poll interval of a condition loop
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
+    let replied = poll_reply(&s, &bot.bot_id, &key, &thread).await;
     let replied = replied.expect("a reply");
     assert_eq!(replied.body["reply"], "the first answer");
     // Continuing the same thread answers only the new message's run.
@@ -434,32 +486,10 @@ async fn an_open_approval_answers_202_needs_approval() {
     let (host, _dir, fake, bot) = api_host(manual()).await;
     let key = enable(&host, &bot.bot_id).await;
     let s = http(&host);
-    let waiting = {
-        let s = s.clone();
-        let bot = bot.bot_id.clone();
-        let key = key.clone();
-        tokio::spawn(async move {
-            post(
-                &s,
-                &bot,
-                &key,
-                serde_json::json!({"message": "do it", "wait": 30}),
-            )
-            .await
-        })
-    };
-    let mut thread = None;
-    for _ in 0..400 {
-        if let Some(card) = api_threads(&host, &bot.bot_id).pop()
-            && fake.active_turn(&card.id).is_some()
-        {
-            thread = Some(card.id);
-            break;
-        }
-        // discipline-allow: test-fixed-sleep bounded poll interval of a condition loop
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
-    let thread = thread.expect("an API turn");
+    let waiting = post_and_wait(&s, &bot.bot_id, &key, "do it");
+    let thread = wait_for_api_thread(&host, &bot.bot_id, &fake)
+        .await
+        .expect("an API turn");
     let turn_id = fake.active_turn(&thread).unwrap();
     assert!(fake.emit(
         &thread,
@@ -590,32 +620,10 @@ async fn withdrawing_the_owner_grant_mid_wait_answers_403_no_longer_owner() {
     };
     assert!(status.acts_as_owner);
     let s = http(&host);
-    let waiting = {
-        let s = s.clone();
-        let bot = bot.bot_id.clone();
-        let key = key.clone();
-        tokio::spawn(async move {
-            post(
-                &s,
-                &bot,
-                &key,
-                serde_json::json!({"message": "as owner", "wait": 30}),
-            )
-            .await
-        })
-    };
-    let mut thread = None;
-    for _ in 0..400 {
-        if let Some(card) = api_threads(&host, &bot.bot_id).pop()
-            && fake.active_turn(&card.id).is_some()
-        {
-            thread = Some(card.id);
-            break;
-        }
-        // discipline-allow: test-fixed-sleep bounded poll interval of a condition loop
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
-    let thread = thread.expect("an owner API turn");
+    let waiting = post_and_wait(&s, &bot.bot_id, &key, "as owner");
+    let thread = wait_for_api_thread(&host, &bot.bot_id, &fake)
+        .await
+        .expect("an owner API turn");
     let card = host.store().card(&thread).unwrap();
     assert!(card.execution_fence.is_none(), "owner turns are not fenced");
     assert_eq!(
@@ -641,16 +649,7 @@ async fn withdrawing_the_owner_grant_mid_wait_answers_403_no_longer_owner() {
     assert_eq!(answer.body["error"], "no_longer_owner");
     assert!(answer.body.get("reply").is_none());
     assert!(!answer.body.to_string().contains("owner secret answer"));
-    let BotApiResult::Attempts { attempts, .. } = settings(
-        &host,
-        BotApiOp::ListAttempts {
-            bot_id: bot.bot_id.clone(),
-        },
-    )
-    .await
-    .unwrap() else {
-        panic!("attempts");
-    };
+    let attempts = attempts_for(&host, &bot.bot_id).await;
     assert_eq!(attempts[0].code, "no_longer_owner");
     assert!(attempts[0].as_owner);
 }
@@ -674,16 +673,7 @@ async fn the_settings_command_manages_keys_for_known_bots_only() {
     )
     .await;
     assert!(rotate_off.is_err());
-    let BotApiResult::Status { status } = settings(
-        &host,
-        BotApiOp::Status {
-            bot_id: bot.bot_id.clone(),
-        },
-    )
-    .await
-    .unwrap() else {
-        panic!("status");
-    };
+    let status = key_status(&host, &bot.bot_id).await;
     assert!(!status.enabled, "off by default");
     let key = enable(&host, &bot.bot_id).await;
     assert!(key.starts_with("gbak_") && key.len() == 48);
@@ -701,16 +691,7 @@ async fn the_settings_command_manages_keys_for_known_bots_only() {
     assert_eq!(status.key_generation, 1);
     let again = enable(&host, &bot.bot_id).await;
     assert_ne!(again, key);
-    let BotApiResult::Status { status } = settings(
-        &host,
-        BotApiOp::Status {
-            bot_id: bot.bot_id.clone(),
-        },
-    )
-    .await
-    .unwrap() else {
-        panic!("status");
-    };
+    let status = key_status(&host, &bot.bot_id).await;
     assert_eq!(status.key_generation, 2);
     // The status frame never carries a key or digest.
     let text = serde_json::to_string(&status).unwrap();
@@ -763,32 +744,10 @@ async fn a_long_reply_comes_back_whole_from_its_blob() {
     let (host, _dir, fake, bot) = api_host(manual()).await;
     let key = enable(&host, &bot.bot_id).await;
     let s = http(&host);
-    let waiting = {
-        let s = s.clone();
-        let bot = bot.bot_id.clone();
-        let key = key.clone();
-        tokio::spawn(async move {
-            post(
-                &s,
-                &bot,
-                &key,
-                serde_json::json!({"message": "long please", "wait": 30}),
-            )
-            .await
-        })
-    };
-    let mut thread = None;
-    for _ in 0..400 {
-        if let Some(card) = api_threads(&host, &bot.bot_id).pop()
-            && fake.active_turn(&card.id).is_some()
-        {
-            thread = Some(card.id);
-            break;
-        }
-        // discipline-allow: test-fixed-sleep bounded poll interval of a condition loop
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
-    let thread = thread.expect("an API turn");
+    let waiting = post_and_wait(&s, &bot.bot_id, &key, "long please");
+    let thread = wait_for_api_thread(&host, &bot.bot_id, &fake)
+        .await
+        .expect("an API turn");
     let long = format!("{}TAIL-MARKER-END", "word ".repeat(14_000));
     assert!(long.len() > 70_000);
     assert!(fake.finish_turn(&thread, &long));
@@ -859,16 +818,7 @@ async fn a_read_follows_the_newest_api_input_in_admission_order() {
     assert_ne!(early.body["reply"], "answer one", "{}", early.body);
     active_turn(&fake, &thread).await;
     assert!(fake.finish_turn(&thread, "answer two"));
-    let mut replied = None;
-    for _ in 0..200 {
-        let answer = get(&s, &bot.bot_id, &key, &thread).await;
-        if answer.status == StatusCode::OK {
-            replied = Some(answer);
-            break;
-        }
-        // discipline-allow: test-fixed-sleep bounded poll interval of a condition loop
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
+    let replied = poll_reply(&s, &bot.bot_id, &key, &thread).await;
     assert_eq!(replied.expect("a reply").body["reply"], "answer two");
     let stamp = host.store().card(&thread).unwrap().bot_api_origin.unwrap();
     assert_eq!(stamp.last_api_input_id.as_ref(), Some(&second_input));

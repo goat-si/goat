@@ -1,3 +1,4 @@
+import { subscribeToSet } from "../lib/subscribeToSet.ts";
 import { localizeHostError } from "../i18n/hostErrors";
 // 5s Undo toast for soft-deleted threads (Verdict #36, UX-P5-SAFETY-DOCK) + lightweight change
 // notification so Settings › Archived threads refreshes its Recently deleted list immediately.
@@ -10,12 +11,7 @@ const DELETE_UNDO_TIMEOUT_MS = 5_000;
 
 const listeners = new Set<() => void>();
 
-export function subscribeDeleteReceiptsChanged(listener: () => void): () => void {
-  listeners.add(listener);
-  return () => {
-    listeners.delete(listener);
-  };
-}
+export const subscribeDeleteReceiptsChanged = subscribeToSet(listeners);
 
 export function notifyDeleteReceiptsChanged(): void {
   for (const listener of listeners) listener();

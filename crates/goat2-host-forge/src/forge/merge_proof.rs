@@ -42,53 +42,70 @@ const GENERATED_HEADER_LINES: u32 = 20;
 const COLLECT_LIMIT: usize = MAX_FINDINGS * 4;
 const MASK: &str = "[REDACTED]";
 
+const TOKEN_RULE_PATTERNS: [(&str, &str); 6] = [
+    (
+        "private-key",
+        r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----",
+    ),
+    ("cloud-access-key", r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"),
+    (
+        "forge-token",
+        r"\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,}|glpat-[A-Za-z0-9_-]{20,})",
+    ),
+    ("chat-token", r"\bxox[abprs]-[A-Za-z0-9-]{10,}"),
+    ("api-secret-key", r"\bsk-[A-Za-z0-9_-]{20,}"),
+    (
+        "jwt",
+        r"\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}",
+    ),
+];
+
 /// Credential formats with a fixed shape: always a blocking finding.
 static TOKEN_RULES: LazyLock<Vec<(&'static str, Regex)>> = LazyLock::new(|| {
-    [
-        (
-            "private-key",
-            r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----",
-        ),
-        ("cloud-access-key", r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"),
-        (
-            "forge-token",
-            r"\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,}|glpat-[A-Za-z0-9_-]{20,})",
-        ),
-        ("chat-token", r"\bxox[abprs]-[A-Za-z0-9-]{10,}"),
-        ("api-secret-key", r"\bsk-[A-Za-z0-9_-]{20,}"),
-        (
-            "jwt",
-            r"\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}",
-        ),
-    ]
-    .into_iter()
-    .map(|(id, pattern)| (id, Regex::new(pattern).expect("merge proof token rule")))
-    .collect()
+    TOKEN_RULE_PATTERNS
+        .into_iter()
+        .filter_map(|(id, pattern)| Regex::new(pattern).ok().map(|re| (id, re)))
+        .collect()
 });
 
 /// apiKey = "...", password: '...': a long quoted literal assigned to a credential-named key.
-static SECRET_ASSIGNMENT: LazyLock<Regex> = LazyLock::new(|| {
+static SECRET_ASSIGNMENT: LazyLock<Option<Regex>> = LazyLock::new(|| {
     Regex::new(
         r#"(?i)([A-Za-z0-9_.-]*(?:api[_-]?key|secret|token|passw(?:or)?d|access[_-]?key|private[_-]?key|credential)[A-Za-z0-9_.-]*)["']?\s*[:=]\s*["']([^"'\s]{16,})["']"#,
     )
-    .expect("merge proof assignment rule")
+    .ok()
 });
 
-static JS_DEBUG_PRINT: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\bconsole\.(?:log|debug|trace)\s*\(").expect("rule"));
-static JS_DEBUGGER: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^\s*debugger\s*;?\s*$").expect("rule"));
-static JS_FOCUSED: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?:\b(?:it|describe|test|context)\.only\s*\(|^\s*f(?:it|describe)\s*\()")
-        .expect("rule")
+static JS_DEBUG_PRINT: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"\bconsole\.(?:log|debug|trace)\s*\(").ok());
+static JS_DEBUGGER: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"^\s*debugger\s*;?\s*$").ok());
+static JS_FOCUSED: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    Regex::new(r"(?:\b(?:it|describe|test|context)\.only\s*\(|^\s*f(?:it|describe)\s*\()").ok()
 });
-static RUST_DBG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bdbg!\s*\(").expect("rule"));
-static RUST_DEBUG_PRINT: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r#"\be?print(?:ln)?!\s*\(\s*"[^"]*\bDEBUG\b"#).expect("rule"));
-static PY_DEBUGGER: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?:\bbreakpoint\(\s*\)|\bi?pdb\.set_trace\s*\()").expect("rule"));
-static RB_DEBUGGER: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?:\bbinding\.pry\b|^\s*byebug\b)").expect("rule"));
+static RUST_DBG: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"\bdbg!\s*\(").ok());
+static RUST_DEBUG_PRINT: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r#"\be?print(?:ln)?!\s*\(\s*"[^"]*\bDEBUG\b"#).ok());
+static PY_DEBUGGER: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"(?:\bbreakpoint\(\s*\)|\bi?pdb\.set_trace\s*\()").ok());
+static RB_DEBUGGER: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"(?:\bbinding\.pry\b|^\s*byebug\b)").ok());
+
+fn optional_regex_is_match(re: &Option<Regex>, content: &str) -> bool {
+    re.as_ref().is_some_and(|pattern| pattern.is_match(content))
+}
+
+fn all_rules_compiled() -> bool {
+    TOKEN_RULES.len() == TOKEN_RULE_PATTERNS.len()
+        && SECRET_ASSIGNMENT.is_some()
+        && JS_DEBUG_PRINT.is_some()
+        && JS_DEBUGGER.is_some()
+        && JS_FOCUSED.is_some()
+        && RUST_DBG.is_some()
+        && RUST_DEBUG_PRINT.is_some()
+        && PY_DEBUGGER.is_some()
+        && RB_DEBUGGER.is_some()
+}
 
 /// Scan one diff page: [scan], and incomplete when the page itself is cut, withholds files or
 /// continues on a next page.
@@ -105,6 +122,9 @@ pub fn scan_page(page: &PullRequestDiffResult) -> PullRequestMergeProof {
 /// Scan a unified diff (git or plain) for merge hazards.
 pub fn scan(patch: &str) -> PullRequestMergeProof {
     let mut scan = Scan::default();
+    if !all_rules_compiled() {
+        scan.complete = false;
+    }
     let mut consumed = 0usize;
     let mut lines = patch.split('\n').peekable();
     while let Some(raw) = lines.next() {
@@ -333,7 +353,9 @@ impl Scan {
             }
         }
         if !secret
-            && let Some(found) = SECRET_ASSIGNMENT.captures(content)
+            && let Some(found) = SECRET_ASSIGNMENT
+                .as_ref()
+                .and_then(|re| re.captures(content))
             && !is_placeholder(&found[2])
         {
             let rule = ("secret-assignment", Category::Secret, Severity::Warn);
@@ -589,31 +611,27 @@ fn debug_rule(path: &str, content: &str) -> Option<&'static str> {
     }
     match extension(path) {
         "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "mts" | "cts" | "vue" | "svelte" => {
-            if JS_FOCUSED.is_match(content) {
+            if optional_regex_is_match(&JS_FOCUSED, content) {
                 Some("focused-test")
-            } else if JS_DEBUGGER.is_match(content) {
+            } else if optional_regex_is_match(&JS_DEBUGGER, content) {
                 Some("debugger-statement")
-            } else if JS_DEBUG_PRINT.is_match(content) {
+            } else if optional_regex_is_match(&JS_DEBUG_PRINT, content) {
                 Some("debug-print")
             } else {
                 None
             }
         }
         "rs" => {
-            if RUST_DBG.is_match(content) {
+            if optional_regex_is_match(&RUST_DBG, content) {
                 Some("debug-macro")
-            } else if RUST_DEBUG_PRINT.is_match(content) {
+            } else if optional_regex_is_match(&RUST_DEBUG_PRINT, content) {
                 Some("debug-print")
             } else {
                 None
             }
         }
-        "py" => PY_DEBUGGER
-            .is_match(content)
-            .then_some("debugger-statement"),
-        "rb" => RB_DEBUGGER
-            .is_match(content)
-            .then_some("debugger-statement"),
+        "py" => optional_regex_is_match(&PY_DEBUGGER, content).then_some("debugger-statement"),
+        "rb" => optional_regex_is_match(&RB_DEBUGGER, content).then_some("debugger-statement"),
         _ => None,
     }
 }
@@ -624,11 +642,13 @@ fn excerpt(content: &str) -> String {
     for (_, pattern) in TOKEN_RULES.iter() {
         text = pattern.replace_all(&text, MASK).into_owned();
     }
-    text = SECRET_ASSIGNMENT
-        .replace_all(&text, |caps: &regex::Captures<'_>| {
-            caps[0].replace(&caps[2], MASK)
-        })
-        .into_owned();
+    if let Some(secret_assignment) = SECRET_ASSIGNMENT.as_ref() {
+        text = secret_assignment
+            .replace_all(&text, |caps: &regex::Captures<'_>| {
+                caps[0].replace(&caps[2], MASK)
+            })
+            .into_owned();
+    }
     if env_secret(&text)
         && let Some((key, _)) = text.split_once('=')
     {

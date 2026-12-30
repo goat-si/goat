@@ -100,6 +100,14 @@ final class Build18InboxNotesPRsUsageTests: XCTestCase {
         return (client, bridge, socketsByEnv)
     }
 
+    private func emitHubInbox(_ items: [[String: Any]], bridge: FakeNativeClientBridge, socketID: String) {
+        bridge.emitInboundFrame(
+            environmentID: Self.hubEnvID,
+            socketID: socketID,
+            rawJSON: LiveGoatCoreClientProjections.encodeJSON(["type": "inbox", "items": items])
+        )
+    }
+
     // MARK: - B18-ILP-01: #6417 Inbox `from.host` + Canonical Relay Dedup
 
     func testB18ILP01InboxFromHostOriginAttributionAndDirectOwnerRouting() async throws {
@@ -126,14 +134,7 @@ final class Build18InboxNotesPRsUsageTests: XCTestCase {
             "recommended": "ship",
             "createdAt": "2026-12-21T09:00:00Z",
         ]
-        bridge.emitInboundFrame(
-            environmentID: Self.hubEnvID,
-            socketID: hubSocket,
-            rawJSON: LiveGoatCoreClientProjections.encodeJSON([
-                "type": "inbox",
-                "items": [relayedDecision],
-            ])
-        )
+        emitHubInbox([relayedDecision], bridge: bridge, socketID: hubSocket)
         await client.waitForDrainIdle()
 
         let hubItems = client.frames.liveInboxItems(environmentID: Self.hubEnvID)
@@ -163,14 +164,7 @@ final class Build18InboxNotesPRsUsageTests: XCTestCase {
             "options": [["id": "restart", "label": "Restart"]],
             "createdAt": "2026-12-21T09:05:00Z",
         ]
-        bridge.emitInboundFrame(
-            environmentID: Self.hubEnvID,
-            socketID: hubSocket,
-            rawJSON: LiveGoatCoreClientProjections.encodeJSON([
-                "type": "inbox",
-                "items": [relayedDecision, indirectDecision],
-            ])
-        )
+        emitHubInbox([relayedDecision, indirectDecision], bridge: bridge, socketID: hubSocket)
         await client.waitForDrainIdle()
 
         let remoteItem = try XCTUnwrap(
@@ -260,14 +254,7 @@ final class Build18InboxNotesPRsUsageTests: XCTestCase {
             "from": ["threadId": "thr-remote-7", "threadTitle": "Remote Build"],
             "createdAt": "2026-12-21T09:10:00Z",
         ]
-        bridge.emitInboundFrame(
-            environmentID: Self.hubEnvID,
-            socketID: hubSocket,
-            rawJSON: LiveGoatCoreClientProjections.encodeJSON([
-                "type": "inbox",
-                "items": [truncatedRemote],
-            ])
-        )
+        emitHubInbox([truncatedRemote], bridge: bridge, socketID: hubSocket)
         await client.waitForDrainIdle()
 
         let item = try XCTUnwrap(client.frames.liveInboxItems(environmentID: Self.hubEnvID).first)
@@ -292,14 +279,7 @@ final class Build18InboxNotesPRsUsageTests: XCTestCase {
             "from": ["threadId": "thr-local-clamped"],
             "createdAt": "2026-12-21T09:12:00Z",
         ]
-        bridge.emitInboundFrame(
-            environmentID: Self.hubEnvID,
-            socketID: hubSocket,
-            rawJSON: LiveGoatCoreClientProjections.encodeJSON([
-                "type": "inbox",
-                "items": [clampedLocal],
-            ])
-        )
+        emitHubInbox([clampedLocal], bridge: bridge, socketID: hubSocket)
         await client.waitForDrainIdle()
         do {
             _ = try client.resolveInboxRPCTarget(decisionID: "pending:thr-local-clamped:req-99")
@@ -626,19 +606,12 @@ final class Build18InboxNotesPRsUsageTests: XCTestCase {
                 ],
             ])
         )
-        bridge.emitInboundFrame(
-            environmentID: Self.hubEnvID,
-            socketID: hubSocket,
-            rawJSON: LiveGoatCoreClientProjections.encodeJSON([
-                "type": "inbox",
-                "items": [[
-                    "id": "pending:thr-hub-1:req-1", "source": "pending_request", "kind": "approval",
-                    "status": "open", "title": "Approve build",
-                    "pending": ["threadId": "thr-hub-1", "requestId": "req-1", "kind": "approval"],
-                    "from": ["threadId": "thr-hub-1"], "createdAt": "2026-12-21T09:00:00Z",
-                ]],
-            ])
-        )
+        emitHubInbox([[
+            "id": "pending:thr-hub-1:req-1", "source": "pending_request", "kind": "approval",
+            "status": "open", "title": "Approve build",
+            "pending": ["threadId": "thr-hub-1", "requestId": "req-1", "kind": "approval"],
+            "from": ["threadId": "thr-hub-1"], "createdAt": "2026-12-21T09:00:00Z",
+        ]], bridge: bridge, socketID: hubSocket)
         await client.waitForDrainIdle()
 
         bridge.rpcResponder = { method, paramsJSON in

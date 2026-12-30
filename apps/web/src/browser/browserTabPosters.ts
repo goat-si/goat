@@ -2,6 +2,7 @@
 // inside the idle close, Manager.captureIdleTabPoster). The woken tab draws it over its reloading guest
 // (HostedBrowserWebview) so switching back never shows a blank page. Kept only for tabs whose hibernation committed;
 // forgotten when the tab wakes and paints, or closes. The oldest go past the limits below: such a tab wakes without one.
+import { subscribeToSet } from "../lib/subscribeToSet.ts";
 import { trimOldest } from "../lib/boundedMap.ts";
 import { registerIdleReclaimer } from "../lib/idleMemoryReclaim.ts";
 
@@ -67,9 +68,4 @@ export function forgetBrowserTabPoster(tabId: string, poster?: BrowserTabPoster)
   notify();
 }
 
-export function subscribeBrowserTabPosters(listener: () => void): () => void {
-  listeners.add(listener);
-  return () => {
-    listeners.delete(listener);
-  };
-}
+export const subscribeBrowserTabPosters = subscribeToSet(listeners);

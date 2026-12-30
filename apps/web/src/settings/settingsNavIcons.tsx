@@ -1,4 +1,3 @@
-// Unified 1.75px monochrome stroke SVG glyphs for GOAT 2 Settings navigation and drill-down chrome (ICON-SYSTEM-01).
 import type { CSSProperties } from "react";
 import { ComputerUseIcon, PhoneUseIcon } from "../components/icons/SurfaceUseIcons.tsx";
 

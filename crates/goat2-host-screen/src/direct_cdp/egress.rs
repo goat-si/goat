@@ -2,9 +2,10 @@
 use futures_util::future::BoxFuture;
 use goat2_contracts::blocked_browser_hosts::{is_own_port, url_is_blocked};
 use goat2_contracts::browser_capture_redaction::BrowserCaptureRedaction;
+use goat2_secret_redaction::{AddressRange, address_range};
 use std::{
     io,
-    net::{IpAddr, Ipv4Addr, SocketAddr},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
 };
 use url::Url;
 
@@ -41,70 +42,39 @@ impl AgentPolicy {
     }
 }
 
+/// The IPv4 address a mapped, NAT64 or 6to4 address stands for.
+fn carried_ipv4(ip: Ipv6Addr) -> Option<Ipv4Addr> {
+    let s = ip.segments();
+    let (high, low) = if s[..6] == [0x64, 0xff9b, 0, 0, 0, 0] {
+        (s[6], s[7])
+    } else if s[0] == 0x2002 {
+        (s[1], s[2])
+    } else {
+        return ip.to_ipv4_mapped();
+    };
+    Some(Ipv4Addr::from_bits(u32::from(high) << 16 | u32::from(low)))
+}
+
 pub(crate) fn classify_ip(ip: IpAddr, own: &[IpAddr]) -> AddressClass {
     use AddressClass::{Blocked, Loopback, Public};
-    match ip {
-        IpAddr::V4(v) => {
-            let [a, b, c, _] = v.octets();
-            if a == 127 {
-                return Loopback;
-            }
-            if a == 0
-                || a == 10
-                || (a == 100 && (64..=127).contains(&b))
-                || (a == 169 && b == 254)
-                || (a == 172 && (16..=31).contains(&b))
-                || (a == 192 && ((b == 0 && c == 0) || b == 168))
-                || (a == 198 && (b == 18 || b == 19))
-                || a >= 224
-                || own.contains(&ip)
-            {
-                Blocked
-            } else {
-                Public
-            }
-        }
-        IpAddr::V6(v) => {
-            let s = v.segments();
-            if v.is_loopback() {
-                return Loopback;
-            }
-            if let Some(v4) = v.to_ipv4_mapped() {
-                return classify_ip(v4.into(), own);
-            }
-            if s[..6] == [0, 0, 0, 0, 0, 0] {
-                return Blocked;
-            }
-            let embedded = if s[..6] == [0x64, 0xff9b, 0, 0, 0, 0] {
-                Some((s[6], s[7]))
-            } else if s[0] == 0x2002 {
-                Some((s[1], s[2]))
-            } else {
-                None
-            };
-            if let Some((hi, lo)) = embedded {
-                let v4 = Ipv4Addr::new((hi >> 8) as u8, hi as u8, (lo >> 8) as u8, lo as u8);
-                return if classify_ip(v4.into(), own) == Public {
-                    Public
-                } else {
-                    Blocked
-                };
-            }
-            if s[..6] == [0, 0, 0, 0, 0xffff, 0]
-                || s[..3] == [0x64, 0xff9b, 1]
-                || (s[0] == 0x2001 && s[1] == 0)
-                || s[0] & 0xfe00 == 0xfc00
-                || s[0] & 0xffc0 == 0xfe80
-                || s[0] & 0xffc0 == 0xfec0
-                || s[0] & 0xff00 == 0xff00
-                || own.contains(&ip)
-            {
-                Blocked
-            } else {
-                Public
-            }
-        }
+    match address_range(ip) {
+        AddressRange::Loopback => return Loopback,
+        AddressRange::NonPublic => return Blocked,
+        AddressRange::Public if own.contains(&ip) => return Blocked,
+        AddressRange::Public => {}
     }
+    let IpAddr::V6(v6) = ip else {
+        return Public;
+    };
+    let Some(v4) = carried_ipv4(v6) else {
+        return Public;
+    };
+    let carried = classify_ip(v4.into(), own);
+    // Only a mapped address reaches this computer's own loopback.
+    if carried == Loopback && v6.to_ipv4_mapped().is_none() {
+        return Blocked;
+    }
+    carried
 }
 
 #[cfg(unix)]

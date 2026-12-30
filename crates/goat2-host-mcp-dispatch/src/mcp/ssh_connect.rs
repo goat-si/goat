@@ -3,6 +3,7 @@
 //! (v1 @ 916b5ccc1b2 `packages/contracts/src/agentSurface/entries/ssh.ts:5-64`,
 //! `apps/server/src/sshRemote/SshDeviceAdd.ts:60-129`).
 
+use crate::mcp::refusal;
 use goat2_contracts::{SshConnectOutcome, SshConnectResult};
 use serde_json::{Value, json};
 
@@ -216,24 +217,15 @@ pub(crate) async fn handle_host_forget(host: &Host, caller: &Caller, args: Value
     match tokio::task::spawn_blocking(move || connector.forget(&alias)).await {
         Ok(Ok(forgotten)) => match serde_json::to_value(forgotten) {
             Ok(value) => SurfaceResult::ok(value),
-            Err(err) => SurfaceResult::err(
-                ErrorCode::Internal,
+            Err(err) => refusal::internal(
                 "serialize_failed",
                 format!("failed to serialize ssh.host_forget result: {err}"),
-                false,
             ),
         },
-        Ok(Err(message)) => SurfaceResult::err(
-            ErrorCode::InvalidRequest,
-            "ssh_forget_refused",
-            message,
-            false,
-        ),
-        Err(_) => SurfaceResult::err(
-            ErrorCode::Internal,
+        Ok(Err(message)) => refusal::invalid("ssh_forget_refused", message),
+        Err(_) => refusal::internal(
             "ssh_forget_failed",
             "Forgetting the SSH host stopped unexpectedly; check goat_ssh_host_list before retrying.",
-            false,
         ),
     }
 }
@@ -252,11 +244,9 @@ pub(crate) async fn ssh_targets(host: &Host) -> Result<Value, SurfaceResult> {
             )
         })?;
     serde_json::to_value(list.hosts).map_err(|err| {
-        SurfaceResult::err(
-            ErrorCode::Internal,
+        refusal::internal(
             "serialize_failed",
             format!("failed to serialize SSH targets: {err}"),
-            false,
         )
     })
 }

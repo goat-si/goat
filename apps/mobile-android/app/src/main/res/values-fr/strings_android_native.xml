@@ -312,4 +312,101 @@
     <string name="rich_thread_link_unavailable_title">Conversation indisponible</string>
     <string name="rich_thread_link_ambiguous">Plusieurs machines ont une conversation avec cet identifiant.</string>
     <string name="rich_thread_link_unplaced">Cette app ne peut pas déterminer sur quelle machine cette conversation s’exécute.</string>
+
+    <string name="b21_a14_close_tab">Fermer l’onglet</string>
+    <string name="b21_a14_close_tab_failed">Impossible de fermer l’onglet du navigateur</string>
+    <string name="b21_a14_external_content">Contenu externe</string>
+
+    <!-- Terminal menu, shares that wait behind an open draft, links with no computer to ask -->
+    <string name="b23_terminal_line_wrap">Retour à la ligne</string>
+    <string name="b23_share_waiting_title">Du contenu partagé est en attente</string>
+    <string name="b23_share_waiting_detail">Il s’ouvrira dans une nouvelle tâche quand vous quitterez celle-ci.</string>
+    <string name="b23_share_add_here">Ajouter ici</string>
+    <string name="b23_share_discard">Ignorer</string>
+    <string name="b23_share_files_lost">Certains fichiers partagés n’ont pas pu être conservés.</string>
+    <string name="b23_share_no_room">Cette tâche ne peut plus recevoir de pièces jointes.</string>
+    <string name="b23_link_no_machine_title">Aucun ordinateur n’est connecté</string>
+    <string name="b23_link_no_machine_detail">Ce lien s’ouvrira dès qu’un de vos ordinateurs se connectera.</string>
+
+    <string name="b24_voice_needs_webrtc">La voix en direct de cet ordinateur utilise la connexion ChatGPT ou une clé OpenAI. Ces appels nécessitent WebRTC, que cette application ne prend pas encore en charge. Pour appeler depuis ce téléphone, configurez Gemini, Grok ou la voix locale sur l’ordinateur.</string>
+    <string name="b24_notes_unavailable_title">Les notes ne sont pas disponibles</string>
+    <string name="b24_notes_unavailable_message">Aucun de vos ordinateurs ne propose les notes. Les notes enregistrées sur ce téléphone sont conservées.</string>
+
+    <string name="b26_terminal_close_row_a11y">Fermer le terminal %1$s</string>
+    <string name="b26_terminal_close_title">Fermer le terminal « %1$s » ?</string>
+    <string name="b26_terminal_close_body">Le processus en cours s’arrête et son historique est effacé.</string>
+    <string name="b26_terminal_close_exited">Fermer tous les terminaux terminés (%1$d)</string>
+    <string name="b26_terminal_close_exited_title">Fermer tous les terminaux terminés (%1$d) ?</string>
+    <string name="b26_terminal_close_exited_body">Leur historique est effacé.</string>
+    <string name="b26_terminal_close_exited_body_machines">Leur historique sur %1$s est effacé.</string>
+    <string name="b26_terminal_close_not_allowed">Ce téléphone peut seulement voir les terminaux de %1$s. Autorisez-y le contrôle des terminaux pour les fermer.</string>
+    <string name="b26_terminal_close_not_allowed_here">Ce téléphone peut seulement voir les terminaux de cet ordinateur. Autorisez-y le contrôle des terminaux pour les fermer.</string>
+    <string name="b26_terminal_close_failed">Impossible de fermer %1$s. %2$s</string>
+    <string name="b26_terminal_close_some_failed">Terminaux qui n’ont pas pu être fermés : %1$d</string>
+    <string name="b26_terminal_link_refused">GOAT n’ouvre pas les liens de jumelage ou d’approbation depuis un terminal.</string>
+    <string name="b26_that_computer">son ordinateur</string>
+    <string name="b26_live_no_tabs">Aucun onglet ouvert</string>
+    <string name="b26_live_no_window">Aucune fenêtre ouverte</string>
+    <string name="b26_live_no_window_detail">Quand l’agent en ouvre une, elle s’affiche ici.</string>
+    <string name="b26_live_finished">L’agent a terminé.</string>
+    <string name="b26_live_controls_browser">Contrôle le navigateur</string>
+    <string name="b26_live_controls_desktop">Contrôle l’écran</string>
+    <string name="b26_live_controls_phone">Contrôle un appareil</string>
+    <string name="b26_live_unreachable">L’ordinateur n’est pas joignable pour le moment.</string>
+    <string name="b26_device_remove_from_thread">Retirer du fil</string>
+    <string name="b26_device_remove_unsupported">Le GOAT de cet ordinateur ne peut pas encore retirer un appareil d’un fil. Mettez-le à jour ou retirez l’appareil là-bas.</string>
+    <string name="b26_device_remove_failed">Impossible de retirer l’appareil de ce fil.</string>
+    <string name="b26_task_app_event">Événement d’une app</string>
+    <string name="b26_task_unknown_trigger">Un déclencheur que cette app ne connaît pas</string>
+    <string name="b26_task_read_only">Configurée sur l’ordinateur. Ici, vous pouvez seulement la mettre en pause et la reprendre.</string>
+    <string name="b26_task_bot">Bot</string>
+    <string name="b26_task_no_bot">Aucun bot</string>
+    <string name="b26_task_bot_footer">Confiez la tâche à un bot et il répondra dans sa propre discussion.</string>
+    <string name="b26_live_no_history">L’ordinateur n’a pas encore été utilisé dans ce fil.</string>
+    <string name="b26_device_input_needs_stream">Les touchers et les boutons n’atteignent pas cet appareil pour le moment.</string>
+    <string name="b26_device_no_picture">Pas encore d’image de l’appareil.</string>
+    <string name="b26_device_unsupported">Le GOAT de cet ordinateur ne le permet pas encore depuis un téléphone. Mettez-le à jour ou utilisez l’appareil là-bas.</string>
+    <string name="b26_device_list_failed">Impossible de charger les appareils.</string>
+
+    <string name="b34_file_loading">Téléchargement…</string>
+    <string name="b34_file_failed">Échec du téléchargement. Réessayez.</string>
+    <string name="b34_file_gone">Ce fichier n’est plus sur l’ordinateur.</string>
+    <string name="b34_file_save">Enregistrer sur le téléphone</string>
+    <string name="b34_file_save_named">Enregistrer ou partager %1$s</string>
+    <string name="b34_file_retry_named">Réessayer %1$s</string>
+
+    <string name="b33_l6_discard_title">Abandonner les modifications ?</string>
+    <string name="b33_l6_discard_message">Ce que vous avez saisi ici n\'est pas enregistré et sera perdu.</string>
+    <string name="b33_l6_discard_keep">Continuer la modification</string>
+    <string name="b33_l6_discard">Abandonner</string>
+
+    <string name="b33_l7_folder_title">Dossiers sur %1$s</string>
+    <string name="b33_l7_folder_search">Nom ou chemin du dossier</string>
+    <string name="b33_l7_folder_path">Chemin complet du dossier</string>
+    <string name="b33_l7_folder_start">Démarrer ici · %1$s</string>
+    <string name="b33_l7_folder_home">Dossier personnel</string>
+    <string name="b33_l7_folder_parent">Dossier parent</string>
+    <string name="b33_l7_folder_new">Nouveau dossier</string>
+    <string name="b33_l7_folder_new_message">Le nouveau dossier est créé dans %1$s.</string>
+    <string name="b33_l7_folder_name">Nom du dossier</string>
+    <string name="b33_l7_folder_empty">Aucun dossier à afficher dans %1$s</string>
+    <string name="b33_l7_folder_no_match">Aucun dossier ne correspond à « %1$s »</string>
+    <string name="b33_l7_folder_truncated">Tous les dossiers ne sont pas affichés. Saisissez un nom pour trouver les autres.</string>
+    <string name="b33_l7_folder_not_listed">Ce téléphone ne peut ni afficher ni vérifier les dossiers de %1$s. Saisissez le chemin complet d’un dossier qui y existe.</string>
+    <string name="b33_l7_folder_retry">Réessayer</string>
+    <string name="b33_l7_folder_missing">« %1$s » n’existe pas sur %2$s.</string>
+    <string name="b33_l7_folder_unreadable">Impossible d’ouvrir « %1$s » sur %2$s.</string>
+    <string name="b33_l7_folder_no_answer">%1$s n’a pas répondu. Vérifiez la connexion et réessayez.</string>
+    <string name="b33_l7_folder_full_path">Saisissez le chemin complet, en commençant par / ou une lettre de lecteur comme C:\\.</string>
+    <string name="b33_l7_folder_bad_name">Ce nom ne peut pas être utilisé pour un dossier.</string>
+    <string name="b33_l7_folder_name_taken">« %1$s » existe déjà ici.</string>
+    <string name="b33_l7_folder_not_created">Impossible de créer « %1$s ».</string>
+    <string-array name="b33_l7_start_text">
+        <item>Le dossier {0} n’existe pas sur cet ordinateur. Choisissez un autre dossier.</item>
+        <item>Impossible d’ouvrir le dossier {0} sur cet ordinateur. Choisissez un autre dossier.</item>
+        <item>GOAT ne peut pas rechercher {0} sur un ordinateur joint par l’intermédiaire d’un autre. Choisissez le dossier par son chemin complet.</item>
+    </string-array>
+
+    <string name="w11f_mount_in_goat_browser">dans le navigateur GOAT</string>
+    <string name="w11f_mount_open_live_view">Ouvrir la vue en direct</string>
 </resources>

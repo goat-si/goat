@@ -10,8 +10,10 @@ use goat2_contracts::{PullRequestState, RuntimeMode, ThreadEnvMode, ThreadId, Th
 use serde_json::{Value, json};
 
 use super::test_support::*;
+use super::tests::{check, empty_activity, forge_config, pr_detail};
 use super::*;
-use crate::forge::protocol::{PullRequestActivity, PullRequestCheck, PullRequestDetail};
+use crate::engine::fake::FakeEngine;
+use crate::forge::protocol::{PullRequestActivity, PullRequestDetail};
 
 const NUMBER: u32 = 7;
 const FETCHED_TITLE: &str = "Fetched from the forge";
@@ -63,28 +65,7 @@ impl Forge {
         let mut summary = fallback_pr_summary(&parse_pr_url(&url()).unwrap());
         summary.title = FETCHED_TITLE.into();
         summary.state = self.state.lock().unwrap().clone();
-        PullRequestDetail {
-            merge_queue: None,
-            merge_queue_removal: None,
-            closing_issues: None,
-            summary,
-            body: None,
-            head_sha: Some("abc".into()),
-            reviewers: None,
-            checks: Some(vec![PullRequestCheck {
-                name: "build".into(),
-                status: "pending".into(),
-                description: None,
-                url: None,
-                required: Some(true),
-                placeholder: None,
-            }]),
-            merge_state_status: None,
-            behind_by: None,
-            merge_capabilities: None,
-            maintainer_can_modify: None,
-            can_edit_maintainer_edits: None,
-        }
+        pr_detail(summary, vec![check("pending")])
     }
 }
 
@@ -107,34 +88,32 @@ impl crate::forge::ForgeBackend for Forge {
         pr: &crate::forge::PullRequestRef,
     ) -> Result<PullRequestActivity, crate::forge::ForgeBackendError> {
         self.cwds.lock().unwrap().push(pr.cwd.clone());
-        Ok(PullRequestActivity {
-            comments: vec![],
-            comments_truncated: false,
-            review_threads_truncated: false,
-            viewer: "agent".into(),
-            check_runs: vec![],
-        })
+        Ok(empty_activity())
     }
 }
 
-fn config(forge: &Forge) -> crate::forge::host::ForgeHostConfig {
-    crate::forge::host::ForgeHostConfig {
-        service: Some(crate::forge::ForgeService::new(Arc::new(forge.clone()))),
-        ..Default::default()
-    }
+async fn forge_host(state: PullRequestState) -> (Forge, Host, FakeEngine, tempfile::TempDir) {
+    let forge = Forge::new(state);
+    let (host, codex, dir) =
+        make_host_with_forge(None, None, Some(forge_config(forge.clone()))).await;
+    (forge, host, codex, dir)
+}
+
+async fn explicit_pr(host: &Host, caller: &Caller, path: &str) -> SurfaceResult {
+    handle_host(host, caller, path, json!({ "url": url() }))
+        .await
+        .unwrap()
 }
 
 /// A checkout folder beside (never equal to) the host's data folder.
 fn checkout(dir: &tempfile::TempDir) -> String {
-    let path = dir.path().join("checkout");
-    std::fs::create_dir_all(&path).unwrap();
-    path.display().to_string()
+    checkout_named(dir, "checkout")
 }
 
 /// A full-access thread started in the host's scratch folder, then moved to the given root.
 async fn thread_in(
     host: &Host,
-    codex: &crate::engine::fake::FakeEngine,
+    codex: &FakeEngine,
     key: &str,
     start_cwd: &str,
     root: Option<&str>,
@@ -185,8 +164,7 @@ fn persisted_watches(host: &Host) -> Value {
 #[tokio::test]
 async fn link_from_a_foreign_thread_folder_stores_only_a_local_absolute_folder() {
     for (index, foreign) in foreign_cwds().into_iter().enumerate() {
-        let forge = Forge::new(PullRequestState::Open);
-        let (host, codex, dir) = make_host_with_forge(None, None, Some(config(&forge))).await;
+        let (forge, host, codex, dir) = forge_host(PullRequestState::Open).await;
         let start = checkout(&dir);
         let (tid, caller) = thread_in(
             &host,
@@ -197,9 +175,7 @@ async fn link_from_a_foreign_thread_folder_stores_only_a_local_absolute_folder()
         )
         .await;
 
-        let res = handle_host(&host, &caller, "pull_request.link", json!({ "url": url() }))
-            .await
-            .unwrap();
+        let res = explicit_pr(&host, &caller, "pull_request.link").await;
         assert!(res.is_ok(), "{foreign:?}: link must succeed, got {res:?}");
 
         let data_dir = host.options().data_dir.clone();
@@ -231,8 +207,7 @@ async fn link_from_a_foreign_thread_folder_stores_only_a_local_absolute_folder()
 #[tokio::test]
 async fn explicit_url_reads_from_a_foreign_thread_folder_use_the_host_context() {
     for (index, foreign) in foreign_cwds().into_iter().enumerate() {
-        let forge = Forge::new(PullRequestState::Open);
-        let (host, codex, dir) = make_host_with_forge(None, None, Some(config(&forge))).await;
+        let (forge, host, codex, dir) = forge_host(PullRequestState::Open).await;
         let start = checkout(&dir);
         let (tid, caller) = thread_in(
             &host,
@@ -248,9 +223,7 @@ async fn explicit_url_reads_from_a_foreign_thread_folder_use_the_host_context() 
             "pull_request.checks",
             "pull_request.activity",
         ] {
-            let res = handle_host(&host, &caller, path, json!({ "url": url() }))
-                .await
-                .unwrap();
+            let res = explicit_pr(&host, &caller, path).await;
             assert!(res.is_ok(), "{foreign:?}: {path} must succeed, got {res:?}");
         }
         let data_dir = host.options().data_dir.clone();
@@ -275,8 +248,7 @@ async fn explicit_url_reads_skip_a_link_that_stored_an_unusable_folder() {
         .collect();
     for (index, bad) in stored.into_iter().enumerate() {
         for thread_is_local in [true, false] {
-            let forge = Forge::new(PullRequestState::Open);
-            let (host, codex, dir) = make_host_with_forge(None, None, Some(config(&forge))).await;
+            let (forge, host, codex, dir) = forge_host(PullRequestState::Open).await;
             let start = checkout(&dir);
             let root = (!thread_is_local).then_some("repo/y");
             let (tid, caller) = thread_in(
@@ -298,9 +270,7 @@ async fn explicit_url_reads_skip_a_link_that_stored_an_unusable_folder() {
                 "pull_request.checks",
                 "pull_request.activity",
             ] {
-                let res = handle_host(&host, &caller, path, json!({ "url": url() }))
-                    .await
-                    .unwrap();
+                let res = explicit_pr(&host, &caller, path).await;
                 assert!(
                     res.is_ok(),
                     "{bad:?} (thread local: {thread_is_local}): {path} must succeed, got {res:?}"
@@ -324,8 +294,7 @@ async fn explicit_url_reads_skip_a_link_that_stored_an_unusable_folder() {
 #[tokio::test]
 async fn watch_from_a_foreign_thread_folder_starts_from_the_host_context() {
     for (index, foreign) in foreign_cwds().into_iter().enumerate() {
-        let forge = Forge::new(PullRequestState::Open);
-        let (host, codex, dir) = make_host_with_forge(None, None, Some(config(&forge))).await;
+        let (_forge, host, codex, dir) = forge_host(PullRequestState::Open).await;
         let start = checkout(&dir);
         let (tid, caller) = thread_in(
             &host,
@@ -336,14 +305,7 @@ async fn watch_from_a_foreign_thread_folder_starts_from_the_host_context() {
         )
         .await;
 
-        let res = handle_host(
-            &host,
-            &caller,
-            "pull_request.watch",
-            json!({ "url": url() }),
-        )
-        .await
-        .unwrap();
+        let res = explicit_pr(&host, &caller, "pull_request.watch").await;
         assert!(res.is_ok(), "{foreign:?}: watch must start, got {res:?}");
 
         let data_dir = host.options().data_dir.clone();
@@ -367,19 +329,11 @@ async fn watch_from_a_foreign_thread_folder_starts_from_the_host_context() {
 
 #[tokio::test]
 async fn a_watch_that_fails_to_start_leaves_no_link_and_no_watch() {
-    let forge = Forge::new(PullRequestState::Closed);
-    let (host, codex, dir) = make_host_with_forge(None, None, Some(config(&forge))).await;
+    let (forge, host, codex, dir) = forge_host(PullRequestState::Closed).await;
     let start = checkout(&dir);
     let (tid, caller) = thread_in(&host, &codex, "watch-closed", &start, None).await;
 
-    let res = handle_host(
-        &host,
-        &caller,
-        "pull_request.watch",
-        json!({ "url": url() }),
-    )
-    .await
-    .unwrap();
+    let res = explicit_pr(&host, &caller, "pull_request.watch").await;
     assert!(
         matches!(
             res,
@@ -402,14 +356,7 @@ async fn a_watch_that_fails_to_start_leaves_no_link_and_no_watch() {
 
     // Once the pull request is open again, the same call links and watches it.
     *forge.state.lock().unwrap() = PullRequestState::Open;
-    let res = handle_host(
-        &host,
-        &caller,
-        "pull_request.watch",
-        json!({ "url": url() }),
-    )
-    .await
-    .unwrap();
+    let res = explicit_pr(&host, &caller, "pull_request.watch").await;
     assert!(res.is_ok(), "{res:?}");
     assert_eq!(host.forge().linked_thread_prs(&tid).len(), 1);
     assert_eq!(
@@ -450,8 +397,7 @@ async fn a_legacy_watch_folder_never_stops_the_watches_of_its_pull_request() {
         .chain(cfg!(unix).then(|| r"C:\Users\x\repo".to_owned()))
         .collect();
     for (index, bad) in legacy.into_iter().enumerate() {
-        let forge = Forge::new(PullRequestState::Open);
-        let (host, codex, dir) = make_host_with_forge(None, None, Some(config(&forge))).await;
+        let (forge, host, codex, dir) = forge_host(PullRequestState::Open).await;
         let first = checkout_named(&dir, "first");
         let second = checkout_named(&dir, "second");
         let (_, caller_a) =
@@ -459,9 +405,7 @@ async fn a_legacy_watch_folder_never_stops_the_watches_of_its_pull_request() {
         let (_, caller_b) =
             thread_in(&host, &codex, &format!("legacy-b-{index}"), &second, None).await;
         for caller in [&caller_a, &caller_b] {
-            let res = handle_host(&host, caller, "pull_request.watch", json!({ "url": url() }))
-                .await
-                .unwrap();
+            let res = explicit_pr(&host, caller, "pull_request.watch").await;
             assert!(res.is_ok(), "{res:?}");
         }
         // A watch file written before watches checked their folder: the first watch of the
@@ -516,8 +460,7 @@ async fn ui_watch(host: &Host, tid: &ThreadId) -> Result<(), String> {
 #[tokio::test]
 async fn ui_watch_from_a_foreign_thread_folder_starts_from_the_host_context() {
     for (index, foreign) in foreign_cwds().into_iter().enumerate() {
-        let forge = Forge::new(PullRequestState::Open);
-        let (host, codex, dir) = make_host_with_forge(None, None, Some(config(&forge))).await;
+        let (_forge, host, codex, dir) = forge_host(PullRequestState::Open).await;
         let start = checkout(&dir);
         let (tid, _) = thread_in(
             &host,
@@ -612,21 +555,13 @@ fn assert_nothing_linked_or_watched(host: &Host, tid: &ThreadId, case: &str) {
 #[tokio::test]
 async fn a_watch_start_that_fails_at_any_write_leaves_no_link_or_watch() {
     for boundary in [Boundary::ThreadPrs, Boundary::PrLinks, Boundary::Watches] {
-        let forge = Forge::new(PullRequestState::Open);
-        let (host, codex, dir) = make_host_with_forge(None, None, Some(config(&forge))).await;
+        let (_forge, host, codex, dir) = forge_host(PullRequestState::Open).await;
         let start = checkout(&dir);
         let (tid, caller) =
             thread_in(&host, &codex, &format!("fault-{boundary:?}"), &start, None).await;
         break_write(&host, boundary);
 
-        let res = handle_host(
-            &host,
-            &caller,
-            "pull_request.watch",
-            json!({ "url": url() }),
-        )
-        .await
-        .unwrap();
+        let res = explicit_pr(&host, &caller, "pull_request.watch").await;
         assert!(
             matches!(res, SurfaceResult::Error { .. }),
             "{boundary:?}: the watch must report the failed write, got {res:?}"
@@ -638,8 +573,7 @@ async fn a_watch_start_that_fails_at_any_write_leaves_no_link_or_watch() {
 
 #[tokio::test]
 async fn a_ui_watch_whose_watch_write_fails_leaves_no_link() {
-    let forge = Forge::new(PullRequestState::Open);
-    let (host, codex, dir) = make_host_with_forge(None, None, Some(config(&forge))).await;
+    let (_forge, host, codex, dir) = forge_host(PullRequestState::Open).await;
     let start = checkout(&dir);
     let (tid, _) = thread_in(&host, &codex, "ui-fault", &start, None).await;
     break_write(&host, Boundary::Watches);
@@ -654,8 +588,7 @@ async fn a_ui_watch_whose_watch_write_fails_leaves_no_link() {
 async fn pull_request_link_writes_its_link_file_under_the_watch_lock() {
     // A watch start takes back its own link file write when its watch write fails; a link whose
     // file write could land between those two steps would be taken back with it.
-    let forge = Forge::new(PullRequestState::Open);
-    let (host, codex, dir) = make_host_with_forge(None, None, Some(config(&forge))).await;
+    let (_forge, host, codex, dir) = forge_host(PullRequestState::Open).await;
     let start = checkout(&dir);
     let (tid, caller) = thread_in(&host, &codex, "link-under-lock", &start, None).await;
     let gate = crate::core::pr_watch::write_faults::gate_next(
@@ -664,11 +597,7 @@ async fn pull_request_link_writes_its_link_file_under_the_watch_lock() {
     let link = tokio::spawn({
         let host = host.clone();
         let caller = caller.clone();
-        async move {
-            handle_host(&host, &caller, "pull_request.link", json!({ "url": url() }))
-                .await
-                .unwrap()
-        }
+        async move { explicit_pr(&host, &caller, "pull_request.link").await }
     });
     let entered = gate.entered;
     tokio::task::spawn_blocking(move || entered.recv())
@@ -694,8 +623,7 @@ async fn pull_request_link_writes_its_link_file_under_the_watch_lock() {
 
 #[tokio::test]
 async fn an_unlink_while_a_watch_starts_is_never_reversed() {
-    let forge = Forge::new(PullRequestState::Open);
-    let (host, codex, dir) = make_host_with_forge(None, None, Some(config(&forge))).await;
+    let (_forge, host, codex, dir) = forge_host(PullRequestState::Open).await;
     let start = checkout(&dir);
     let (tid, caller) = thread_in(&host, &codex, "unlink-during-watch", &start, None).await;
     // Pause the watch after it decided to add a new link and before it reads the pull request. A
@@ -708,21 +636,10 @@ async fn an_unlink_while_a_watch_starts_is_never_reversed() {
     let watch = tokio::spawn({
         let host = host.clone();
         let caller = caller.clone();
-        async move {
-            handle_host(
-                &host,
-                &caller,
-                "pull_request.watch",
-                json!({ "url": url() }),
-            )
-            .await
-            .unwrap()
-        }
+        async move { explicit_pr(&host, &caller, "pull_request.watch").await }
     });
     entered.notified().await;
-    let linked = handle_host(&host, &caller, "pull_request.link", json!({ "url": url() }))
-        .await
-        .unwrap();
+    let linked = explicit_pr(&host, &caller, "pull_request.link").await;
     assert!(linked.is_ok(), "{linked:?}");
     let parsed = parse_pr_url(&url()).unwrap();
     let pr = goat2_contracts::PullRequestRef {
@@ -758,21 +675,13 @@ async fn an_unlink_while_a_watch_starts_is_never_reversed() {
 async fn stalled_watch_folders_are_probed_together() {
     // Each folder check can take up to the folder probe bound; checked one after the other, many
     // stalled folders would hold up every watch for their sum.
-    let forge = Forge::new(PullRequestState::Open);
-    let (host, codex, dir) = make_host_with_forge(None, None, Some(config(&forge))).await;
+    let (forge, host, codex, dir) = forge_host(PullRequestState::Open).await;
     let slow_a = checkout_named(&dir, "slow-a");
     let slow_b = checkout_named(&dir, "slow-b");
     let fine = checkout_named(&dir, "fine");
     for (key, folder) in [("slow-a", &slow_a), ("slow-b", &slow_b), ("fine", &fine)] {
         let (_, caller) = thread_in(&host, &codex, key, folder, None).await;
-        let res = handle_host(
-            &host,
-            &caller,
-            "pull_request.watch",
-            json!({ "url": url() }),
-        )
-        .await
-        .unwrap();
+        let res = explicit_pr(&host, &caller, "pull_request.watch").await;
         assert!(res.is_ok(), "{res:?}");
     }
     let reads_before = forge.cwds().len();

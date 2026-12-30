@@ -2,41 +2,28 @@ use goat2_contracts::{ClientFrame, CommandValue, ThreadDeleteReceipt};
 use serde_json::json;
 
 #[test]
-fn delete_frame_is_closed_and_does_not_echo_bad_input() {
-    let input = json!({"type":"delete_thread", "reqId":"r", "clientRequestId":"c", "threadId":"t"});
-    let parsed: ClientFrame = serde_json::from_value(input.clone()).unwrap();
-    assert_eq!(serde_json::to_value(parsed).unwrap(), input);
-    let schema = serde_json::to_value(schemars::schema_for!(ClientFrame)).unwrap();
-    let validator = jsonschema::validator_for(&schema).unwrap();
-    assert!(validator.is_valid(&input));
-    let mut bad = input;
-    bad["extra"] = json!("SECRET_SENTINEL");
-    let err = serde_json::from_value::<ClientFrame>(bad.clone())
-        .unwrap_err()
-        .to_string();
-    assert_eq!(err, "invalid client frame");
-    assert!(!validator.is_valid(&bad));
-}
-
-#[test]
 fn soft_delete_recovery_frames_are_closed_and_round_trip() {
     let schema = serde_json::to_value(schemars::schema_for!(ClientFrame)).unwrap();
     let validator = jsonschema::validator_for(&schema).unwrap();
 
     for input in [
+        json!({"type":"delete_thread", "reqId":"r", "clientRequestId":"c", "threadId":"t"}),
         json!({"type":"list_delete_receipts", "reqId":"r1", "clientRequestId":"c1"}),
         json!({"type":"restore_deleted_thread", "reqId":"r2", "clientRequestId":"c2", "receiptId":"del_abc"}),
         json!({"type":"purge_delete_receipt", "reqId":"r3", "clientRequestId":"c3", "receiptId":"del_abc"}),
     ] {
         let parsed: ClientFrame = serde_json::from_value(input.clone()).unwrap();
-        assert!(parsed.client_request_id().is_some());
+        assert_eq!(
+            parsed.client_request_id(),
+            input["clientRequestId"].as_str()
+        );
         assert_eq!(serde_json::to_value(parsed).unwrap(), input);
         assert!(
             validator.is_valid(&input),
             "valid frame failed schema: {input}"
         );
 
-        let mut bad = input.clone();
+        let mut bad = input;
         bad["extra"] = json!("SECRET_SENTINEL");
         let err = serde_json::from_value::<ClientFrame>(bad.clone())
             .unwrap_err()

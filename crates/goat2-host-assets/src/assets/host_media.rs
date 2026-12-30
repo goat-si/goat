@@ -19,8 +19,7 @@
 //!   `GetFinalPathNameByHandleW` matches the pinned canonical path and re-passes policy.
 
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use goat2_contracts::ThreadId;
 use goat2_contracts::mcp_app::AssetUrl;
@@ -30,15 +29,23 @@ use crate::files::paths;
 use crate::files::policy::{self, AccessPurpose, ThreadInternalScope};
 
 use super::thread_folder_media::OtherThreads;
-use super::{
-    AssetError, AssetService, AssetSource, MAX_WORKSPACE_FILE, content_type_for_path,
-    normalize_safe_media_mime, sniff_media_mime,
-};
+use super::{AssetError, AssetService, AssetSource};
+
+mod open;
+mod verify;
+
+use open::is_network_path_within_root;
+#[cfg(unix)]
+pub(super) use open::open_canonical_no_follow;
+#[cfg(windows)]
+pub(crate) use open::open_windows_handle_verified;
+pub(crate) use open::path_within_windows_root;
+use verify::has_raw_parent_dir;
+pub(crate) use verify::verify_host_media_fd;
+pub(super) use verify::{names_dos_device_segment, resolve_unicode_whitespace_fallback};
 
 /// Maximum SVG file size served via `HostMediaFile` (10 MiB).
 pub const MAX_SVG_HOST_MEDIA_BYTES: u64 = 10 * 1024 * 1024;
-/// Cap on parent-directory scan entries during macOS screenshot whitespace fallback.
-const MAX_UNICODE_FALLBACK_SCAN_ENTRIES: usize = 2048;
 
 /// Returns `true` for absolute paths (`/`, `\\`, `\/`, `C:/`, `C:\`) or home-relative `~` paths.
 pub fn is_absolute_or_home_media_path(raw: &str) -> bool {
@@ -86,314 +93,6 @@ impl From<HostMediaReject> for AssetError {
             HostMediaReject::Sensitive | HostMediaReject::Outside => AssetError::Outside,
         }
     }
-}
-
-/// Normalizes macOS screenshot whitespace characters (`U+202F` narrow NBSP, `U+00A0` NBSP) to ASCII space.
-fn normalize_screenshot_spaces(name: &str) -> String {
-    name.replace(['\u{202F}', '\u{00A0}'], " ")
-}
-
-/// When a requested path is absent on disk and its basename contains spaces (typical of macOS
-/// `Screenshot YYYY-MM-DD at H.MM.SS\u{202F}AM.png` referenced with ASCII spaces), scans the parent
-/// directory (bounded) for a unique normalized-whitespace match.
-pub(super) fn resolve_unicode_whitespace_fallback(candidate: &Path) -> Option<PathBuf> {
-    if std::fs::symlink_metadata(candidate).is_ok() {
-        return None;
-    }
-    let parent = candidate.parent()?;
-    let target_name = candidate.file_name()?.to_str()?;
-    if !target_name.contains([' ', '\u{202F}', '\u{00A0}']) {
-        return None;
-    }
-    let want = normalize_screenshot_spaces(target_name);
-    let entries = std::fs::read_dir(parent).ok()?;
-    let mut found: Option<PathBuf> = None;
-    for (idx, entry) in entries.enumerate() {
-        if idx >= MAX_UNICODE_FALLBACK_SCAN_ENTRIES {
-            break;
-        }
-        let Ok(entry) = entry else { continue };
-        let name = entry.file_name();
-        let Some(name_str) = name.to_str() else {
-            continue;
-        };
-        if name_str != target_name && normalize_screenshot_spaces(name_str) == want {
-            if found.is_some() {
-                // Ambiguous match: refuse to guess.
-                return None;
-            }
-            found = Some(parent.join(name));
-        }
-    }
-    found
-}
-
-pub(super) fn names_dos_device_segment(path: &Path) -> bool {
-    cfg!(windows)
-        && path.components().any(|c| match c {
-            Component::Normal(name) => {
-                goat2_thread_store::is_windows_reserved_device_name(&name.to_string_lossy())
-            }
-            _ => false,
-        })
-}
-
-fn has_raw_parent_dir(raw: &str) -> bool {
-    paths::has_raw_parent_dir_segment(raw)
-}
-
-/// Verifies that `header` begins with valid UTF-8 SVG markup (skipping optional BOM, whitespace,
-/// XML declarations, comments, and DOCTYPE declarations).
-pub(crate) fn looks_like_svg(header: &[u8]) -> bool {
-    // Only inspect up to the last valid UTF-8 character boundary of the header slice.
-    let valid_text = match std::str::from_utf8(header) {
-        Ok(s) => s,
-        Err(e) => match std::str::from_utf8(&header[..e.valid_up_to()]) {
-            Ok(s) => s,
-            Err(_) => return false,
-        },
-    };
-    let mut rest = valid_text.strip_prefix('\u{FEFF}').unwrap_or(valid_text);
-    for _ in 0..8 {
-        rest = rest.trim_start();
-        if let Some(after_xml) = rest.strip_prefix("<?xml") {
-            let Some(end) = after_xml.find("?>") else {
-                return false;
-            };
-            rest = &after_xml[end + 2..];
-            continue;
-        }
-        if let Some(after_comment) = rest.strip_prefix("<!--") {
-            let Some(end) = after_comment.find("-->") else {
-                return false;
-            };
-            rest = &after_comment[end + 3..];
-            continue;
-        }
-        if rest.len() >= 9 && rest[..9].eq_ignore_ascii_case("<!doctype") {
-            let Some(end) = rest.find('>') else {
-                return false;
-            };
-            rest = &rest[end + 1..];
-            continue;
-        }
-        break;
-    }
-    let rest = rest.trim_start();
-    if rest.len() < 4 || !rest[..4].eq_ignore_ascii_case("<svg") {
-        return false;
-    }
-    matches!(
-        rest.as_bytes().get(4),
-        None | Some(b' ' | b'\t' | b'\r' | b'\n' | b'>' | b'/' | b':')
-    )
-}
-
-/// Checks MIME type and file header magic bytes on an already-opened descriptor, rewinding to 0.
-pub(crate) fn verify_host_media_fd(
-    file: &mut File,
-    path: &Path,
-    file_len: u64,
-) -> Result<&'static str, HostMediaReject> {
-    let by_ext = content_type_for_path(path);
-    let safe_mime = if by_ext == "image/svg+xml" || by_ext == "application/pdf" {
-        by_ext
-    } else {
-        normalize_safe_media_mime(by_ext).ok_or(HostMediaReject::NotMedia)?
-    };
-    if file_len == 0 || file_len > MAX_WORKSPACE_FILE {
-        return Err(if file_len > MAX_WORKSPACE_FILE {
-            HostMediaReject::TooLarge
-        } else {
-            HostMediaReject::Unsupported
-        });
-    }
-    if safe_mime == "image/svg+xml" {
-        if file_len > MAX_SVG_HOST_MEDIA_BYTES {
-            return Err(HostMediaReject::TooLarge);
-        }
-        let mut header = [0u8; 4096];
-        let n = read_header(file, &mut header)?;
-        if !looks_like_svg(&header[..n]) {
-            return Err(HostMediaReject::Unsupported);
-        }
-        file.seek(SeekFrom::Start(0))
-            .map_err(|_| HostMediaReject::Outside)?;
-        return Ok("image/svg+xml");
-    }
-    if safe_mime == "application/pdf" {
-        let mut header = [0u8; 16];
-        let n = read_header(file, &mut header)?;
-        if !header[..n].starts_with(b"%PDF-") {
-            return Err(HostMediaReject::Unsupported);
-        }
-        file.seek(SeekFrom::Start(0))
-            .map_err(|_| HostMediaReject::Outside)?;
-        return Ok("application/pdf");
-    }
-    let mut header = [0u8; 512];
-    let n = read_header(file, &mut header)?;
-    if sniff_media_mime(&header[..n]) != Some(safe_mime) {
-        return Err(HostMediaReject::Unsupported);
-    }
-    file.seek(SeekFrom::Start(0))
-        .map_err(|_| HostMediaReject::Outside)?;
-    Ok(safe_mime)
-}
-
-fn read_header(file: &mut File, buf: &mut [u8]) -> Result<usize, HostMediaReject> {
-    let mut n = 0;
-    while n < buf.len() {
-        match file.read(&mut buf[n..]) {
-            Ok(0) => break,
-            Ok(read) => n += read,
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(_) => return Err(HostMediaReject::Outside),
-        }
-    }
-    Ok(n)
-}
-
-#[cfg(unix)]
-pub(super) fn open_canonical_no_follow(
-    canonical_path: &Path,
-    expected_identity: Option<(u64, u64)>,
-) -> Result<(File, u64, u64, u64), HostMediaReject> {
-    use crate::files::anchored;
-    use std::os::unix::fs::MetadataExt;
-
-    let parent = canonical_path.parent().ok_or(HostMediaReject::Outside)?;
-    let name = canonical_path.file_name().ok_or(HostMediaReject::Outside)?;
-    let dir = anchored::open_root(parent).map_err(|e| match e.kind() {
-        std::io::ErrorKind::NotFound => HostMediaReject::NotFound,
-        _ => HostMediaReject::Outside,
-    })?;
-    let file = anchored::open_file_at(&dir, name).map_err(|e| match e.kind() {
-        std::io::ErrorKind::NotFound => HostMediaReject::NotFound,
-        _ => HostMediaReject::Outside,
-    })?;
-    let meta = file.metadata().map_err(|_| HostMediaReject::Outside)?;
-    if !meta.is_file() {
-        return Err(HostMediaReject::Outside);
-    }
-    let (dev, ino) = (meta.dev(), meta.ino());
-    if let Some((exp_dev, exp_ino)) = expected_identity
-        && (dev, ino) != (exp_dev, exp_ino)
-    {
-        return Err(HostMediaReject::NotFound);
-    }
-    Ok((file, meta.len(), dev, ino))
-}
-
-/// Normalizes a Windows path (stripping `\\?\` / `\\?\UNC\`, converting `/` -> `\`, trimming
-/// trailing `\` unless drive root like `C:\`, and lowercasing) and checks whether `path` is equal
-/// to `root` or strictly nested below `root` on a `\` component boundary (preventing
-/// `\\server\share` from matching `\\server\share2\secret.png`).
-pub(crate) fn path_within_windows_root(path: &Path, root: &Path) -> bool {
-    fn fold(p: &Path) -> String {
-        let stripped = super::agent_files::strip_verbatim(&p.to_string_lossy());
-        let mut s = stripped.replace('/', "\\").to_lowercase();
-        while s.len() > 1 && s.ends_with('\\') && !(s.len() == 3 && s.as_bytes()[1] == b':') {
-            s.pop();
-        }
-        s
-    }
-    let p = fold(path);
-    let r = fold(root);
-    if r.is_empty() {
-        return false;
-    }
-    if p == r {
-        return true;
-    }
-    if r.ends_with('\\') {
-        p.starts_with(&r)
-    } else {
-        p.strip_prefix(&r)
-            .is_some_and(|rest| rest.starts_with('\\'))
-    }
-}
-
-#[cfg(windows)]
-pub(crate) fn open_windows_handle_verified(
-    canonical_path: &Path,
-    allowed_network_root: Option<&Path>,
-    internal_check: Option<(&InternalGuard, Option<&ThreadInternalScope>)>,
-) -> Result<(File, u64, PathBuf), HostMediaReject> {
-    use std::os::windows::ffi::OsStringExt;
-    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
-    use std::os::windows::io::AsRawHandle;
-
-    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
-    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
-    const FILE_TYPE_DISK: u32 = 0x0001;
-
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn GetFileType(handle: *mut std::ffi::c_void) -> u32;
-        fn GetFinalPathNameByHandleW(
-            handle: *mut std::ffi::c_void,
-            path: *mut u16,
-            len: u32,
-            flags: u32,
-        ) -> u32;
-    }
-
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
-        .open(canonical_path)
-        .map_err(|e| match e.kind() {
-            std::io::ErrorKind::NotFound => HostMediaReject::NotFound,
-            _ => HostMediaReject::Outside,
-        })?;
-    let meta = file.metadata().map_err(|_| HostMediaReject::Outside)?;
-    if !meta.is_file() || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
-        return Err(HostMediaReject::Outside);
-    }
-    let handle = file.as_raw_handle();
-    // SAFETY: `file` holds a live OS file handle for the duration of both kernel32 calls.
-    if unsafe { GetFileType(handle) } != FILE_TYPE_DISK {
-        return Err(HostMediaReject::Outside);
-    }
-    // SAFETY: null buffer queries the required UTF-16 length for the live handle.
-    let needed = unsafe { GetFinalPathNameByHandleW(handle, std::ptr::null_mut(), 0, 0) };
-    if needed == 0 || needed > 32768 {
-        return Err(HostMediaReject::Outside);
-    }
-    let mut buffer = vec![0u16; needed as usize];
-    // SAFETY: `buffer` has `needed` writable UTF-16 elements.
-    let written = unsafe { GetFinalPathNameByHandleW(handle, buffer.as_mut_ptr(), needed, 0) };
-    if written == 0 || written >= needed {
-        return Err(HostMediaReject::Outside);
-    }
-    let raw_final = std::ffi::OsString::from_wide(&buffer[..written as usize]);
-    let final_str = super::agent_files::strip_verbatim(&raw_final.to_string_lossy());
-    let final_path = PathBuf::from(&final_str);
-
-    if file_io::is_network_path(&final_path) {
-        let allowed = allowed_network_root
-            .and_then(|r| std::fs::canonicalize(r).ok())
-            .is_some_and(|rr| path_within_windows_root(&final_path, &rr));
-        if !allowed {
-            return Err(HostMediaReject::Outside);
-        }
-    }
-    if policy::is_sensitive_path(&final_path, AccessPurpose::MediaAsset) {
-        return Err(HostMediaReject::Sensitive);
-    }
-    if let Some((guard, scope)) = internal_check
-        && guard.is_blocked_resolved_for(&final_path, AccessPurpose::MediaAsset, scope)
-    {
-        return Err(HostMediaReject::Outside);
-    }
-    let expected_str = super::agent_files::strip_verbatim(&canonical_path.to_string_lossy());
-    if final_str.replace('/', "\\").to_lowercase() != expected_str.replace('/', "\\").to_lowercase()
-    {
-        return Err(HostMediaReject::NotFound);
-    }
-    Ok((file, meta.len(), final_path))
 }
 
 impl AssetService {
@@ -490,20 +189,8 @@ impl AssetService {
         {
             return Err(HostMediaReject::Outside);
         }
-        if file_io::is_network_path(&canonical_path) {
-            let allowed = allowed_network_root
-                .as_deref()
-                .and_then(|r| std::fs::canonicalize(r).ok())
-                .is_some_and(|rr| {
-                    if cfg!(windows) {
-                        path_within_windows_root(&canonical_path, &rr)
-                    } else {
-                        canonical_path.starts_with(&rr)
-                    }
-                });
-            if !allowed {
-                return Err(HostMediaReject::Outside);
-            }
+        if !is_network_path_within_root(&canonical_path, allowed_network_root.as_deref()) {
+            return Err(HostMediaReject::Outside);
         }
 
         self.open_and_verify_host_media(
@@ -538,19 +225,8 @@ impl AssetService {
         {
             return Err(AssetError::Outside);
         }
-        if file_io::is_network_path(canonical_path) {
-            let allowed = allowed_network_root
-                .and_then(|r| std::fs::canonicalize(r).ok())
-                .is_some_and(|rr| {
-                    if cfg!(windows) {
-                        path_within_windows_root(canonical_path, &rr)
-                    } else {
-                        canonical_path.starts_with(&rr)
-                    }
-                });
-            if !allowed {
-                return Err(AssetError::Outside);
-            }
+        if !is_network_path_within_root(canonical_path, allowed_network_root) {
+            return Err(AssetError::Outside);
         }
 
         #[cfg(unix)]
@@ -700,7 +376,7 @@ impl AssetService {
 
 #[cfg(all(test, unix))]
 mod tests {
-    use super::*;
+    use super::{super::MAX_WORKSPACE_FILE, *};
     use crate::store::{LaneAStore, ThreadStore};
     use goat2_contracts::{
         EngineConfig, EngineDriver, EngineRef, FollowUpMode, ThreadCreated, ThreadKind,

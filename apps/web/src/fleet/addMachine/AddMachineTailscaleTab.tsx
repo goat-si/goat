@@ -1,5 +1,3 @@
-// Tailscale discovery tab: inline search at scale (20+ peers), two-bucket separation
-// (Ready to connect vs collapsible Already in your fleet), and smart 1-click Pen 2 / Windows / SSH connect.
 import { useState } from "react";
 import type { MachineInvite, MachineRef, TailnetPeer, TailscaleState } from "@goat2/contracts-rs";
 import { HostErrorText } from "../../i18n/HostErrorText.tsx";
@@ -72,7 +70,6 @@ export function AddMachineTailscaleTab(props: AddMachineTailscaleTabProps) {
   const showSearch = rows.length >= SEARCH_THRESHOLD || query !== "";
   const isLinkedOpen = linkedExpanded !== null ? linkedExpanded : readyRows.length === 0 || q !== "";
 
-  // Inline guided Pen 2 panel for a clicked Tailscale peer (e.g. Windows peer or running GOAT peer from a fleet).
   if (props.guidedPeer !== null) {
     const peer = props.guidedPeer;
     const isWindows = peer.os === "windows";

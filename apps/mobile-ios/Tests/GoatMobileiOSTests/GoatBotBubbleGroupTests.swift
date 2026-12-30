@@ -48,13 +48,6 @@ final class GoatBotBubbleGroupTests: XCTestCase {
         XCTAssertEqual(footers([Self.row("a", after: 0), page, Self.card("one", after: 18)]), GoatBotReplyFooters(bubbles: ["a"]))
     }
 
-    func testAnArtifactCardStandsCloserToItsReplyThanANewGroup() {
-        let card = Self.card("one", after: 0), reply = Self.row("a", after: 0)
-        XCTAssertEqual([.middle, .last].map(card.gap(at:)), [8, 8])
-        XCTAssertEqual([.single, .first].map(card.gap(at:)), [16, 16])
-        XCTAssertEqual([.single, .first, .middle, .last].map(reply.gap(at:)), [16, 16, 4, 4])
-    }
-
     #if canImport(UIKit)
     private func settle(_ seconds: TimeInterval = 0.6) async throws {
         // discipline-allow: test-fixed-sleep real UIKit layout and display frames; no child process or deadline

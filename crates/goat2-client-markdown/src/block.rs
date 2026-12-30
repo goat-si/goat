@@ -1,8 +1,5 @@
-//! Block structure: the CommonMark line algorithm (commonmark.js `incorporateLine`), resumable between
-//! lines. Each complete line is fed exactly once; a top-level block that is closed after a complete line
-//! can never change again (reference definitions are not resolved, so no later line reaches back).
-//!
-//! Containers deeper than [MAX_NESTING] stop opening: their markers read as text.
+//! The CommonMark parser resumes at line boundaries. Closed top-level blocks are final.
+//! Beyond [MAX_NESTING], container markers become text.
 
 use crate::html::HtmlBlock;
 use crate::model::Alignment;

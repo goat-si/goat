@@ -1,16 +1,10 @@
-// Input an agent CDP lease pressed and has not let go of yet, and the reset that lets go of it when the lease ends
-// partway through a sequence: the person took the tab (a trusted Escape or click flips its controller to human), the
-// host stopped the cell, or the deadline passed between a press and its release. Without it the page keeps a held
-// mouse button or key. GOAT 1 parity: apps/server/src/preview/actionChannel.ts:113-128 resetPressedInput
-// (Input.cancelDragging, then mouseReleased at the press point) used by actionClick.ts:12-19 and pointerInput.ts:77-94.
+// Release held input when a lease ends mid-gesture to avoid stuck buttons and keys.
+// Follow GOAT 1 resetPressedInput in apps/server/src/preview/actionChannel.ts:113-128.
 
 type HeldButton = { readonly button: string; readonly x: number; readonly y: number };
 type HeldKey = { readonly key: string; readonly code?: string; readonly vk?: number };
 
-/**
- * How long a new lease on the tab waits for a release still on its way (its injection window wakes a frozen page and
- * keys probe focus first), so the release cannot land after, and let go of, the next lease's press.
- */
+// Allow time for a frozen page to wake and for the key focus probe to finish.
 export const HELD_RELEASE_WAIT_MS = 1_000;
 
 export interface HeldInputSnapshot {
@@ -18,7 +12,6 @@ export interface HeldInputSnapshot {
   readonly keys: ReadonlyArray<HeldKey>;
 }
 
-/** Thrown inside a send when its lease ended before the input went out: nothing reached the page. */
 export const NOT_DISPATCHED: Error = new Error("The CDP lease ended before the input went out.");
 
 /** Thrown inside a send when an unfocused guest cannot take the input: nothing was sent anywhere. */
@@ -47,7 +40,6 @@ export interface HeldAgentInput {
   consumeButtons(): void;
   /** Puts back buttons a drop refused before sending took (the drag is still on). */
   restoreButtons(buttons: ReadonlyArray<HeldButton>): void;
-  /** Buttons held now. */
   heldButtons(): ReadonlyArray<HeldButton>;
   /** Snapshot of what is held, cleared so it is released at most once; null when nothing is held. */
   take(): HeldInputSnapshot | null;
@@ -100,11 +92,7 @@ export function createHeldAgentInput(): HeldAgentInput {
   };
 }
 
-/**
- * Lets go of a snapshot: Input.cancelDragging when a button is held (ends a drag the press started), mouseReleased per
- * button at its press point, keyUp per key. Every call is issued at once, in that order, so CDP keeps the order ahead
- * of anything the next lease sends; failures are swallowed (the page may be gone). Never throws.
- */
+// Queue all releases before awaiting any so CDP orders them ahead of the next lease's input.
 export async function releaseHeldAgentInput(
   held: HeldInputSnapshot,
   send: (method: string, params: Record<string, unknown>) => Promise<unknown>,
@@ -136,12 +124,8 @@ export async function releaseHeldAgentInput(
 /** An agent input send on its way to the page; outlived once a new lease stopped waiting for it. */
 export type InputFlight = { readonly done: Promise<void>; outlived: boolean };
 
-/**
- * P3-09, per tab across a port set: held-input releases still on their way to the page, agent input sends still in
- * flight (a press that lands after its lease ended is released then), and what outlived presses left held while a newer
- * lease was live. A new lease waits for the first two, bounded, so neither can let go of its own press; a release
- * outlived by the bound is fenced (made a no-op), and input the bound outlived is released by the live lease when it ends.
- */
+// A late release could undo the next lease's press. Fence timed-out releases and defer
+// cleanup of late presses until the live lease ends.
 export function createHeldInputTracker(waitMs: number = HELD_RELEASE_WAIT_MS) {
   const pendingReleases = new Map<string, { readonly done: Promise<void>; readonly fences: ReadonlyArray<{ stale: boolean }> }>();
   const inFlight = new Map<string, Set<InputFlight>>();
@@ -157,7 +141,6 @@ export function createHeldInputTracker(waitMs: number = HELD_RELEASE_WAIT_MS) {
     }
   };
   return {
-    /** Counts a live lease on the tab until the returned function runs (once). */
     openLease(tabId: string): () => void {
       liveLeases.set(tabId, (liveLeases.get(tabId) ?? 0) + 1);
       let open = true;
@@ -170,7 +153,6 @@ export function createHeldInputTracker(waitMs: number = HELD_RELEASE_WAIT_MS) {
       };
     },
     hasLiveLease: (tabId: string): boolean => liveLeases.has(tabId),
-    /** Whether a release or an input send of the tab is still on its way. */
     busy: (tabId: string): boolean => pendingReleases.has(tabId) || inFlight.has(tabId),
     trackRelease(tabId: string, fence: { stale: boolean }, sent: Promise<unknown>): void {
       const prev = pendingReleases.get(tabId);
@@ -195,10 +177,6 @@ export function createHeldInputTracker(waitMs: number = HELD_RELEASE_WAIT_MS) {
         },
       };
     },
-    /**
-     * Waits for the tab's in-flight agent input, then for the releases it and earlier leases started. Input the bound
-     * outlived is marked so: the next lease presses next, and a release of that input landing later would let go of it.
-     */
     async awaitSettled(tabId: string): Promise<void> {
       const flights = [...(inFlight.get(tabId) ?? [])];
       if (flights.length > 0 && !(await settlesInTime(Promise.all(flights.map((f) => f.done))))) {

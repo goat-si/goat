@@ -22,6 +22,7 @@ import si.goat.mobile.core.transport.SupervisorFleetBinding
 import si.goat.mobile.core.transport.SupervisorFleetConfig
 import si.goat.mobile.core.transport.SupervisorHostSpec
 import si.goat.mobile.core.transport.SupervisorHostState
+import si.goat.mobile.testsupport.InMemorySecretStore
 
 /**
  * A manual Reconnect skips the ordinary retry pause and the circuit breaker, and keeps the pause the relay asks for with 4430

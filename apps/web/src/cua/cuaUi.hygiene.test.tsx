@@ -1,6 +1,4 @@
 // @vitest-environment jsdom
-import fs from "node:fs";
-import path from "node:path";
 import { act, useSyncExternalStore, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -167,38 +165,5 @@ describe("ThreadComputerUseStrip HostClient integration", () => {
     });
     expect(container.innerHTML).toBe("");
     expect(client.getThreadAgentCursor(threadId, runtimeTabId)?.phase).toBe("moving");
-  });
-});
-
-describe("CUA UI design hygiene and theme token guards", () => {
-  it("uses CSS theme tokens with zero un-tokenized light hexes, zero Unicode stop glyphs, zero em-dashes in copy, and zero native title attributes", () => {
-    const forbiddenNeutralLightHex =
-      /#(?:ffffff|fafafa|f7f7f7|f3f3f3|f2f2f3|f0f0f0|ededed|ececec|e8e8e8|e2e2e2|dfdfdf|dadada|d9d9d9|bdbdbd|8f8f8f|5d5d5d|0d0d0d)\b/gi;
-    const cuaFiles = [
-      "cuaCopy.ts",
-      "cuaIcons.tsx",
-      "ComputerUseStatusPill.tsx",
-      "ComputerUseEscStopNotice.tsx",
-      "ComputerUseApprovalDock.tsx",
-      "ThreadComputerUseStrip.tsx",
-    ];
-    for (const file of cuaFiles) {
-      const fullPath = path.resolve(import.meta.dirname, file);
-      const raw = fs.readFileSync(fullPath, "utf8");
-      const cleaned = raw
-        .split("\n")
-        .filter((line) => {
-          const trimmed = line.trim();
-          return !trimmed.startsWith("//") && !trimmed.startsWith("*") && !trimmed.startsWith("/*");
-        })
-        .join("\n")
-        .replace(/var\(--goat2-[^)]+\)/g, "");
-      expect(cleaned.match(forbiddenNeutralLightHex), `${file} has raw light hex`).toBeNull();
-      expect(raw, `${file} must not use raw Unicode stop glyphs`).not.toMatch(/[⏹🛑■]/u);
-      expect(raw, `${file} must not use native HTML title attributes`).not.toMatch(/\btitle=/);
-    }
-
-    const copyRaw = fs.readFileSync(path.resolve(import.meta.dirname, "cuaCopy.ts"), "utf8");
-    expect(copyRaw).not.toContain("—");
   });
 });

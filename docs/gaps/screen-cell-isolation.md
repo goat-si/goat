@@ -64,7 +64,9 @@ validation with the actual long-lived child and workload.
   1. The token is an AppContainer token with zero capabilities.
   2. Every environment variable name is on the allowlist above; then all are
      deleted and the environment block must be empty. The C runtime keeps its
-     own startup copy of those four non-secret paths.
+     own startup copy of those four non-secret paths. Windows on arm64 adds
+     `PROCESSOR_ARCHITECTURE` to every process itself, so arm64 builds also
+     accept that name, only with the value `ARM64`.
   3. The process's own job (`QueryInformationJobObject` on the calling process;
      the child never nests a job, since Windows refuses nested jobs whose
      hierarchy has UI restrictions) allows no breakaway and limits the process

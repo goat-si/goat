@@ -1,8 +1,4 @@
 import { useWebT } from "../../i18n/index.ts";
-// Seam (lane F / Wave 6-W5): replaces v1 apps/web/src/components/chat/CodexArtifactTemplateCard.tsx @916b5ccc1b2.
-// Renders Codex artifact template cards in assistant markdown with kind-specific iconography, template metadata,
-// prompt preview, safe copy-prompt action, and optional onUse callback.
-// Listed in docs/PROVENANCE.md (v1 bridge table).
 import { useRef, useState } from "react";
 import {
   codexArtifactTemplatePresentationLabel,

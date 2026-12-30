@@ -7,6 +7,8 @@ public struct ThreadListLifecycle: Sendable, Equatable {
     public var settled: Bool
     /// The person brought the thread back from Settled, so it stays above the shelf while it is idle.
     public var isKeptActive = false
+    /// A read of this thread is kept until its computer takes it, also while that one is away.
+    var keepsReads = false
     public var snoozedUntil: Date?
     /// RN inbox `isWorking`: sent and waiting for the agent, listed on the Working shelf.
     public var isWorking: Bool
@@ -164,6 +166,8 @@ public struct ThreadListLifecycleSnapshot: Sendable, Equatable {
     /// The host's `pinOrderKey` of each pinned thread that has one, by thread id. Pinned rows sort by it (unkeyed after),
     /// as the web sidebar does (`sortPinnedThreadsByOrderKey`, `ThreadSidebarProjectsView.tsx`).
     public var pinOrderKeys: [String: String]
+    /// Projects with unread threads as their hosts count them, also threads that the phone does not hold.
+    var unreadProjects: [CountedGroup] = []
 
     public init(
         lifecycles: [String: ThreadListLifecycle] = [:],
@@ -181,6 +185,15 @@ public struct ThreadListLifecycleSnapshot: Sendable, Equatable {
         self.pinOrderKeys = pinOrderKeys
     }
 
+    init(
+        lifecycles: [String: ThreadListLifecycle], capabilities: [String: ThreadListCapabilities], snoozePresets: [String: [ThreadListSnoozePreset]],
+        calls: Set<ThreadListCall>, softDeleteReceipts: [String: Bool], pinOrderKeys: [String: String], unreadProjects: [CountedGroup]
+    ) {
+        self.init(lifecycles: lifecycles, capabilities: capabilities, snoozePresets: snoozePresets, calls: calls,
+                  softDeleteReceipts: softDeleteReceipts, pinOrderKeys: pinOrderKeys)
+        self.unreadProjects = unreadProjects
+    }
+
     /// A client without `ThreadListActionsClient`: no lifecycle, no extra calls.
     public static let empty = ThreadListLifecycleSnapshot()
 
@@ -190,6 +203,12 @@ public struct ThreadListLifecycleSnapshot: Sendable, Equatable {
 
     public func capabilities(forMachine machineID: String) -> ThreadListCapabilities {
         capabilities[machineID] ?? .baseline
+    }
+
+    /// Whether the thread sleeps now. A request that arrived since then wakes it.
+    func isSnoozed(_ thread: ThreadSummary, now: Date) -> Bool {
+        let life = lifecycle(for: thread.id)
+        return capabilities(forMachine: thread.machineID).contains(.snooze) && !life.raisedHandWhileSnoozed && (life.snoozedUntil.map { $0 > now } ?? false)
     }
 
     public func presets(forMachine machineID: String) -> [ThreadListSnoozePreset] {

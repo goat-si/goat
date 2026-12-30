@@ -28,6 +28,18 @@ internal enum class SupervisorEvictionKind {
 }
 
 internal sealed interface SupervisorHostState {
+    // Not at the top of the file: a build without the library also compiles the stand-in file of the same name.
+    private companion object {
+        const val OVER_CAP_ERROR = "ERR_PEN_OVER_CAP"
+    }
+
+    /** The relay has no room for another phone. */
+    val isOverCap: Boolean
+        get() = (this as? CircuitOpen)?.reason == OVER_CAP_ERROR || (this as? Backoff)?.lastError == OVER_CAP_ERROR
+
+    fun isDialBlocked(nowMs: Long): Boolean =
+        (this is CircuitOpen && cooldownUntilMs > nowMs) || (this is Backoff && lastError == OVER_CAP_ERROR && retryAtMs > nowMs)
+
     data object Disconnected : SupervisorHostState
     data class Connecting(val attempt: Int, val socketId: String, val startedAtMs: Long) : SupervisorHostState
     data class Connected(val socketId: String, val connectedAtMs: Long, val lastActivityAtMs: Long) : SupervisorHostState
@@ -42,14 +54,16 @@ internal sealed interface SupervisorHostState {
 }
 
 internal sealed interface SupervisorAction {
-    data class DialSocket(val environmentId: String, val socketId: String, val delayMs: Long) : SupervisorAction
+    val environmentId: String
+
+    data class DialSocket(override val environmentId: String, val socketId: String, val delayMs: Long) : SupervisorAction
     data class CloseSocket(
-        val environmentId: String,
+        override val environmentId: String,
         val socketId: String,
         val reason: SupervisorEvictionKind,
     ) : SupervisorAction
-    data class SendKeepalivePing(val environmentId: String, val socketId: String) : SupervisorAction
-    data class ProbeSocket(val environmentId: String, val socketId: String) : SupervisorAction
+    data class SendKeepalivePing(override val environmentId: String, val socketId: String) : SupervisorAction
+    data class ProbeSocket(override val environmentId: String, val socketId: String) : SupervisorAction
 }
 
 internal data class DialSlotDecision(
@@ -80,7 +94,6 @@ internal interface SupervisorFleetBinding : AutoCloseable {
     /** The id of the dial the supervisor waits for, or of the socket that came of it. Null once it gave that dial up. */
     fun trackedSocketId(environmentId: String): String? = null
 
-    // Wave 17-D: Cross-host Hub failover & one-hop machine interest folding (strictly additive)
     fun configureHubFailover(config: si.goat.mobile.core.ffi.RustHubFailoverConfig): Boolean = false
     fun setPreferredHub(preferredHubId: String?, nowMs: Long): si.goat.mobile.core.ffi.RustHubFailoverState? = null
     fun setHubFailoverCandidates(

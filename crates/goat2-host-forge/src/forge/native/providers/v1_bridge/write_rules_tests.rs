@@ -4,6 +4,7 @@ use serde_json::json;
 #[test]
 fn method_classification_and_metadata() {
     assert_eq!(WRITE_METHODS.len(), 28);
+    assert!(!WRITE_METHODS.contains(&"pr.stack_action"));
     assert!(is_mutation_method("pr.comment"));
     assert!(!is_mutation_method("pr.capabilities"));
     assert!(!is_mutation_method("unknown"));

@@ -77,9 +77,7 @@ export function measureRestingComposerControls(
   const separatorWidth = separator ? elementOuterWidth(separator) : 0;
   const overflow = controls.querySelector<HTMLElement>("[data-resting-controls-overflow]");
   const separatorAndGapWidth = separatorWidth > 0 ? separatorWidth + gap : 0;
-  // The expanded footer also holds the context meter and a flexible spacer that splits the
-  // row into left and right groups. Both always stay visible, so they count as fixed width;
-  // the spacer contributes only its minimum.
+  // The context meter and spacer stay visible. Count only the spacer's minimum as fixed width.
   let extraFixedWidth = 0;
   for (const fixed of controls.querySelectorAll<HTMLElement>("[data-resting-fixed-control]")) {
     const width = elementOuterWidth(fixed);

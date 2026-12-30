@@ -1,16 +1,9 @@
-//! Host-owned native agent cursor synchronization and fail-closed screenshot hide protocol.
+//! The host starts the `goat-host` cursor session with `goat.default`, `signature_arc` and
+//! `steady` timing, then reapplies typed updates on settings changes. Agents may toggle visibility
+//! only within `showAgentCursor` and cannot change theme or motion.
 //!
-//! The host initializes the driver cursor session (`goat-host`) with the pinned native cursor
-//! theme (`goat.default`) and motion policy (`signature_arc` + `steady` timing) whenever a
-//! computer-use driver starts, and re-applies typed cursor updates when host settings change.
-//! Agents may only request showing or hiding the cursor within the host's `showAgentCursor`
-//! setting; they cannot override theme or motion.
-//!
-//! Before every screenshot capture, the host explicitly hides the native agent cursor via
-//! `set_agent_cursor_enabled(false)` and verifies positive confirmation by decoding
-//! `structuredContent` as `cua_driver_contract::SetAgentCursorEnabledOutput` with
-//! `enabled == false`. If hiding fails, times out, or returns an unconfirmed response, capture
-//! fails closed so a screenshot is never taken with an unconfirmed visible agent cursor.
+//! Before capture, `set_agent_cursor_enabled(false)` must confirm a hidden cursor or an absent
+//! overlay. Timeouts and ambiguous replies block screenshots (see [classify_cursor_hide]).
 
 use std::future::Future;
 use std::time::Duration;
@@ -51,12 +44,9 @@ pub fn host_cursor_session_for_generation(generation: u64) -> String {
     }
 }
 
-/// Strictly bounded list of driver refusal codes representing a dead/ended host session that may
-/// be revived via `start_session` (or, if revival fails and no other thread is in flight, recycled).
-///
-/// `DF-704` Step 3: strictly excludes protocol errors (`session_required`,
-/// `transport_lease_required`) — recycling on protocol errors risks infinite loops — and security
-/// revocations (`session_revoked`).
+/// Only these ended sessions may restart via `start_session` or, if that fails with no other
+/// thread in flight, recycle. Never recycle protocol errors (`session_required`,
+/// `transport_lease_required`) in a loop or undo `session_revoked`.
 pub const SESSION_DEAD_CODES: &[&str] = &[
     "session_ended",
     "session_not_started",
@@ -160,10 +150,8 @@ impl HostCursorConfig {
         self.show_agent_cursor && self.agent_cursor_enabled
     }
 
-    /// Whether the driver's cursor name badge should be displayed.
-    ///
-    /// In `minimal` mode, the badge appears only when two or more bots are active or when a bot
-    /// is waiting for the person. In `always` mode, the badge is always shown.
+    /// Always show the name badge in `always` mode. In `minimal`, show it for multiple active bots
+    /// or a bot waiting for the person.
     pub fn show_session_label(&self) -> bool {
         match self.cursor_name_label {
             CursorNameLabel::Always => true,
@@ -491,13 +479,9 @@ fn extract_result_json_object(result: &serde_json::Map<String, Value>) -> Option
     parsed
 }
 
-/// True ONLY when the driver settled cleanly with an explicit refusal proving the native macOS
-/// cursor overlay facility is absent in this driver process (`status == "settled"`,
-/// `result.isError == true`, `status == "refused"`, `refusal.code == "facility_unavailable"`,
-/// `refusal.facility == "macos_cursor_overlay"`).
-///
-/// Any timeout, transport loss, local `not_started` refusal, other facility, or generic error
-/// returns `false` so screenshot capture fails closed.
+/// Only a settled `isError: true` refusal with `facility_unavailable` for `macos_cursor_overlay`
+/// proves the overlay absent. Timeouts, transport loss, `not_started` and other errors fail
+/// closed.
 pub fn is_cursor_overlay_facility_unavailable(envelope: &Value) -> bool {
     if envelope.get("status").and_then(Value::as_str) != Some("settled") {
         return false;
@@ -521,15 +505,10 @@ pub fn is_cursor_overlay_facility_unavailable(envelope: &Value) -> bool {
         && refusal.get("facility").and_then(Value::as_str) == Some("macos_cursor_overlay")
 }
 
-/// Classifies the driver's response to `set_agent_cursor_enabled(false)`.
-///
-/// Returns:
-/// - `Hidden` when the driver settled cleanly and positively confirmed `enabled: false` via
-///   `SetAgentCursorEnabledOutput` (from `structuredContent` or a single JSON `content[*].text`).
-/// - `OverlayUnavailable` when the driver settled with `facility_unavailable` for
-///   `macos_cursor_overlay`, proving no native cursor overlay exists in this driver process.
-/// - `Unconfirmed` on any timeout (`unknown_outcome`), refused start (`not_started`), other error
-///   reply (`isError: true`), malformed payload, or `enabled: true` so capture fails closed.
+/// A settled `SetAgentCursorEnabledOutput` with `enabled: false` in `structuredContent` or a
+/// single JSON `content[*].text` confirms `Hidden`. Only [is_cursor_overlay_facility_unavailable]
+/// confirms `OverlayUnavailable`. All other replies, including malformed output and timeouts, are
+/// `Unconfirmed` and block capture.
 pub fn classify_cursor_hide(envelope: &Value) -> CursorHideConfirmation {
     if is_settled_ok(envelope) {
         let Some(result) = envelope.get("result").and_then(Value::as_object) else {
@@ -759,10 +738,8 @@ pub async fn restore_driver_cursor_for(
     }
 }
 
-/// Runs `capture_fn` ONLY after the driver confirms no native agent cursor is visible.
-/// If `restore_enabled` is true and a native cursor overlay was actually hidden (not unavailable),
-/// restores `set_agent_cursor_enabled(true)` after `capture_fn` completes (whether capture
-/// succeeded or failed), strictly bounded to `CURSOR_RESTORE_TIMEOUT`.
+/// Capture only after confirming invisibility. If requested, restore an actually hidden cursor
+/// within `CURSOR_RESTORE_TIMEOUT` even on capture failure. Skip absent overlays.
 pub async fn capture_with_hidden_cursor<T, F, Fut>(
     port: &dyn DriverCursorPort,
     restore_enabled: bool,
@@ -820,6 +797,3 @@ where
         }),
     }
 }
-
-#[cfg(test)]
-mod tests;

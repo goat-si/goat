@@ -29,11 +29,6 @@ function sameWire(a: unknown, b: unknown): boolean {
   return true;
 }
 
-/** Whether next differs from previous only by a running thread's streaming fields (v1 sameApartFromStreaming). */
-export function sameApartFromStreaming(previous: ThreadCard, next: ThreadCard): boolean {
-  return sameApart(previous, next, STREAMING_FIELDS);
-}
-
 /**
  * The sidebar's quiet rule for one card: v1 sameApartFromStreaming, and for a thread the list folds out of sight
  * (`folded`) its context usage too, unless the same frame moves what read state reads (a new answer or a later
@@ -59,11 +54,7 @@ function sameApart(previous: ThreadCard, next: ThreadCard, ignored: ReadonlySet<
   return true;
 }
 
-/**
- * Equality for the sidebar's cards selector: the same cards, each unchanged or changed only by its run's streaming
- * fields (and, for the keys in `folded`, its context usage). Equal keeps the cards the sidebar has, so a running
- * thread's routine frame re-renders no row.
- */
+/** Reusing the previous cards prevents routine streaming updates from rendering sidebar rows. */
 export function quietCardsEqual(previous: Readonly<Record<string, ThreadCard>>, next: Readonly<Record<string, ThreadCard>>, folded: ReadonlySet<string> = NO_KEYS): boolean {
   if (previous === next) return true;
   let count = 0;
@@ -77,4 +68,3 @@ export function quietCardsEqual(previous: Readonly<Record<string, ThreadCard>>, 
   for (const _key in previous) count--;
   return count === 0;
 }
-

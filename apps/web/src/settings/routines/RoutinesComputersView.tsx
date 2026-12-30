@@ -1,5 +1,3 @@
-// The multi-computer parts of the Routines page (#7636): a heading per computer, what a computer that did not answer says,
-// and the way from an empty computer to the ones that have routines.
 import "../../i18n/groups/settingsRoutines.ts";
 import { useState, type ReactNode } from "react";
 import type { HostClient } from "../../host/client.ts";
@@ -55,7 +53,6 @@ export function ComputerHeading({ computer, count }: { readonly computer: Routin
   );
 }
 
-/** One quiet line per computer whose routines are missing from the list. */
 export function ComputerProblems({ computers }: { readonly computers: readonly RoutineComputerStatus[] }) {
   const problems = computers.filter((item) => item.problem !== null);
   if (problems.length === 0) return null;
@@ -85,7 +82,6 @@ export function UnreachableComputer({ computer, onShowAll }: { readonly computer
   );
 }
 
-/** "Computer A has 4 routines", each a click away. */
 export function ElsewhereList({ elsewhere, onSelect }: { readonly elsewhere: readonly RoutinesElsewhere[]; readonly onSelect: (nodeId: string) => void }) {
   const webT = useWebT();
   if (elsewhere.length === 0) return null;

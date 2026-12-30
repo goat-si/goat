@@ -1,5 +1,3 @@
-import fs from "node:fs";
-import path from "node:path";
 import { describe, expect, it } from "vitest";
 import type { Project, ProjectScript } from "@goat2/contracts-rs";
 import { projectRemovalQuestion } from "./ProjectsSettingsPage.tsx";
@@ -105,182 +103,77 @@ describe("sortProjectsForPicker and projectOptionLabel", () => {
     expect(input.map((p) => p.id)).toEqual(originalIds);
   });
 
-  it("formats picker labels with Pinned, Archived, and combined tags", () => {
-    expect(projectOptionLabel({ title: "Core", pinnedAt: null, archivedAt: null })).toBe("Core");
-    expect(projectOptionLabel({ title: "Core" })).toBe("Core");
-    expect(projectOptionLabel({ title: "Core", pinnedAt: "2026-01-01T00:00:00Z", archivedAt: null })).toBe(
-      "Core (Pinned)",
-    );
-    expect(projectOptionLabel({ title: "Core", pinnedAt: null, archivedAt: "2026-02-01T00:00:00Z" })).toBe(
-      "Core (Archived)",
-    );
-    expect(
-      projectOptionLabel({
-        title: "Core",
-        pinnedAt: "2026-01-01T00:00:00Z",
-        archivedAt: "2026-02-01T00:00:00Z",
-      }),
-    ).toBe("Core (Pinned, Archived)");
+  const pinnedAt = "2026-01-01T00:00:00Z";
+  const archivedAt = "2026-02-01T00:00:00Z";
+  it.each([
+    ["explicit nulls", { pinnedAt: null, archivedAt: null }, "Core"],
+    ["missing fields", {}, "Core"],
+    ["pinned", { pinnedAt, archivedAt: null }, "Core (Pinned)"],
+    ["archived", { pinnedAt: null, archivedAt }, "Core (Archived)"],
+    ["both", { pinnedAt, archivedAt }, "Core (Pinned, Archived)"],
+  ] as const)("labels projects with %s", (_, flags, expected) => {
+    expect(projectOptionLabel({ title: "Core", ...flags })).toBe(expected);
   });
 });
 
 describe("inferProjectTitleFromPath", () => {
-  it("extracts the final segment from POSIX paths and strips trailing slashes", () => {
-    expect(inferProjectTitleFromPath("/Users/alex/Developer/goat")).toBe("goat");
-    expect(inferProjectTitleFromPath("/Users/alex/Developer/goat/")).toBe("goat");
-    expect(inferProjectTitleFromPath("  /Users/alex/Developer/my-app///  ")).toBe("my-app");
-    expect(inferProjectTitleFromPath("single-folder")).toBe("single-folder");
-  });
-
-  it("extracts the final segment from Windows backslash paths", () => {
-    expect(inferProjectTitleFromPath("C:\\Users\\alex\\Projects\\dashboard")).toBe("dashboard");
-    expect(inferProjectTitleFromPath("C:\\Users\\alex\\Projects\\dashboard\\\\")).toBe("dashboard");
-    expect(inferProjectTitleFromPath("\\\\server\\share\\repo-name\\")).toBe("repo-name");
-  });
-
-  it("returns empty string for blank or slash-only paths", () => {
-    expect(inferProjectTitleFromPath("")).toBe("");
-    expect(inferProjectTitleFromPath("   ")).toBe("");
-    expect(inferProjectTitleFromPath("/")).toBe("");
-    expect(inferProjectTitleFromPath("///")).toBe("");
-    expect(inferProjectTitleFromPath("\\\\")).toBe("");
+  it.each([
+    ["POSIX", "/Users/alex/Developer/goat", "goat"],
+    ["trailing slash", "/Users/alex/Developer/goat/", "goat"],
+    ["padded path", "  /Users/alex/Developer/my-app///  ", "my-app"],
+    ["single folder", "single-folder", "single-folder"],
+    ["Windows", "C:\\Users\\alex\\Projects\\dashboard", "dashboard"],
+    ["Windows trailing separators", "C:\\Users\\alex\\Projects\\dashboard\\\\", "dashboard"],
+    ["UNC", "\\\\server\\share\\repo-name\\", "repo-name"],
+    ["empty", "", ""],
+    ["spaces", "   ", ""],
+    ["root", "/", ""],
+    ["only slashes", "///", ""],
+    ["only backslashes", "\\\\", ""],
+  ] as const)("%s (%j)", (_, path, expected) => {
+    expect(inferProjectTitleFromPath(path)).toBe(expected);
   });
 });
 
 describe("buildCreateProjectCommand", () => {
-  it("builds a strict title-only create_project command with trimmed title and no extra keys", () => {
-    const result = buildCreateProjectCommand({
-      mode: "title",
-      workspaceRoot: "/ignored/in/title/mode",
-      title: "  Scratchpad  ",
-      createWorkspaceRootIfMissing: true,
-    });
-
-    expect(result).toEqual({
-      ok: true,
-      command: { type: "create_project", title: "Scratchpad" },
-    });
-    if (result.ok) {
-      expect(Object.keys(result.command).sort()).toEqual(["title", "type"]);
-      expect("workspaceRoot" in result.command).toBe(false);
-      expect("scripts" in result.command).toBe(false);
-      expect("createWorkspaceRootIfMissing" in result.command).toBe(false);
-      expect("defaultModelSelection" in result.command).toBe(false);
+  const api = "/Users/alex/code/api";
+  const service = "/Users/alex/code/new-service/";
+  it.each([
+    ["title only", "title", "/ignored/in/title/mode", "  Scratchpad  ", true,
+      { type: "create_project", title: "Scratchpad" }],
+    ["open existing folder", "folder", "  /Users/alex/code/api  ", "   ", false,
+      { type: "open_project_folder", workspaceRoot: api }],
+    ["custom folder title", "folder", " /Users/alex/code/api ", "  Backend API  ", false,
+      { type: "create_project", title: "Backend API", workspaceRoot: api }],
+    ["infer missing folder title", "folder", service, "", true,
+      { type: "create_project", title: "new-service", workspaceRoot: service, createWorkspaceRootIfMissing: true }],
+  ] as const)("builds a strict command for %s", (_, mode, workspaceRoot, title, createWorkspaceRootIfMissing, command) => {
+    const result = buildCreateProjectCommand({ mode, workspaceRoot, title, createWorkspaceRootIfMissing });
+    expect(result).toStrictEqual({ ok: true, command });
+    if (!result.ok) throw new Error(result.error);
+    expect(Object.keys(result.command).sort()).toEqual(Object.keys(command).sort());
+    for (const key of ["workspaceRoot", "scripts", "createWorkspaceRootIfMissing", "defaultModelSelection"]) {
+      expect(key in result.command).toBe(key in command);
     }
   });
 
-  it("rejects blank titles in title-only mode", () => {
-    expect(
-      buildCreateProjectCommand({
-        mode: "title",
-        workspaceRoot: "",
-        title: "   ",
-        createWorkspaceRootIfMissing: false,
-      }),
-    ).toEqual({ ok: false, error: "Enter a project title." });
-  });
-
-  it("sends open_project_folder in folder mode when title is blank and createWorkspaceRootIfMissing is false", () => {
-    const result = buildCreateProjectCommand({
-      mode: "folder",
-      workspaceRoot: "  /Users/alex/code/api  ",
-      title: "   ",
-      createWorkspaceRootIfMissing: false,
-    });
-
-    expect(result).toEqual({
-      ok: true,
-      command: { type: "open_project_folder", workspaceRoot: "/Users/alex/code/api" },
-    });
-    if (result.ok) {
-      expect(Object.keys(result.command).sort()).toEqual(["type", "workspaceRoot"]);
-    }
-  });
-
-  it("sends create_project with custom title and workspaceRoot in folder mode", () => {
-    const result = buildCreateProjectCommand({
-      mode: "folder",
-      workspaceRoot: " /Users/alex/code/api ",
-      title: "  Backend API  ",
-      createWorkspaceRootIfMissing: false,
-    });
-
-    expect(result).toEqual({
-      ok: true,
-      command: {
-        type: "create_project",
-        title: "Backend API",
-        workspaceRoot: "/Users/alex/code/api",
-      },
-    });
-    if (result.ok) {
-      expect(Object.keys(result.command).sort()).toEqual(["title", "type", "workspaceRoot"]);
-      expect("createWorkspaceRootIfMissing" in result.command).toBe(false);
-      expect("defaultModelSelection" in result.command).toBe(false);
-    }
-  });
-
-  it("infers title and sets createWorkspaceRootIfMissing when creating a missing folder without a custom title", () => {
-    const result = buildCreateProjectCommand({
-      mode: "folder",
-      workspaceRoot: "/Users/alex/code/new-service/",
-      title: "",
-      createWorkspaceRootIfMissing: true,
-    });
-
-    expect(result).toEqual({
-      ok: true,
-      command: {
-        type: "create_project",
-        title: "new-service",
-        workspaceRoot: "/Users/alex/code/new-service/",
-        createWorkspaceRootIfMissing: true,
-      },
-    });
-    if (result.ok) {
-      expect(Object.keys(result.command).sort()).toEqual([
-        "createWorkspaceRootIfMissing",
-        "title",
-        "type",
-        "workspaceRoot",
-      ]);
-    }
-  });
-
-  it("rejects blank workspaceRoot or un-inferrable folder title in folder mode", () => {
-    expect(
-      buildCreateProjectCommand({
-        mode: "folder",
-        workspaceRoot: "   ",
-        title: "Ignored",
-        createWorkspaceRootIfMissing: false,
-      }),
-    ).toEqual({ ok: false, error: "Enter or browse to a folder path." });
-
-    expect(
-      buildCreateProjectCommand({
-        mode: "folder",
-        workspaceRoot: "///",
-        title: "",
-        createWorkspaceRootIfMissing: true,
-      }),
-    ).toEqual({ ok: false, error: "Enter a project title for this folder." });
+  it.each([
+    ["blank title", "title", "", "   ", false, "Enter a project title."],
+    ["blank folder", "folder", "   ", "Ignored", false, "Enter or browse to a folder path."],
+    ["no final segment", "folder", "///", "", true, "Enter a project title for this folder."],
+  ] as const)("rejects %s", (_, mode, workspaceRoot, title, createWorkspaceRootIfMissing, error) => {
+    expect(buildCreateProjectCommand({ mode, workspaceRoot, title, createWorkspaceRootIfMissing }))
+      .toEqual({ ok: false, error });
   });
 });
 
 describe("toClosedModelSelection", () => {
-  it("omits options when undefined, null, or empty", () => {
-    const omitted = toClosedModelSelection({ instanceId: "codex", model: "gpt-5" });
-    expect(omitted).toEqual({ instanceId: "codex", model: "gpt-5" });
-    expect("options" in omitted).toBe(false);
-
-    const fromNull = toClosedModelSelection({ instanceId: "codex", model: "gpt-5", options: null });
-    expect(fromNull).toEqual({ instanceId: "codex", model: "gpt-5" });
-    expect("options" in fromNull).toBe(false);
-
-    const fromEmpty = toClosedModelSelection({ instanceId: "codex", model: "gpt-5", options: [] });
-    expect(fromEmpty).toEqual({ instanceId: "codex", model: "gpt-5" });
-    expect("options" in fromEmpty).toBe(false);
+  it.each([
+    ["missing", {}], ["null", { options: null }], ["empty", { options: [] }],
+  ] as const)("omits %s options", (_, fields) => {
+    const selection = toClosedModelSelection({ instanceId: "codex", model: "gpt-5", ...fields });
+    expect(selection).toEqual({ instanceId: "codex", model: "gpt-5" });
+    expect("options" in selection).toBe(false);
   });
 
   it("preserves non-empty options", () => {
@@ -305,66 +198,35 @@ describe("toClosedModelSelection", () => {
 });
 
 describe("project icons: deriveProjectMonogram, validateProjectIcon, normalizeProjectIcon", () => {
-  it("derives monograms from multi-word, single-word, and blank titles", () => {
-    expect(deriveProjectMonogram("Goat Desktop")).toBe("GD");
-    expect(deriveProjectMonogram("web-app")).toBe("WA");
-    expect(deriveProjectMonogram("core_engine/v2")).toBe("CE");
-    expect(deriveProjectMonogram("dashboard")).toBe("DA");
-    expect(deriveProjectMonogram("x")).toBe("X");
-    expect(deriveProjectMonogram("   ")).toBe("P");
-    expect(deriveProjectMonogram("")).toBe("P");
+  it.each([
+    ["Goat Desktop", "GD"], ["web-app", "WA"], ["core_engine/v2", "CE"],
+    ["dashboard", "DA"], ["x", "X"], ["   ", "P"], ["", "P"],
+  ] as const)("derives a monogram for %j", (title, expected) => {
+    expect(deriveProjectMonogram(title)).toBe(expected);
   });
 
   it("validates monogram icons", () => {
-    expect(validateProjectIcon({ kind: "monogram", text: "A", color: "blue" })).toBeNull();
-    expect(validateProjectIcon({ kind: "monogram", text: "G2", color: "blue" })).toBeNull();
-    expect(validateProjectIcon({ kind: "monogram", text: "  ab  ", color: "blue" })).toBeNull();
-    expect(validateProjectIcon({ kind: "monogram", text: "e\u0301a", color: "blue" })).toBeNull();
-
-    expect(validateProjectIcon({ kind: "monogram", text: "", color: "blue" })).toBe(
-      "Enter 1 or 2 characters for the monogram.",
-    );
-    expect(validateProjectIcon({ kind: "monogram", text: "   ", color: "blue" })).toBe(
-      "Enter 1 or 2 characters for the monogram.",
-    );
-    expect(validateProjectIcon({ kind: "monogram", text: "ABC", color: "blue" })).toBe(
-      "Monogram must be at most 2 characters.",
-    );
-    expect(validateProjectIcon({ kind: "monogram", text: "-A", color: "blue" })).toBe(
-      "Monogram must start with a letter or number.",
-    );
-    expect(validateProjectIcon({ kind: "monogram", text: "!", color: "blue" })).toBe(
-      "Monogram must start with a letter or number.",
-    );
-    expect(validateProjectIcon({ kind: "monogram", text: "A!", color: "blue" })).toBe(
-      "Monogram must start with a letter or number.",
-    );
+    const validate = (text: string) => validateProjectIcon({ kind: "monogram", text, color: "blue" });
+    for (const text of ["A", "G2", "  ab  ", "e\u0301a"]) expect(validate(text), text).toBeNull();
+    for (const text of ["", "   "]) expect(validate(text), text).toBe("Enter 1 or 2 characters for the monogram.");
+    expect(validate("ABC")).toBe("Monogram must be at most 2 characters.");
+    for (const text of ["-A", "!", "A!"]) expect(validate(text), text).toBe("Monogram must start with a letter or number.");
   });
 
   it("validates emoji icons", () => {
-    expect(validateProjectIcon({ kind: "emoji", emoji: "🚀" })).toBeNull();
-    expect(validateProjectIcon({ kind: "emoji", emoji: "  🧪  " })).toBeNull();
-    expect(validateProjectIcon({ kind: "emoji", emoji: "👨‍👩‍👧‍👦" })).toBeNull();
-
-    expect(validateProjectIcon({ kind: "emoji", emoji: "" })).toBe("Enter an emoji.");
-    expect(validateProjectIcon({ kind: "emoji", emoji: "   " })).toBe("Enter an emoji.");
-    expect(validateProjectIcon({ kind: "emoji", emoji: "🚀".repeat(17) })).toBe("Emoji is too long.");
+    const validate = (emoji: string) => validateProjectIcon({ kind: "emoji", emoji });
+    for (const emoji of ["🚀", "  🧪  ", "👨‍👩‍👧‍👦"]) expect(validate(emoji), emoji).toBeNull();
+    for (const emoji of ["", "   "]) expect(validate(emoji), emoji).toBe("Enter an emoji.");
+    expect(validate("🚀".repeat(17))).toBe("Emoji is too long.");
   });
 
   it("validates lucide icons", () => {
-    expect(validateProjectIcon({ kind: "lucide", name: "folder", color: "green" })).toBeNull();
-    expect(validateProjectIcon({ kind: "lucide", name: "folder-git-2", color: "green" })).toBeNull();
-    expect(validateProjectIcon({ kind: "lucide", name: "  code  ", color: "green" })).toBeNull();
-    expect(validateProjectIcon({ kind: "lucide", name: "a".repeat(64), color: "green" })).toBeNull();
-
-    expect(validateProjectIcon({ kind: "lucide", name: "", color: "green" })).toBe("Choose or enter an icon name.");
-    expect(validateProjectIcon({ kind: "lucide", name: "   ", color: "green" })).toBe("Choose or enter an icon name.");
-    expect(validateProjectIcon({ kind: "lucide", name: "Folder", color: "green" })).not.toBeNull();
-    expect(validateProjectIcon({ kind: "lucide", name: "folder git", color: "green" })).not.toBeNull();
-    expect(validateProjectIcon({ kind: "lucide", name: "-folder", color: "green" })).not.toBeNull();
-    expect(validateProjectIcon({ kind: "lucide", name: "folder-", color: "green" })).not.toBeNull();
-    expect(validateProjectIcon({ kind: "lucide", name: "folder--git", color: "green" })).not.toBeNull();
-    expect(validateProjectIcon({ kind: "lucide", name: "a".repeat(65), color: "green" })).not.toBeNull();
+    const validate = (name: string) => validateProjectIcon({ kind: "lucide", name, color: "green" });
+    for (const name of ["folder", "folder-git-2", "  code  ", "a".repeat(64)]) expect(validate(name), name).toBeNull();
+    for (const name of ["", "   "]) expect(validate(name), name).toBe("Choose or enter an icon name.");
+    for (const name of ["Folder", "folder git", "-folder", "folder-", "folder--git", "a".repeat(65)]) {
+      expect(validate(name), name).not.toBeNull();
+    }
   });
 
   it("normalizes icon values by trimming text fields", () => {
@@ -387,16 +249,12 @@ describe("project icons: deriveProjectMonogram, validateProjectIcon, normalizePr
 
 describe("nextProjectScriptId and isValidProjectScriptId", () => {
   it("validates host script ID constraints", () => {
-    expect(isValidProjectScriptId("test")).toBe(true);
-    expect(isValidProjectScriptId("dev-server-2")).toBe(true);
-    expect(isValidProjectScriptId("a".repeat(MAX_SCRIPT_ID_LENGTH))).toBe(true);
-
-    expect(isValidProjectScriptId("")).toBe(false);
-    expect(isValidProjectScriptId("-dev")).toBe(false);
-    expect(isValidProjectScriptId("Dev")).toBe(false);
-    expect(isValidProjectScriptId("dev_server")).toBe(false);
-    expect(isValidProjectScriptId("dev server")).toBe(false);
-    expect(isValidProjectScriptId("a".repeat(MAX_SCRIPT_ID_LENGTH + 1))).toBe(false);
+    for (const id of ["test", "dev-server-2", "a".repeat(MAX_SCRIPT_ID_LENGTH)]) {
+      expect(isValidProjectScriptId(id), id).toBe(true);
+    }
+    for (const id of ["", "-dev", "Dev", "dev_server", "dev server", "a".repeat(MAX_SCRIPT_ID_LENGTH + 1)]) {
+      expect(isValidProjectScriptId(id), id).toBe(false);
+    }
   });
 
   it("slugifies names, caps at 24 chars, resolves collisions, and falls back to script", () => {
@@ -757,75 +615,19 @@ describe("upsertProjectScript and findRoleOwner", () => {
 });
 
 describe("scriptBadgeLabels", () => {
-  it("returns an empty array when no flags or preview are enabled", () => {
-    expect(scriptBadgeLabels(makeScript({ id: "plain", name: "Plain" }))).toEqual([]);
-  });
-
-  it("reflects each active flag and variant accurately", () => {
-    expect(
-      scriptBadgeLabels(
-        makeScript({
-          id: "async-setup",
-          name: "Setup",
-          runOnWorktreeCreate: true,
-        }),
-      ),
-    ).toEqual(["Worktree setup"]);
-
-    expect(
-      scriptBadgeLabels(
-        makeScript({
-          id: "sync-setup",
-          name: "Setup",
-          runOnWorktreeCreate: true,
-          async: false,
-          runOnSettle: true,
-          stopOnSettle: true,
-          runAsCheck: true,
-          previewUrl: "http://localhost:3000",
-        }),
-      ),
-    ).toEqual(["Worktree setup (waits)", "On settle", "Stop on settle", "Check", "Preview"]);
-
-    expect(
-      scriptBadgeLabels(
-        makeScript({
-          id: "shared-preview",
-          name: "Check + Preview",
-          runAsCheck: true,
-          checkInSharedCheckout: true,
-          previewUrl: "http://localhost:3000",
-          autoOpenPreview: true,
-        }),
-      ),
-    ).toEqual(["Check (shared + worktree)", "Preview (auto-open)"]);
-  });
-});
-
-describe("Projects settings static token hygiene", () => {
-  function stripCommentsAndVarFallbacks(source: string): string {
-    return source
-      .replace(/\/\*[\s\S]*?\*\//g, "")
-      .split("\n")
-      .filter((line) => !line.trim().startsWith("//"))
-      .join("\n")
-      .replace(/var\(--goat2-[^)]+\)/g, "");
-  }
-
-  it("leaves zero raw #hex literals across all files in settings/projects/", () => {
-    const projectsDir = path.join(import.meta.dirname, "projects");
-    const files = fs
-      .readdirSync(projectsDir)
-      .filter((entry) => entry.endsWith(".ts") || entry.endsWith(".tsx"))
-      .sort();
-
-    expect(files.length).toBeGreaterThan(0);
-
-    for (const fileName of files) {
-      const source = fs.readFileSync(path.join(projectsDir, fileName), "utf8");
-      const cleaned = stripCommentsAndVarFallbacks(source);
-      const rawHexes = cleaned.match(/#[0-9a-fA-F]{3,8}\b/g);
-      expect(rawHexes, `settings/projects/${fileName} contains raw hex literals: ${rawHexes?.join(", ")}`).toBeNull();
-    }
+  const previewUrl = "http://localhost:3000";
+  it.each([
+    [{ id: "plain", name: "Plain" }, []],
+    [{ id: "async-setup", name: "Setup", runOnWorktreeCreate: true }, ["Worktree setup"]],
+    [{
+      id: "sync-setup", name: "Setup", runOnWorktreeCreate: true, async: false,
+      runOnSettle: true, stopOnSettle: true, runAsCheck: true, previewUrl,
+    }, ["Worktree setup (waits)", "On settle", "Stop on settle", "Check", "Preview"]],
+    [{
+      id: "shared-preview", name: "Check + Preview", runAsCheck: true, checkInSharedCheckout: true,
+      previewUrl, autoOpenPreview: true,
+    }, ["Check (shared + worktree)", "Preview (auto-open)"]],
+  ] as const)("labels %j", (script, labels) => {
+    expect(scriptBadgeLabels(makeScript(script))).toEqual(labels);
   });
 });

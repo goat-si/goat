@@ -206,7 +206,6 @@ export class FacePainter {
     this.trace(eyes);
     context.fill();
     context.globalAlpha = 1;
-    // Horns and ears that pass in front of an eye cover it again.
     if (covers(front, eyes)) {
       context.beginPath();
       this.trace(front);
@@ -264,7 +263,6 @@ export class FacePainter {
     context.globalAlpha = 1;
   }
 
-  /** The shadow stays on the ground. It shrinks and fades while the face is in the air. */
   private shadow(lift: number): void {
     const { context, paints } = this;
     const { scale, x: left, y: top } = this.sheet;

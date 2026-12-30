@@ -1,8 +1,5 @@
-//! Grok (xAI) Realtime Voice Agent WebSocket adapter (`wss://api.x.ai/v1/realtime`).
-//!
-//! Uses a manual `reqwest` HTTP/1.1 Upgrade with `Authorization: Bearer <XAI_API_KEY>`
-//! marked `sensitive` (so `tungstenite` never traces the key) and emits the same
-//! `gemini::Event` / `gemini::Command` stream consumed by Live v2's `Call` actor.
+//! Grok Realtime uses Gemini events and commands. Upgrade with reqwest and a sensitive Bearer
+//! header to keep the host key out of tungstenite traces.
 
 use std::path::Path;
 use std::time::Duration;

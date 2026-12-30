@@ -1,4 +1,3 @@
-// The bot chat tools that load with their first use (deferredDialog.ts): a tab's menu, the closed chats and the export.
 import { deferredDialog } from "../deferredDialog.ts";
 import type { BotChatExportDialogProps } from "./BotChatExportDialog.tsx";
 import type { BotChatTabMenuProps } from "./BotChatTabMenu.tsx";

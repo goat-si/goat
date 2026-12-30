@@ -1,15 +1,10 @@
-// ART-UX (owner 2026-12-08): the hosted web's HTTP to the connected host over its E2EE Pen session (HostedPenTransport
-// httpFetch / assetHttpFetch). HostProvider registers the source when it runs hosted; everywhere else there is none,
-// and callers use the host's own HTTP origin (hostHttpBase) as before.
-//
-// This module is part of the web entry, so it holds only the source, the clear and ready signals and the async blob
-// entry point. The blob cache itself (fetch queue, MIME and size checks, LRU, keyed byte budget) lives in
-// hostedBlobCache.ts and loads on the first blob request, which keeps its code out of the first frame.
+// Hosted windows use the connected host's E2EE Pen session. Other windows use hostHttpBase.
+// Keep the blob cache out of the web entry and preload it when HostProvider registers a source.
+import { subscribeToSet } from "../lib/subscribeToSet.ts";
 
 /** The Pen service origin requests to the host are made against (hostedPenTransport.ts PEN_SERVICE_HTTP_ORIGIN). */
 export const HOSTED_HTTP_ORIGIN = "http://goat2.pen";
 
-/** Maximum asset payload buffered into a browser Blob URL over the hosted Pen tunnel (64 MiB). */
 export const HOSTED_ASSET_MAX_BYTES = 64 * 1024 * 1024;
 
 export interface HostedHttp {
@@ -28,28 +23,16 @@ let clearGeneration = 0;
 /** Revokes and empties the blob cache; set by hostedBlobCache.ts once it has loaded. */
 let clearBlobCache: (() => void) | null = null;
 
-/** hostedBlobCache.ts registers how to empty its cache (once, when it loads). */
 export function registerHostedBlobCacheClear(clear: () => void): void {
   clearBlobCache = clear;
 }
 
 /** Registers a callback invoked whenever hosted asset blobs are revoked (host switch, sign-out, disconnect). */
-export function onClearHostedAssetBlobs(listener: () => void): () => void {
-  blobClearListeners.add(listener);
-  return () => {
-    blobClearListeners.delete(listener);
-  };
-}
+export const onClearHostedAssetBlobs = subscribeToSet(blobClearListeners);
 
 /** Registers a callback invoked whenever the hosted Pen HTTP transport becomes open/ready after connect or reconnect. */
-export function onHostedHttpReady(listener: () => void): () => void {
-  httpReadyListeners.add(listener);
-  return () => {
-    httpReadyListeners.delete(listener);
-  };
-}
+export const onHostedHttpReady = subscribeToSet(httpReadyListeners);
 
-/** Notifies mounted asset hooks that the hosted Pen HTTP transport is open and ready to fetch blobs again. */
 export function notifyHostedHttpReady(): void {
   for (const listener of httpReadyListeners) {
     try {
@@ -112,11 +95,7 @@ export function isHostedWeb(): boolean {
   return source !== null;
 }
 
-/**
- * Fetches a host-minted path into a same-origin `blob:` URL (path-keyed, see loadHostedAssetBlob in hostedBlobCache.ts).
- * Fails closed (`null`) when disconnected, on unsafe MIME types, oversized payloads (> 64 MiB), when the hosted session
- * epoch changes mid-flight, or when the cache module cannot load.
- */
+// Return null on disconnect, unsafe MIME, payloads over 64 MiB, session changes or cache load failure.
 export async function fetchHostedAssetBlobUrl(relativeUrl: string): Promise<string | null> {
   const generation = clearGeneration;
   let cache: typeof import("./hostedBlobCache.ts");

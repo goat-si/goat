@@ -1,6 +1,5 @@
-// Checks a directory before it is handed to an <input type="file" webkitdirectory>. Chromium enumerates the directory
-// itself, hidden files included, so everything under it is checked first and one bad entry refuses the whole upload.
-// The secret names mirror the host's single-file guard (crates/goat2-host-screen/src/screen/upload_guard.rs).
+// Chromium enumerates hidden files too. Reject the whole directory if any entry fails the upload guard.
+// Keep secret names in sync with crates/goat2-host-screen/src/screen/upload_guard.rs.
 import * as fs from "node:fs/promises";
 import { homedir } from "node:os";
 import * as path from "node:path";
@@ -37,7 +36,6 @@ const ENV_ALLOWED: ReadonlySet<string> = new Set([".env.example", ".env.sample",
 /** Windows ignores trailing dots and spaces and an alternate stream name, so they are dropped before comparing. */
 const normalizeSegment = (raw: string): string => (raw.split(":")[0] ?? "").replace(/[. ]+$/, "").toLowerCase();
 
-/** Whether any part of the path names a credential store, a key file or a dotenv file. */
 export function isSecretUploadPath(target: string): boolean {
   const parts = target.split(/[\\/]+/).map(normalizeSegment).filter((part) => part.length > 0);
   return parts.some((part, index) => {
@@ -55,7 +53,6 @@ const contains = (parent: string, child: string): boolean => {
 
 export type UploadDirectoryCheck = { readonly ok: true; readonly directory: string } | { readonly ok: false; readonly message: string };
 
-/** Walks the directory without following links; answers its canonical path, or why it must not be uploaded. */
 export async function checkUploadDirectory(
   requested: string,
   options: { readonly limits?: UploadDirectoryLimits; readonly home?: string; readonly expired?: () => boolean } = {},

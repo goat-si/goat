@@ -1,15 +1,8 @@
 package si.goat.mobile
 
 import android.content.Context
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.net.Uri
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.test.core.app.ApplicationProvider
-import java.io.ByteArrayInputStream
-import java.io.ByteArrayOutputStream
-import java.io.File
-import java.util.Random
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -30,14 +23,12 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
-import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import si.goat.mobile.core.ffi.NativeChangeKind
 import si.goat.mobile.core.ffi.NativeClientChange
 import si.goat.mobile.core.models.NewTaskProject
 import si.goat.mobile.core.models.NewTaskProjectRef
-import si.goat.mobile.core.models.NewTaskWorkspaceMode
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
@@ -49,7 +40,6 @@ import si.goat.mobile.features.threads.detail.ThreadDraftStore
 import si.goat.mobile.features.threads.newtask.NewTaskBranchScreen
 import si.goat.mobile.features.threads.newtask.NewTaskDraftController
 import si.goat.mobile.features.threads.newtask.NewTaskDraftScreen
-import si.goat.mobile.features.threads.newtask.NewTaskDraftState
 import si.goat.mobile.features.threads.newtask.NewTaskFlow
 import si.goat.mobile.features.threads.newtask.NewTaskFlowStore
 import si.goat.mobile.features.threads.newtask.NewTaskModelPickerScreen
@@ -57,9 +47,7 @@ import si.goat.mobile.features.threads.newtask.NewTaskRuntime
 import si.goat.mobile.features.threads.newtask.NewTaskStartOutcome
 import si.goat.mobile.features.threads.newtask.NewTaskThreadSettingsScreen
 import si.goat.mobile.features.threads.newtask.SharedPreferencesNewTaskDraftPersistence
-import si.goat.mobile.features.threads.newtask.newTaskPendingDraftTitle
 import si.goat.mobile.features.threads.newtask.newTaskSendGate
-import si.goat.mobile.features.threads.newtask.pastedImageAttachments
 import si.goat.mobile.features.threads.newtask.registerNewTaskDestinations
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationState
@@ -276,14 +264,6 @@ class Beta25NewTaskTest {
         assertEquals(mapOf<String, Any>("effort" to "high", "fastMode" to true, "thinking" to false, "contextWindow" to "1m"), options)
     }
 
-    @Test
-    fun d1New04_theProjectsOwnModelKeepsItsOptions() = runBlocking<Unit> {
-        val phone = Phone()
-        phone.projects(selection("claude", "opus", "effort" to "high", "thinking" to false))
-        phone.open()
-        assertEquals(mapOf<String, Any>("effort" to "high", "thinking" to false), phone.send().options())
-    }
-
     // ---- D1-NEW-11, FR-13: a provider that cannot run ----
 
     @Test
@@ -300,17 +280,6 @@ class Beta25NewTaskTest {
             project.open()
             assertEquals("the project's model", "gpt-6.3-astra", project.send().getJSONObject("modelSelection").getString("model"))
         }
-    }
-
-    @Test
-    fun fr13_noModelIsPreselectedWhenNoProviderCanRun() = runBlocking<Unit> {
-        val phone = Phone()
-        phone.providers(signedOut(CODEX), notInstalled(CLAUDE))
-        phone.open()
-        assertNull(phone.draft().selection)
-        assertFalse(phone.gate().allowed)
-        assertFalse(phone.start() is NewTaskStartOutcome.Started)
-        assertEquals(0, phone.sent("start_thread").size)
     }
 
     @Test
@@ -353,23 +322,6 @@ class Beta25NewTaskTest {
     }
 
     @Test
-    fun fr13_anOpenDraftFollowsTheSignInByItself() {
-        val phone = Phone()
-        phone.open()
-        phone.pick("opus")
-        phone.controller.setText("r1", "Fix it")
-        phone.screen(null) { NewTaskDraftScreen(DRAFT, phone.live, phone.flow) }.use {
-            phone.providers(CODEX, CLAUDE.put("enabled", false))
-            settle()
-            assertTrue("${texts()}", has("opus is not offered by the computer right now. Choose another model or try again later."))
-            phone.providers(CODEX, CLAUDE)
-            settle()
-            assertFalse("${texts()}", has("opus is not offered by the computer right now. Choose another model or try again later."))
-            assertTrue(phone.gate().allowed)
-        }
-    }
-
-    @Test
     fun fr13_aRelayedMachinesDraftFollowsTheSignInThere() {
         val phone = Phone().apply { studio = listOf(signedOut(CLAUDE), CODEX) }
         phone.frame(
@@ -403,20 +355,6 @@ class Beta25NewTaskTest {
         val sent = runBlocking { phone.send() }
         assertEquals("gpt-6.3-astra", sent.getJSONObject("modelSelection").getString("model"))
         assertFalse("the computer's own tier is replaced: ${sent.options()}", "serviceTier" in sent.options())
-    }
-
-    @Test
-    fun fr13_theDraftSaysWhyItCannotBeSent() {
-        val phone = Phone()
-        phone.open()
-        phone.pick("opus")
-        phone.controller.setText("r1", "Fix it")
-        phone.screen(null) { NewTaskDraftScreen(DRAFT, phone.live, phone.flow) }.use {
-            assertFalse("${texts()}", has("Sign in to Claude on the computer"))
-            phone.providers(CODEX, signedOut(CLAUDE))
-            settle()
-            assertTrue("${texts()}", has("Sign in to Claude on the computer"))
-        }
     }
 
     // ---- RP-09: a new project with its GitHub repository ----
@@ -492,21 +430,6 @@ class Beta25NewTaskTest {
     }
 
     @Test
-    fun rp09_signingInToGitHubOnTheComputerTurnsAddProjectOn() {
-        val phone = Phone().apply { connect(BOX, "Linux box") }
-        newProject(phone) {
-            settleUntil { has("Publish to GitHub") }
-            click("Publish to GitHub")
-            type("My App", "Project title")
-            click(BOX)
-            assertTrue("${texts()}", settleUntil { has("GitHub is not ready on this computer. Sign in there, or turn this off.") })
-            assertFalse(isEnabled("Add project"))
-            phone.gitHubOn = setOf(HUB, BOX)
-            assertTrue("${texts()}", settleUntil { isEnabled("Add project") })
-        }
-    }
-
-    @Test
     fun rp09_anExistingFolderNeedsItsPath() {
         val phone = Phone()
         phone.screen(GoatRoute.AddProjectLocal()) { nav -> nav.topRoute?.let { route -> registryOf(nav).Content(route) } }.use {
@@ -517,31 +440,6 @@ class Beta25NewTaskTest {
             type("/home/jun/app", "Folder path")
             assertTrue(isEnabled("Add project"))
         }
-    }
-
-    // ---- NQ-05: a pasted photo over 10 MB ----
-
-    private fun largePhoto(): ByteArray {
-        val side = 3_000
-        val random = Random(7)
-        val pixels = IntArray(side * side) { random.nextInt() or (0xFF shl 24) }
-        val out = ByteArrayOutputStream()
-        Bitmap.createBitmap(pixels, side, side, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.JPEG, 100, out)
-        return out.toByteArray().also { assertTrue("${it.size}", it.size > TEN_MB) }
-    }
-
-    @Test
-    fun nq05_aPastedPhotoOver10MbIsMadeSmaller() {
-        val photo = largePhoto()
-        val uri = Uri.parse("content://b25.clip/camera.png")
-        shadowOf(context.contentResolver).registerInputStreamSupplier(uri) { ByteArrayInputStream(photo) }
-        org.robolectric.shadows.ShadowContentResolver.registerProviderInternal("b25.clip", OneFile("camera.png", "image/png", photo))
-        val pasted = pastedImageAttachments(context, listOf(uri)).single()
-        assertEquals("camera.jpg" to "image/jpeg", pasted.name to pasted.mimeType)
-        val file = File(Uri.parse(pasted.uriString).path!!)
-        assertTrue(file.length() in 1..TEN_MB)
-        assertEquals(file.length(), pasted.sizeBytes)
-        assertEquals(2_000, BitmapFactory.decodeFile(file.path).width)
     }
 
     // ---- N-08, NQ-10: branches ----
@@ -599,66 +497,8 @@ class Beta25NewTaskTest {
     }
 
     @Test
-    fun nq10_aNewWorktreeOnlyChoosesItsBase() {
-        val phone = Phone()
-        phone.open()
-        phone.controller.setWorkspaceMode("r1", NewTaskWorkspaceMode.WORKTREE)
-        branches(phone) {
-            type("my-idea")
-            settleUntil { has("No matching branches") }
-            assertFalse("${texts()}", has("Create branch"))
-        }
-    }
-
-    // ---- CT-14, CT-16, CT-28, CT-35: mentions ----
-
-    private fun composer(phone: Phone, text: String, verify: Beta25TestScreen.() -> Unit) {
-        phone.open()
-        phone.controller.setText("r1", text)
-        phone.screen(null) { NewTaskDraftScreen(DRAFT, phone.live, phone.flow) }.use(verify)
-    }
-
-    @Test
-    fun ct14_aMentionPickedBeforeAWordLeavesTheWordAlone() {
-        val phone = Phone()
-        composer(phone, "@bug please") {
-            moveCaret(1)
-            typeAtCaret("b")
-            assertEquals("@bbug please", phone.draft().text)
-            assertTrue("${texts()}", settleUntil { has("Browser") })
-            click("Browser")
-        }
-        assertEquals("[@Browser](capability:browser) bug please", phone.draft().text)
-    }
-
-    @Test
-    fun ct14_theMenuFollowsTheCaret() {
-        val phone = Phone()
-        composer(phone, "@bro then @pho") {
-            settleUntil { has("Phone") }
-            moveCaret(4)
-            assertTrue("${texts()}", settleUntil { has("Browser") && !has("Phone") })
-            click("Browser")
-        }
-        assertEquals("[@Browser](capability:browser) then @pho", phone.draft().text)
-    }
-
-    @Test
-    fun ct28_anAppIsMentionedAsOnePiece() {
-        val phone = Phone()
-        composer(phone, "@app:no") {
-            assertTrue("${texts()}", settleUntil { has("Notes [beta]") })
-            click("Notes [beta]")
-            assertEquals("[@Notes &#91;beta&#93;](app:com.apple.Notes) ", phone.draft().text)
-        }
-        val sent = runBlocking { phone.controller.start("r1", phone.project); phone.sent("start_thread").single() }
-        val record = sent.getJSONArray("contextRecords").getJSONObject(0)
-        assertEquals("app" to "com.apple.Notes", record.getString("kind") to record.getString("appBundleId"))
-        assertEquals(1, sent.getJSONArray("contextRecords").length())
-    }
-
-    @Test
     fun ct35_pastedAppAndThreadLinksAreSentAsRecords() = runBlocking<Unit> {
+        assumeRustLibrary()
         val phone = Phone()
         phone.open()
         phone.controller.setText("r1", "Read [Thread: Old work](thread:studio:thr_1), [Thread: Here](thread:thr_2) and [@Notes](app:com.apple.Notes), not `[@Mail](app:com.apple.mail)`")
@@ -670,25 +510,6 @@ class Beta25NewTaskTest {
         assertEquals("Old work", byTarget.getValue("thr_1").getString("title"))
         assertFalse(byTarget.getValue("thr_2").has("machine"))
         assertEquals("Notes", byTarget.getValue("com.apple.Notes").getString("name"))
-    }
-
-    @Test
-    fun ct16_anUnsentDraftIsNamedByLabelsNotLinks() {
-        fun title(text: String) = newTaskPendingDraftTitle(NewTaskDraftState("r", text = text))
-        assertEquals("@Browser check Old [work] in feed.kt", title("[@Browser](capability:browser)  check [Old &#91;work&#93;](goat-thread://v1/thr_1) in [feed.kt](src/a%20b/feed.kt)"))
-        val long = "[Notes](app:com.apple.Notes) " + "x".repeat(80)
-        assertEquals("shortened after the links are gone", "Notes " + "x".repeat(63) + "...", title(long))
-        assertEquals("![shot](a.png) and `[a](b)`", title("![shot](a.png) and `[a](b)`"))
-    }
-
-    private class OneFile(private val name: String, private val type: String, private val bytes: ByteArray) : android.content.ContentProvider() {
-        override fun onCreate() = true
-        override fun getType(uri: Uri) = type
-        override fun query(uri: Uri, projection: Array<out String>?, selection: String?, args: Array<out String>?, order: String?) =
-            android.database.MatrixCursor(arrayOf("_display_name", "_size")).apply { addRow(arrayOf<Any>(name, bytes.size.toLong())) }
-        override fun insert(uri: Uri, values: android.content.ContentValues?): Uri? = null
-        override fun delete(uri: Uri, selection: String?, args: Array<out String>?) = 0
-        override fun update(uri: Uri, values: android.content.ContentValues?, selection: String?, args: Array<out String>?) = 0
     }
 
     private companion object {

@@ -3,12 +3,13 @@
 // fallback's baseline per thread: threads present at this client's first full card sync keep the answer they had then
 // (history is not news); a thread that first appears later starts from no answer, so the answer it arrives with is
 // unread, even if it arrived while the person was in bot home or settings.
+import { subscribeToSet } from "../lib/subscribeToSet.ts";
 import { useEffect, useSyncExternalStore } from "react";
 import type { HostClient } from "../host/client.ts";
 import { useClient } from "../host/HostProvider.tsx";
 import { cardsSubscribeOf } from "../lib/cardsSubscribe.ts";
 import { useWindowListener } from "../hooks/useGlobalListener.ts";
-import { changedCardKeys } from "../host/cardRevisions.ts";
+import { changedCardKeys } from "@goat2/client/card-sync";
 import type { UiState, UiStore } from "../ui-state/uiState.ts";
 import { excerptKey, MAX_READ_POSITIONS, prunedReadState, type ReadPosition } from "./readState.ts";
 import { cardsSettled, type HostState } from "../host/store.ts";
@@ -52,12 +53,7 @@ function commitManualUnread(next: ReadonlySet<string>): void {
   for (const listener of manualUnreadListeners) listener();
 }
 
-function subscribeManualUnread(listener: () => void): () => void {
-  manualUnreadListeners.add(listener);
-  return () => {
-    manualUnreadListeners.delete(listener);
-  };
-}
+const subscribeManualUnread = subscribeToSet(manualUnreadListeners);
 
 /** Snapshot of threads explicitly marked unread on this client. */
 export function getManualUnreadThreadIds(): ReadonlySet<string> {
@@ -147,6 +143,12 @@ function baselinePatch(ui: UiState, cards: Cards, settled: boolean, changed: rea
 
 const PRUNE_CONFIRMED_DEBOUNCE_MS = 500;
 
+/** Whether no host confirmed this read yet. A thread whose machine is away has no card, and its read was never sent. */
+const isReadPending = (cards: Cards, id: string, pos: ReadPosition): boolean => {
+  const card = cards[id];
+  return card === undefined ? threadKeyParts(id) !== null : card.unread === true && card.appliedSeq <= pos.seq;
+};
+
 function readPruneOptions(ui: UiState, cards: Cards) {
   if (!ui.hostReadState) return undefined;
   return {
@@ -155,10 +157,7 @@ function readPruneOptions(ui: UiState, cards: Cards) {
       const card = cards[id];
       return card !== undefined && (card.unread !== true || card.appliedSeq > pos.seq);
     },
-    isPendingLiveRead: (id: string, pos: ReadPosition): boolean => {
-      const card = cards[id];
-      return card !== undefined && card.unread === true && card.appliedSeq <= pos.seq;
-    },
+    isPendingLiveRead: (id: string, pos: ReadPosition): boolean => isReadPending(cards, id, pos),
     maxReadPositions: MAX_READ_POSITIONS,
   };
 }
@@ -212,7 +211,7 @@ export function useReadBaselines(ui: UiState, setUi: UiStore["set"]): void {
       for (const [id, pos] of entries) {
         const card = cards[id];
         if (card !== undefined && (card.unread !== true || card.appliedSeq > pos.seq)) return true;
-        if (!(card !== undefined && card.unread === true && card.appliedSeq <= pos.seq)) nonPending += 1;
+        if (!isReadPending(cards, id, pos)) nonPending += 1;
       }
       return nonPending > MAX_READ_POSITIONS;
     };

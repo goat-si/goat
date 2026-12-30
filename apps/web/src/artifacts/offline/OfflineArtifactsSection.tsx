@@ -1,5 +1,3 @@
-// The artifacts this browser saved, on the screen that says every machine is offline (hosted/AllHostsOfflineScreen.tsx).
-// Nothing shows when there are none.
 import { Suspense, use, useState } from "react";
 import "../../i18n/groups/artifactOffline.ts";
 import { useWebLocale, useWebT } from "../../i18n/index.ts";
@@ -10,7 +8,6 @@ import { OfflineArtifactReader } from "./OfflineArtifactReader.tsx";
 import type { OfflineEntry } from "./offlinePlan.ts";
 import "../artifacts.css";
 
-/** Rows shown before the rest is asked for. */
 const FIRST_ROWS = 6;
 
 export function OfflineArtifactsSection() {

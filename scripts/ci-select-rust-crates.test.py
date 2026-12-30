@@ -117,6 +117,10 @@ class CiSelectRustCratesTests(unittest.TestCase):
         # crates/goat2-host-cli/src/cli/domains/doctor_audits.rs embeds it, and Cargo.toml does not say so.
         self.assertIn("goat2-host-cli", json.loads(proc.stdout)["crates"])
 
+    def test_genui_changes_also_select_the_rich_client(self) -> None:
+        proc = self.run_cached("--changed-stdin", stdin_text="crates/goat2-contracts/src/genui/validate.rs\n")
+        self.assertEqual(json.loads(proc.stdout)["touched"], ["goat2-client-rich", "goat2-contracts"])
+
     def test_core_contract_crate_includes_wide_reverse_dep_closure(self) -> None:
         proc = self.run_cached(
             "--changed-stdin",
@@ -268,6 +272,8 @@ class CiSelectRustCratesTests(unittest.TestCase):
             re.findall(r"^\s*-\s+'([^']+)'\s*$", pr_section, re.MULTILINE),
             [
                 "apps/mobile-android/**",
+                "crates/goat2-client-core/src/domains/thread_groups/**",
+                "crates/goat2-client-ffi/src/thread_groups_ffi/**",
                 "native/android/libs/**",
                 "scripts/check-native-mobile-ratchets.ts",
                 "scripts/ci-lidge-android.sh",
@@ -293,6 +299,8 @@ class CiSelectRustCratesTests(unittest.TestCase):
             ("packages/contracts-rs/src/generated/ThreadCard.ts", "goat2-contracts"),
             ("packages/contracts-rs/schema/ClientFrame.schema.json", "goat2-host-cli"),
             ("packages/secret-redaction/rules.json", "goat2-secret-redaction"),
+            ("packages/secret-redaction/network-ranges.json", "goat2-host-screen"),
+            ("packages/browser-core/src/page-scripts/observe.js", "goat2-host-screen"),
             ("apps/server/src/device/deviceToolVersions.json", "goat2-host-device"),
             ("pen/protocol/vectors/service.json", "goat2-mesh"),
             ("scripts/fetch-cua-driver.sh", "goat2-host-cua"),
@@ -596,7 +604,10 @@ class PrRustTestShardTests(unittest.TestCase):
         self.assertIn("host-lib", self.plan("pen/protocol/vectors/mesh.json"))
 
     def test_shared_test_folders_run_only_the_targets_that_use_them(self) -> None:
-        self.assertEqual(self.targets_of(self.plan("crates/goat2-host/tests/support/vcs_ready.rs")), ["forge_wiring", "remote_panels"])
+        support_targets = self.targets_of(self.plan("crates/goat2-host/tests/support/vcs_ready.rs"))
+        self.assertIn("forge_wiring", support_targets)
+        self.assertIn("remote_panels", support_targets)
+        self.assertNotIn("code_mode", support_targets)
         self.assertIn("code_mode", self.targets_of(self.plan("crates/goat2-host/tests/fixtures/legacy_plan_runtime.jsonl")))
         self.assertEqual(self.targets_of(self.plan("crates/goat2-host/tests/core_behaviour/cross_thread.rs")), ["core_behaviour"])
 

@@ -1,4 +1,3 @@
-// Pure state and prompt-fallback helpers for Settings > Memory.
 import "../../i18n/groups/settings.ts";
 import {
   memoryEffectivePrompt,
@@ -33,11 +32,7 @@ export function dreamStageLabel(
   return key ? t(key) : stage;
 }
 
-/**
- * Transient optimistic overrides keyed to the exact `status.updatedAt` snapshot
- * they were issued against. Any subsequent live `memory_status` push automatically
- * supersedes these overrides so live progress, ready states, and errors are never hidden.
- */
+/** Expire optimistic overrides on the next status timestamp so they cannot mask live progress or errors. */
 export interface LocalDetailOverrides {
   readonly statusUpdatedAt?: string | undefined;
   readonly episodicRetention?: MemoryEpisodicRetention | undefined;

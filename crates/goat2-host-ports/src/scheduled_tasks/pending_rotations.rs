@@ -144,7 +144,6 @@ fn load(path: &Path) -> std::io::Result<Vec<PendingRotation>> {
 }
 
 fn save(path: &Path, entries: &[PendingRotation]) -> std::io::Result<()> {
-    use std::io::Write;
     let dir = path
         .parent()
         .ok_or_else(|| std::io::Error::other("journal path has no folder"))?;
@@ -156,32 +155,10 @@ fn save(path: &Path, entries: &[PendingRotation]) -> std::io::Result<()> {
         };
     }
     let bytes = serde_json::to_vec(entries).map_err(std::io::Error::other)?;
-    let tmp = dir.join(format!(
-        "{JOURNAL_FILE}.{}.tmp",
-        goat2_host_kit::util::new_token()
-    ));
-    let written = (|| {
-        let mut file = goat2_engine_api::private_fs::create_private_file(&tmp)?;
-        file.write_all(&bytes)?;
-        file.sync_all()?;
-        std::fs::rename(&tmp, path)
-    })();
-    if written.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    written?;
-    if let Ok(d) = std::fs::File::open(dir) {
-        let _ = d.sync_all();
-    }
-    Ok(())
+    goat2_host_kit::durable_fs::write_file_atomic_private(path, &bytes)
 }
 
-fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
-        .unwrap_or(0)
-}
+use goat2_host_kit::primitives::now_ms_i64 as now_ms;
 
 /// A new signing secret in the form the routine's scheme takes: `whsec_` and base64 for Standard
 /// Webhooks, 64 hex characters (32 random bytes) for HMAC, GitHub and Slack.

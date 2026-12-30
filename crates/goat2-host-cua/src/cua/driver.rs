@@ -1,10 +1,7 @@
-//! One running cua-driver: spawn, typed calls, shutdown.
-//!
-//! The driver is started as `cua-driver mcp --direct --embedded` with a cleared environment:
-//! only the names goat-cu's own embedded host passes through (cua-driver-sdk embedded.rs
-//! `allowed_environment_name`) plus GOAT's fixed settings, so no GOAT credential, provider key
-//! or user policy file reaches it. Embedded mode ties its lifetime to this process (kqueue on
-//! macOS, parent-death signal on Linux) and its TCC identity to the app the host runs in.
+//! Launch `cua-driver mcp --direct --embedded` with only `PASSED_ENV` and fixed settings,
+//! excluding GOAT credentials, provider keys and user policy files. Embedded mode inherits the
+//! host app's TCC identity and ties lifetime to the parent via macOS kqueue or Linux parent-death
+//! signal.
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -82,10 +79,8 @@ pub const CALL_TIMEOUT: Duration = Duration::from_secs(60);
 /// The capability manifest's file name in [DriverLaunch::state_dir].
 const MANIFEST_FILE: &str = "capability-manifest.yaml";
 
-/// Names passed through from the host environment: goat-cu's embedded allow list
-/// (cua-driver-sdk/src/embedded.rs `allowed_environment_name`, unchanged from 4691caa3 to the
-/// pinned 47b4f00f) minus the CUA_*
-/// settings GOAT sets itself.
+/// goat-cu `cua-driver-sdk/src/embedded.rs` allowlist (`allowed_environment_name`, 4691caa3
+/// through 47b4f00f) minus the CUA_* settings GOAT supplies.
 const PASSED_ENV: &[&str] = &[
     "PATH",
     "HOME",
@@ -134,12 +129,10 @@ const PASSED_ENV: &[&str] = &[
 /// bundle (cargo runs, the live tests). A packaged host uses only the helper in its own bundle.
 pub const HELPER_ENV: &str = "GOAT2_CUA_HELPER";
 
-/// CLI flag carrying the overlay/safety Unix socket descriptor to a GOAT 2 computer use helper.
-/// On macOS the host launches helpers via direct `posix_spawn` (`POSIX_SPAWN_CLOEXEC_DEFAULT` +
-/// `posix_spawn_file_actions_adddup2` onto fd 3) so no `pre_exec` fork+exec runs and no descriptor
-/// ever has `FD_CLOEXEC` cleared in the parent process. Passing `--overlay-fd 3` exercises the
-/// helper's explicit-fd path while preserving fd-3 safety-channel compatibility with older
-/// installed GOAT 2 generations (during busy/deferred/rejected updates or grant-loss rollback).
+/// Pass the overlay/safety socket as `--overlay-fd 3` for compatibility with older helpers during
+/// deferred updates and rollbacks. On macOS use `posix_spawn` with `POSIX_SPAWN_CLOEXEC_DEFAULT`
+/// and `posix_spawn_file_actions_adddup2` to avoid `pre_exec` and keep `FD_CLOEXEC` set in the
+/// parent.
 pub const OVERLAY_FD_ARG: &str = "--overlay-fd";
 
 /// Overlay/safety Unix socket descriptor placed atomically in the helper child via
@@ -317,10 +310,8 @@ impl ToolReply {
     }
 }
 
-/// The helper service's hello (written to stderr before the driver starts, while stdout belongs
-/// to MCP): the pid of the process that holds the grants, its bundle id and the features it
-/// advertises (GOAT 2 requires [super::helper::GOAT2_HELPER_FEATURES]), plus the helper's own
-/// Input Monitoring preflight when it reports one.
+/// Before driver startup the helper reports its grant-holding PID, bundle, features and optional
+/// Input Monitoring preflight on stderr. Stdout belongs to MCP.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HelperHello {
     pub pid: u32,
@@ -413,10 +404,8 @@ pub type EmergencyStopCallback = std::sync::Arc<dyn Fn(String) + Send + Sync>;
 pub type HumanInputCallback =
     std::sync::Arc<dyn Fn(i64, Option<super::input_log::InputKind>) + Send + Sync>;
 
-/// Callback invoked with whether the helper's physical Esc tap is live: the value of each
-/// `{"escapeTap": <bool>}` frame on the overlay/safety channel, then `false` once when that
-/// channel's reader ends (EOF, a read error, or the driver dropping it), since no channel means
-/// no tap the host can hear. A helper older than the frame never calls it with `true`.
+/// Report each `{"escapeTap": <bool>}` frame, then false once when the reader ends for any reason.
+/// Without the channel the host cannot hear Esc. Older helpers never report true.
 pub type EscapeTapCallback = std::sync::Arc<dyn Fn(bool) + Send + Sync>;
 
 /// Callbacks wired to the helper's overlay/safety channel (`--overlay-fd` on GOAT 2 helpers).
@@ -624,10 +613,8 @@ pub enum ToolParamSupport {
 /// and applies atomic host rewrites without a cold process restart.
 pub const MANIFEST_HOT_RELOAD_MIN_DRIVER_VERSION: &str = "0.73.1-goat.15";
 
-/// Only Linux (`platform-linux`) has zero OCR implementation in the pinned `cua-driver` release
-/// (`pin::DRIVER_VERSION`). On macOS and Windows, `get_window_state` supports automatic
-/// spatial-void OCR when `include_ocr` is omitted, so text-only mode must see `include_ocr` in
-/// the driver's schema and send `"include_ocr": false` explicitly.
+/// Only the pinned Linux driver lacks OCR. On macOS and Windows `get_window_state` can infer OCR
+/// for spatial voids, so text-only mode requires schema support and explicit `include_ocr: false`.
 pub(crate) fn driver_version_confirms_no_implicit_ocr_for_os(version: &str, os: &str) -> bool {
     os == "linux" && version.trim() == pin::DRIVER_VERSION
 }
@@ -683,14 +670,9 @@ impl CuaDriver {
             .store(flags.to_bits(), std::sync::atomic::Ordering::Release);
     }
 
-    /// True when this running driver observes atomic on-disk updates to
-    /// `CUA_DRIVER_CAPABILITY_MANIFEST_FILE` without needing a cold process restart.
-    ///
-    /// The reload is GOAT's addition to the driver: an upstream build reads its manifest once and would leave a newly
-    /// approved app out without a word, so only a GOAT build counts.
-    ///
-    /// Direct drivers require `cua-driver >= 0.73.1-goat.15` (where SHA-256 manifest reload
-    /// landed); helper-launched drivers also require the helper to advertise `"manifestHotReload"`.
+    /// Upstream reads the manifest once and silently misses new approvals. Atomic file reload
+    /// requires a GOAT driver from `0.73.1-goat.15` (SHA-256 reload) and, when launched through a
+    /// helper, its `manifestHotReload` feature.
     pub fn supports_manifest_hot_reload(&self) -> bool {
         if self.manifest_state_dir.is_none() {
             return false;
@@ -729,10 +711,8 @@ impl CuaDriver {
             .clone()
     }
 
-    /// Atomically updates `CUA_DRIVER_CAPABILITY_MANIFEST_FILE`, the in-memory manifest text,
-    /// and the applied SHA-256 digest under a single lock when `manifest_text`'s SHA-256 differs
-    /// from the currently applied digest. Returns `Ok(true)` when a new file was written,
-    /// `Ok(false)` when the digest was already applied.
+    /// Update `CUA_DRIVER_CAPABILITY_MANIFEST_FILE`, cached text and SHA-256 under one lock.
+    /// Return true on write and false for an unchanged digest.
     pub fn reload_capability_manifest(&self, manifest_text: &str) -> std::io::Result<bool> {
         let Some(state_dir) = self.manifest_state_dir.as_ref() else {
             return Err(std::io::Error::new(
@@ -968,8 +948,8 @@ impl ProcessGroup {
 
 impl Drop for ProcessGroup {
     fn drop(&mut self) {
-        // Only while the leader is still ours (lane G P2): once it has been reaped and its group
-        // is gone, the id may belong to an unrelated group, which must never be signalled.
+        // After reaping, the group ID could be reused. Signal only our own unreaped leader's
+        // group.
         #[cfg(unix)]
         if self.leader_unreaped()
             && let Ok(pgid) = libc::pid_t::try_from(self.0)
@@ -982,7 +962,7 @@ impl Drop for ProcessGroup {
     }
 }
 
-use self::reply::{reply_from_parts, write_private};
+use self::reply::{normalize_reply, reply_from_parts, write_private};
 
 #[cfg(test)]
 mod tests;

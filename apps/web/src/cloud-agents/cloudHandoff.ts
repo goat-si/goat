@@ -139,7 +139,6 @@ export const safeSelection = (preview: HandoffPreview): ReadonlySet<string> =>
 
 export interface HandoffAccepted { readonly secrets: boolean; readonly commits: boolean }
 
-/** Why the push may not start yet. */
 export function handoffBlock(preview: HandoffPreview, selected: ReadonlySet<string>, accepted: HandoffAccepted): "secrets" | "commits" | null {
   if (preview.files.some((file) => file.secret && selected.has(file.path)) && !accepted.secrets) return "secrets";
   return preview.unpushed !== 0 && !accepted.commits ? "commits" : null;
@@ -198,7 +197,6 @@ export interface HandoffPlan {
   readonly paths: ReadonlySet<string>;
   readonly message: string;
   readonly remoteName: string;
-  /** What the person saw when they chose. */
   readonly seen: HandoffPreview;
 }
 

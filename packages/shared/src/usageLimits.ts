@@ -40,19 +40,6 @@ import { accountRefOfSourceId, quotaPoolAccountName } from "./quotaAccountName.t
 
 const MINUTE = 60_000;
 
-export const CHATGPT_USAGE_URL = "https://chatgpt.com/#settings/Usage";
-export const CHATGPT_USAGE_LIMIT_CODE = "subscription_sharing_usage_limit_exceeded";
-/** A ChatGPT Business admin caps plan use in other apps; only the admin can raise it. */
-export const CHATGPT_WORKSPACE_USAGE_LIMIT_CODE =
-  "subscription_sharing_workplace_individual_usage_limit_exceeded";
-/** OpenAI's partner guidelines fix this wording; the user sends it to their admin themselves. */
-export const CHATGPT_WORKSPACE_ADMIN_REQUEST =
-  "I've reached the limit for using my ChatGPT plan in GOAT. Could you increase our workspace's usage limits so I can continue?\n\nGo to admin.openai.com → Workspace → Usage limits. Thank you!";
-
-export function usesChatGptSharing(provider: ServerProvider | null | undefined): boolean {
-  return provider?.auth.status === "authenticated" && provider.auth.subscriptionSharing === true;
-}
-
 export type LimitPresentations = ReadonlyMap<
   EnvironmentId,
   {
@@ -63,32 +50,6 @@ export type LimitPresentations = ReadonlyMap<
     } | null;
   }
 >;
-
-export function collectExternalUsageLinks(presentations: LimitPresentations) {
-  const links = new Map<
-    string,
-    {
-      readonly label: string;
-      readonly url: string;
-      readonly message: string | undefined;
-      readonly accounts: readonly string[];
-    }
-  >();
-  for (const presentation of presentations.values()) {
-    for (const provider of providersWithLimits(presentation.serverConfig?.providers ?? [])) {
-      const external = provider.usageLimits?.externalUsage;
-      if (external && provider.auth.status === "authenticated") {
-        const account = `${provider.displayName ?? provider.accountName ?? provider.instanceId} on ${presentation.entry.target.label}`;
-        links.set(external.url, {
-          ...external,
-          message: provider.usageLimits?.unavailable?.message,
-          accounts: [...new Set([...(links.get(external.url)?.accounts ?? []), account])],
-        });
-      }
-    }
-  }
-  return [...links.values()];
-}
 
 /** Where GOAT learned of an account: an OpenCodex pool, a login on an environment, or a proxy. */
 export type LimitOrigin =
@@ -406,7 +367,7 @@ export function displayLimitWindows(pool: LimitPool) {
         WINDOW_KIND_ORDER[left.kind] - WINDOW_KIND_ORDER[right.kind],
     );
   }
-  return pool.windows;
+  return shownQuotaWindows(pool.driver, pool.windows);
 }
 
 const WINDOW_KIND_ORDER: Record<ServerProviderUsageWindow["kind"], number> = {

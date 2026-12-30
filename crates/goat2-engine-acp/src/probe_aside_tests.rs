@@ -421,11 +421,13 @@ done"#,
 }
 
 #[test]
-fn aside_usage_meta_to_snapshot_parses_weekly_plan_resets_and_credits() {
+fn aside_usage_meta_to_snapshot_suppresses_weekly_windows_and_keeps_spendable_credits() {
     let id = ProviderInstanceId::new("aside");
     let checked_at = "2026-12-29T12:00:00.000Z".to_owned();
 
-    // Full AsideUsageSummary with trial flag and add-on credits.
+    // Full AsideUsageSummary with weekly quota + add-on credits: built-in weekly quota window is
+    // omitted so Aside never triggers blocking subscription banners, while spendable add-on credits
+    // are preserved.
     let full = serde_json::json!({
         "usage": {
             "planSlug": "pro",
@@ -441,39 +443,41 @@ fn aside_usage_meta_to_snapshot_parses_weekly_plan_resets_and_credits() {
     assert_eq!(snap.provider_instance_id, id);
     assert_eq!(snap.checked_at, checked_at);
     assert_eq!(snap.status, None);
-    assert_eq!(snap.windows.len(), 1);
-    assert_eq!(snap.windows[0].id, "weekly");
-    assert_eq!(snap.windows[0].kind, UsageWindowKind::Weekly);
-    assert_eq!(snap.windows[0].label, "Pro Trial · Weekly");
-    assert_eq!(snap.windows[0].used_percent, 37.0);
-    assert_eq!(
-        snap.windows[0].resets_at.as_deref(),
-        Some("2026-12-31T00:00:00.000Z")
-    );
-    assert_eq!(snap.windows[0].window_duration_mins, Some(10_080));
+    assert!(snap.windows.is_empty());
     let credits = snap.credits.as_deref().unwrap();
     assert!(credits.has_credits);
     assert!(!credits.unlimited);
     assert_eq!(credits.balance.as_deref(), Some("12.5"));
 
-    // remainingPercent-only fallback, already-trial plan name (no duplicate "Trial"),
-    // and invalid/epoch resetsAt rejected.
-    let remaining_only = serde_json::json!({
-        "usage": {
-            "planName": "Pro Trial",
-            "isTrial": true,
-            "remainingPercent": 25.5,
-            "resetsAt": "1970-01-01T00:00:00Z"
-        }
-    });
-    let snap2 = aside_usage_meta_to_snapshot(id.clone(), Some(&remaining_only), checked_at.clone())
-        .unwrap();
-    assert_eq!(snap2.windows[0].label, "Pro Trial · Weekly");
-    assert_eq!(snap2.windows[0].used_percent, 74.5);
-    assert_eq!(snap2.windows[0].resets_at, None);
-    assert_eq!(snap2.credits, None);
+    // Exhausted Free · Weekly (or remainingPercent-only) without spendable add-on credits -> None
+    // (which causes check_aside_provider_status_with_usage to emit ProbeUsageUpdate::Clear).
+    for weekly_only in [
+        serde_json::json!({
+            "usage": {
+                "planSlug": "free",
+                "planName": "Free",
+                "usedPercent": 100,
+                "remainingPercent": 0,
+                "resetsAt": "2027-01-01T00:00:00Z"
+            }
+        }),
+        serde_json::json!({
+            "usage": {
+                "planName": "Pro Trial",
+                "isTrial": true,
+                "remainingPercent": 25.5,
+                "resetsAt": "1970-01-01T00:00:00Z"
+            }
+        }),
+    ] {
+        assert_eq!(
+            aside_usage_meta_to_snapshot(id.clone(), Some(&weekly_only), checked_at.clone()),
+            None,
+            "{weekly_only}"
+        );
+    }
 
-    // Spendable add-on credits alone (without weekly percent) still emit a snapshot.
+    // Spendable add-on credits alone still emit a snapshot with no weekly windows.
     let credits_only = serde_json::json!({
         "usage": { "addOnCredits": "8.25" }
     });
@@ -489,7 +493,7 @@ fn aside_usage_meta_to_snapshot_parses_weekly_plan_resets_and_credits() {
         })
     );
 
-    // Missing usage, empty usage, or non-spendable/malformed credits without weekly quota -> None.
+    // Missing usage, empty usage, or non-spendable/malformed credits -> None.
     for meta in [
         serde_json::json!({}),
         serde_json::json!({"usage": null}),
@@ -500,6 +504,7 @@ fn aside_usage_meta_to_snapshot_parses_weekly_plan_resets_and_credits() {
         serde_json::json!({"usage": {"addOnCredits": "$$12.50"}}),
         serde_json::json!({"usage": {"addOnCredits": -5}}),
         serde_json::json!({"usage": {"addOnCredits": "not-a-number"}}),
+        serde_json::json!({"usage": {"planName": "\u{202E}Pro\u{200B}", "usedPercent": 10, "addOnCredits": "-0"}}),
     ] {
         assert_eq!(
             aside_usage_meta_to_snapshot(id.clone(), Some(&meta), checked_at.clone()),
@@ -507,18 +512,6 @@ fn aside_usage_meta_to_snapshot_parses_weekly_plan_resets_and_credits() {
             "{meta}"
         );
     }
-
-    // Bidi/zero-width format characters in planName are stripped, and "-0" credits dropped.
-    let sanitized = serde_json::json!({
-        "usage": {
-            "planName": "\u{202E}Pro\u{200B}",
-            "usedPercent": 10,
-            "addOnCredits": "-0"
-        }
-    });
-    let snap4 = aside_usage_meta_to_snapshot(id.clone(), Some(&sanitized), checked_at).unwrap();
-    assert_eq!(snap4.windows[0].label, "Pro · Weekly");
-    assert_eq!(snap4.credits, None);
 }
 
 #[cfg(unix)]
@@ -641,4 +634,24 @@ done
         check_aside_provider_status_with_usage(&empty_usage_factory, &base_config, &id).await;
     assert_eq!(empty_usage.probe.status, ServerProviderState::Ready);
     assert_eq!(empty_usage.usage, ProbeUsageUpdate::Clear);
+
+    // 5. Ready with exhausted built-in Free · Weekly and no add-on credits -> Ready + Authenticated,
+    //    Clear usage (never emits blocking weekly window; clears stale windows from older host runs).
+    let free_exhausted_bin = run_with_meta(
+        "aside-acp-free-exhausted",
+        r#"{"providerSources":[{"id":"anthropic","label":"Anthropic","available":true},{"id":"aside","label":"Aside Free","available":true}],"transport":"cli_fallback","catalogVerified":true,"usage":{"planSlug":"free","planName":"Free","usedPercent":100,"remainingPercent":0,"resetsAt":"2027-01-01T00:00:00Z"}}"#,
+    );
+    let free_exhausted_factory = AcpEngineFactory::new(Arc::new(Aside {
+        binary_path: Some(free_exhausted_bin),
+        ..Aside::default()
+    }))
+    .with_advertisement_graces(std::time::Duration::ZERO, std::time::Duration::ZERO);
+    let free_exhausted =
+        check_aside_provider_status_with_usage(&free_exhausted_factory, &base_config, &id).await;
+    assert_eq!(free_exhausted.probe.status, ServerProviderState::Ready);
+    assert_eq!(
+        free_exhausted.probe.auth.status,
+        ServerProviderAuthStatus::Authenticated
+    );
+    assert_eq!(free_exhausted.usage, ProbeUsageUpdate::Clear);
 }

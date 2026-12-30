@@ -2,6 +2,7 @@
 //! person's `orchestration_change` frame, over the owner machine's store ([ThreadGroupStore],
 //! goat2-host-store). Kept out of goat2-host-core, whose part is the actor's `Msg::ForceStop`.
 
+use crate::mcp::refusal;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -86,20 +87,13 @@ fn now() -> String {
 }
 
 fn decode<T: DeserializeOwned>(args: Value) -> Result<T, Box<SurfaceResult>> {
-    serde_json::from_value(args).map_err(|e| {
-        Box::new(SurfaceResult::err(
-            ErrorCode::InvalidRequest,
-            "invalid_params",
-            e.to_string(),
-            false,
-        ))
-    })
+    serde_json::from_value(args).map_err(|e| Box::new(refusal::invalid_params(e.to_string())))
 }
 
 fn ok<T: serde::Serialize>(value: &T) -> SurfaceResult {
     match serde_json::to_value(value) {
         Ok(value) => SurfaceResult::ok(value),
-        Err(e) => SurfaceResult::err(ErrorCode::Internal, "internal", e.to_string(), false),
+        Err(e) => refusal::internal("internal", e.to_string()),
     }
 }
 
@@ -147,14 +141,12 @@ fn surface_to_command(result: SurfaceResult) -> CommandError {
 }
 
 fn not_authorized(group: &ThreadGroup) -> SurfaceResult {
-    SurfaceResult::err(
-        ErrorCode::PermissionDenied,
+    refusal::denied(
         "not_authorized",
         format!(
             "thread group {} was made by another thread; only its maker, its parent or the person may change it",
             group.group_id
         ),
-        false,
     )
 }
 
@@ -183,11 +175,9 @@ fn check_local_members(
             .as_deref()
             .is_none_or(|m| this_machine.contains(&m));
         if local && host.store().card(&member.thread_id).is_none() {
-            return Err(Box::new(SurfaceResult::err(
-                ErrorCode::NotFound,
+            return Err(Box::new(refusal::not_found(
                 "thread_not_found",
                 format!("thread {} not found on this machine", member.thread_id),
-                false,
             )));
         }
     }
@@ -216,11 +206,9 @@ fn read(host: &Host, args: Value) -> SurfaceResult {
     };
     match store.get(&input.group_id) {
         Some(group) => ok(&group),
-        None => SurfaceResult::err(
-            ErrorCode::NotFound,
+        None => refusal::not_found(
             "not_found",
             format!("thread group {} not found", input.group_id),
-            false,
         ),
     }
 }
@@ -344,32 +332,19 @@ async fn spawn(surface: &McpSurface, caller: &Caller, args: Value) -> SurfaceRes
         Err(e) => return *e,
     };
     if input.tasks.is_empty() || input.tasks.len() > THREAD_GROUP_SPAWN_MAX_TASKS {
-        return SurfaceResult::err(
-            ErrorCode::InvalidRequest,
-            "invalid_params",
-            format!("tasks takes 1 to {THREAD_GROUP_SPAWN_MAX_TASKS} task.create argument objects"),
-            false,
-        );
+        return refusal::invalid_params(format!(
+            "tasks takes 1 to {THREAD_GROUP_SPAWN_MAX_TASKS} task.create argument objects"
+        ));
     }
     let mut tasks = Vec::with_capacity(input.tasks.len());
     for (index, task) in input.tasks.iter().enumerate() {
         let Some(object) = task.as_object() else {
-            return SurfaceResult::err(
-                ErrorCode::InvalidRequest,
-                "invalid_params",
-                format!("tasks[{index}] is not an object"),
-                false,
-            );
+            return refusal::invalid_params(format!("tasks[{index}] is not an object"));
         };
         if object.get("mode").and_then(Value::as_str) == Some("wait") {
-            return SurfaceResult::err(
-                ErrorCode::InvalidRequest,
-                "invalid_params",
-                format!(
-                    "tasks[{index}] asks for mode wait; a spawn starts its tasks async (wait with thread.wait)"
-                ),
-                false,
-            );
+            return refusal::invalid_params(format!(
+                "tasks[{index}] asks for mode wait; a spawn starts its tasks async (wait with thread.wait)"
+            ));
         }
         let mut object = object.clone();
         if let Some(key) = input.client_request_id.as_deref()
@@ -380,12 +355,7 @@ async fn spawn(surface: &McpSurface, caller: &Caller, args: Value) -> SurfaceRes
         match serde_json::from_value::<api::TaskCreateArgs>(Value::Object(object)) {
             Ok(args) => tasks.push(args),
             Err(e) => {
-                return SurfaceResult::err(
-                    ErrorCode::InvalidRequest,
-                    "invalid_params",
-                    format!("tasks[{index}]: {e}"),
-                    false,
-                );
+                return refusal::invalid_params(format!("tasks[{index}]: {e}"));
             }
         }
     }
@@ -624,14 +594,8 @@ pub(crate) async fn force_stop_local(
     by: &str,
 ) -> Result<ThreadForceStopResult, SurfaceResult> {
     let thread_id = input.thread_id;
-    let not_found = || {
-        SurfaceResult::err(
-            ErrorCode::NotFound,
-            "thread_not_found",
-            format!("thread {thread_id} not found"),
-            false,
-        )
-    };
+    let not_found =
+        || refusal::not_found("thread_not_found", format!("thread {thread_id} not found"));
     let Some(before) = host.store().card(&thread_id) else {
         return Err(not_found());
     };

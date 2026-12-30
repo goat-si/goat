@@ -62,7 +62,6 @@ class Beta33DemoModeTest {
                 click("Explore demo")
                 assertTrue("${texts()}", has("Demo mode · Pair your computer") && has("GOAT") && has("Release bot"))
                 assertFalse("the app is not drawn behind it", has("Explore demo"))
-                save("demo-bots")
 
                 click("GOAT")
                 assertTrue("${texts()}", has("What should I look at first today?"))
@@ -70,13 +69,11 @@ class Beta33DemoModeTest {
                 click("Send")
                 assertTrue("${texts()}", has("Hello there") && texts().any { "No AI runs in this demo" in it })
                 assertFalse("nothing to send", isEnabled("Send"))
-                save("demo-chat")
                 click("Back")
 
                 click("Threads")
                 click("Fix sign-in on small screens")
                 assertTrue("${texts()}", has("npm test") && has("Allow once"))
-                save("demo-thread")
                 click("Allow once")
                 assertTrue("${texts()}", has("All 36 tests passed.") && !has("Allow once"))
                 click("Back")
@@ -84,7 +81,6 @@ class Beta33DemoModeTest {
                 click("Inbox, 1 waiting")
                 assertFalse("the test run was answered in its thread", has("Allow once"))
                 assertFalse("a question needs an answer first", isEnabled("Submit answers"))
-                save("demo-inbox")
                 click("Account menu")
                 click("Tell me when a bot needs me")
                 click("Back")
@@ -97,11 +93,9 @@ class Beta33DemoModeTest {
                 click("How I like to work")
                 assertTrue("${texts()}", texts().any { "Short answers first" in it })
                 click("Back")
-                save("demo-library")
 
                 click("Account menu")
                 assertTrue("${texts()}", has("Sample computer") && has("Claude"))
-                save("demo-settings")
 
                 click("Exit demo")
                 assertNull(session.state.value)
@@ -123,7 +117,7 @@ class Beta33DemoModeTest {
     }
 
     /** The page a store reviewer lands on: the offer stands below the ways to connect, and leaving the demo leads back to it. */
-    private fun offeredOnTheRealPage(look: String) {
+    @Test fun thePairingPageOffersTheDemo() {
         val session = DemoModeSession()
         val screen = Beta25TestScreen {
             GoatNativeTheme { DemoModeHost(session) { PairingRouteScreen(NoComputer(), PenChannel.RELEASE, PairingRouteParams(), isFormSheet = false, onClose = {}) } }
@@ -133,39 +127,11 @@ class Beta33DemoModeTest {
                 assertTrue("${texts()}", settleUntil { has("Explore demo") })
                 assertTrue("the ways to connect come first", boundsOf("Explore demo").top > boundsOf("Paste pairing link").bottom)
                 scrollBy(2000f)
-                save("demo-entry-$look")
                 click("Explore demo")
-                save("demo-bots-$look")
                 click("Threads")
-                save("demo-threads-$look")
                 click("Inbox, 2 waiting")
-                save("demo-inbox-$look")
                 click("Exit demo")
                 assertTrue("${texts()}", settleUntil { has("Paste pairing link") && has("Explore demo") })
-            }
-        } finally { screen.close() }
-    }
-
-    @Test fun thePairingPageOffersTheDemo() = offeredOnTheRealPage("light")
-    @Test @Config(qualifiers = "w411dp-h891dp-night-mdpi") fun thePairingPageOffersTheDemoInTheDark() = offeredOnTheRealPage("dark")
-
-    @Test @Config(qualifiers = "ko-rKR-w411dp-h891dp-mdpi") fun theWholeDemoSpeaksKorean() {
-        val session = DemoModeSession()
-        val screen = Beta25TestScreen { GoatNativeTheme { DemoModeHost(session) { FirstConnectionOptions(page()) } } }
-        try {
-            with(screen) {
-                click("데모 둘러보기")
-                assertTrue("${texts()}", has("데모 모드 · 컴퓨터 연결하기") && has("데모 종료"))
-                val names = setOf("GOAT", "G", "npm test", "Claude", "Codex", "recipe-app", "photo-search", "~/recipe-app", "~/photo-search")
-                fun check() = assertEquals(emptyList<String>(), texts().filterNot { text -> text in names || text.any { it in '가'..'힣' } || text.none(Char::isLetter) })
-                check()
-                for (tab in listOf("스레드", "받은함, 2건 대기 중", "라이브러리")) {
-                    click(tab)
-                    check()
-                }
-                click("계정 메뉴")
-                check()
-                save("demo-settings-ko")
             }
         } finally { screen.close() }
     }

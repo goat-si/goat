@@ -1,7 +1,5 @@
-// Post-fill secret fence bound to committed main-frame loaderId + navigation history entry id (R3-P1-1),
-// pre-fill evaluate taint across all live docs on (threadKey, origin) (R2-P1-2), per-(threadKey, origin)
-// serialization gate (R3-P2-2), host-only secret/login/card fill actions (S2-01 + R1-P2-1 + R3-P2-1),
-// and observation draft filtering (S2-04).
+// Post-fill secret fence (loaderId + historyEntryId), pre-fill evaluate taint, per-origin fill serialization,
+// host-only secret/login/card fill actions, and observation draft filtering.
 import { createHash } from "node:crypto";
 import type { DesktopPreviewTabState } from "../previewContracts.ts";
 import {
@@ -17,7 +15,7 @@ import type { ActionContext } from "./AutomationActions.ts";
 import { elementSubtree, frameOfNode } from "./observationSubtree.ts";
 
 const MAX_FILLED_SECRETS_PER_THREAD = 256;
-/** Values captures look for on every page. Past it no capture is taken until the app restarts. */
+/** Past this cap captures fail closed until restart. */
 const MAX_FILLED_VALUES = 4_096;
 
 const INTERACTIVE_ROLES: ReadonlySet<string> = new Set([
@@ -56,7 +54,6 @@ export function filterDraftElements<
   },
 >(
   elements: ReadonlyArray<T>,
-  /** scopeFrameId: the frame scopeNodeId is in (node ids repeat across processes); default: the first that has it. */
   opts: { readonly scopeNodeId?: number | null; readonly scopeFrameId?: string; readonly interactiveOnly?: boolean; readonly fullPage?: boolean },
 ): ReadonlyArray<T> {
   let out = elements;
@@ -81,8 +78,7 @@ export function filterDraftElements<
   return out;
 }
 
-/** observe({ query }) on the delivered observation (finalized and admitted as a whole, so masked first):
- * withheld elements never match name or text. */
+/** Applied after observation masking/admission; omitted elements never match name or text. */
 export function filterObservationByQuery<T extends { readonly elements: ReadonlyArray<{ readonly role: string; readonly name?: string | undefined; readonly text?: string | undefined; readonly omitted?: string | undefined }> }>(
   observation: T,
   query: { readonly text?: string; readonly role?: string; readonly name?: string } | undefined,
@@ -138,11 +134,9 @@ export interface SecretFence {
     readonly docs: ReadonlyArray<{ readonly runtimeTabId: string; readonly loaderId: string | null; readonly historyEntryId: number | null }>;
   }): void;
   hasTabFence(runtimeTabId: string): boolean;
-  /** Learns current doc's loaderId/historyEntryId symmetrically without mutating failClosed on read errors. */
   learnCurrentDoc(runtimeTabId: string, readDoc: DocIdentityReader): Promise<void>;
-  /** Called on tab close: removes all fence & taint state for this tab. */
   onTabClosed(runtimeTabId: string): void;
-  /** Called on guest_replaced: clears old guest's loaderIds & failClosed while preserving session historyEntryIds. */
+  /** Clears old guest's loaderIds/failClosed while preserving session historyEntryIds. */
   onGuestReplaced(runtimeTabId: string): void;
   isFenced(
     runtimeTabId: string,
@@ -165,13 +159,10 @@ export interface SecretFence {
     historyWired?: boolean,
   ): Promise<boolean>;
   secretsForThread(threadKey: string): ReadonlyArray<string>;
-  /** Every secret filled in any thread this session (the hibernation poster matches them all: fail closed). */
   allFilledSecrets(): ReadonlyArray<string>;
-  /** Called right before secrets are typed, so no capture can run between a value and its record. */
+  /** Called right before secrets are typed so no capture can race between fill and record. */
   beginFill(runtimeTabId: string, threadKey: string, origin: string, secrets: ReadonlyArray<string>): void;
-  /** What a filled secret keeps screened in captures, whatever the person's setting (captureRedactionPolicy.ts). */
   captureTaint(runtimeTabId: string, threadKey: string | undefined): CaptureTaint;
-  /** Fires synchronously whenever a new filled secret is registered so live recordings go private immediately. */
   onSecretsChanged(listener: () => void): () => void;
   clear(): void;
 }
@@ -187,11 +178,7 @@ function mergeDocRecord(
   for (const id of add.historyEntryIds) if (Number.isSafeInteger(id)) target.historyEntryIds.add(id);
 }
 
-/**
- * Evaluates whether a persistent fence/taint record currently applies to runtimeTabId without
- * deleting loaderIds or historyEntryIds (so bfcache restores and back/forward history returns re-engage it!),
- * and symmetrically learns new loaderIds (on historyEntryId match) and historyEntryIds (on loaderId match) (R4-P1-1, R5-P1-1).
- */
+/** Keeps loaderIds/historyEntryIds intact so bfcache/history returns re-engage the fence; learns pairs symmetrically. */
 async function isRecordCurrentlyActive(
   runtimeTabId: string,
   record: DocRecord,
@@ -230,10 +217,6 @@ function learnIntoRecord(record: DocRecord, current: DocIdentity): void {
 
 const originKey = (threadKey: string, origin: string): string => `${threadKey}\u0000${origin}`;
 
-/**
- * Tracks persistent post-fill fences (loaderIds + historyEntryIds), pre-fill evaluate taint across all
- * live docs on (threadKey, origin), per-(threadKey, origin) serialization gates, and bounded filled secrets.
- */
 export function createSecretFence(): SecretFence {
   const tabFences = new Map<string, TabFenceRecord>();
   const threadSecrets = new Map<string, Set<string>>();
@@ -546,11 +529,6 @@ function checkLiveOrigin(state: DesktopPreviewTabState, fallbackUrl: string | nu
   return null;
 }
 
-/**
- * The origin of the page a fill runs on, or why nothing may be typed. A field of the page itself must be on the
- * credential's origin. A field in an observed frame can belong to another one: hasProvenOrigin
- * (AutomationCredentialFill.ts) proves the origin of the document that holds it right before typing.
- */
 function fillPageOrigin(
   state: DesktopPreviewTabState,
   fallbackUrl: string | null,
@@ -561,20 +539,13 @@ function fillPageOrigin(
   return checkLiveOrigin(state, fallbackUrl, target.origin) ?? target.origin;
 }
 
-/**
- * Runs a fill while no script runs on the page (evaluate waits on the page's origin) or on the origin of the field's
- * frame. Every fill takes its gates in the same order, so two of them never wait for each other.
- */
+// Acquire gates in sorted order to avoid deadlocks when pageOrigin !== fieldOrigin.
 function withFillGates<T>(fence: SecretFence, threadKey: string, pageOrigin: string, fieldOrigin: string, work: () => Promise<T>): Promise<T> {
   const [first = pageOrigin, second] = [...new Set([pageOrigin, fieldOrigin])].sort();
   return fence.withOriginGate(threadKey, first, () =>
     second === undefined ? work() : fence.withOriginGate(threadKey, second, work, true), true);
 }
 
-/**
- * Whether a login fill may have put the password on the page. Only a fill that lists the username and nothing else is
- * known not to have (a sign-in page that asks for the password on its next step).
- */
 const mayHoldPassword = (outcome: { readonly delivery: string; readonly filledFields: ReadonlyArray<string> }): boolean =>
   outcome.delivery !== "none" && (outcome.filledFields.length === 0 || outcome.filledFields.some((field) => field !== "username"));
 
@@ -596,7 +567,6 @@ function mapFillStatus(
   return refusal("unavailable", "The secret fill could not be completed; try again.");
 }
 
-/** No target (the focused field), a node, or a node with the frame it was observed in; a frame alone names no field. */
 function isFillTarget(target: { readonly backendNodeId?: number; readonly frameId?: string }): boolean {
   if (target.backendNodeId === undefined) return target.frameId === undefined;
   if (!Number.isSafeInteger(target.backendNodeId) || target.backendNodeId <= 0) return false;

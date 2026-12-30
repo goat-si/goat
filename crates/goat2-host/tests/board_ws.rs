@@ -70,10 +70,6 @@ async fn harness() -> Harness {
     }
 }
 
-async fn connect(h: &Harness) -> Ws {
-    tokio_tungstenite::connect_async(&h.url).await.unwrap().0
-}
-
 async fn thread(h: &Harness, id: &str) -> ThreadId {
     h.host
         .command(
@@ -100,43 +96,101 @@ fn board_dirs(data: &Path) -> Vec<String> {
         .collect()
 }
 
-async fn send(ws: &mut Ws, frame: Value) {
-    ws.send(Message::text(frame.to_string())).await.unwrap();
+struct Session {
+    ws: Ws,
+    seen: Vec<Value>,
 }
 
-/// Frames until one matches; every frame read on the way is kept in `seen`.
-async fn until(
-    ws: &mut Ws,
-    seen: &mut Vec<Value>,
-    what: &str,
-    matches: impl Fn(&Value) -> bool,
-) -> Value {
-    tokio::time::timeout(Duration::from_secs(20), async {
-        loop {
-            let Some(Ok(message)) = ws.next().await else {
-                panic!("the connection closed while waiting for {what}");
-            };
-            let Message::Text(text) = message else {
-                continue;
-            };
-            let frame: Value = serde_json::from_str(&text).unwrap();
-            seen.push(frame.clone());
-            if matches(&frame) {
-                return frame;
+async fn connect(h: &Harness) -> Session {
+    Session {
+        ws: tokio_tungstenite::connect_async(&h.url).await.unwrap().0,
+        seen: Vec::new(),
+    }
+}
+
+fn action_frame(req: &str, action: Value) -> Value {
+    json!({"type":"board_action", "reqId":req, "clientRequestId":req, "action":action})
+}
+
+impl Session {
+    async fn send(&mut self, frame: Value) {
+        self.ws
+            .send(Message::text(frame.to_string()))
+            .await
+            .unwrap();
+    }
+
+    /// Frames until one matches; every frame read on the way is kept in `seen`.
+    async fn until(&mut self, what: &str, matches: impl Fn(&Value) -> bool) -> Value {
+        tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                let Some(Ok(message)) = self.ws.next().await else {
+                    panic!("the connection closed while waiting for {what}");
+                };
+                let Message::Text(text) = message else {
+                    continue;
+                };
+                let frame: Value = serde_json::from_str(&text).unwrap();
+                self.seen.push(frame.clone());
+                if matches(&frame) {
+                    return frame;
+                }
             }
-        }
-    })
-    .await
-    .unwrap_or_else(|_| panic!("timed out waiting for {what}; saw {seen:?}"))
+        })
+        .await
+        .unwrap_or_else(|_| panic!("timed out waiting for {what}; saw {:?}", self.seen))
+    }
+
+    async fn ask(&mut self, frame: Value) -> Value {
+        let req = frame["reqId"].as_str().unwrap().to_owned();
+        self.send(frame).await;
+        self.until(&req, |f| {
+            f["type"] == "command_result" && f["reqId"] == req.as_str()
+        })
+        .await
+    }
+
+    async fn host_status(&mut self) -> Value {
+        self.send(json!({"type": "subscribe_host_status", "subId": "hs"}))
+            .await;
+        self.until("host_status", |f| f["type"] == "host_status")
+            .await
+    }
+
+    async fn subscribe(&mut self, req: &str, board: &BoardId) -> Value {
+        self.ask(json!({"type":"subscribe_board", "reqId":req, "boardId":board}))
+            .await
+    }
+
+    async fn resume(&mut self, req: &str, board: &BoardId, after: u64, epoch: &str) -> Value {
+        self.ask(json!({"type":"subscribe_board", "reqId":req, "boardId":board, "afterSeq":after, "epoch":epoch})).await
+    }
+
+    async fn action(&mut self, req: &str, action: Value) -> Value {
+        self.ask(action_frame(req, action)).await
+    }
+
+    async fn join_thread(&mut self, req: &str, board: &BoardId, thread: &str) -> Value {
+        self.action(
+            req,
+            json!({"action":"join_thread", "boardId":board, "threadId":thread}),
+        )
+        .await
+    }
+
+    async fn await_event(&mut self, what: &str, seq: u64) {
+        self.until(what, |f| {
+            is_update(f, "event") && f["update"]["event"]["seq"] == seq
+        })
+        .await;
+    }
 }
 
-async fn ask(ws: &mut Ws, seen: &mut Vec<Value>, frame: Value) -> Value {
-    let req = frame["reqId"].as_str().unwrap().to_owned();
-    send(ws, frame).await;
-    until(ws, seen, &req, |f| {
-        f["type"] == "command_result" && f["reqId"] == req.as_str()
-    })
-    .await
+async fn watcher(h: &Harness, board: &BoardId) -> Session {
+    let mut watcher = connect(h).await;
+    let sub = watcher.subscribe("sub", board).await;
+    assert_eq!(sub["ok"], true, "{sub}");
+    watcher
 }
 
 fn event_seqs(seen: &[Value], board: &BoardId) -> Vec<u64> {
@@ -166,42 +220,41 @@ async fn create_board(h: &Harness, owner: &ThreadId) {
         .unwrap();
 }
 
-fn post_input(board: &BoardId, text: &str, key: &str) -> BoardPostInput {
-    serde_json::from_value(json!({
-        "boardId": board, "kind": "progress", "text": text, "clientRequestId": key
-    }))
-    .unwrap()
-}
-
 /// An agent's post through the board service, as the MCP router makes it.
 async fn agent_post(h: &Harness, owner: &ThreadId, board: &BoardId, text: &str, key: &str) -> u64 {
-    h.host
-        .board()
-        .service()
-        .post(
-            &BoardCaller::personal_thread(owner.clone()),
-            post_input(board, text, key),
-        )
-        .await
-        .unwrap()
-        .event
-        .seq
+    post_event(h, owner, board, "progress", text, key).await.seq
+}
+
+async fn post_event(
+    h: &Harness,
+    owner: &ThreadId,
+    board: &BoardId,
+    kind: &str,
+    text: &str,
+    key: &str,
+) -> goat2_contracts::BoardEvent {
+    let service = h.host.board().service();
+    let caller = BoardCaller::personal_thread(owner.clone());
+    let input: BoardPostInput = serde_json::from_value(json!({
+        "boardId": board, "kind": kind, "text": text, "clientRequestId": key
+    }))
+    .unwrap();
+    service.post(&caller, input).await.unwrap().event
+}
+
+async fn owner_board() -> (Harness, ThreadId, BoardId) {
+    let h = harness().await;
+    let owner = thread(&h, "owner").await;
+    let board = BoardId::for_owner(&owner);
+    create_board(&h, &owner).await;
+    (h, owner, board)
 }
 
 #[tokio::test]
 async fn host_status_advertises_board_ws() {
     let h = harness().await;
     let mut ws = connect(&h).await;
-    let mut seen = Vec::new();
-    send(
-        &mut ws,
-        json!({"type": "subscribe_host_status", "subId": "hs"}),
-    )
-    .await;
-    let status = until(&mut ws, &mut seen, "host_status", |f| {
-        f["type"] == "host_status"
-    })
-    .await;
+    let status = ws.host_status().await;
     assert_eq!(status["boardWs"], true, "{status}");
     assert_eq!(status["boardWsV2"], true, "{status}");
     assert_eq!(BOARD_WS_CAPABILITY, "board_ws/1");
@@ -213,25 +266,15 @@ async fn a_missing_board_is_watched_without_being_created_then_goes_live() {
     let owner = thread(&h, "owner").await;
     let board = BoardId::for_owner(&owner);
     let mut ws = connect(&h).await;
-    let mut seen = Vec::new();
 
-    let answer = ask(
-        &mut ws,
-        &mut seen,
-        json!({"type": "subscribe_board", "reqId": "sub", "boardId": board}),
-    )
-    .await;
+    let answer = ws.subscribe("sub", &board).await;
     assert_eq!(answer["ok"], true, "{answer}");
     let subscription = &answer["value"]["boardSubscription"];
     assert!(subscription.get("summary").is_none(), "{answer}");
     assert_eq!(subscription["afterSeq"], 0);
-    let summary = ask(
-        &mut ws,
-        &mut seen,
-        json!({"type": "board_action", "reqId": "sum", "clientRequestId": "sum",
-               "action": {"action": "summary", "boardId": board}}),
-    )
-    .await;
+    let summary = ws
+        .action("sum", json!({"action": "summary", "boardId": board}))
+        .await;
     assert_eq!(summary["ok"], true, "{summary}");
     assert!(
         summary["value"]["boardAction"].get("summary").is_none(),
@@ -245,45 +288,37 @@ async fn a_missing_board_is_watched_without_being_created_then_goes_live() {
     // The owner creates its board and an agent posts: both arrive live, in order, once.
     create_board(&h, &owner).await;
     let agent_seq = agent_post(&h, &owner, &board, "from the agent", "a1").await;
-    until(&mut ws, &mut seen, "the agent's post", |f| {
-        is_update(f, "event") && f["update"]["event"]["seq"] == agent_seq
-    })
-    .await;
+    ws.await_event("the agent's post", agent_seq).await;
     assert_eq!(
-        event_seqs(&seen, &board),
+        event_seqs(&ws.seen, &board),
         (1..=agent_seq).collect::<Vec<_>>()
     );
 
     // The person posts over the socket.
-    let posted = ask(
-        &mut ws,
-        &mut seen,
-        json!({"type": "board_action", "reqId": "p1", "clientRequestId": "p1",
-               "action": {"action": "post", "input": {"boardId": board, "kind": "instruction",
-                          "text": "from the person", "clientRequestId": "person-1"}}}),
-    )
-    .await;
+    let posted = ws
+        .action(
+            "p1",
+            json!({"action": "post", "input": {"boardId": board, "kind": "instruction",
+                          "text": "from the person", "clientRequestId": "person-1"}}),
+        )
+        .await;
     assert_eq!(posted["ok"], true, "{posted}");
     let result = &posted["value"]["boardAction"];
     assert_eq!(result["action"], "post");
     assert_eq!(result["result"]["event"]["author"]["kind"], "person");
     let person_seq = result["result"]["event"]["seq"].as_u64().unwrap();
-    until(&mut ws, &mut seen, "the person's post", |f| {
-        is_update(f, "event") && f["update"]["event"]["seq"] == person_seq
-    })
-    .await;
+    ws.await_event("the person's post", person_seq).await;
 
     // A plan edit over the socket arrives as a plan update.
-    let plan = ask(
-        &mut ws,
-        &mut seen,
-        json!({"type": "board_action", "reqId": "plan", "clientRequestId": "plan",
-               "action": {"action": "plan_update", "input": {"boardId": board, "expectedRevision": 0,
-                          "goal": {"title": "Ship", "line": "Merged and green"}, "outcomes": []}}}),
-    )
-    .await;
+    let plan = ws
+        .action(
+            "plan",
+            json!({"action": "plan_update", "input": {"boardId": board, "expectedRevision": 0,
+                          "goal": {"title": "Ship", "line": "Merged and green"}, "outcomes": []}}),
+        )
+        .await;
     assert_eq!(plan["ok"], true, "{plan}");
-    until(&mut ws, &mut seen, "the plan update", |f| {
+    ws.until("the plan update", |f| {
         is_update(f, "plan") && f["update"]["plan"]["revision"] == 1
     })
     .await;
@@ -299,7 +334,7 @@ async fn a_missing_board_is_watched_without_being_created_then_goes_live() {
         .plan_update(&BoardCaller::personal_thread(owner.clone()), input)
         .await
         .unwrap();
-    until(&mut ws, &mut seen, "the agent's plan update", |f| {
+    ws.until("the agent's plan update", |f| {
         is_update(f, "plan") && f["update"]["plan"]["revision"] == 2
     })
     .await;
@@ -311,44 +346,32 @@ async fn a_missing_board_is_watched_without_being_created_then_goes_live() {
         .tombstone(&BoardCaller::Person, &board)
         .await
         .unwrap();
-    until(&mut ws, &mut seen, "the tombstoned summary", |f| {
+    ws.until("the tombstoned summary", |f| {
         is_update(f, "summary") && f["update"]["summary"]["tombstoned"] == true
     })
     .await;
-    let seqs = event_seqs(&seen, &board);
+    let seqs = event_seqs(&ws.seen, &board);
     let mut sorted = seqs.clone();
     sorted.dedup();
     assert_eq!(seqs, sorted, "events arrive in order, each once: {seqs:?}");
 
     // Unsubscribed, nothing more arrives for the board.
-    let gone = ask(
-        &mut ws,
-        &mut seen,
-        json!({"type": "unsubscribe_board", "reqId": "unsub", "boardId": board}),
-    )
-    .await;
+    let gone = ws
+        .ask(json!({"type": "unsubscribe_board", "reqId": "unsub", "boardId": board}))
+        .await;
     assert_eq!(gone["ok"], true, "{gone}");
     assert_eq!(board_dirs(&h.data), vec![owner.as_str().to_owned()]);
 }
 
 #[tokio::test]
 async fn a_reconnect_resumes_after_its_cursor_and_lost_cursors_are_refused() {
-    let h = harness().await;
-    let owner = thread(&h, "owner").await;
-    let board = BoardId::for_owner(&owner);
-    create_board(&h, &owner).await;
+    let (h, owner, board) = owner_board().await;
     let mut last = 0;
     for n in 0..6 {
         last = agent_post(&h, &owner, &board, &format!("post {n}"), &format!("k{n}")).await;
     }
     let mut ws = connect(&h).await;
-    let mut seen = Vec::new();
-    let first = ask(
-        &mut ws,
-        &mut seen,
-        json!({"type": "subscribe_board", "reqId": "s1", "boardId": board}),
-    )
-    .await;
+    let first = ws.subscribe("s1", &board).await;
     let summary = &first["value"]["boardSubscription"]["summary"];
     let epoch = summary["epoch"].as_str().unwrap().to_owned();
     assert_eq!(summary["highWater"], last);
@@ -357,29 +380,16 @@ async fn a_reconnect_resumes_after_its_cursor_and_lost_cursors_are_refused() {
 
     // A new connection resumes after seq 3: it gets 4.. exactly once, then the live post.
     let mut ws = connect(&h).await;
-    let mut seen = Vec::new();
-    let resumed = ask(
-        &mut ws,
-        &mut seen,
-        json!({"type": "subscribe_board", "reqId": "s2", "boardId": board, "afterSeq": 3, "epoch": epoch}),
-    )
-    .await;
+    let resumed = ws.resume("s2", &board, 3, &epoch).await;
     assert_eq!(resumed["ok"], true, "{resumed}");
     let live = agent_post(&h, &owner, &board, "live", "live").await;
-    until(&mut ws, &mut seen, "the live post", |f| {
-        is_update(f, "event") && f["update"]["event"]["seq"] == live
-    })
-    .await;
-    assert_eq!(event_seqs(&seen, &board), (4..=live).collect::<Vec<_>>());
+    ws.await_event("the live post", live).await;
+    assert_eq!(event_seqs(&ws.seen, &board), (4..=live).collect::<Vec<_>>());
 
     // Another epoch and a cursor past the board's history are refused with the board's body.
-    let wrong = ask(
-        &mut ws,
-        &mut seen,
-        json!({"type": "subscribe_board", "reqId": "s3", "boardId": board, "afterSeq": 2,
-               "epoch": "00000000-0000-0000-0000-000000000000"}),
-    )
-    .await;
+    let wrong = ws
+        .resume("s3", &board, 2, "00000000-0000-0000-0000-000000000000")
+        .await;
     assert_eq!(wrong["ok"], false, "{wrong}");
     assert_eq!(wrong["error"]["reason"], "epoch_mismatch", "{wrong}");
     assert_eq!(wrong["error"]["details"]["code"], "epoch_mismatch");
@@ -390,12 +400,7 @@ async fn a_reconnect_resumes_after_its_cursor_and_lost_cursors_are_refused() {
         .await
         .unwrap()
         .unwrap();
-    let expired = ask(
-        &mut ws,
-        &mut seen,
-        json!({"type": "subscribe_board", "reqId": "s4", "boardId": board, "afterSeq": 1, "epoch": epoch}),
-    )
-    .await;
+    let expired = ws.resume("s4", &board, 1, &epoch).await;
     assert_eq!(expired["ok"], false, "{expired}");
     assert_eq!(expired["error"]["reason"], "cursor_expired", "{expired}");
     assert!(
@@ -414,16 +419,14 @@ async fn the_person_enrols_a_moved_thread_from_the_next_sequence_only() {
     let worker = thread(&h, "worker").await;
     let board = BoardId::for_owner(&owner);
     let mut ws = connect(&h).await;
-    let mut seen = Vec::new();
 
     // Moving the worker under the owner enrols nothing and creates no board.
-    let moved = ask(
-        &mut ws,
-        &mut seen,
-        json!({"type": "set_thread_parent", "reqId": "mv", "clientRequestId": "mv",
+    let moved = ws
+        .ask(
+            json!({"type": "set_thread_parent", "reqId": "mv", "clientRequestId": "mv",
                "threadId": worker, "parentThreadId": owner}),
-    )
-    .await;
+        )
+        .await;
     assert_eq!(moved["ok"], true, "{moved}");
     assert!(board_dirs(&h.data).is_empty(), "a move creates no board");
 
@@ -431,18 +434,24 @@ async fn the_person_enrols_a_moved_thread_from_the_next_sequence_only() {
     create_board(&h, &owner).await;
     agent_post(&h, &owner, &board, "before the join", "b1").await;
     let high_water = agent_post(&h, &owner, &board, "still before", "b2").await;
-    let joined = ask(
-        &mut ws,
-        &mut seen,
-        json!({"type": "board_action", "reqId": "join", "clientRequestId": "join",
-               "action": {"action": "join_thread", "boardId": board, "alias":"shipper", "threadId": worker}}),
-    )
-    .await;
+    let joined = ws
+        .action(
+            "join",
+            json!({
+                "action": "join_thread", "boardId": board, "alias":"shipper", "threadId": worker
+            }),
+        )
+        .await;
     assert_eq!(joined["ok"], true, "{joined}");
     let membership = &joined["value"]["boardAction"]["result"]["membership"];
     assert_eq!(membership["origin"], "explicit_join");
     assert_eq!(membership["alias"], "shipper");
-    let listed = ask(&mut ws,&mut seen,json!({"type":"board_action","reqId":"members","clientRequestId":"members","action":{"action":"members","input":{"boardId":board}}})).await;
+    let listed = ws
+        .action(
+            "members",
+            json!({"action":"members","input":{"boardId":board}}),
+        )
+        .await;
     let roster = &listed["value"]["boardAction"]["result"]["roster"];
     let row = roster
         .as_array()
@@ -478,13 +487,12 @@ async fn the_person_enrols_a_moved_thread_from_the_next_sequence_only() {
     );
 
     // The worker's boards list the one it joined.
-    let listed = ask(
-        &mut ws,
-        &mut seen,
-        json!({"type": "board_action", "reqId": "list", "clientRequestId": "list",
-               "action": {"action": "list_for_thread", "threadId": worker}}),
-    )
-    .await;
+    let listed = ws
+        .action(
+            "list",
+            json!({"action": "list_for_thread", "threadId": worker}),
+        )
+        .await;
     let boards = &listed["value"]["boardAction"]["result"]["boards"];
     assert_eq!(boards.as_array().map(Vec::len), Some(1), "{listed}");
     assert_eq!(boards[0]["summary"]["boardId"], board.as_str());
@@ -492,32 +500,19 @@ async fn the_person_enrols_a_moved_thread_from_the_next_sequence_only() {
     // A board the owner never made is created by the join; an unknown thread is refused.
     let second = thread(&h, "second").await;
     let second_board = BoardId::for_owner(&second);
-    let lazy = ask(
-        &mut ws,
-        &mut seen,
-        json!({"type": "board_action", "reqId": "lazy", "clientRequestId": "lazy",
-               "action": {"action": "join_thread", "boardId": second_board, "threadId": worker}}),
-    )
-    .await;
+    let lazy = ws.join_thread("lazy", &second_board, worker.as_str()).await;
     assert_eq!(lazy["ok"], true, "{lazy}");
     assert!(board_dirs(&h.data).contains(&second.as_str().to_owned()));
-    let unknown = ask(
-        &mut ws,
-        &mut seen,
-        json!({"type": "board_action", "reqId": "nope", "clientRequestId": "nope",
-               "action": {"action": "join_thread", "boardId": board, "threadId": "thr_missing"}}),
-    )
-    .await;
+    let unknown = ws.join_thread("nope", &board, "thr_missing").await;
     assert_eq!(unknown["ok"], false, "{unknown}");
     assert_eq!(unknown["error"]["reason"], "not_found");
     // The person is not a thread: a plain join is refused.
-    let plain = ask(
-        &mut ws,
-        &mut seen,
-        json!({"type": "board_action", "reqId": "plain", "clientRequestId": "plain",
-               "action": {"action": "join", "input": {"boardId": board}}}),
-    )
-    .await;
+    let plain = ws
+        .action(
+            "plain",
+            json!({"action": "join", "input": {"boardId": board}}),
+        )
+        .await;
     assert_eq!(plain["error"]["reason"], "forbidden", "{plain}");
 }
 
@@ -548,20 +543,14 @@ async fn membership_boundary_join_checks_both_threads_lineage_before_creating_bo
     });
     store.create(&worker, created).unwrap();
     let mut ws = connect(&h).await;
-    let mut seen = Vec::new();
     for (req, owner, member) in [
         ("member", &personal, &worker),
         ("owner", &worker, &personal),
         ("external", &worker, &channel),
     ] {
-        let answer = ask(
-            &mut ws,
-            &mut seen,
-            json!({"type": "board_action", "reqId": req, "clientRequestId": req,
-                   "action": {"action": "join_thread", "boardId": BoardId::for_owner(owner),
-                              "threadId": member}}),
-        )
-        .await;
+        let answer = ws
+            .join_thread(req, &BoardId::for_owner(owner), member.as_str())
+            .await;
         if member == &channel {
             assert_eq!(answer["ok"], true, "{answer}");
             assert_eq!(
@@ -576,14 +565,9 @@ async fn membership_boundary_join_checks_both_threads_lineage_before_creating_bo
 
     // A board created with a stale personal partition must not admit the external worker.
     create_board(&h, &channel).await;
-    let stale = ask(
-        &mut ws,
-        &mut seen,
-        json!({"type": "board_action", "reqId": "stale", "clientRequestId": "stale",
-               "action": {"action": "join_thread", "boardId": BoardId::for_owner(&channel),
-                          "threadId": worker}}),
-    )
-    .await;
+    let stale = ws
+        .join_thread("stale", &BoardId::for_owner(&channel), worker.as_str())
+        .await;
     assert_eq!(stale["error"]["reason"], "forbidden", "{stale}");
 }
 
@@ -593,56 +577,43 @@ fn paired_phones_read_and_act_on_boards_by_scope() {
     let subscribe = frame(json!({"type": "subscribe_board", "reqId": "s", "boardId": "brd_thr_a"}));
     let unsubscribe =
         frame(json!({"type": "unsubscribe_board", "reqId": "u", "boardId": "brd_thr_a"}));
-    let read = frame(
-        json!({"type": "board_action", "reqId": "r", "clientRequestId": "r",
-        "action": {"action": "read", "input": {"boardId": "brd_thr_a"}}}),
-    );
-    let post = frame(
-        json!({"type": "board_action", "reqId": "p", "clientRequestId": "p",
-        "action": {"action": "post", "input": {"boardId": "brd_thr_a", "kind": "progress",
-                   "text": "hi", "clientRequestId": "k"}}}),
-    );
-    let join = frame(
-        json!({"type": "board_action", "reqId": "j", "clientRequestId": "j",
-        "action": {"action": "join_thread", "boardId": "brd_thr_a", "threadId": "thr_b"}}),
-    );
-    let resolve = frame(
-        json!({"type": "board_action", "reqId": "a", "clientRequestId": "a",
-        "action": {"action": "ack", "input": {"boardId": "brd_thr_a", "eventId": "bev_1", "state": "resolved"}}}),
-    );
-    assert_eq!(
-        phone_frame_policy(&resolve),
-        PhoneFramePolicy::Scope("orchestration:operate")
-    );
-    assert_eq!(
-        phone_frame_policy(&subscribe),
-        PhoneFramePolicy::Scope("orchestration:read")
-    );
-    assert_eq!(
-        phone_frame_policy(&unsubscribe),
-        PhoneFramePolicy::SessionControl
-    );
-    assert_eq!(
-        phone_frame_policy(&read),
-        PhoneFramePolicy::Scope("orchestration:read")
-    );
-    assert_eq!(
-        phone_frame_policy(&post),
-        PhoneFramePolicy::Scope("orchestration:operate")
-    );
-    assert_eq!(
-        phone_frame_policy(&join),
-        PhoneFramePolicy::Scope("orchestration:operate")
-    );
+    let read = frame(action_frame(
+        "r",
+        json!({"action": "read", "input": {"boardId": "brd_thr_a"}}),
+    ));
+    let post = frame(action_frame(
+        "p",
+        json!({"action": "post", "input": {"boardId": "brd_thr_a", "kind": "progress",
+                   "text": "hi", "clientRequestId": "k"}}),
+    ));
+    let join = frame(action_frame(
+        "j",
+        json!({"action": "join_thread", "boardId": "brd_thr_a", "threadId": "thr_b"}),
+    ));
+    let resolve = frame(action_frame(
+        "a",
+        json!({"action": "ack", "input": {"boardId": "brd_thr_a", "eventId": "bev_1", "state": "resolved"}}),
+    ));
+    for (frame, policy) in [
+        (&resolve, PhoneFramePolicy::Scope("orchestration:operate")),
+        (&subscribe, PhoneFramePolicy::Scope("orchestration:read")),
+        (&unsubscribe, PhoneFramePolicy::SessionControl),
+        (&read, PhoneFramePolicy::Scope("orchestration:read")),
+        (&post, PhoneFramePolicy::Scope("orchestration:operate")),
+        (&join, PhoneFramePolicy::Scope("orchestration:operate")),
+    ] {
+        assert_eq!(phone_frame_policy(frame), policy);
+    }
     let owner = goat2_contracts::AUTH_STANDARD_CLIENT_SCOPES;
     for frame in [&subscribe, &unsubscribe, &read, &post, &join] {
         assert!(phone_frame_allowed_for_scopes(frame, owner), "{frame:?}");
     }
     let reader = ["orchestration:read"];
     for op in ["list", "archive", "create", "subscribe", "unsubscribe"] {
-        let channel = frame(
-            json!({"type":"board_action","reqId":"ch","clientRequestId":"ch","action":{"action":"channel","input":{"boardId":"brd_thr_a","op":op,"channel":"release"}}}),
-        );
+        let channel = frame(action_frame(
+            "ch",
+            json!({"action":"channel","input":{"boardId":"brd_thr_a","op":op,"channel":"release"}}),
+        ));
         assert_eq!(
             phone_frame_allowed_for_scopes(&channel, &reader),
             op == "list"
@@ -666,32 +637,23 @@ fn paired_phones_read_and_act_on_boards_by_scope() {
 
 #[tokio::test]
 async fn channels_precede_events_only_on_v2_watches() {
-    let h = harness().await;
-    let owner = thread(&h, "owner").await;
-    let board = BoardId::for_owner(&owner);
-    create_board(&h, &owner).await;
+    let (h, owner, board) = owner_board().await;
     let mut ws = connect(&h).await;
-    let mut seen = Vec::new();
-    let reply = ask(&mut ws, &mut seen, json!({"type":"board_action","reqId":"ch","clientRequestId":"ch","action":{"action":"channel","input":{"boardId":board,"op":"create","channel":"release"}}})).await;
+    let reply = ws
+        .action(
+            "ch",
+            json!({"action":"channel","input":{"boardId":board,"op":"create","channel":"release"}}),
+        )
+        .await;
     assert_eq!(reply["ok"], true, "{reply}");
-    let plan = ask(
-        &mut ws,
-        &mut seen,
-        json!({
-            "type": "board_action",
-            "reqId": "plan",
-            "clientRequestId": "plan",
-            "action": {
-                "action": "plan_update",
-                "input": {
-                    "boardId": board,
-                    "expectedRevision": 0,
-                    "outcomes": [{"id": "o1", "text": "ship", "channel": "release", "members": ["@owner"]}]
-                }
-            }
-        }),
-    )
-    .await;
+    let plan = ws.action("plan", json!({
+        "action": "plan_update",
+        "input": {
+            "boardId": board,
+            "expectedRevision": 0,
+            "outcomes": [{"id": "o1", "text": "ship", "channel": "release", "members": ["@owner"]}]
+        }
+    })).await;
     assert_eq!(plan["ok"], true, "{plan}");
     let epoch = h
         .host
@@ -704,40 +666,36 @@ async fn channels_precede_events_only_on_v2_watches() {
     let seq = agent_post(&h, &owner, &board, "ready", "p1").await;
     for v2 in [false, true] {
         let mut ws = connect(&h).await;
-        let mut seen = Vec::new();
-        let sub = ask(&mut ws,&mut seen,json!({"type":"subscribe_board","reqId":"sub","boardId":board,"afterSeq":0,"epoch":epoch,"v2":v2})).await;
+        let sub = ws.ask(json!({"type":"subscribe_board","reqId":"sub","boardId":board,"afterSeq":0,"epoch":epoch,"v2":v2})).await;
         assert_eq!(sub["ok"], true, "{sub}");
-        until(&mut ws, &mut seen, "catch up", |f| {
+        ws.until("catch up", |f| {
             is_update(f, "summary") && f["update"]["summary"]["highWater"] == seq
         })
         .await;
-        let plan_update = seen
+        let plan_update = ws
+            .seen
             .iter()
             .find(|f| is_update(f, "plan"))
             .expect("plan update sent during catch-up");
         let plan_outcome = &plan_update["update"]["plan"]["outcomes"][0];
         assert_eq!(plan_outcome.get("channel").is_some(), v2, "{plan_update}");
         assert_eq!(plan_outcome.get("members").is_some(), v2, "{plan_update}");
-        let plan_read = ask(
-            &mut ws,
-            &mut seen,
-            json!({"type":"board_action","reqId":"pr","clientRequestId":"pr","action":{"action":"plan_read","input":{"boardId":board}}}),
-        )
-        .await;
+        let plan_read = ws
+            .action(
+                "pr",
+                json!({"action":"plan_read","input":{"boardId":board}}),
+            )
+            .await;
         let read_outcome = &plan_read["value"]["boardAction"]["result"]["plan"]["outcomes"][0];
         assert_eq!(read_outcome.get("channel").is_some(), v2, "{plan_read}");
         assert_eq!(read_outcome.get("members").is_some(), v2, "{plan_read}");
         if !v2 {
             // A legacy client saving stripped outcomes plus a new one must preserve existing v2
             // outcome channel/members rather than overwriting them with defaults.
-            let updated = ask(
-                &mut ws,
-                &mut seen,
-                json!({
-                    "type": "board_action",
-                    "reqId": "v1-plan-edit",
-                    "clientRequestId": "v1-plan-edit",
-                    "action": {
+            let updated = ws
+                .action(
+                    "v1-plan-edit",
+                    json!({
                         "action": "plan_update",
                         "input": {
                             "boardId": board,
@@ -747,10 +705,9 @@ async fn channels_precede_events_only_on_v2_watches() {
                                 {"id": "o2", "text": "added by v1"}
                             ]
                         }
-                    }
-                }),
-            )
-            .await;
+                    }),
+                )
+                .await;
             assert_eq!(updated["ok"], true, "{updated}");
             let stored = h
                 .host
@@ -766,93 +723,52 @@ async fn channels_precede_events_only_on_v2_watches() {
             assert_eq!(stored.plan.outcomes[0].channel.as_deref(), Some("release"));
             assert_eq!(stored.plan.outcomes[0].members, vec!["@owner"]);
         }
+        let seen = &ws.seen;
         let channel = seen.iter().position(|f| is_update(f, "channels"));
         assert_eq!(channel.is_some(), v2, "{seen:?}");
         if let Some(i) = channel {
             assert!(i < seen.iter().position(|f| is_update(f, "event")).unwrap());
             assert_eq!(seen[i]["update"]["channels"][0]["name"], "release");
-            let archived = ask(&mut ws,&mut seen,json!({"type":"board_action","reqId":"archive","clientRequestId":"archive","action":{"action":"channel","input":{"boardId":board,"op":"archive","channel":"release"}}})).await;
+            let archived = ws.action("archive", json!({"action":"channel","input":{"boardId":board,"op":"archive","channel":"release"}})).await;
             assert_eq!(archived["ok"], true, "{archived}");
-            if !seen
+            if !ws
+                .seen
                 .iter()
                 .any(|f| is_update(f, "channels") && f["update"]["revision"] == 2)
             {
-                until(&mut ws, &mut seen, "archive", |f| {
+                ws.until("archive", |f| {
                     is_update(f, "channels") && f["update"]["revision"] == 2
                 })
                 .await;
             }
-            assert!(seen.iter().any(
+            assert!(ws.seen.iter().any(
                 |f| is_update(f, "channels") && f["update"]["channels"][0]["archived"] == true
             ));
         }
     }
 }
 
-fn blocked_input(board: &BoardId, text: &str, key: &str) -> BoardPostInput {
-    serde_json::from_value(json!({
-        "boardId": board, "kind": "blocked", "text": text, "clientRequestId": key
-    }))
-    .unwrap()
-}
-
 #[tokio::test]
 async fn the_person_resolves_a_needs_you_item_and_watchers_and_reloads_see_it() {
-    let h = harness().await;
-    let owner = thread(&h, "owner").await;
-    let board = BoardId::for_owner(&owner);
-    create_board(&h, &owner).await;
+    let (h, owner, board) = owner_board().await;
     let mut status_ws = connect(&h).await;
-    let mut status_seen = Vec::new();
-    send(
-        &mut status_ws,
-        json!({"type": "subscribe_host_status", "subId": "hs"}),
-    )
-    .await;
-    let status = until(&mut status_ws, &mut status_seen, "host_status", |f| {
-        f["type"] == "host_status"
-    })
-    .await;
+    let status = status_ws.host_status().await;
     assert_eq!(status["boardResolve"], true, "{status}");
 
-    let blocked = h
-        .host
-        .board()
-        .service()
-        .post(
-            &BoardCaller::personal_thread(owner.clone()),
-            blocked_input(&board, "need the staging key", "b1"),
-        )
-        .await
-        .unwrap()
-        .event;
+    let blocked = post_event(&h, &owner, &board, "blocked", "need the staging key", "b1").await;
     // A watcher (another window) subscribed before the resolve.
-    let mut watcher = connect(&h).await;
-    let mut watched = Vec::new();
-    let sub = ask(
-        &mut watcher,
-        &mut watched,
-        json!({"type": "subscribe_board", "reqId": "sub", "boardId": board}),
-    )
-    .await;
-    assert_eq!(sub["ok"], true, "{sub}");
+    let mut watcher = watcher(&h, &board).await;
 
     let mut ws = connect(&h).await;
-    let mut seen = Vec::new();
-    let read_only = ask(&mut ws, &mut seen, json!({"type": "board_action", "reqId": "r0", "clientRequestId": "r0",
-        "action": {"action": "ack", "input": {"boardId": board, "eventId": blocked.event_id, "state": "read"}}})).await;
+    let read_only = ws.action("r0", json!({"action": "ack", "input": {"boardId": board, "eventId": blocked.event_id, "state": "read"}})).await;
     assert_eq!(read_only["ok"], false, "{read_only}");
     assert_eq!(read_only["error"]["reason"], "invalid_input", "{read_only}");
-    let resolved = ask(&mut ws, &mut seen, json!({"type": "board_action", "reqId": "r1", "clientRequestId": "r1",
-        "action": {"action": "ack", "input": {"boardId": board, "eventId": blocked.event_id, "state": "resolved"}}})).await;
+    let resolved = ws.action("r1", json!({"action": "ack", "input": {"boardId": board, "eventId": blocked.event_id, "state": "resolved"}})).await;
     assert_eq!(resolved["ok"], true, "{resolved}");
     let receipt = &resolved["value"]["boardAction"]["result"]["receipt"];
     assert_eq!(receipt["state"], "resolved", "{resolved}");
 
-    let pushed = until(&mut watcher, &mut watched, "receipt", |f| {
-        is_update(f, "receipt")
-    })
-    .await;
+    let pushed = watcher.until("receipt", |f| is_update(f, "receipt")).await;
     assert_eq!(
         pushed["update"]["receipt"]["eventId"],
         blocked.event_id.as_str(),
@@ -861,13 +777,9 @@ async fn the_person_resolves_a_needs_you_item_and_watchers_and_reloads_see_it() 
     assert_eq!(pushed["update"]["receipt"]["state"], "resolved", "{pushed}");
 
     // A reload (a fresh read by the person) carries the resolution.
-    let read = ask(
-        &mut ws,
-        &mut seen,
-        json!({"type": "board_action", "reqId": "rd", "clientRequestId": "rd",
-        "action": {"action": "read", "input": {"boardId": board}}}),
-    )
-    .await;
+    let read = ws
+        .action("rd", json!({"action": "read", "input": {"boardId": board}}))
+        .await;
     let receipts = &read["value"]["boardAction"]["result"]["resolvedReceipts"];
     assert_eq!(receipts[0]["eventId"], blocked.event_id.as_str(), "{read}");
     assert_eq!(receipts[0]["state"], "resolved", "{read}");
@@ -875,31 +787,13 @@ async fn the_person_resolves_a_needs_you_item_and_watchers_and_reloads_see_it() 
 
 #[tokio::test]
 async fn a_watcher_always_gets_the_event_before_its_receipt() {
-    let h = harness().await;
-    let owner = thread(&h, "owner").await;
-    let board = BoardId::for_owner(&owner);
-    create_board(&h, &owner).await;
-    let mut watcher = connect(&h).await;
-    let mut watched = Vec::new();
-    let sub = ask(
-        &mut watcher,
-        &mut watched,
-        json!({"type": "subscribe_board", "reqId": "sub", "boardId": board}),
-    )
-    .await;
-    assert_eq!(sub["ok"], true, "{sub}");
+    let (h, owner, board) = owner_board().await;
+    let mut watcher = watcher(&h, &board).await;
     let service = h.host.board().service();
     let mut last = String::new();
     // Each post is resolved right away, so a receipt often lands while the watcher is mid catch-up.
     for i in 0..20 {
-        let event = service
-            .post(
-                &BoardCaller::personal_thread(owner.clone()),
-                blocked_input(&board, "blocked", &format!("b{i}")),
-            )
-            .await
-            .unwrap()
-            .event;
+        let event = post_event(&h, &owner, &board, "blocked", "blocked", &format!("b{i}")).await;
         let input = serde_json::from_value(json!({
             "boardId": board, "eventId": event.event_id, "state": "resolved"
         }))
@@ -907,12 +801,14 @@ async fn a_watcher_always_gets_the_event_before_its_receipt() {
         service.ack(&BoardCaller::Person, input).await.unwrap();
         last = event.event_id.as_str().to_owned();
     }
-    until(&mut watcher, &mut watched, "the last receipt", |f| {
-        is_update(f, "receipt") && f["update"]["receipt"]["eventId"] == last.as_str()
-    })
-    .await;
+    watcher
+        .until("the last receipt", |f| {
+            is_update(f, "receipt") && f["update"]["receipt"]["eventId"] == last.as_str()
+        })
+        .await;
     let mut sent = std::collections::HashSet::new();
-    for frame in &watched {
+    let watched = &watcher.seen;
+    for frame in watched {
         if is_update(frame, "event") {
             sent.insert(
                 frame["update"]["event"]["eventId"]

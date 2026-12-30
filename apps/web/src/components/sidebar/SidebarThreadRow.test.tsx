@@ -1,14 +1,6 @@
 // @vitest-environment jsdom
-import fs from "node:fs";
-import path from "node:path";
-import { act, createElement } from "react";
-import { createRoot, type Root } from "react-dom/client";
+import { installSidebarDom, offlineSidebarClient, sidebarListProps, sidebarRoot, sidebarTree } from "../../sidebar/__tests__/sidebarFixtures.tsx";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { HostClient } from "../../host/client.ts";
-import { HostProvider } from "../../host/HostProvider.tsx";
-import { memoryStorage } from "../../host/outbox.ts";
-import { OfflineTransport } from "../../host/transport.ts";
-import { V1I18n } from "../../i18n.tsx";
 import { clearThreadSidebarSearch } from "../../sidebar/ThreadSidebarHeader.tsx";
 import { ThreadSidebarList, type ThreadSidebarListProps } from "../../sidebar/ThreadSidebarList.tsx";
 import { type Goat2SidebarCard } from "../../sidebar/cardShell.ts";
@@ -46,90 +38,17 @@ function makeCard(
 
 let cleanup: (() => void) | null = null;
 
-function installJsdomMocks() {
-  Object.defineProperty(window, "matchMedia", {
-    configurable: true,
-    writable: true,
-    value: () => ({
-      matches: false,
-      media: "",
-      onchange: null,
-      addListener: () => {},
-      removeListener: () => {},
-      addEventListener: () => {},
-      removeEventListener: () => {},
-      dispatchEvent: () => false,
-    }),
-  });
-  (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = class {
-    observe() {}
-    unobserve() {}
-    disconnect() {}
-  };
-  Element.prototype.getAnimations = () => [];
-  Element.prototype.scrollIntoView = () => {};
-}
-
 function mountSidebar(
   cards: Record<string, Goat2SidebarCard>,
   activeThreadId: string | null = null,
+  providers: ThreadSidebarListProps["providers"] = null,
 ) {
-  const container = document.createElement("div");
-  document.body.appendChild(container);
-  const root: Root = createRoot(container);
-  const noop = () => {};
-  const client = new HostClient(new OfflineTransport(), {
-    outbox: memoryStorage(),
-    cache: null,
-    demo: null,
-  });
-  const props: ThreadSidebarListProps = {
-    cards,
-    activeThreadId,
-    foldOpen: true,
-    onFoldOpenChange: noop,
-    snoozedOpen: false,
-    onSnoozedOpenChange: noop,
-    onOpenThread: noop,
-    onPin: noop,
-    onUnpin: noop,
-    onReorderPinned: async () => true,
-    onRename: noop,
-    onSettle: noop,
-    onUnsettle: noop,
-    onSnooze: noop,
-    onUnsnooze: noop,
-    onSetAutoSettle: noop,
-    onArchive: noop,
-    onRegenerateTitle: noop,
-    onDelete: noop,
-    onError: noop,
-    onMarkThreadsRead: async () => new Set<string>(),
-    providers: null,
-  } as ThreadSidebarListProps;
-
-  act(() => {
-    root.render(
-      createElement(
-        V1I18n,
-        null,
-        createElement(
-          HostProvider as import("react").ComponentType<
-            Omit<import("react").ComponentProps<typeof HostProvider>, "children"> & {
-              children?: import("react").ReactNode;
-            }
-          >,
-          { value: { client, now: () => new Date(), desktop: false, build: null } },
-          createElement(ThreadSidebarList, props),
-        ),
-      ),
-    );
-  });
-
+  const { container, render, unmount } = sidebarRoot();
+  const client = offlineSidebarClient();
+  const props = sidebarListProps({ cards, activeThreadId, providers });
+  render(sidebarTree(client, <ThreadSidebarList {...props} />, () => new Date()));
   cleanup = () => {
-    act(() => root.unmount());
-    client.close();
-    container.remove();
+    unmount(() => client.close());
     cleanup = null;
   };
   return container;
@@ -137,7 +56,7 @@ function mountSidebar(
 
 describe("Phase 05 SidebarThreadRow keycap and INV-08 4-state separation", () => {
   beforeEach(() => {
-    installJsdomMocks();
+    installSidebarDom("replace");
     window.localStorage.clear();
     clearThreadSidebarSearch();
     setSidebarRowLayout("two-line");
@@ -288,22 +207,91 @@ describe("Phase 05 SidebarThreadRow keycap and INV-08 4-state separation", () =>
     expect(doneSlim.querySelector('[data-row-status-icon="done"]')).toBeNull();
   });
 
-  it("removes drag ghost gradients in SidebarThreadRow and hides the settled header hairline in sidebar.css", () => {
-    const rowSrc = fs.readFileSync(path.join(import.meta.dirname, "SidebarThreadRow.tsx"), "utf8");
-    expect(rowSrc).not.toContain("bg-linear-to-b");
-    expect(rowSrc).not.toContain("light:ring-1");
-    expect(rowSrc).not.toContain("bg-info");
+  it("renders provider icons for remote threads with numbered accounts (antigravity-3, codex-2, claude-2) not in local catalog", () => {
+    const localProviders: NonNullable<ThreadSidebarListProps["providers"]> = [
+      { instanceId: "antigravity", driver: "antigravity", displayName: "Antigravity", enabled: true },
+      { instanceId: "codex", driver: "codex", displayName: "Codex", enabled: true },
+    ];
+    const remoteMachine = { nodeId: "lidge-node", name: "lidge" };
+    const cards: Record<string, Goat2SidebarCard> = {
+      "local-ag": makeCard("local-ag", "Local Antigravity", {
+        engine: {
+          providerInstanceId: "antigravity",
+          modelSelection: { instanceId: "antigravity", model: "gemini-4-neon" },
+          runtimeMode: "full-access",
+          cwd: "/Users/dev/goat2",
+        },
+      }),
+      "lidge-node:remote-ag-3": makeCard("remote-ag-3", "DEEP-PERF-6", {
+        machine: remoteMachine,
+        status: "running",
+        engine: {
+          providerInstanceId: "antigravity-3",
+          modelSelection: { instanceId: "antigravity-3", model: "gemini-4-neon" },
+          runtimeMode: "full-access",
+          cwd: "/home/dev/goat2",
+        },
+      }),
+      "lidge-node:remote-ag-2": makeCard("remote-ag-2", "DEEP-PERF-5", {
+        machine: remoteMachine,
+        status: "running",
+        engine: {
+          providerInstanceId: "antigravity-2",
+          modelSelection: { instanceId: "antigravity-2", model: "gemini-4-carbon" },
+          runtimeMode: "full-access",
+          cwd: "/home/dev/goat2",
+        },
+      }),
+      "lidge-node:remote-codex-2": makeCard("remote-codex-2", "Remote Codex 2", {
+        machine: remoteMachine,
+        engine: {
+          providerInstanceId: "codex-2",
+          modelSelection: { instanceId: "codex-2", model: "gpt-6.1-sol" },
+          runtimeMode: "full-access",
+          cwd: "/home/dev/goat2",
+        },
+      }),
+      "lidge-node:remote-claude-2": makeCard("remote-claude-2", "Remote Claude 2", {
+        machine: remoteMachine,
+        engine: {
+          providerInstanceId: "claude-2",
+          modelSelection: { instanceId: "claude-2", model: "claude-opus-5-5" },
+          runtimeMode: "full-access",
+          cwd: "/home/dev/goat2",
+        },
+      }),
+      "lidge-node:remote-custom-ag": makeCard("remote-custom-ag", "Remote Custom Antigravity", {
+        machine: remoteMachine,
+        engine: {
+          providerInstanceId: "work-remote",
+          modelSelection: { instanceId: "work-remote", model: "gemini-4-neon" },
+          runtimeMode: "full-access",
+          cwd: "/home/dev/goat2",
+        },
+      }),
+    };
 
-    const sidebarCss = fs.readFileSync(
-      path.resolve(import.meta.dirname, "../../sidebar/sidebar.css"),
-      "utf8",
-    );
-    expect(sidebarCss).toContain('[data-testid="sidebar-settled-header"] button > span[aria-hidden].h-px');
-    expect(sidebarCss).toContain("visibility: hidden;");
-    // One selected row in every list: a fill, no white keycap (DESIGN.md §2.3).
-    expect(sidebarCss).toMatch(/\[aria-current="page"\] \{\s*background-color: var\(--surface-row-selected\);\s*\}/);
-    expect(sidebarCss).not.toContain("--surface-row-active");
-    expect(sidebarCss).toContain("border-radius: var(--radius-row);");
-    expect(sidebarCss).toContain("background-color: var(--signal-unread);");
+    const container = mountSidebar(cards, null, localProviders);
+    const localRow = container.querySelector<HTMLElement>('[data-sidebar-row$=":local-ag"]')!;
+    const localSvgPath = localRow.querySelector('[role="img"] svg path')?.getAttribute("d");
+    expect(localSvgPath).toBeTruthy();
+
+    for (const [id, expectedLabel] of [
+      ["remote-ag-3", "Antigravity 3"],
+      ["remote-ag-2", "Antigravity 2"],
+      ["remote-codex-2", "Codex 2"],
+      ["remote-claude-2", "Claude 2"],
+      ["remote-custom-ag", "Work Remote"],
+    ] as const) {
+      const row = container.querySelector<HTMLElement>(`[data-sidebar-row$=":${id}"]`)!;
+      expect(row, id).not.toBeNull();
+      const img = row.querySelector<HTMLElement>('[role="img"]');
+      expect(img, `provider icon missing on ${id}`).not.toBeNull();
+      expect(img?.getAttribute("aria-label"), id).toBe(expectedLabel);
+      expect(img?.querySelector("svg"), `svg missing on ${id}`).not.toBeNull();
+      if (id.includes("ag")) {
+        expect(img?.querySelector("svg path")?.getAttribute("d"), id).toBe(localSvgPath);
+      }
+    }
   });
 });

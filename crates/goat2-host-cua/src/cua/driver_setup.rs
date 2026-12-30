@@ -1,18 +1,9 @@
-//! Why computer use has no driver on this host, and the one explicit way to install it (#4145,
-//! #4147).
+//! [DriverMissingCause] supplies package-specific recovery for `computer_use_driver_missing`. All
+//! causes mean nothing was sent.
 //!
-//! [DriverMissingCause] turns "no driver resolved" into a typed cause with a fixed,
-//! platform-specific next step that works for the package this host actually runs (a GOAT 2
-//! desktop app, a server archive, an unpackaged build). Every cause keeps the
-//! `computer_use_driver_missing` code and the same nothing-sent semantics; only the explanation
-//! and next step differ.
-//!
-//! [install_pinned_driver] is what `goat2 computer-use install-driver` runs on the host itself:
-//! the pinned, SHA-256 verified `cua-driver` from [super::provision] installed into the host's
-//! data dir. It is a local, explicit step by the person who runs the host (#4146): it never turns
-//! computer use on, never grants an OS permission, and a remote agent cannot reach it. macOS is
-//! refused: macOS grants Accessibility and Screen Recording only to a signed GOAT 2 app and its
-//! helper, so a downloaded bare driver could never pass the host's permission attribution there.
+//! Only a local operator can run `goat2 computer-use install-driver` ([install_pinned_driver]). It
+//! neither enables computer use nor grants permissions. macOS requires Accessibility and Screen
+//! Recording attribution to the signed app and helper, so it refuses bare drivers.
 
 use std::path::Path;
 
@@ -222,12 +213,10 @@ impl DriverInstallError {
     }
 }
 
-/// Installs the pinned, SHA-256 verified `cua-driver` for the host whose data dir is
-/// `data_dir` and whose executable is `host_exe` (the `goat2-host` beside the CLI; None when
-/// there is none). A packaged Windows build verifies its bundled driver (and fails closed when it
-/// is incomplete) instead of downloading one; Linux and unpackaged hosts reuse a verified cache or
-/// download, verify and atomically install the pinned archive. macOS and unsupported platforms are
-/// refused ([DriverInstallError::Unsupported]).
+/// Install the pinned driver in `data_dir`. Packaged Windows verifies its bundle beside `host_exe`
+/// and refuses incomplete packages. Linux and unpackaged hosts reuse a SHA-256 verified cache or
+/// verify and atomically install a download. macOS and unsupported hosts return
+/// [DriverInstallError::Unsupported].
 pub async fn install_pinned_driver(
     data_dir: &Path,
     host_exe: Option<&Path>,
@@ -259,7 +248,3 @@ pub async fn install_pinned_driver(
         .await
         .map_err(DriverInstallError::Failed)
 }
-
-#[cfg(test)]
-#[path = "driver_setup_tests.rs"]
-mod tests;

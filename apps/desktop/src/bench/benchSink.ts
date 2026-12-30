@@ -1,10 +1,5 @@
-// The bench mark sink (Part 14 P14-0): one NDJSON line per mark to the FIFO or named pipe the ademark harness serves
-// (scripts/bench/ademark/app.ts). Electron-free, so fake-app.ts writes through the same code.
-//
-// POSIX: the path must already be a FIFO (lstat, so a symlink is refused) and is opened O_WRONLY | O_NONBLOCK |
-// O_NOFOLLOW: never created, never truncated, never a regular file, and the open fails at once (ENXIO) when no harness
-// reads it instead of blocking the app's start. The fd becomes a non-blocking net.Socket, so a write never stalls the
-// main thread. Windows: a client of the named pipe the harness listens on.
+// On POSIX, O_NONBLOCK makes opening the harness FIFO fail with ENXIO if no reader is present.
+// This keeps a missing harness from stalling app startup.
 import { closeSync, constants, fstatSync, lstatSync, openSync } from "node:fs";
 import { connect, Socket } from "node:net";
 
@@ -49,7 +44,6 @@ export interface BenchSinkFs {
 
 const realFs: BenchSinkFs = { lstat: (p) => lstatSync(p), open: (p, f) => openSync(p, f), fstat: (fd) => fstatSync(fd), close: (fd) => closeSync(fd) };
 
-/** Opens the sink, or throws why it cannot (the caller then leaves bench mode off). */
 export function openBenchSink(path: string, platform: NodeJS.Platform, log: (line: string) => void, fs: BenchSinkFs = realFs): BenchSink {
   let socket: Socket;
   if (platform === "win32") {

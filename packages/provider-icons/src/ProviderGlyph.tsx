@@ -104,8 +104,49 @@ function DefIcon(props: {
 }
 
 const COMPONENT_MARKS: ReadonlySet<string> = new Set(["codex", "claudeAgent", "claude", "claudeCloud", "antigravity"]);
+const GLYPH_DRIVER_PREFIXES: ReadonlyArray<readonly [string, string]> = [
+  ["claudecloud", "claudeCloud"],
+  ["claude-cloud", "claudeCloud"],
+  ["claude_cloud", "claudeCloud"],
+  ["claudeagent", "claudeAgent"],
+  ["claude-agent", "claudeAgent"],
+  ["claude_agent", "claudeAgent"],
+  ["claude", "claudeAgent"],
+  ["codex", "codex"],
+  ["antigravity", "antigravity"],
+  ["aside", "aside"],
+  ["grok", "grok"],
+  ["devincloud", "devinCloud"],
+  ["devin-cloud", "devinCloud"],
+  ["devin_cloud", "devinCloud"],
+  ["devin", "devinCloud"],
+  ["opencode", "opencode"],
+  ["muse", "muse"],
+  ["omo", "omo"],
+  ["mhc", "mhc"],
+  ["pi", "pi"],
+  ["fx", "fx"],
+];
+
+function normalizeProviderGlyphDriver(driver: string): string {
+  if (COMPONENT_MARKS.has(driver) || Object.hasOwn(DEF_BY_DRIVER, driver)) return driver;
+  const lowered = driver.trim().toLowerCase();
+  for (const [prefix, canonical] of GLYPH_DRIVER_PREFIXES) {
+    if (lowered === prefix) return canonical;
+    if (lowered.startsWith(prefix)) {
+      const rest = lowered.slice(prefix.length);
+      const sep = rest.charAt(0);
+      if (sep === "-" || sep === "_" || sep === ":" || /^\d+$/.test(rest)) return canonical;
+    }
+  }
+  return driver;
+}
+
 /** Whether the driver has its own SVG mark (an unknown driver falls back to its initials). */
-const hasMark = (driver: string) => COMPONENT_MARKS.has(driver) || Object.hasOwn(DEF_BY_DRIVER, driver);
+const hasMark = (driver: string) => {
+  const canonical = normalizeProviderGlyphDriver(driver);
+  return COMPONENT_MARKS.has(canonical) || Object.hasOwn(DEF_BY_DRIVER, canonical);
+};
 
 interface ProviderGlyphProps {
   driver: string;
@@ -178,7 +219,8 @@ export function ProviderGlyph({ accountIndex, ...props }: ProviderGlyphProps) {
 
 function BareProviderGlyph(props: Omit<ProviderGlyphProps, "accountIndex">) {
   const size = props.size ?? 12;
-  switch (props.driver) {
+  const driver = normalizeProviderGlyphDriver(props.driver);
+  switch (driver) {
     case "codex": {
       if (props.dark === undefined) {
         return (
@@ -216,7 +258,7 @@ function BareProviderGlyph(props: Omit<ProviderGlyphProps, "accountIndex">) {
     case "antigravity":
       return <AntigravityIcon width={size} height={size} style={props.style} aria-hidden="true" />;
     default: {
-      const def = DEF_BY_DRIVER[props.driver];
+      const def = DEF_BY_DRIVER[driver];
       if (def) return <DefIcon def={def} size={size} dark={props.dark} style={props.style} />;
       // Unknown driver: initials, like goat's providerInstanceInitials fallback.
       return (

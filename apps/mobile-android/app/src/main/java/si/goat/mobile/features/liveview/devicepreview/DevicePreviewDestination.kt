@@ -40,6 +40,9 @@ interface DevicePreviewSource {
     /** Keeps [devicesOf] current until the handle closes. */
     fun watchDevices(threadId: String): AutoCloseable = AutoCloseable {}
 
+    /** Something happened that can open or close a device, so a watched list is read again at once. */
+    fun refreshDevices(threadId: String) = Unit
+
     /** Retries loading the host's device list after a [loadError] (RN `state.refresh`). */
     fun retryLoad()
 

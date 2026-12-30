@@ -4,9 +4,7 @@ import { DeferredPreviewSessionStack } from "../preview-sessions/deferredPreview
 import { AgentScreenCardsToggle } from "../preview-sessions/AgentScreenCardsToggle.tsx";
 import { usePreviewSessionStack } from "../preview-sessions/previewSessionStackStore.ts";
 import { StageModeRail, StageModeSurface } from "../preview-sessions/stageModeSurfaces.ts";
-// Started-thread adaptation of v1 ChatView.tsx:1016-1026, ThreadDetailsPanel.tsx:159-278 and
-// ThreadDetailsCard.tsx @7514fe58d14. The header toggle and canvas card share v1's handle, anchor,
-// presentation and rightPanelStore visibility; the lifted card owns layout, density and motion.
+// The header toggle and canvas card share the anchor, handle, presentation and panel visibility.
 import { createContext, useContext, useRef, useState, type ComponentProps, type ReactNode, type RefObject } from "react";
 import { deferredSurface } from "../deferredSurface.ts";
 import { EnvironmentId, ProjectId, ThreadId, type ScopedThreadRef } from "@goat2/contracts";
@@ -146,12 +144,8 @@ export function useCloseThreadDetails(): () => void {
   return useContext(ThreadDetailsCloseContext);
 }
 
-/**
- * The host project a started thread works in, by its folder, for a card without projectId (threads started before
- * start_thread carried projectId, C5-22 / P5-W goat2 0f9c7ad; a card with one uses it, as v1 reads thread.projectId,
- * ThreadDetailsPanel.tsx:90-100): the host project whose folder is the thread's cwd or holds it (the deepest one). None
- * means v1's "No project". Limit: a worktree outside its project's folder matches no project.
- */
+/** For older cards without projectId, use the deepest project containing cwd.
+ * A worktree outside all project folders has no match. */
 export function projectOfFolder<Project extends { readonly id: string; readonly workspaceRoot: string }>(
   cwd: string,
   projects: ReadonlyArray<Project>,
@@ -217,8 +211,7 @@ function Details({ card, threadId, agents, density, stamp }: {
   const currentScope = `${threadId}\u0000${effectiveThreadCwd(card)}`;
   const showBranch = !card.machine && project && gitSnapshot?.scope === currentScope && gitSnapshot.enabled && !gitSnapshot.pending && !gitSnapshot.error && gitSnapshot.status?.isRepo;
   const statusBranch = gitSnapshot?.scope === currentScope && gitSnapshot.enabled && !gitSnapshot.pending && !gitSnapshot.error && gitSnapshot.status?.isRepo ? gitSnapshot.status.refName : null;
-  // A thread on another machine names its branch from its card while its Git status is read there (v1 reads the
-  // thread shell's branch, BranchToolbarBranchSelector), so a slow or failed read never hides it.
+  // Show the remote card's branch even if the Git status read is slow or fails.
   const branchName = statusBranch ?? (card.machine ? (card.workspace?.branch ?? null) : null);
   const envMode: "worktree" | "local" = worktreePath ? "worktree" : "local";
   const toolbar = {
@@ -321,21 +314,15 @@ interface StartedThreadDetailsProps {
   readonly agents?: ReactNode;
 }
 
-/**
- * The started thread's real v1 canvas and persistent floating details card. card is null while the thread is opening
- * (its card has not arrived): the children keep their slot, so the thread's composer is the same element before and
- * after the card lands (P4-C frame 1). Preview sessions wait for the card; the details card is there from the first frame
- * as an empty shell, so it holds the chat lane it will keep and the composer does not narrow when the details fill in.
- * details: what the details card holds for a conversation without a thread card (a cloud session).
- */
+/** Reserve the details column while the card loads so the composer stays mounted
+ * at its final width. Preview sessions wait for the card. Cloud sessions supply details directly. */
 export function V1StartedThreadCanvas({ threadId, card, agents, children, stamp, details }: Omit<StartedThreadDetailsProps, "card" | "cards"> & { readonly cards?: StartedThreadDetailsProps["cards"]; readonly card: ThreadCard | null; readonly children: ReactNode; readonly stamp?: ReactNode; readonly details?: (density: ThreadDetailsDensity) => ReactNode }) {
   const { anchor, handle, presentation, onPresentationChange } = useStartedThreadDetails();
   const ref = startedThreadRef(threadId);
   const open = useRightPanelStore((state) => selectThreadPanelOpen(state.threadPanelVisibilityByThreadKey, ref, presentation));
   const stage = usePreviewSessionStack((state) => card !== null && state.stage[threadId] === true);
-  // Stage Mode puts the live surface beside the transcript (38 / 62). The transcript column is always this one element,
-  // so opening or closing the stage changes widths without remounting the timeline or the composer; while it is open
-  // the floating agent cards step aside (the stage shows the same surfaces).
+  // Keep the transcript mounted when the stage changes width. Hide floating cards
+  // while the stage shows the same surfaces.
   return <V1Boundary data-started-thread-canvas="" data-stage-mode={stage ? "open" : undefined} style={{ display: "flex", flex: 1, flexDirection: "row", minHeight: 0 }}>
     <div data-stage-transcript-column="" style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", minHeight: 0, minWidth: 0 }}>
     {stage ? <StageModeRail threadId={threadId} /> : null}

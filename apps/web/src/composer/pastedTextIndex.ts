@@ -1,13 +1,8 @@
-// Line and row index, 64-row chunks, search and row edits over a pasted-text body, for the pasted-text viewer's worker
-// (pastedText.worker.ts) and its first screen on the main thread. Pure: no DOM, no worker globals.
-//
-// Lines split on "\n" (chips hold LF text, composerPaste.ts sanitizePastedText). A single trailing "\n" ends the last
-// line instead of opening an empty one, as countPastedTextLines counts them, so the viewer and the chip agree. A line
-// longer than PASTED_TEXT_ROW_MAX_CHARS continues on the next rows (cut between code points), so every character of a
-// 5 MB one-line body is on some fixed-height row and the list stays virtual.
+// The worker and the first render share these row boundaries. A final LF ends the last
+// line, matching the chip count. Split long lines between code points so even a 5 MB
+// single line can scroll in fixed-height virtual rows.
 
 export const PASTED_TEXT_CHUNK_LINES = 64;
-/** The longest row: a longer line continues on the next rows. */
 export const PASTED_TEXT_ROW_MAX_CHARS = 1_000;
 /** Search stops counting here (the count reads "100,000+"); every found match stays reachable. */
 export const PASTED_TEXT_SEARCH_MAX_MATCHES = 100_000;
@@ -126,10 +121,7 @@ export function pastedTextChunk(index: PastedTextIndex, chunk: number): PastedTe
   return { texts, lines, continued };
 }
 
-/**
- * The first chunks of a body without indexing all of it (the viewer's first screen, before the worker answers). Reads
- * only as far as those rows reach, so a 5 MB paste costs the same as a small one here.
- */
+/** Render the first screen before the worker responds, without building a full index. */
 export function leadingPastedTextChunks(text: string, chunks: number): PastedTextChunk[] {
   const out: PastedTextChunk[] = [];
   let line = 0;
@@ -317,7 +309,6 @@ export interface PastedTextViewport {
   /** First and one-past-last rendered row. */
   readonly first: number;
   readonly last: number;
-  /** Where the first rendered row sits on the track. */
   readonly rowsTop: number;
   /** Virtual pixels per track pixel: 1 until the track is scaled. */
   readonly scale: number;
@@ -358,11 +349,8 @@ export function pastedTextChunksFor(first: number, last: number, rowCount: numbe
   return out;
 }
 
-/**
- * Which match a search lands on, from the row at the top of the view: the first one found at or after it, even while
- * the run is still scanning (matches are found in order); the first one in the body once the run is done and none is
- * at or after it (find wraps around); null while there is nothing to land on yet.
- */
+// Matches arrive in order, so the first one in or below the viewport wins immediately.
+// Wait for the scan to finish before wrapping to the start.
 export function pastedTextSearchLanding(run: PastedTextSearchRun, fromRow: number): number | null {
   const at = run.firstAtOrAfterRow(fromRow);
   if (at !== -1) return at;

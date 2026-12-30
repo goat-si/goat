@@ -12,9 +12,7 @@ import org.junit.Test
 class GenUiRuntimeBoundsTest {
     private fun card(initial: String, bindings: List<String>): GenUiCardSpec {
         val json = """{"version":1,"cardId":"c","initialState":{"x":"$initial"},"bindings":[${bindings.joinToString(",")}],"root":{"type":"divider","id":"r"}}"""
-        val parsed = parseGenUiCard(json)
-        assertTrue("card must validate: $parsed", parsed is GenUiParseResult.Ok)
-        return (parsed as GenUiParseResult.Ok).spec
+        return decodeGenUiCard(parseStrictGenUiJson(json) as GenUiJsonValue.Obj)
     }
 
     private fun joinX(target: String) =
@@ -73,15 +71,6 @@ class GenUiRuntimeBoundsTest {
             val got = interpolateGenUiTemplate(template, values)
             assertEquals(rnInterpolate(template, values), got)
             assertTrue(got.length <= MAX_INTERPOLATED_CHARS)
-        }
-    }
-
-    // Review 7: an oversized card is refused by length before any UTF-8 encoding of the whole input.
-    @Test
-    fun oversizedCardsAreRefusedAsPayloadTooLarge() {
-        for (raw in listOf("a".repeat(5_000_000), "é".repeat(MAX_CARD_BYTES / 2 + 1), "{" + " ".repeat(MAX_CARD_BYTES) + "}")) {
-            val parsed = parseGenUiCard(raw)
-            assertEquals("payload_too_large", (parsed as GenUiParseResult.Failure).code)
         }
     }
 }

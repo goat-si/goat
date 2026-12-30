@@ -114,6 +114,7 @@ export function buildTabLifecycleApi(
     queryTabs: (query) => resolvedApi.tabs.query(query),
     createTab: (props) => resolvedApi.tabs.create(props),
     removeTab: (tabId) => resolvedApi.tabs.remove(tabId),
+    discardTab: (tabId) => resolvedApi.tabs.discard(tabId),
     groupTabs: (options) => {
       try {
         return typeof resolvedApi.tabs.group === "function"

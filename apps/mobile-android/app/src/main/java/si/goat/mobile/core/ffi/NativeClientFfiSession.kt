@@ -175,6 +175,10 @@ internal interface NativeClientFfiSession {
     fun startDeviceLogin(noiseKeyB64: String, loginUrl: String, provider: String, deviceName: String, timeoutMs: Long): String
     fun pollDeviceToken(noiseKeyB64: String, loginUrl: String, deviceCode: String, timeoutMs: Long): String
     fun requestAccountPhoneAdmit(dial: PenPairingDialRequest, assertionJson: String, deviceName: String, platform: String): String
+    fun fetchAccountRoomKey(dial: PenPairingDialRequest): String =
+        throw UnsupportedOperationException("PenPairingService.fetchAccountRoomKey unavailable")
+    fun pairReadFirstFrame(dial: PenPairingDialRequest, wsPath: String, timeoutMs: Long): String =
+        throw UnsupportedOperationException("PenPairingService.pairReadFirstFrame unavailable")
     fun registerPushDevice(
         noiseKeyB64: String,
         baseUrl: String,

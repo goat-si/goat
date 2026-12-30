@@ -45,11 +45,7 @@ function closingFor(tag: LegacyContextTag): string {
   return `\n</${tag}>`;
 }
 
-/**
- * The trailing tempered envelope formerly matched by
- * /\n*<tag>\n((?:(?!\n<\/tag>)[\s\S])*)\n<\/tag>\s*$/. The final closing tag fixes the body end;
- * the first opener after the preceding closing tag is the only possible match start.
- */
+/** The final closing tag pairs with the first opener after the preceding close, even with nested openers. */
 export function findTrailingContext(
   text: string,
   tag: LegacyContextTag,
@@ -104,10 +100,7 @@ export function* findContextBlocks(
   }
 }
 
-/**
- * /<review_comment\b([^>]*)>|^<(terminal_context|element_context|preview_annotation)>\n[\s\S]*?\n<\/\2>/gm.
- * One scan finds every '<'; closing searches move forward monotonically even when openers are malformed.
- */
+/** Keep closing-tag searches moving forward so malformed openers cannot force repeated scans. */
 export class ReviewOrContextScanner {
   private readonly text: string;
   private readonly meter: LinearScanMeter | undefined;

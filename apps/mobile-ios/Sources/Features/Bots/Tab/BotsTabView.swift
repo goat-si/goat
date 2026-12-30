@@ -35,11 +35,9 @@ public struct BotsTabView: View {
     }
 
     private func sendKeptBotMessages() {
-        let online = onlineMachineIDs
         guard workspace.client is any GoatBotClientCalls, !(workspace.client is PreviewGoatCoreClient) else { return }
-        GoatBotOutbox.shared.attach(workspace.client)
         GoatBotLiveVoiceMachineWatch.shared.follow(client: workspace.client)
-        GoatBotOutbox.shared.pumpAll(environmentIDs: online, service: ClientGoatBotFullService(client: workspace.client))
+        GoatBotOutbox.shared.pumpOnline(workspace: workspace)
     }
 
     public var body: some View {
@@ -131,6 +129,7 @@ public struct BotsTabView: View {
             trailingVisible: !workspace.isDemoMode
                 && BotsNewBotGate.plusVisible(newBotContext, addEnvironmentAvailable: routes.addEnvironmentAvailable()),
             extraActions: headerActions,
+            allowExtraActionFolding: !isSearchOpen,
             centerAlignment: .leading,
             onAccountTap: { workspace.presentAccountMenu() },
             onTrailingTap: openNewBot

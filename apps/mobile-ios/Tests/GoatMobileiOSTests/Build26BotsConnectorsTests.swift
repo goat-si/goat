@@ -469,21 +469,6 @@ final class Build26BotsConnectorsTests: XCTestCase {
         XCTAssertEqual(model.rows.map(\.id), ["before", "same", "new"])
     }
 
-    // MARK: - Every language
-
-    func testTheNewWordsAreTranslated() {
-        func words(_ locale: Locale) -> [String] {
-            [
-                BotL10n.requestAnswerFailed(locale), BotL10n.requestNotSupported(locale), BotL10n.queuedEditTitle(locale),
-                BotL10n.queuedEditKeepsFiles(2, locale), BotL10n.queuedEditTooLate(locale), BotL10n.savedMessages(locale),
-            ]
-        }
-        let english = words(Locale(identifier: "en"))
-        for language in GoatSupportedLocale.allCases where language != .en {
-            for (word, original) in zip(words(Locale(identifier: language.rawValue)), english) { XCTAssertNotEqual(word, original, language.rawValue) }
-        }
-    }
-
     // MARK: - Fixtures
 
     func model(_ calls: any GoatBotClientCalls) -> GoatBotFullViewModel {

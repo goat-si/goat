@@ -7,6 +7,7 @@
 // The four preloads build as single CommonJS files at the paths main.ts and permissions/showPermissionGuide.ts load.
 //
 // node scripts/bundle-main.ts [--report]   writes dist (and prints the boot chunk's size with --report).
+import { readFileSync } from "node:fs";
 import { readdir, rm, writeFile } from "node:fs/promises";
 import { BOOT_CHUNKS_FILE } from "../src/runtime/compileCache.ts";
 import { dirname, join, relative } from "node:path";
@@ -42,11 +43,25 @@ const sharedOutput = {
   comments: { legal: true, annotation: true, jsdoc: false },
 };
 
+const PAGE_SCRIPT_READ = /readFileSync\(new URL\("([^"]+\/page-scripts\/\w+\.js)", import\.meta\.url\), "utf8"\)/gu;
+
+/** Puts the text of a page script (packages/browser-core/src/page-scripts) in place of its read: dist ships no copy of them. */
+const inlinePageScripts = {
+  name: "inline-page-scripts",
+  transform(code: string, id: string) {
+    if (!code.includes("/page-scripts/")) return null;
+    const inlined = code.replace(PAGE_SCRIPT_READ, (_read, path: string) => JSON.stringify(readFileSync(join(dirname(id), path), "utf8")));
+    if (/new URL\("[^"]*\/page-scripts\//u.test(inlined)) throw new Error(id + " reads a page script in a form the build cannot inline");
+    return { code: inlined, map: null };
+  },
+};
+
 /** The main-process build: entry dist/main.js plus one chunk per lazily imported subsystem. */
 export async function bundleMain(write: boolean): Promise<RolldownOutput> {
   const output = await build({
     ...shared,
     input: { main: join(SRC, "main.ts") },
+    plugins: [inlinePageScripts],
     write,
     output: {
       ...sharedOutput,

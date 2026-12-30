@@ -723,7 +723,6 @@ export const WS_METHODS = {
   scheduledTasksTestWebhook: "scheduledTasks.testWebhook",
   scheduledTasksReplayWebhookDelivery: "scheduledTasks.replayWebhookDelivery",
 
-  // Markdown notes on this environment
   ...DECISION_WS_METHODS,
   ...NOTES_WS_METHODS,
 

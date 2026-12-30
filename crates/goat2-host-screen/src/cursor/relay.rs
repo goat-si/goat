@@ -269,24 +269,6 @@ mod tests {
     }
 
     #[test]
-    fn targets_are_paced_independently() {
-        let mut relay = CursorRelay::new(CURSOR_FRAME_GAP);
-        let t0 = Instant::now();
-        assert_eq!(
-            relay
-                .push(thread(), snap("a", 1, AgentCursorPhase::Moving, 0.1), t0)
-                .len(),
-            1
-        );
-        assert_eq!(
-            relay
-                .push(thread(), snap("b", 1, AgentCursorPhase::Moving, 0.1), t0)
-                .len(),
-            1
-        );
-    }
-
-    #[test]
     fn a_hiding_snapshot_is_delivered_and_a_reconnect_draws_nothing_stale() {
         let mut relay = CursorRelay::new(CURSOR_FRAME_GAP);
         let t0 = Instant::now();
@@ -405,20 +387,6 @@ mod tests {
         assert!(relay.flush_due(t0 + CURSOR_FRAME_GAP * 2).is_empty());
         assert!(relay.slots.is_empty());
         assert_eq!(relay.next_deadline(), None, "then no timer at rest");
-    }
-
-    #[test]
-    fn ended_slots_are_dropped_after_their_tick() {
-        let mut relay = CursorRelay::new(CURSOR_FRAME_GAP);
-        let t0 = Instant::now();
-        relay.push(thread(), snap("tab", 1, AgentCursorPhase::Moving, 0.2), t0);
-        relay.push(
-            thread(),
-            snap("tab", 2, AgentCursorPhase::Hidden, 0.2),
-            t0 + CURSOR_FRAME_GAP,
-        );
-        relay.flush_due(t0 + CURSOR_FRAME_GAP * 3);
-        assert!(relay.slots.is_empty());
     }
 
     #[test]

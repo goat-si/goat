@@ -1,7 +1,5 @@
-// GOAT 2 seam (rescue port of 781fad223c, checkpoint safety): the "Roll back" action in v1's expanded checkpoint
-// inspector (V2ItemInspector.tsx:602-616 @916b5ccc1b2). v1 shows it only for a ready checkpoint. GOAT 2 also shows it,
-// focusable but inert (aria-disabled), while the host is still checking or failed to load the thread's authoritative
-// checkpoint turns, so the action never maps a guessed turn; its tooltip says which.
+// While checking checkpoints or after a lookup failure, keep the button focusable for its tooltip
+// but disable rollback to avoid guessing the target turn.
 import { use } from "react";
 import { RotateCcwIcon } from "~/components/solar";
 import { useWebT } from "../../i18n/index.ts";

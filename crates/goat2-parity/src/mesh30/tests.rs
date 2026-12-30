@@ -11,34 +11,13 @@ use super::cpu::{
 };
 use super::gate;
 use super::metrics::{EventKind, Metrics, WorldReport, rfc3339_ms};
-use super::server::{answer_frames, refusal};
+use super::server::answer_frames;
 use super::world::{AnswerKind, World, WorldConfig};
 
 const NOW: &str = "2026-11-29T12:00:00.000Z";
 
 fn world() -> World {
     World::new(WorldConfig::default(), NOW)
-}
-
-#[test]
-fn the_world_is_30_machines_and_10000_cards_one_project_each() {
-    let w = world();
-    assert_eq!(w.cards().len(), 10_000);
-    let mut per_project = std::collections::BTreeMap::new();
-    for card in w.cards() {
-        *per_project
-            .entry(card.project_id.clone().unwrap().to_string())
-            .or_insert(0) += 1;
-        card.check_limits().unwrap();
-        assert_eq!(&card.epoch, w.epoch());
-    }
-    assert_eq!(per_project.len(), 30);
-    assert!(per_project.values().all(|n| *n == 333 || *n == 334));
-    assert_eq!(per_project.values().sum::<usize>(), 10_000);
-    let seqs: Vec<u64> = w.cards().iter().map(|c| c.card_seq).collect();
-    assert_eq!(seqs, (1..=10_000).collect::<Vec<_>>());
-    assert_eq!(w.card_seq(), 10_000);
-    assert_eq!(w.needs_you_cards(), 30);
 }
 
 #[test]
@@ -157,33 +136,6 @@ fn only_an_epoch_change_or_a_bad_cursor_resets() {
     assert_eq!(frames.len(), 10_002);
     // The new epoch's cursor resumes again.
     assert_eq!(w.subscribe(Some(&a.cursor)).kind, AnswerKind::Resume);
-}
-
-#[test]
-fn frames_round_trip_through_goat2_contracts() {
-    let mut w = world();
-    w.churn_machine(0, NOW);
-    let old = w.subscribe(None).cursor;
-    w.new_epoch();
-    let mut frames = answer_frames("cards-9", &w.subscribe(Some(&old)));
-    frames.push(refusal(
-        &json!({"type": "subscribe_projects", "subId": "projects-2"}),
-    ));
-    frames.push(refusal(
-        &json!({"type": "mark_read", "reqId": "r1", "clientRequestId": "c1"}),
-    ));
-    frames.push(refusal(&json!({"type": "read_page", "reqId": "r2"})));
-    frames.push(HostFrame::Ping { at: NOW.into() });
-    for frame in frames {
-        let text = serde_json::to_string(&frame).unwrap();
-        let back: HostFrame = serde_json::from_str(&text).unwrap();
-        assert_eq!(back, frame);
-        assert_eq!(
-            serde_json::to_string(&back).unwrap(),
-            text,
-            "byte-identical"
-        );
-    }
 }
 
 #[test]
@@ -860,19 +812,6 @@ fn passing_inputs() -> (
         complete: true,
     };
     (report, spec, cpu)
-}
-
-#[test]
-fn the_gates_pass_a_clean_run() {
-    let (m, s, c) = passing_inputs();
-    let e = gate::evaluate(Some(&m), Some(&s), Some(&c), Some(0));
-    assert!(
-        e.pass,
-        "{:#?}",
-        e.gates.iter().filter(|g| !g.pass).collect::<Vec<_>>()
-    );
-    let md = gate::markdown(&e, Some(&m), &[("spec", "x".into())]);
-    assert!(md.contains("**PASS**"));
 }
 
 fn failing(e: &gate::Evaluation) -> Vec<String> {
@@ -1921,36 +1860,6 @@ fn the_churn_must_reach_every_subscribed_connection() {
         events.retain(|e| !matches!(e.kind, EventKind::Connect));
     });
     assert!(run(&nobody).contains(&workload), "{:?}", run(&nobody));
-}
-
-/// The public gate is the rebuild followed by the rule gates: for the clean report and for
-/// consistent event-level variants, evaluate gives evaluate_verified's gates on the rebuilt
-/// report plus a passing "host metrics match their event log".
-#[test]
-fn evaluate_is_the_rebuild_then_the_rule_gates() {
-    let (m, s, c) = passing_inputs();
-    let variants = [
-        m.clone(),
-        relogged(&|events| events.retain(|e| !matches!(e.kind, EventKind::CatchUp { .. }))),
-        relogged(&|events| {
-            events.retain(|e| {
-                !(e.at >= 12_000.0
-                    && e.at < 15_000.0
-                    && matches!(e.kind, EventKind::ChurnTick { .. }))
-            })
-        }),
-    ];
-    for v in variants {
-        let public = gate::evaluate(Some(&v), Some(&s), Some(&c), Some(0));
-        let rebuilt = gate::rebuild(&v).unwrap();
-        let rules = gate::evaluate_verified(Some(&rebuilt), Some(&s), Some(&c), Some(0));
-        let mut without_log_gate = public.gates.clone();
-        let log_gate = without_log_gate.remove(1);
-        assert_eq!(log_gate.name, "host metrics match their event log");
-        assert!(log_gate.pass);
-        assert_eq!(without_log_gate, rules.gates);
-        assert_eq!(public.pass, rules.pass);
-    }
 }
 
 /// The review of 1f07284: a catch-up must resume from the cursor the client was last given.

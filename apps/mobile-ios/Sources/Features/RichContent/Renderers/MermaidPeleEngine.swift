@@ -603,8 +603,8 @@ public final class MermaidPeleEngine: @unchecked Sendable {
 
     /// Strips CSS-breaking characters (`;{}<>`) from theme token values before resolution while
     /// preserving quotes so `font-family` can convert `"` to `'` (RN `mermaidSvg.ts:18` parity).
-    private static func sanitizeThemeTokenValue(_ value: String) -> String {
-        LiveHtmlSecurityPolicy.sanitizeCSSValue(value)
+    static func sanitizeThemeTokenValue(_ value: String) -> String {
+        value.filter { !";{}<>".contains($0) }
     }
 
     /// Escapes XML attribute delimiters once at emit time without stripping `;` from XML entities.

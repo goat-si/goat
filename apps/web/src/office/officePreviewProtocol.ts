@@ -4,7 +4,6 @@ import type { PreviewPassword, PreviewUnlock } from "./previewUnlock";
 
 export type OpenXmlKind = "docx" | "xlsx" | "pptx";
 export type HangulKind = "hwp" | "hwpx";
-/** Every document the viewer opens. */
 export type DocumentKind = OpenXmlKind | HangulKind;
 
 export const isHangulKind = (kind: DocumentKind): kind is HangulKind => kind === "hwp" || kind === "hwpx";
@@ -30,7 +29,6 @@ export function previewMaxBytes(kind: DocumentKind, allowLargeFile: boolean): nu
   return isHangulKind(kind) ? HANGUL_LARGE_MAX_BYTES : Infinity;
 }
 
-/** Workbook settings used by the preview worker. */
 export type WorkbookView = {
   /** The default cell style's widest digit, in CSS pixels. */
   readonly digitWidth: number;

@@ -1,24 +1,14 @@
-//! A native fingerprint for the PR sync sweep's local revision probe ([super::ForgeHost::discovery_revision]).
+//! Cache HEAD and upstream for [super::ForgeHost::discovery_revision]. Each `rev-parse` on
+//! Windows can spawn a launcher, Git and a hidden console host, even on idle PR sync sweeps.
 //!
-//! The sweep (goat2-host-core `pr_sync.rs` `periodic_plan`, once a minute) reads HEAD and its upstream
-//! for each repository it picks with `git rev-parse --verify HEAD` and `git rev-parse --verify @{upstream}`.
-//! On Windows every one of those is three processes: Git for Windows' `cmd\git.exe` launcher, the git it
-//! starts, and the hidden console host `CREATE_NO_WINDOW` gives each console child. An idle host was
-//! measured spawning them in pairs every two minutes with nothing in the repository changing.
+//! Hash contents of `.git` metadata (including linked gitdir and commondir), HEAD, packed and
+//! loose refs in both locations, and config (`revision_config.rs`). Same-size ref changes can
+//! share a timestamp on FAT or HFS+. Cache only if fingerprints match before and after Git runs,
+//! then reuse until a change or [MAX_AGE].
 //!
-//! Before git runs, this hashes the contents of every file both answers are read from: the worktree's
-//! `.git` (a folder, or a `gitdir:` file and the linked worktree's `commondir`), `HEAD`, `packed-refs`,
-//! every loose ref under the repository's `refs` (and a linked worktree's own `refs`), and the config
-//! files (revision_config.rs). Contents, never timestamps: a loose ref keeps its length when it
-//! moves, and a coarse file system clock (FAT, HFS+) could hide two updates in one tick. The caller
-//! takes the fingerprint again after git answered and keeps the answer only when both are equal; it
-//! is then reused while the fingerprint stays the same, for at most [MAX_AGE].
-//!
-//! Anything the hash does not follow makes it give up, and git runs as before: a reftable repository,
-//! environment variables that move the repository, its config or its refs, a `.git` that is not a
-//! complete repository, HEAD or a loose ref naming something outside `refs/`, a link or a special file
-//! where a repository file or folder is read, a repository config with an include, or more entries or
-//! bytes than the caps.
+//! Run Git on every probe for reftable, environment overrides, incomplete repositories, refs
+//! outside `refs/`, links or special files, repository config includes, or entry or byte
+//! overflow.
 
 use std::collections::HashMap;
 use std::io::Read;
@@ -36,9 +26,7 @@ pub(super) const MAX_REFS: usize = 4096;
 pub(super) const MAX_BYTES: u64 = 8 * 1024 * 1024;
 /// Repositories remembered at once; the least recently used one is forgotten first.
 pub(super) const REVISION_CACHE_CAPACITY: usize = 256;
-/// A kept answer is read again from git after this long whatever the fingerprint says, so a config
-/// source git reads that is not hashed (a file a global or system config includes, a system config
-/// compiled into an unusual place) cannot keep an old answer for longer.
+/// Bound staleness from unhashed global/system includes and nonstandard system config paths.
 pub(super) const MAX_AGE: Duration = Duration::from_secs(10 * 60);
 
 /// Variables that make git read another repository, other refs or config the hash does not follow.
@@ -56,11 +44,8 @@ const ENV_THAT_MOVES_REFS: &[&str] = &[
     "GIT_REF_FORMAT",
 ];
 
-/// Whether git's error for `rev-parse --verify @{upstream}` (run with `LC_ALL=C`) is one of its answers
-/// that HEAD has no upstream to resolve, which the same files always give: none configured, one not
-/// stored as a remote-tracking ref, one whose ref does not exist, or no branch. Each message is matched
-/// whole, so a path or name inside another error cannot pass for one. Anything else (a config git
-/// could not read, a crash) is not.
+/// Cache only known missing-upstream diagnostics from `rev-parse --verify @{upstream}` with
+/// `LC_ALL=C`. Match whole messages so embedded names cannot mask other errors.
 pub(super) fn says_no_upstream(stderr: &str) -> bool {
     let mut lines = stderr.lines().filter(|line| !line.trim().is_empty());
     let (Some(line), None) = (lines.next(), lines.next()) else {
@@ -102,9 +87,7 @@ impl Reader {
         self.hash.update(text.as_bytes());
     }
 
-    /// Hashes the regular file at `path` under `label`: Some(Some(contents)) when read, Some(None) when
-    /// it does not exist (hashed too), None when it is a link or not a regular file, cannot be read, or
-    /// the byte cap is passed.
+    /// Hash absence as `Some(None)`. Reject links, nonfiles, read errors and byte overflow.
     fn file(&mut self, label: &[u8], path: &Path) -> Option<Option<Vec<u8>>> {
         self.read(label, path, false)
     }
@@ -333,21 +316,4 @@ impl RevisionCache {
             },
         );
     }
-
-    #[cfg(test)]
-    pub(super) fn len(&self) -> usize {
-        self.entries.len()
-    }
-
-    /// Makes every kept answer expire now, as if [MAX_AGE] had passed (tests).
-    #[cfg(test)]
-    pub(super) fn expire_all(&mut self) {
-        let now = Instant::now();
-        for entry in self.entries.values_mut() {
-            entry.expires = now;
-        }
-    }
 }
-
-#[cfg(test)]
-pub(super) use config::include_or_ref_storage;

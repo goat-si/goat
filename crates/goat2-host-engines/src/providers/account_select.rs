@@ -6,7 +6,7 @@ use goat2_contracts::{
     AccountSelector, HostSettings, ProviderAccountHealth, ServerProviderAuth,
     ServerProviderAuthStatus,
 };
-use goat2_engine_api::AccountSignal;
+use goat2_engine_api::{AccountSignal, now_ms};
 
 use super::account_health::{
     AccountCandidate, AccountFacts, AccountKind, AccountSelectionDecision, CooldownBook,
@@ -19,10 +19,6 @@ use super::*;
 
 /// Under the data dir, readable by this user only: instance ids, reasons and times.
 const HEALTH_FILE: &str = "account-health.json";
-
-pub(super) fn now_ms() -> i64 {
-    goat2_engine_api::now_ms()
-}
 
 pub(super) fn load(data_dir: &Path) -> CooldownBook {
     let path = data_dir.join(HEALTH_FILE);

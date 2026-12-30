@@ -1,29 +1,13 @@
 package si.goat.mobile
 
-import android.os.Handler
-import android.os.Looper
-import androidx.activity.ComponentActivity
-import androidx.compose.runtime.BroadcastFrameClock
+import si.goat.mobile.testsupport.LinkedSecretStore
+import si.goat.mobile.testsupport.EnabledControlScreen as Ui
+import si.goat.mobile.testsupport.foregroundApplication
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.Recomposer
-import androidx.compose.runtime.snapshots.Snapshot
-import androidx.compose.ui.ExperimentalComposeUiApi
-import androidx.compose.ui.platform.ComposeView
-import androidx.compose.ui.platform.ViewRootForTest
-import androidx.compose.ui.semantics.SemanticsActions
-import androidx.compose.ui.semantics.SemanticsNode
-import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.semantics.getAllSemanticsNodes
 import androidx.compose.ui.semantics.getOrNull
-import androidx.compose.ui.state.ToggleableState
 import java.io.File
-import java.time.Duration
 import java.util.Locale
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.android.asCoroutineDispatcher
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runCurrent
@@ -37,18 +21,14 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
-import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
-import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import si.goat.mobile.core.ffi.NativeChangeKind
 import si.goat.mobile.core.ffi.NativeClientChange
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
-import si.goat.mobile.core.storage.SecureSecretStore
 import si.goat.mobile.core.transport.LiveGoatCoreClientPairing
 import si.goat.mobile.core.transport.PenChannel
-import si.goat.mobile.designsystem.theme.GoatNativeTheme
 import si.goat.mobile.features.library.projects.ApprovalCodec
 import si.goat.mobile.features.settings.LiveSettingsSuiteRuntimeBindings
 import si.goat.mobile.features.settings.M4CResult
@@ -67,10 +47,9 @@ import si.goat.mobile.features.settings.bot.parseConnectorOAuthReturn
 import si.goat.mobile.features.settings.machines.SettingsEnvironmentDetailScreen
 import si.goat.mobile.features.settings.pages.SettingsMutation
 import si.goat.mobile.features.settings.pages.SettingsSubScreen
-import si.goat.mobile.features.threads.list.ThreadListSettingsStore
 
 /** Beta .24 lane A7: bot settings, connectors and machine permissions, driven through the real pages against a fake computer. */
-@OptIn(ExperimentalCoroutinesApi::class, ExperimentalComposeUiApi::class)
+@OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w411dp-h5000dp")
 class Beta24SettingsConnectorsTest {
@@ -125,17 +104,6 @@ class Beta24SettingsConnectorsTest {
     }
 
     @Test
-    fun bo01_theSwitchFollowsAChangeMadeOnTheComputer() = runTest {
-        val live = attachLive()
-        live.emitMainBot(null)
-        assertEquals("A bot without the setting has it off", false, live.load().goatBot.fastReplies)
-        live.emitMainBot(JSONObject().put("enabled", true).put("fastModel", "claude-haiku"))
-        assertEquals(true, live.load().goatBot.fastReplies)
-        live.service.apply(SettingsMutation.Toggle("goatBot.fastReplies", false))
-        assertEquals("claude-haiku", live.sent("update_bot").last().getJSONObject("fastRouting").getString("fastModel"))
-    }
-
-    @Test
     fun bo01_aConfirmedChangeGivesWayToALaterOneOnTheComputer() = runTest {
         val live = attachLive()
         live.emitMainBot(JSONObject().put("enabled", false))
@@ -175,40 +143,6 @@ class Beta24SettingsConnectorsTest {
         assertEquals("needs_you_and_results", live.load().goatBot.alerts?.wire)
         live.emit("""{"type":"settings","settings":{"goatBotAlerts":"off"}}""")
         assertEquals("off", live.load().goatBot.alerts?.wire)
-    }
-
-    // ---- ST-06: prompt suggestions ----
-
-    @Test
-    fun st06_promptSuggestionsCanBeTurnedOffFromThreadBehavior() = runTest {
-        val live = attachLive()
-        live.emit("""{"type":"settings","settings":{"promptSuggestions":true}}""")
-        val ui = renderPage(live, SettingsRoute.THREAD_BEHAVIOR)
-        ui.await("the switch") { ui.switchState("Prompt suggestions") == true }
-        ui.click("Prompt suggestions")
-        ui.await("the change to be sent") { live.sent("update_settings").isNotEmpty() }
-        assertFalse(live.sent("update_settings").single().getBoolean("promptSuggestions"))
-        ui.await("the switch to turn off") { ui.switchState("Prompt suggestions") == false }
-    }
-
-    // ---- TH-03: Show GOAT Bot threads ----
-
-    @Test
-    fun th03_bothSettingsPagesAndTheThreadListAgreeOnShowGoatBotThreads() = runTest {
-        val live = attachLive()
-        ThreadListSettingsStore.attach(RuntimeEnvironment.getApplication())
-        fun assertBoth(expected: Boolean, snapshot: SettingsSuiteSnapshot) {
-            assertEquals("Thread behavior page", expected, snapshot.threadBehavior.showGoatBotThreads)
-            assertEquals("GOAT Bot page", expected, snapshot.goatBot.showGoatBotThreads)
-            shadowOf(Looper.getMainLooper()).idle()
-            assertEquals("Thread list", expected, ThreadListSettingsStore.settings.value.showGoatBotThreads)
-        }
-        for ((id, value) in listOf(
-            "thread.showGoatBotThreads" to true, "goatBot.showThreads" to false,
-            "goatBot.showThreads" to true, "thread.showGoatBotThreads" to false,
-        )) {
-            assertBoth(value, (live.service.apply(SettingsMutation.Toggle(id, value)) as M4CResult.Success).value)
-        }
     }
 
     // ---- GP-01: access per bot ----
@@ -386,8 +320,8 @@ class Beta24SettingsConnectorsTest {
         val live = Live(FakeNativeClientBridge())
         val envA = ENV
         val envB = "env-b24-second"
-        val context = RuntimeEnvironment.getApplication()
-        val store = InMemorySecretStore()
+        val context = foregroundApplication()
+        val store = LinkedSecretStore()
         store.putString(
             LiveGoatCoreClientPairing.KEY_PAIRED_HOSTS,
             JSONArray()
@@ -613,18 +547,6 @@ class Beta24SettingsConnectorsTest {
         assertFalse(ConnectorOAuthReturns.offer("goat2://threads/abc"))
     }
 
-    // ---- BO-07: voice models ----
-
-    @Test
-    fun bo07_voiceModelsPointToTheComputerInsteadOfFailing() = runTest {
-        val live = attachLive()
-        val ui = renderPage(live, SettingsRoute.MICROPHONE)
-        ui.await("the machine row") { ui.has("Manage models on Mac Studio") }
-        assertTrue(ui.has("Voice models are managed on the computer."))
-        assertFalse(ui.isEnabled("Manage models on Mac Studio"))
-        assertTrue(live.requests.none { it.second.startsWith("/api/speech/catalog") || it.second.startsWith("/api/speech/models") })
-    }
-
     // ---- PL-05: the phone's permissions ----
 
     @Test
@@ -653,17 +575,6 @@ class Beta24SettingsConnectorsTest {
         .put("accountId", "work").put("toolName", "create_issue").put("actionClass", "external_send").put("recipientOrTarget", "ENG-42")
         .put("argumentsPreview", "{\"title\":\"Fix bug\"}").put("reason", "external_send").put("allowedScopes", JSONArray(scopes.toList()))
         .put("expiresAtMs", 4_000_000_000_000L)
-
-    private class InMemorySecretStore : SecureSecretStore {
-        private val data = LinkedHashMap<String, String>()
-        override fun contains(key: String) = key in data
-        override fun getString(key: String) = data[key]
-        override fun putString(key: String, value: String): Boolean {
-            data[key] = value
-            return true
-        }
-        override fun remove(key: String) = data.remove(key) != null
-    }
 
     /** The phone's client, its Settings view model and the computer it is paired with. */
     private class Live(val bridge: FakeNativeClientBridge) {
@@ -706,16 +617,9 @@ class Beta24SettingsConnectorsTest {
 
     private fun TestScope.attachLive(vararg scopes: String = arrayOf("orchestration:read", "orchestration:operate", "settings:write")): Live {
         val live = Live(FakeNativeClientBridge())
-        val context = RuntimeEnvironment.getApplication()
-        val store = InMemorySecretStore()
-        store.putString(
-            LiveGoatCoreClientPairing.KEY_PAIRED_HOSTS,
-            JSONArray().put(
-                JSONObject().put("environmentId", ENV).put("label", "Mac Studio").put("nodeId", "node-$ENV")
-                    .put("remoteNoisePubB64", ApprovalCodec.encode(ByteArray(32) { 0x11 })).put("deviceId", "phone-dev-1")
-                    .put("relays", JSONArray().put("wss://relay.example")).put("direct", JSONArray()),
-            ).toString(),
-        )
+        val context = foregroundApplication()
+        val store = LinkedSecretStore()
+        store.seedSettingsHost(ENV, "phone-dev-1")
         live.bridge.rpcResponder = { rpc -> if (rpc.method in live.refuse) false to "refused by the computer" else true to "{}" }
         live.client = LiveGoatCoreClient(
             penChannel = PenChannel.DEV, bridge = live.bridge, secretStore = store,
@@ -751,89 +655,6 @@ class Beta24SettingsConnectorsTest {
 
     private fun renderPage(live: Live, route: SettingsRoute): Ui =
         render { SettingsSubScreen(viewModel = live.viewModel, route = route, actions = SettingsActions({ true }, {}, {})) }
-
-    /** One page with its own recomposer: Compose's shared one stays bound to the first Robolectric test's looper. */
-    private class Ui(content: @Composable () -> Unit) {
-        private val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
-        private val frameClock = BroadcastFrameClock()
-        private val uiContext = Handler(Looper.getMainLooper()).asCoroutineDispatcher() + frameClock
-        private val recomposer = Recomposer(uiContext)
-        private val recomposeJob = CoroutineScope(uiContext).launch(start = CoroutineStart.UNDISPATCHED) { recomposer.runRecomposeAndApplyChanges() }
-        private var frameNanos = 0L
-        private val view = ComposeView(controller.get())
-
-        init {
-            view.setParentCompositionContext(recomposer)
-            view.setContent { GoatNativeTheme { content() } }
-            controller.get().setContentView(view)
-            settle()
-        }
-
-        fun pause() { controller.pause(); settle() }
-        fun resume() { controller.resume(); settle() }
-
-        fun settle() = repeat(8) {
-            Snapshot.sendApplyNotifications()
-            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(50))
-            frameNanos += 50_000_000L
-            frameClock.sendFrame(frameNanos)
-            roots().forEach { it.measureAndLayoutForTest() }
-            shadowOf(Looper.getMainLooper()).idle()
-        }
-
-        fun await(what: String, ready: () -> Boolean) {
-            val deadline = System.nanoTime() + 10_000_000_000L
-            while (!ready()) {
-                if (System.nanoTime() > deadline) throw AssertionError("Timed out waiting for $what in ${texts()}")
-                Thread.sleep(20) // discipline-allow: test-fixed-sleep one tick of a bounded 10 s poll
-                settle()
-            }
-        }
-
-        private fun roots(): List<ViewRootForTest> = buildList {
-            fun walk(v: android.view.View) {
-                if (v is ViewRootForTest) add(v)
-                if (v is android.view.ViewGroup) for (i in 0 until v.childCount) walk(v.getChildAt(i))
-            }
-            android.view.inspector.WindowInspector.getGlobalWindowViews().forEach(::walk)
-        }
-
-        private fun nodes(): List<SemanticsNode> = roots().flatMap { it.semanticsOwner.getAllSemanticsNodes(mergingEnabled = true) }
-
-        private fun textsOf(node: SemanticsNode): List<String> =
-            node.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text } +
-                node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty()
-
-        private fun clickable(label: String) =
-            nodes().filter { node -> textsOf(node).any { it == label } && node.config.getOrNull(SemanticsActions.OnClick) != null }
-
-        private fun SemanticsNode.enabled() = config.getOrNull(SemanticsProperties.Disabled) == null
-
-        fun texts(): List<String> = nodes().flatMap(::textsOf)
-        fun has(text: String): Boolean = texts().any { it.contains(text) }
-        fun isEnabled(label: String): Boolean = clickable(label).any { it.enabled() }
-        fun enabledCount(label: String): Int = clickable(label).count { it.enabled() }
-        fun isSelected(label: String): Boolean = nodes().any { node -> textsOf(node).any { it == label } && node.config.getOrNull(SemanticsProperties.Selected) == true }
-        fun switchState(label: String): Boolean? = nodes().lastOrNull { node ->
-            textsOf(node).any { it == label } && node.config.getOrNull(SemanticsProperties.ToggleableState) != null
-        }?.config?.getOrNull(SemanticsProperties.ToggleableState)?.let { it == ToggleableState.On }
-
-        fun click(label: String) = clickEnabled(label)
-
-        fun clickEnabled(label: String, index: Int = 0) {
-            val target = clickable(label).filter { it.enabled() }.getOrNull(index) ?: throw AssertionError("No enabled '$label' in ${texts()}")
-            target.config[SemanticsActions.OnClick].action?.invoke()
-            settle()
-        }
-
-        fun close() {
-            view.disposeComposition()
-            shadowOf(Looper.getMainLooper()).idle()
-            recomposer.cancel()
-            recomposeJob.cancel()
-            controller.pause().stop().destroy()
-        }
-    }
 
     private companion object {
         const val ENV = "env-b24-a7"

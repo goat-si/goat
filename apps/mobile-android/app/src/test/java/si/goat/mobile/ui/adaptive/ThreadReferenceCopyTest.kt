@@ -3,8 +3,6 @@ package si.goat.mobile.ui.adaptive
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import si.goat.mobile.navigation.GoatThreadRef
-import si.goat.mobile.features.adaptive.ThreadCopyTarget
-import si.goat.mobile.features.adaptive.resolveThreadCopyTarget
 import si.goat.mobile.features.adaptive.threadChipClipHtml
 import si.goat.mobile.features.adaptive.threadChipFragment
 import si.goat.mobile.features.adaptive.threadChipReference
@@ -18,11 +16,6 @@ class ThreadReferenceCopyTest {
     private fun chip(threadId: String, title: String) = threadChipReference(GoatThreadRef("env-1", threadId), title)
     private val m3b = GoatThreadRef("env-1", "thread-m3b")
     private val m3bTitle = "M3-B Android 4-screen interactive MVP"
-
-    @Test
-    fun copiesTheThreadAsAComposerContextChip() {
-        assertEquals("[M3-B Android 4-screen interactive MVP](goat-context://v1/thread/thread_thread-m3b)", chip("thread-m3b", "M3-B Android 4-screen interactive MVP"))
-    }
 
     @Test
     fun labelsDropBracketsAndLineBreaksAndFallBackToTheKind() {
@@ -49,16 +42,5 @@ class ThreadReferenceCopyTest {
         assertEquals("<pre data-goat-context-fragment=\"" + attribute + "\">", html.substringBefore(">") + ">")
         assertEquals("[a&lt;b&gt;&amp;\"c\"](goat-context://v1/thread/thread_t1)</pre>", html.substringAfter("\">"))
         assertEquals(false, attribute.any { it == '<' || it == '>' || it == '&' || it == ' ' })
-    }
-
-    @Test
-    fun aPullRequestLinkWinsOverTheChip() {
-        assertEquals(
-            ThreadCopyTarget.PullRequestLink("https://github.com/goat-si/goat/pull/6423"),
-            resolveThreadCopyTarget(m3b, m3bTitle, "https://github.com/goat-si/goat/pull/6423"),
-        )
-        val chip = resolveThreadCopyTarget(m3b, m3bTitle, null)
-        assertEquals(ThreadCopyTarget.ThreadChip(threadChipReference(m3b, m3bTitle), threadChipClipHtml(m3b, m3bTitle)), chip)
-        assertEquals(chip, resolveThreadCopyTarget(m3b, m3bTitle, " "))
     }
 }

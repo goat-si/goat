@@ -98,7 +98,6 @@ export function forHost(theme: ImportedThemePalette, studioSupported: boolean): 
   return sendCss ? { ...rest, css } : rest;
 }
 
-/** Forgets what this device keeps of a removed theme. */
 export function forgetDeviceTheme(theme: ImportedThemePalette | undefined): void {
   if (!theme) return;
   setDeviceThemeExtras(theme.id, null);

@@ -1,6 +1,4 @@
-// A terminal's status mark (lane T2): the cmux-style attention ring for Needs you (--signal-needs), a solid
-// --signal-danger dot for a failed program, a quiet monochrome pulse for Working, and neutral rings for Idle, Exited
-// and Offline (FE-COLOR-RESTRAINT-01: hue only for live signals).
+// Reserve color for attention and failure signals under FE-COLOR-RESTRAINT-01.
 import "../i18n/groups/terminals.ts";
 import { useWebT } from "../i18n/index.ts";
 import { observeVisibleAnimation } from "../lib/visibleAnimation.ts";

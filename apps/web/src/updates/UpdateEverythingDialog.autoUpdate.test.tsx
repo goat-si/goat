@@ -2,56 +2,27 @@
 // What a person sees of automatic updates in the Update dialog: this machine's switches, and each
 // machine's last automatic-update result under its name.
 import { act } from "react";
-import { createRoot } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { CommandValue } from "@goat2/contracts-rs";
-import { HostClient } from "../host/client.ts";
-import { HostProvider } from "../host/HostProvider.tsx";
-import type { OutboxEntry } from "../host/outbox.ts";
-import type { ConnectionState, Transport } from "../host/transport.ts";
-import type { ClientFrame, HostFrame } from "../host/wire.ts";
-import { setWebLocaleForTest } from "../i18n/index.ts";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { HostClient } from "../host/client.ts";
 import { DEFAULT_HOST_SETTINGS } from "../generalSettingsHost.ts";
-import { V1I18n } from "../i18n.tsx";
 import { SettingsScopeProvider } from "../settings/settingsScope.tsx";
 import { AutoUpdateDesktopSync } from "./AutoUpdateDesktopSync.tsx";
 import { UpdateEverythingDialog } from "./UpdateEverythingDialog.tsx";
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+import {
+  type DialogFixture, setupDialog, runtime, settle, upToDate,
+} from "./__tests__/updateDialogFixtures.tsx";
 
-class ScriptedTransport implements Transport {
-  state: ConnectionState = "connecting";
-  sent: Array<Readonly<Record<string, unknown>>> = [];
-  private frames = new Set<(f: HostFrame) => void>();
-  private states = new Set<(s: ConnectionState) => void>();
-  send(f: ClientFrame) { this.sent.push(f as unknown as Readonly<Record<string, unknown>>); }
-  onFrame(cb: (f: HostFrame) => void) { this.frames.add(cb); return () => this.frames.delete(cb); }
-  onState(cb: (s: ConnectionState) => void) { this.states.add(cb); return () => this.states.delete(cb); }
-  close() { this.setState("closed"); }
-  setState(next: ConnectionState) { this.state = next; for (const cb of this.states) cb(next); }
-  emit(frame: unknown) { for (const cb of this.frames) cb(frame as HostFrame); }
-  last(type: string) { return this.sent.filter((f) => f["type"] === type).at(-1); }
-  replyToLastCheck(value: unknown) {
-    const reqId = this.last("fleet_update_check")?.["reqId"];
-    if (typeof reqId !== "string") throw new Error("expected a fleet_update_check frame");
-    this.emit({ type: "command_result", reqId, ok: true, value: value as CommandValue });
-  }
-  replySettings(settings: unknown) {
-    const subId = this.last("subscribe_settings")?.["subId"];
-    if (typeof subId !== "string") throw new Error("expected a subscribe_settings frame");
-    this.emit({ type: "settings", subId, settings });
-  }
-}
-
-const runtime = (target: string, host: string, label: string, name: string, over: Record<string, unknown> = {}) => ({
-  id: target + ":" + name, host, machineLabel: label, runtime: name,
-  kind: name === "opencodex" ? "opencodex" : "provider_cli", openCodexRole: null,
-  currentVersion: "1.0.0", availableVersion: "1.0.0", updateAvailable: false, selectable: false, reason: "up_to_date", ...over,
+let dialogFixture: DialogFixture;
+beforeEach(() => {
+  dialogFixture = setupDialog();
+  return dialogFixture.cleanup;
 });
+
 const check = (autoUpdate: unknown[]) => ({
   checkedAt: "2026-12-04T12:00:00.000Z",
   checkingMore: false,
   appAndServers: [],
-  runtimes: [runtime("local", "local", "This Mac", "codex"), runtime("dev-cc01", "goat2-cc-01", "cc-01", "agy")],
+  runtimes: [runtime("local", "local", "This Mac", "codex", upToDate()), runtime("dev-cc01", "goat2-cc-01", "cc-01", "agy", upToDate())],
   autoUpdate,
 });
 const updatedHere = {
@@ -63,39 +34,7 @@ const failedThere = {
   state: { runtimes: true, servers: true, followsHome: "This Mac", outcome: "failed", detail: "Antigravity: npm ERR! network", at: "2026-12-04T11:41:00.000Z", nextAttemptAt: "2026-12-04T11:51:00.000Z" },
 };
 
-const cleanups: Array<() => void> = [];
-beforeEach(() => {
-  setWebLocaleForTest("en");
-  const origRO = globalThis.ResizeObserver;
-  const origMM = window.matchMedia;
-  const origGA = Element.prototype.getAnimations;
-  Object.defineProperty(globalThis, "ResizeObserver", {
-    configurable: true,
-    value: class { observe() {} unobserve() {} disconnect() {} },
-  });
-  Object.defineProperty(window, "matchMedia", {
-    configurable: true,
-    value: vi.fn().mockReturnValue({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }),
-  });
-  Object.defineProperty(Element.prototype, "getAnimations", { configurable: true, value: () => [] });
-  cleanups.push(() => {
-    Object.defineProperty(globalThis, "ResizeObserver", { configurable: true, value: origRO });
-    Object.defineProperty(window, "matchMedia", { configurable: true, value: origMM });
-    Object.defineProperty(Element.prototype, "getAnimations", { configurable: true, value: origGA });
-  });
-});
-afterEach(() => {
-  while (cleanups.length > 0) cleanups.pop()?.();
-  document.body.innerHTML = "";
-  setWebLocaleForTest(null);
-  vi.restoreAllMocks();
-});
-
-async function openWith(value: unknown, settings: unknown = DEFAULT_HOST_SETTINGS, selectedMachineId: string | null = null) {
-  const transport = new ScriptedTransport();
-  let entries: OutboxEntry[] = [];
-  const outbox = { load: () => entries, save: (next: OutboxEntry[]) => { entries = next; } };
-  const client = new HostClient(transport, { outbox, cache: null, demo: null });
+function configureRemote(client: HostClient, selectedMachineId: string | null) {
   if (selectedMachineId) {
     vi.spyOn(client, "hasRemoteSettingsCapability").mockReturnValue(true);
     vi.spyOn(client, "watchRemoteSettingsCapability").mockImplementation((cb) => { cb(true); return () => {}; });
@@ -111,26 +50,19 @@ async function openWith(value: unknown, settings: unknown = DEFAULT_HOST_SETTING
       return () => {};
     });
   }
-  transport.setState("open");
-  const container = document.createElement("div");
-  document.body.appendChild(container);
-  const root = createRoot(container);
-  cleanups.push(() => { act(() => root.unmount()); container.remove(); client.close(); });
-  act(() => {
-    root.render(
-      <V1I18n>
-        <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
-          <SettingsScopeProvider pathname="/settings/general" selectedMachineId={selectedMachineId} onSelectMachine={() => {}}>
-            <UpdateEverythingDialog open={true} onOpenChange={() => {}} initialTab="runtimes" />
-          </SettingsScopeProvider>
-        </HostProvider>
-      </V1I18n>,
-    );
-  });
-  act(() => { transport.replyToLastCheck(value); });
-  await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+}
+
+async function openWith(value: unknown, settings: unknown = DEFAULT_HOST_SETTINGS, selectedMachineId: string | null = null) {
+  const { transport } = dialogFixture.mountWithHost(
+    <SettingsScopeProvider pathname="/settings/general" selectedMachineId={selectedMachineId} onSelectMachine={() => {}}>
+      <UpdateEverythingDialog open onOpenChange={() => {}} initialTab="runtimes" />
+    </SettingsScopeProvider>,
+    { configure: (client) => configureRemote(client, selectedMachineId) },
+  );
+  act(() => { transport.reply("fleet_update_check", value); });
+  await settle(2);
   act(() => { transport.replySettings(settings); });
-  await act(async () => { await Promise.resolve(); });
+  await settle(1);
   return transport;
 }
 
@@ -144,6 +76,13 @@ const runtimesSwitch = () => {
   if (!el) throw new Error("expected the runtimes switch");
   return el;
 };
+
+function installPolicyBridge() {
+  const desktopState = { enabled: true, status: "idle", channel: "nightly", installPolicy: "restart-when-idle" };
+  const setInstallPolicy = vi.fn(async (policy: string) => ({ ...desktopState, installPolicy: policy }));
+  dialogFixture.installDesktop({ getUpdateState: async () => desktopState, setInstallPolicy });
+  return setInstallPolicy;
+}
 
 describe("Automatic updates in the Update dialog", () => {
   it("shows each machine's last automatic-update result under its name", async () => {
@@ -221,15 +160,9 @@ describe("Automatic updates in the Update dialog", () => {
   });
 
   it("on the desktop app, turning the app & server switch off also pauses the app's own installs", async () => {
-    const setInstallPolicy = vi.fn(async (policy: string) => ({ ...desktopState, installPolicy: policy }));
-    const desktopState = { enabled: true, status: "idle", channel: "nightly", installPolicy: "restart-when-idle" };
-    Object.defineProperty(window, "goat2Desktop", {
-      configurable: true,
-      value: { getUpdateState: async () => desktopState, setInstallPolicy },
-    });
-    cleanups.push(() => { Reflect.deleteProperty(window, "goat2Desktop"); });
+    const setInstallPolicy = installPolicyBridge();
     const transport = await openWith(check([updatedHere]));
-    await act(async () => { await Promise.resolve(); });
+    await settle(1);
 
     const serverSwitch = document.querySelector<HTMLElement>("[data-fleet-auto-servers]");
     expect(document.querySelector("[data-fleet-auto-update-settings]")?.textContent).toContain("GOAT 2 app & server");
@@ -241,33 +174,12 @@ describe("Automatic updates in the Update dialog", () => {
   });
 
   it("pauses the desktop app's installs whenever the host switch is off, with no dialog open", async () => {
-    const desktopState = { enabled: true, status: "idle", channel: "nightly", installPolicy: "restart-when-idle" };
-    const setInstallPolicy = vi.fn(async (policy: string) => ({ ...desktopState, installPolicy: policy }));
-    Object.defineProperty(window, "goat2Desktop", {
-      configurable: true,
-      value: { getUpdateState: async () => desktopState, setInstallPolicy },
-    });
-    cleanups.push(() => { Reflect.deleteProperty(window, "goat2Desktop"); });
-    const transport = new ScriptedTransport();
-    let entries: OutboxEntry[] = [];
-    const outbox = { load: () => entries, save: (next: OutboxEntry[]) => { entries = next; } };
-    const client = new HostClient(transport, { outbox, cache: null, demo: null });
-    transport.setState("open");
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const root = createRoot(container);
-    cleanups.push(() => { act(() => root.unmount()); container.remove(); client.close(); });
-    act(() => {
-      root.render(
-        <HostProvider value={{ client, now: () => new Date(), desktop: true, build: null }}>
-          <AutoUpdateDesktopSync />
-        </HostProvider>,
-      );
-    });
-    await act(async () => { await Promise.resolve(); });
+    const setInstallPolicy = installPolicyBridge();
+    const { transport } = dialogFixture.mountWithHost(<AutoUpdateDesktopSync />, { desktop: true });
+    await settle(1);
     // Turned off from somewhere else (goat2 settings, another client).
     act(() => { transport.replySettings({ ...DEFAULT_HOST_SETTINGS, automaticServerUpdates: false }); });
-    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    await settle(2);
 
     expect(setInstallPolicy).toHaveBeenCalledWith("paused");
   });

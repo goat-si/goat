@@ -24,6 +24,7 @@ public enum ThreadChromeAction: Sendable, Equatable, Hashable {
     /// Opens the thread this one was forked from or started by.
     case openParentThread(ThreadParentLink)
     case archiveSideChat
+    case deleteSideChat
     case openComputerUseHistory
     case followThread
     case stopFollowing
@@ -51,6 +52,7 @@ public enum ThreadChromeAction: Sendable, Equatable, Hashable {
         case .backToMainThread: return .backToMainThread
         case .openParentThread: return .openParentThread
         case .archiveSideChat: return .archiveSideChat
+        case .deleteSideChat: return .deleteSideChat
         case .openComputerUseHistory: return .openComputerUseHistory
         case .followThread: return .followThread
         case .stopFollowing: return .stopFollowing
@@ -67,7 +69,7 @@ public enum ThreadChromeActionKind: Sendable, Equatable, Hashable, CaseIterable 
     case openReview, mergeBack, openGitOverview, openFiles
     case openTerminal, openNewTerminal, closeTerminals, runProjectScript
     case openBoard, copyThread, findInThread, openBrowser
-    case openSideChat, newSideChat, backToMainThread, openParentThread, archiveSideChat
+    case openSideChat, newSideChat, backToMainThread, openParentThread, archiveSideChat, deleteSideChat
     case openComputerUseHistory, followThread, stopFollowing
     case startNewTask, openHistorySearch
     case revertCheckpoint, undoCheckpointRevert
@@ -128,6 +130,7 @@ public enum ThreadHeaderItem: Sendable, Equatable, Hashable, Identifiable {
     case files(disabled: Bool)
     case terminalButton(liveCount: Int, disabled: Bool)
     case terminalMenu(disabled: Bool)
+    case sideChatFinish
     case threadActions
 
     public var id: String {
@@ -135,6 +138,7 @@ public enum ThreadHeaderItem: Sendable, Equatable, Hashable, Identifiable {
         case .git: return "thread-right-git"
         case .files: return "thread-right-files"
         case .terminalButton, .terminalMenu: return "thread-right-terminal"
+        case .sideChatFinish: return "side-chat-finish-archive"
         case .threadActions: return "thread-actions"
         }
     }
@@ -158,6 +162,17 @@ public enum ThreadHeaderLogic {
         layout: ThreadHeaderLayout,
         available: Set<ThreadChromeActionKind>
     ) -> [ThreadHeaderItem] {
+        if case .sideChat(_, let canArchive, _) = snapshot.sideChat {
+            // Trailing-to-leading order for `visualTrailingItems(from:)` reversal -> visually `[ ✓ 끝내기, ⋯ ]`.
+            var sideItems: [ThreadHeaderItem] = []
+            if !threadActionEntries(snapshot: snapshot, layout: layout, available: available).isEmpty {
+                sideItems.append(.threadActions)
+            }
+            if canArchive && available.contains(.archiveSideChat) {
+                sideItems.append(.sideChatFinish)
+            }
+            return sideItems
+        }
         let git: ThreadHeaderItem? = snapshot.localWorkspaceAvailable && gitMenuIsActionable(snapshot: snapshot, available: available)
             ? .git
             : nil
@@ -368,7 +383,11 @@ public enum ThreadHeaderLogic {
                 add(.openSideChat, ThreadMenuEntry(
                     id: "side-chat-open", title: GoatL10n.sourceText("Open side chat", ko: "사이드 채팅 열기", locale: locale), action: .openSideChat
                 ))
-                add(.newSideChat, ThreadMenuEntry(id: "side-chat-new", title: GoatL10n.sourceText("New side chat", locale: locale), action: .newSideChat))
+                add(.newSideChat, ThreadMenuEntry(
+                    id: "side-chat-new",
+                    title: GoatL10n.sourceText("New side chat", ko: "새 사이드 채팅", locale: locale),
+                    action: .newSideChat
+                ))
             }
         case .sideChat(let hasParent, let canArchive, _):
             if hasParent {
@@ -382,7 +401,15 @@ public enum ThreadHeaderLogic {
                 add(.archiveSideChat, ThreadMenuEntry(
                     id: "side-chat-archive",
                     title: GoatL10n.sourceText("Archive side chat", ko: "사이드 채팅 보관", locale: locale),
+                    symbol: "checkmark.circle",
                     action: .archiveSideChat
+                ))
+                add(.deleteSideChat, ThreadMenuEntry(
+                    id: "side-chat-delete",
+                    title: GoatL10n.sourceText("Delete side chat", ko: "사이드 채팅 삭제", locale: locale),
+                    symbol: "trash",
+                    destructive: true,
+                    action: .deleteSideChat
                 ))
             }
         }
@@ -427,6 +454,7 @@ public enum ThreadHeaderLogic {
                 switch item {
                 case .files: shown.insert(.openFiles)
                 case .terminalButton, .terminalMenu: shown.insert(.openTerminal)
+                case .sideChatFinish: shown.insert(.archiveSideChat)
                 case .git, .threadActions: break
                 }
             }

@@ -71,6 +71,7 @@ import si.goat.mobile.designsystem.theme.GoatRadius
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.designsystem.theme.GoatType
+import si.goat.mobile.features.richcontent.Wave2LiveHtmlSurface
 
 private val LIVE_VISUAL_CARD_SHAPE = RoundedCornerShape(14.dp)
 private val LIVE_VISUAL_BANNER_BUTTON_SHAPE = RoundedCornerShape(10.dp)
@@ -127,7 +128,7 @@ fun LiveVisualCard(
     compact: Boolean = false,
     title: String? = null,
     initialHeightDp: Int? = null,
-    maxBytes: Int = WIDGET_STREAM_MAX_BYTES,
+    surface: Wave2LiveHtmlSurface = Wave2LiveHtmlSurface.INLINE_FRAGMENT,
     onRequestFix: ((String) -> Unit)? = null,
     onFollowUp: ((String, String?) -> Unit)? = null,
 ) {
@@ -140,7 +141,7 @@ fun LiveVisualCard(
         compact = compact,
         title = title,
         initialHeightDp = initialHeightDp,
-        maxBytes = maxBytes,
+        surface = surface,
         onRequestFix = onRequestFix,
         onFollowUp = onFollowUp,
         pool = mobileWidgetWebViewLru,
@@ -158,7 +159,7 @@ internal fun LiveVisualCardInternal(
     compact: Boolean = false,
     title: String? = null,
     initialHeightDp: Int? = null,
-    maxBytes: Int = WIDGET_STREAM_MAX_BYTES,
+    surface: Wave2LiveHtmlSurface = Wave2LiveHtmlSurface.INLINE_FRAGMENT,
     onRequestFix: ((String) -> Unit)? = null,
     onFollowUp: ((String, String?) -> Unit)? = null,
     pool: WidgetWebViewLruPool = mobileWidgetWebViewLru,
@@ -174,8 +175,8 @@ internal fun LiveVisualCardInternal(
 ) {
     val context = LocalContext.current
     val colors = GoatTheme.colors
-    if (remember(html, maxBytes) { exceedsLiveVisualLimit(html, maxBytes) }) {
-        LiveVisualTooLargeCard(html = html, title = resolveLiveVisualTitle(title, context.resources), maxBytes = maxBytes, modifier = modifier)
+    if (remember(html, surface) { exceedsLiveVisualLimit(html, surface.maxBytes) }) {
+        LiveVisualTooLargeCard(html = html, title = resolveLiveVisualTitle(title, context.resources), maxBytes = surface.maxBytes, modifier = modifier)
         return
     }
     val density = LocalDensity.current
@@ -286,7 +287,7 @@ internal fun LiveVisualCardInternal(
                             fullscreen = false,
                             compact = compact,
                             visible = effectiveVisible && active,
-                            maxBytes = maxBytes,
+                            surface = surface,
                             onReady = { h -> heightController.onReadyHeight(h.toDouble(), isFinal) },
                             onHeightChange = { h, fin -> heightController.onMeasuredHeight(h.toDouble(), fin) },
                             onError = { err -> runtimeError = err },
@@ -343,7 +344,7 @@ internal fun LiveVisualCardInternal(
                         fullscreen = true,
                         compact = compact,
                         visible = true,
-                        maxBytes = maxBytes,
+                        surface = surface,
                         onError = { err -> runtimeError = err },
                         onFollowUp = onFollowUp,
                     )

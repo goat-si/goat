@@ -410,6 +410,7 @@ async fn event(State(state): State<Shared>) -> Response {
 
 async fn model_list(State(state): State<Shared>) -> Response {
     record(&state, "model.list", json!({}));
+    pass_gate(&state, "model_list", None).await;
     let models = state.lock().unwrap().models.clone();
     ok(json!({"data": models, "location": {"directory": "/tmp"}}))
 }
@@ -419,11 +420,13 @@ async fn session_create(
     axum::Json(body): axum::Json<Value>,
 ) -> Response {
     record(&state, "session.create", body);
+    pass_gate(&state, "session_create", None).await;
     ok(json!({"data": {"id": "session-v2"}}))
 }
 
 async fn session_get(State(state): State<Shared>, Path(id): Path<String>) -> Response {
     record(&state, "session.get", json!({"sessionID": id}));
+    pass_gate(&state, "session_get", None).await;
     let st = state.lock().unwrap();
     let mut session = json!({"id": id});
     if let Some(parent) = st.parents.get(&id) {
@@ -562,6 +565,7 @@ async fn session_interrupt(State(state): State<Shared>, Path(id): Path<String>) 
 
 async fn inbox_list(State(state): State<Shared>, Path(id): Path<String>) -> Response {
     record(&state, "session.inbox.list", json!({"sessionID": id}));
+    pass_gate(&state, "inbox_list", None).await;
     let entries = state
         .lock()
         .unwrap()
@@ -589,6 +593,7 @@ async fn inbox_cancel(
 
 async fn form_list(State(state): State<Shared>, Path(id): Path<String>) -> Response {
     record(&state, "session.form.list", json!({"sessionID": id}));
+    pass_gate(&state, "form_list", None).await;
     let forms = state
         .lock()
         .unwrap()
@@ -699,6 +704,8 @@ async fn instructions_put(
 }
 
 async fn permission_list(State(state): State<Shared>) -> Response {
+    record(&state, "permission.list", json!({}));
+    pass_gate(&state, "permission_list", None).await;
     let requests = state.lock().unwrap().requests.clone();
     ok(json!({"data": requests}))
 }

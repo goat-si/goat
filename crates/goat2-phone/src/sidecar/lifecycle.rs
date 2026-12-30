@@ -1,5 +1,4 @@
-//! Supervised sidecar process lifecycle helpers: graceful `SIGTERM` (`1.5s` grace -> `SIGKILL`)
-//! teardown and bounded `32 KiB` `stderr` ring capture for crash diagnostics.
+//! Bounded sidecar teardown and stderr capture.
 
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
@@ -68,8 +67,7 @@ impl StderrRingBuffer {
     }
 }
 
-/// Spawns a background drain task reading `stderr` into `ring` until EOF so the sidecar never
-/// blocks on a full pipe and its latest `32 KiB` of diagnostics remain inspectable on crash.
+/// Drain stderr to EOF to prevent pipe stalls and keep the last 32 KiB on crash.
 pub(crate) fn spawn_stderr_drain(
     mut stderr: tokio::process::ChildStderr,
     ring: StderrRingBuffer,
@@ -85,9 +83,7 @@ pub(crate) fn spawn_stderr_drain(
     })
 }
 
-/// Synchronously terminates the sidecar process tree: sends `SIGKILL` to the Unix process group
-/// while the leader is unreaped (without `unsafe`), closes the Windows kill-on-close Job Object,
-/// and sends a direct kill to the child handle.
+/// Kill the Unix group before reaping its leader or close the Windows job, then signal the child.
 pub(crate) fn kill_child_tree_now(child: &mut tokio::process::Child, tree: &ProcessTree) {
     #[cfg(unix)]
     if let Some(pid) = child.id()
@@ -99,9 +95,8 @@ pub(crate) fn kill_child_tree_now(child: &mut tokio::process::Child, tree: &Proc
     let _ = child.start_kill();
 }
 
-/// Sends `SIGTERM` to the spawned sidecar's process group on Unix (without `unsafe` code),
-/// waits up to [`GRACEFUL_SHUTDOWN_GRACE`] (`1.5s`) for clean exit, and escalates to `SIGKILL`
-/// (process group on Unix, Job Object close on Windows) + bounded reap if still alive.
+/// Allow [`GRACEFUL_SHUTDOWN_GRACE`] after Unix SIGTERM. Escalate to group SIGKILL or Windows job
+/// closure and bound the reap.
 pub(crate) async fn graceful_shutdown_child(child: &mut tokio::process::Child, tree: &ProcessTree) {
     if matches!(child.try_wait(), Ok(Some(_))) {
         tree.close();
@@ -130,8 +125,7 @@ pub(crate) async fn graceful_shutdown_child(child: &mut tokio::process::Child, t
 
 #[cfg(unix)]
 fn send_unix_signal(pid: u32, signal: &str) {
-    // Sidecar children are spawned with `process_group(0)`, so `-pid` targets the process group
-    // led by the unreaped child. Fall back to signalling `pid` directly if group signal fails.
+    // Signal the unreaped leader's group (`-pid`), falling back to its PID.
     let pgid_arg = format!("-{pid}");
     let Ok(kill) = goat2_engine_api::vault_fence::program::unchangeable("kill") else {
         return;

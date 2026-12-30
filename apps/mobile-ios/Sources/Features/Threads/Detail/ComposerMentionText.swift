@@ -60,7 +60,7 @@ struct ComposerMentionText {
     // MARK: - Links to mentions
 
     private static let linkRegex = try? NSRegularExpression(
-        pattern: #"(?<!!)\[([^\[\]\n]{0,512})\]\((goat-context://v1/[^\s)]+|goat-thread://v1/[^\s)]+|\#(ComposerContextSerializer.sentThreadPattern)|capability:(?:browser|computer-use|phone))\)"#
+        pattern: #"(?<!!)\[([^\[\]\n]{0,512})\]\((goat-context://v1/[^\s)]+|goat-thread://v1/[^\s)]+|thread:[^\s):/][^\s)]{0,511}|capability:(?:browser|computer-use|phone))\)"#
     )
     /// Links to files, pull requests and issues, and to one window of an app. Their targets decide which of them the editor names.
     private static let anyLinkRegex = try? NSRegularExpression(pattern: #"(?<!!)\[([^\[\]\n]{0,512})\]\(([^\s()]+)\)"#)
@@ -72,10 +72,10 @@ struct ComposerMentionText {
     static func collapse(
         _ text: String, known: [String: String] = [:], inEditor: Bool = false, include: (String) -> Bool = { _ in true }
     ) -> Shown {
-        guard inEditor ? text.contains("](") : ComposerContextSerializer.mayHoldReferences(text),
+        guard inEditor ? text.contains("](") : mayHoldReferences(text),
               let linkRegex = inEditor ? anyLinkRegex : linkRegex else { return (text, [:], []) }
         let source = text as NSString
-        let code = ComposerContextSerializer.closedCodeRanges(in: text)
+        let code = ComposerContextWire.codeRanges(in: text)
         var links: [String: String] = [:]
         var targets: [String: String] = [:]
         var tokens: [String: String] = [:]
@@ -97,7 +97,7 @@ struct ComposerMentionText {
                 guard let named = name(of: link, label: label, href: href) else { continue }
                 (sign, label) = named
             }
-            if href.hasPrefix("thread:") { label = ComposerContextSerializer.title(ofSentThreadLabel: label) }
+            if href.hasPrefix("thread:") { label = ThreadUserMessageText.title(ofSentThreadLabel: label) }
             if label.hasPrefix("@") { label.removeFirst() }
             if label.isEmpty { label = defaultLabel(for: target) }
             if inEditor, isThread(target) { label = shortened(label) }
@@ -118,6 +118,10 @@ struct ComposerMentionText {
             cursor = end
         }
         return (out + source.substring(from: cursor), links, mentions)
+    }
+
+    private static func mayHoldReferences(_ text: String) -> Bool {
+        ["goat-context://", "goat-thread://", "capability:", "thread:", "app:"].contains { text.contains("](" + $0) }
     }
 
     private static func isReference(_ link: String) -> Bool {
@@ -178,7 +182,7 @@ struct ComposerMentionText {
     private static func expand(_ text: String, links: [String: String]) -> String {
         guard !links.isEmpty, text.contains(where: { "@#".contains($0) }) else { return text }
         let source = text as NSString
-        let code = ComposerContextSerializer.closedCodeRanges(in: text)
+        let code = ComposerContextWire.codeRanges(in: text)
         // The longest first: "@Fix" must not take the start of "@Fix login".
         let tokens = links.keys.sorted { ($0.utf16.count, $0) > ($1.utf16.count, $1) }
         var out = ""
@@ -258,7 +262,7 @@ extension ComposerMentionDrafting {
 
     /// Takes a reference out of the draft: its chip, its mention and what it would have sent.
     func removeComposerChip(_ chip: ComposerDraftContextChip) {
-        let next = ComposerContextSerializer.removingChip(chip, from: storedDraft)
+        let next = chip.removed(from: storedDraft)
         composerMentions.keepOnly(linksIn: next)
         storedDraft = next
     }

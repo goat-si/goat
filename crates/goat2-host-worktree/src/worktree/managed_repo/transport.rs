@@ -9,11 +9,11 @@
 //!   internal destinations or non-HTTPS schemes.
 //! - Ephemeral loopback HTTP `CONNECT` guard (`HttpsConnectGuard`) authenticated with a per-call
 //!   random token that only accepts `CONNECT <canonical_host>:<canonical_port>`, resolves DNS
-//!   itself, requires EVERY resolved IP to pass `goat2_contracts::is_public_routable_ip`, and
+//!   itself, checks every answer against the public-IP and fake-IP egress policy, and
 //!   connects directly to the validated `SocketAddr` — eliminating DNS rebinding while preserving
 //!   end-to-end TLS + SNI + CA verification inside `git-remote-https`.
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -347,25 +347,60 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
-/// Resolves `(host, port)` and verifies that at least one address is returned AND EVERY returned
-/// address is globally routable (`is_public_routable_ip`).
+fn is_fake_ip(ip: IpAddr) -> bool {
+    matches!(ip, IpAddr::V4(v4) if matches!(v4.octets(), [198, 18 | 19, _, _]))
+}
+
+fn has_fake_ip_nameserver(config: &str) -> bool {
+    config.lines().any(|line| {
+        let entry = line.split(['#', ';']).next().unwrap_or_default();
+        let mut fields = entry.split_ascii_whitespace();
+        fields.next() == Some("nameserver")
+            && fields
+                .next()
+                .and_then(|ip| ip.parse().ok())
+                .is_some_and(is_fake_ip)
+            && fields.next().is_none()
+    })
+}
+
 pub(super) async fn resolve_and_validate_public_addrs(
     host: &str,
     port: u16,
 ) -> Result<Vec<SocketAddr>, String> {
     let addrs = lookup_host_addrs(host, port).await?;
+    let opt_in = std::env::var("GOAT2_ALLOW_FAKE_IP_EGRESS").ok();
+    let resolv_conf = if cfg!(unix) && addrs.iter().any(|addr| is_fake_ip(addr.ip())) {
+        tokio::fs::read_to_string("/etc/resolv.conf")
+            .await
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+    validate_resolved_addrs(host, &addrs, opt_in.as_deref(), &resolv_conf)?;
+    Ok(addrs)
+}
+
+pub(super) fn validate_resolved_addrs(
+    host: &str,
+    addrs: &[SocketAddr],
+    opt_in: Option<&str>,
+    resolv_conf: &str,
+) -> Result<(), String> {
     if addrs.is_empty() {
         return Err(format!("Could not resolve repository host {host}."));
     }
-    for addr in &addrs {
-        if !is_public_routable_ip(addr.ip()) {
+    let allow_fake_ip = host.parse::<IpAddr>().is_err()
+        && (matches!(opt_in, Some("1" | "true")) || has_fake_ip_nameserver(resolv_conf));
+    for addr in addrs {
+        if !(is_public_routable_ip(addr.ip()) || allow_fake_ip && is_fake_ip(addr.ip())) {
             return Err(format!(
                 "Refused managed repository fetch to {host}: resolved to non-public address {}.",
                 addr.ip()
             ));
         }
     }
-    Ok(addrs)
+    Ok(())
 }
 
 async fn lookup_host_addrs(host: &str, port: u16) -> Result<Vec<SocketAddr>, String> {
@@ -474,4 +509,57 @@ fn base64_encode(input: &[u8]) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use goat2_contracts::HttpsRepoUrl;
+
+    use super::validate_resolved_addrs as validate;
+
+    #[test]
+    fn fake_ip_egress_requires_a_domain_and_local_configuration() {
+        let host = "repo.example.test";
+        let fake = "198.18.128.4:443".parse().unwrap();
+        let public = "140.82.114.4:443".parse().unwrap();
+        let resolver = "nameserver 1.1.1.1\nnameserver\t198.18.0.53 # proxy";
+        for config in [
+            "",
+            "nameserver 1.1.1.1",
+            "# nameserver 198.18.0.53",
+            "search 198.18.0.53",
+            "nameserver 198.18.0.53.invalid",
+            "nameserver 198.17.255.255",
+            "nameserver 198.20.0.0",
+        ] {
+            assert!(validate(host, &[fake], None, config).is_err(), "{config}");
+        }
+        assert!(validate(host, &[fake], Some("TRUE"), "").is_err());
+        assert!(validate(host, &[public], None, "").is_ok());
+        assert!(validate(host, &[fake], Some("1"), "").is_ok());
+        assert!(validate(host, &[fake], Some("true"), "").is_ok());
+        assert!(validate(host, &[fake], None, resolver).is_ok());
+        assert!(validate(host, &[public, fake], Some("0"), resolver).is_ok());
+        let upper = "198.19.255.255:443".parse().unwrap();
+        assert!(validate(host, &[upper], None, "nameserver 198.19.0.1").is_ok());
+        assert!(HttpsRepoUrl::parse("https://198.18.128.4/org/repo").is_none());
+        assert!(validate("198.18.128.4", &[fake], Some("1"), resolver).is_err());
+        assert!(validate(host, &[], None, resolver).is_err());
+        for ip in [
+            "127.0.0.1",
+            "169.254.169.254",
+            "10.0.0.1",
+            "172.16.0.1",
+            "192.168.1.1",
+            "100.64.0.1",
+            "fd00::1",
+            "fe80::1",
+            "::ffff:198.18.128.4",
+        ] {
+            let blocked = std::net::SocketAddr::new(ip.parse().unwrap(), 443);
+            let mixed = [fake, blocked];
+            assert!(validate(host, &mixed, None, resolver).is_err(), "{ip}");
+            assert!(validate(host, &mixed, Some("1"), "").is_err(), "{ip}");
+        }
+    }
 }

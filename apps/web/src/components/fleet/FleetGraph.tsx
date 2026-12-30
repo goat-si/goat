@@ -66,7 +66,6 @@ export function connectionLabel(label: string, gt: (source: string) => string, t
 /** Animated particles are capped; further running work still shows in the counts. */
 const MAX_PARTICLES = 24;
 const PARTICLE_SECONDS = 2.6;
-/** How far a pulled node can travel from its orbit. */
 const PULL_REACH = 110;
 /** Agents trail their machine by this share of its pull. */
 const AGENT_FOLLOW = 0.7;
@@ -96,19 +95,14 @@ const HEAT_STROKE: Record<HeatedTier, string> = {
 const FLAME_PATH = "M0 0C-6.5 0-8-7-4.5-12.5C-3-15-1.5-18.5 0-24C2.5-18.5 7-14 7-8C7-3 4 0 0 0Z";
 const FLAME_CORE_PATH =
   "M0 0C-3.5 0-4.5-4-2.5-7.5C-1.5-9.5-.5-11.5 0-14C1.5-11 4-8.5 4-5C4-2 2.2 0 0 0Z";
-/**
- * Three flames rise behind the node's top, so its body hides their roots. They
- * flicker as one crown pivoting on CROWN_BASE: each running animation costs the
- * main thread a little every frame, so burning gets three (crown and two embers)
- * and every other tier none.
- */
+// Pivot all flames together behind the node to limit per-frame work.
+// Only burning nodes animate the fire, with one crown and two embers.
 const CROWN_BASE = -11;
 const FLAMES = [
   { x: -8, y: 0, rotate: -24, scale: 0.62 },
   { x: 8.5, y: 0, rotate: 22, scale: 0.68 },
   { x: 0, y: -2, rotate: 0, scale: 1 },
 ] as const;
-/** Embers start above the flames and drift up along their tilt. */
 const EMBERS = [
   { x: -4.5, y: -30, size: 2.6, tilt: -8, delay: 0 },
   { x: 3.5, y: -33, size: 2.2, tilt: 10, delay: -1.2 },
@@ -119,17 +113,12 @@ interface HeatPaint {
   readonly core: string;
 }
 
-/** Gradient ids for the flames; colors come from the --heat-* theme tokens. */
 function useHeatPaint(): HeatPaint {
   const base = "fleet-heat-" + useId().replace(/[^a-zA-Z0-9_-]/g, "");
   return { flame: base + "-flame", core: base + "-core" };
 }
 
-/**
- * Flat oklch and oklab fills (including Tailwind's `fill-info/10`) drop a channel while a
- * shape is CSS-animated in Chromium, so a busy halo leaves yellow specks. A gradient fill
- * does not.
- */
+/** Gradients avoid yellow specks when Chromium drops a channel from animated flat oklch/oklab fills. */
 function HaloDefs(props: { readonly info: string; readonly primary: string }) {
   return (
     <defs>
@@ -167,12 +156,8 @@ interface HeatSpot {
   readonly tier: "hot" | "burning";
 }
 
-/**
- * The glow, flames, and embers of hot and burning machines, as HTML behind the
- * graph. Chromium runs transform and opacity animations of HTML boxes on the
- * compositor, while every animated SVG shape costs a style pass each frame, so
- * the fire costs the main thread nothing once it starts.
- */
+// Chromium composites HTML transforms and opacity, while animated SVG shapes require style
+// recalculation on every frame. Keep the fire in an HTML layer behind the graph.
 function HeatLayer(props: { readonly spots: ReadonlyArray<HeatSpot>; readonly paint: HeatPaint }) {
   const { spots, paint } = props;
   return (
@@ -312,11 +297,7 @@ function usePauseWhileHiddenOrOffscreen(svgEl: SVGSVGElement | null, reduced: bo
 
 type Offsets = ReadonlyMap<string, FleetVector>;
 
-/**
- * Lets the user pull machine and agent nodes around. A node follows the pointer with
- * rubber-band resistance and springs back to its orbit on release. Frames are drawn
- * only while something is held or settling.
- */
+/** Draw frames only while a node is being dragged or springing back to its orbit. */
 function usePullableNodes(
   svgEl: SVGSVGElement | null,
   width: number,
@@ -393,7 +374,6 @@ function usePullableNodes(
     setOffsets((previous) => new Map(previous).set(current.key, offset));
   };
 
-  /** Returns whether the press was a click rather than a pull. */
   const release = (event: PointerEvent<SVGGElement>): boolean => {
     const current = held.current;
     if (current === null || current.pointerId !== event.pointerId) return false;
@@ -470,7 +450,6 @@ export const FleetGraph = memo(function FleetGraph(props: {
   readonly heat?: ReadonlyMap<string, FleetMachineHeat>;
   /** Connection attempts that have run long: their edges stop moving and say so. */
   readonly slowMachineIds?: ReadonlySet<string>;
-  /** When true (fullscreen overlay), expands the SVG to fill the container height too. */
   readonly fillHeight?: boolean;
 }) {
   const gt = useGT();
@@ -511,7 +490,6 @@ export const FleetGraph = memo(function FleetGraph(props: {
     if (fillHeight) element.scrollTop = Math.max(0, (height - containerHeight) / 2);
   }, [wrapperRef, width, height, containerWidth, containerHeight, fillHeight]);
   const machinesById = new Map(snapshot.machines.map((machine) => [machine.id, machine]));
-  // Where every node is drawn this frame: its orbit spot plus any pull.
   const placed =
     layout === null
       ? []
@@ -1004,11 +982,9 @@ type NodeHandlers = {
 
 function MachineNode(props: {
   readonly at: FleetPoint;
-  /** Gradient id for the busy halo. A flat oklab fill speckles while the halo breathes. */
   readonly halo: string;
   readonly machine: FleetMachine;
   readonly connection: FleetConnection;
-  /** The connection attempt has run long. */
   readonly slow: boolean;
   readonly heat: FleetMachineHeat;
   /** The machine this app runs on. */

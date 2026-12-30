@@ -4,21 +4,17 @@
 use goat2_contracts::RequestOutcome;
 use serde_json::{Value, json};
 
-use super::fake::{Fake, input, instant, params, settings, tick};
+use super::fake::{Fake, input, settings, tick};
+use super::recovery_tests::{instant_session, start_held_turn};
 use super::session_tests::{answer, answered, me, open, status, turn_id};
 use super::wakes_tests::*;
 use crate::seam::Backend;
-use crate::v2::test_support::RecordingSink;
 
 #[tokio::test]
 async fn uncertain_prompt_admission_while_taking_a_wake_fails_the_session_visibly() {
     let fake = Fake::new().await;
     let (sink, session) = open(&fake).await;
-    fake.emit("session.execution.started", json!({"sessionID": me()}));
-    assert!(
-        sink.wait_until(|s| !s.of("continuation_requested").is_empty())
-            .await
-    );
+    offer_wake(&fake, &sink).await;
     fake.with(|st| st.prompt_error = Some((500, json!({"message": "synthetic reset"}))));
     assert_eq!(
         status(&session.start_turn(input("i", "hello"), settings()).await),
@@ -36,11 +32,7 @@ async fn shutdown_during_wake_takeover_withdraws_the_held_offer_once() {
     let fake = Fake::new().await;
     let (sink, session) = open(&fake).await;
     let gate = fake.hold("prompt");
-    fake.emit("session.execution.started", json!({"sessionID": me()}));
-    assert!(
-        sink.wait_until(|s| !s.of("continuation_requested").is_empty())
-            .await
-    );
+    offer_wake(&fake, &sink).await;
     let (key, _) = offers(&sink)[0].clone();
     let starting = spawn_turn(&session, "i");
     gate.reached().await;
@@ -57,13 +49,8 @@ async fn shutdown_during_wake_takeover_withdraws_the_held_offer_once() {
 #[tokio::test]
 async fn reconnection_withdraws_held_background_wakes_as_v1_does() {
     let fake = Fake::new().await;
-    let sink = RecordingSink::new();
-    let session = fake.start(params(), sink.clone(), instant()).await.unwrap();
-    fake.emit("session.execution.started", json!({"sessionID": me()}));
-    assert!(
-        sink.wait_until(|s| !s.of("continuation_requested").is_empty())
-            .await
-    );
+    let (sink, session) = instant_session(&fake).await;
+    offer_wake(&fake, &sink).await;
     let (key, text) = offers(&sink)[0].clone();
     fake.with(|st| st.active = serde_json::from_value(json!({me(): {"type": "running"}})).unwrap());
     fake.break_stream();
@@ -88,13 +75,8 @@ async fn reconnection_withdraws_held_background_wakes_as_v1_does() {
 #[tokio::test]
 async fn output_after_a_discarded_running_wake_never_leaks_into_a_later_wake() {
     let fake = Fake::new().await;
-    let sink = RecordingSink::new();
-    let session = fake.start(params(), sink.clone(), instant()).await.unwrap();
-    fake.emit("session.execution.started", json!({"sessionID": me()}));
-    assert!(
-        sink.wait_until(|s| !s.of("continuation_requested").is_empty())
-            .await
-    );
+    let (sink, session) = instant_session(&fake).await;
+    offer_wake(&fake, &sink).await;
     fake.with(|st| st.active = serde_json::from_value(json!({me(): {"type": "running"}})).unwrap());
     fake.break_stream();
     assert!(
@@ -137,13 +119,8 @@ async fn output_after_a_discarded_running_wake_never_leaks_into_a_later_wake() {
 #[tokio::test]
 async fn an_accepted_running_continuation_survives_reconnect_without_a_prompt_id() {
     let fake = Fake::new().await;
-    let sink = RecordingSink::new();
-    let session = fake.start(params(), sink.clone(), instant()).await.unwrap();
-    fake.emit("session.execution.started", json!({"sessionID": me()}));
-    assert!(
-        sink.wait_until(|s| !s.of("continuation_requested").is_empty())
-            .await
-    );
+    let (sink, session) = instant_session(&fake).await;
+    offer_wake(&fake, &sink).await;
     let (key, text) = offers(&sink)[0].clone();
     let turn = turn_id(
         &session
@@ -194,13 +171,8 @@ async fn fake_reconnected(fake: &Fake) -> bool {
 #[tokio::test]
 async fn an_unanchored_continuation_absent_after_reconnect_ends_interrupted_as_v1() {
     let fake = Fake::new().await;
-    let sink = RecordingSink::new();
-    let session = fake.start(params(), sink.clone(), instant()).await.unwrap();
-    fake.emit("session.execution.started", json!({"sessionID": me()}));
-    assert!(
-        sink.wait_until(|s| !s.of("continuation_requested").is_empty())
-            .await
-    );
+    let (sink, session) = instant_session(&fake).await;
+    offer_wake(&fake, &sink).await;
     let (key, text) = offers(&sink)[0].clone();
     let turn = turn_id(
         &session
@@ -228,13 +200,8 @@ async fn an_unanchored_continuation_absent_after_reconnect_ends_interrupted_as_v
 #[tokio::test]
 async fn reconnection_restores_requests_raised_by_background_work() {
     let fake = Fake::new().await;
-    let sink = RecordingSink::new();
-    let session = fake.start(params(), sink.clone(), instant()).await.unwrap();
-    fake.emit("session.execution.started", json!({"sessionID": me()}));
-    assert!(
-        sink.wait_until(|s| !s.of("continuation_requested").is_empty())
-            .await
-    );
+    let (sink, session) = instant_session(&fake).await;
+    offer_wake(&fake, &sink).await;
     fake.with(|st| {
         st.active = serde_json::from_value(json!({me(): {"type": "running"}})).unwrap();
         st.requests = vec![json!({"id": "recovered-permission", "sessionID": me(), "action": "shell", "resources": ["*"]})];
@@ -269,13 +236,8 @@ async fn reconnection_restores_requests_raised_by_background_work() {
 #[tokio::test]
 async fn reconnection_settles_an_absent_detached_child_as_interrupted() {
     let fake = Fake::new().await;
-    let sink = RecordingSink::new();
-    let session = fake.start(params(), sink.clone(), instant()).await.unwrap();
-    assert_eq!(
-        status(&session.start_turn(input("i", "hold"), settings()).await),
-        "accepted"
-    );
-    tick().await;
+    let (sink, session) = instant_session(&fake).await;
+    start_held_turn(&session).await;
     background(&fake, "task", "child");
     fake.emit("session.execution.succeeded", json!({"sessionID": me()}));
     assert!(sink.wait_until(|s| s.finished().len() == 1).await);
@@ -420,11 +382,7 @@ async fn child_output_before_parent_terminal_is_retained_when_the_child_finishes
 async fn the_129th_waiting_child_report_settles_the_oldest_once() {
     let fake = Fake::new().await;
     let (sink, session) = open(&fake).await;
-    assert_eq!(
-        status(&session.start_turn(input("i", "hold"), settings()).await),
-        "accepted"
-    );
-    tick().await;
+    start_held_turn(&session).await;
     for n in 0..129 {
         background(&fake, &format!("task-{n}"), &format!("child-{n}"));
     }
@@ -453,11 +411,7 @@ async fn the_129th_waiting_child_report_settles_the_oldest_once() {
 async fn ambiguous_child_reports_do_not_settle_either_call_by_guesswork() {
     let fake = Fake::new().await;
     let (sink, session) = open(&fake).await;
-    assert_eq!(
-        status(&session.start_turn(input("i", "hold"), settings()).await),
-        "accepted"
-    );
-    tick().await;
+    start_held_turn(&session).await;
     background(&fake, "a", "child");
     background(&fake, "b", "child");
     fake.emit("session.execution.succeeded", json!({"sessionID": me()}));
@@ -483,11 +437,7 @@ async fn ambiguous_child_termination_before_the_parent_cannot_settle_the_wrong_c
     for terminal in ["succeeded", "failed"] {
         let fake = Fake::new().await;
         let (sink, session) = open(&fake).await;
-        assert_eq!(
-            status(&session.start_turn(input("i", "hold"), settings()).await),
-            "accepted"
-        );
-        tick().await;
+        start_held_turn(&session).await;
         background(&fake, "a", "child");
         background(&fake, "b", "child");
         let mut data = json!({"sessionID": "child"});
@@ -519,11 +469,7 @@ async fn ambiguous_child_termination_before_the_parent_cannot_settle_the_wrong_c
 async fn a_later_competing_child_call_invalidates_an_earlier_report() {
     let fake = Fake::new().await;
     let (sink, session) = open(&fake).await;
-    assert_eq!(
-        status(&session.start_turn(input("i", "hold"), settings()).await),
-        "accepted"
-    );
-    tick().await;
+    start_held_turn(&session).await;
     background(&fake, "a", "child");
     tick().await;
     report(
@@ -547,11 +493,7 @@ async fn a_later_competing_child_call_invalidates_an_earlier_report() {
 async fn a_detached_ambiguous_child_failure_is_not_assigned_to_both_calls() {
     let fake = Fake::new().await;
     let (sink, session) = open(&fake).await;
-    assert_eq!(
-        status(&session.start_turn(input("i", "hold"), settings()).await),
-        "accepted"
-    );
-    tick().await;
+    start_held_turn(&session).await;
     background(&fake, "a", "child");
     background(&fake, "b", "child");
     fake.emit("session.execution.succeeded", json!({"sessionID": me()}));
@@ -576,11 +518,7 @@ async fn a_detached_ambiguous_child_failure_is_not_assigned_to_both_calls() {
 async fn eviction_never_attributes_an_ambiguous_child_answer_as_a_success() {
     let fake = Fake::new().await;
     let (sink, session) = open(&fake).await;
-    assert_eq!(
-        status(&session.start_turn(input("i", "hold"), settings()).await),
-        "accepted"
-    );
-    tick().await;
+    start_held_turn(&session).await;
     for n in 0..129 {
         let child = if n < 2 {
             "shared-child".to_owned()
@@ -617,11 +555,7 @@ async fn eviction_never_attributes_an_ambiguous_child_answer_as_a_success() {
 async fn a_subagent_report_received_while_the_child_runs_settles_once_it_finishes() {
     let fake = Fake::new().await;
     let (sink, session) = open(&fake).await;
-    assert_eq!(
-        status(&session.start_turn(input("i", "hold"), settings()).await),
-        "accepted"
-    );
-    tick().await;
+    start_held_turn(&session).await;
     background(&fake, "task", "child");
     fake.emit("session.execution.succeeded", json!({"sessionID": me()}));
     assert!(sink.wait_until(|s| s.finished().len() == 1).await);
@@ -647,11 +581,7 @@ async fn a_subagent_report_received_while_the_child_runs_settles_once_it_finishe
 async fn shutdown_settles_a_child_still_waiting_for_its_report_exactly_once() {
     let fake = Fake::new().await;
     let (sink, session) = open(&fake).await;
-    assert_eq!(
-        status(&session.start_turn(input("i", "hold"), settings()).await),
-        "accepted"
-    );
-    tick().await;
+    start_held_turn(&session).await;
     background(&fake, "task", "child");
     fake.emit("session.execution.succeeded", json!({"sessionID": me()}));
     fake.emit("session.execution.succeeded", json!({"sessionID": "child"}));
@@ -669,11 +599,7 @@ async fn shutdown_settles_a_child_still_waiting_for_its_report_exactly_once() {
 async fn a_failed_parent_settles_its_child_still_waiting_for_a_report() {
     let fake = Fake::new().await;
     let (sink, session) = open(&fake).await;
-    assert_eq!(
-        status(&session.start_turn(input("i", "hold"), settings()).await),
-        "accepted"
-    );
-    tick().await;
+    start_held_turn(&session).await;
     background(&fake, "task", "child");
     fake.emit("session.execution.succeeded", json!({"sessionID": "child"}));
     tick().await;
@@ -693,11 +619,7 @@ async fn a_failed_parent_settles_its_child_still_waiting_for_a_report() {
 async fn a_report_supplies_the_result_when_a_single_child_emitted_no_answer() {
     let fake = Fake::new().await;
     let (sink, session) = open(&fake).await;
-    assert_eq!(
-        status(&session.start_turn(input("i", "hold"), settings()).await),
-        "accepted"
-    );
-    tick().await;
+    start_held_turn(&session).await;
     background(&fake, "task", "child");
     fake.emit("session.execution.succeeded", json!({"sessionID": me()}));
     fake.emit("session.execution.succeeded", json!({"sessionID": "child"}));

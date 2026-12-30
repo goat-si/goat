@@ -1,4 +1,3 @@
-// Palette folder browser helpers: the request path and the error worth showing for a listing.
 
 export function browseRequestPath(directoryPath: string, filterQuery: string, truncated: boolean): string {
   return truncated && filterQuery ? `${directoryPath}${filterQuery}` : directoryPath;

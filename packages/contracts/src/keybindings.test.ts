@@ -1,18 +1,6 @@
-import { assert, it } from "@effect/vitest";
+import { expect, it } from "@effect/vitest";
 import * as Schema from "effect/Schema";
-import * as Effect from "effect/Effect";
-
 import { ResolvedKeybindingsConfig } from "./keybindings.ts";
-
-const decode = <S extends Schema.Top>(
-  schema: S,
-  input: unknown,
-): Effect.Effect<Schema.Schema.Type<S>, Schema.SchemaError, never> =>
-  Schema.decodeUnknownEffect(schema as never)(input) as Effect.Effect<
-    Schema.Schema.Type<S>,
-    Schema.SchemaError,
-    never
-  >;
 
 const shortcut = {
   key: "p",
@@ -23,68 +11,33 @@ const shortcut = {
   modKey: true,
 };
 
-it.effect("accepts bot navigation and manual rename commands", () =>
-  Effect.gen(function* () {
-    const commands = ["bot.previous", "bot.next", ...Array.from({ length: 9 }, (_, i) => `bot.jump.${i + 1}`), "thread.rename"];
-    const parsed = yield* decode(ResolvedKeybindingsConfig, commands.map((command) => ({ command, shortcut })));
-    assert.deepEqual(parsed.map((rule) => rule.command), commands);
-  }),
-);
+it("drops unknown commands and malformed rules without losing valid siblings", () => {
+  const decode = Schema.decodeUnknownSync(ResolvedKeybindingsConfig);
+  const parsed = decode([
+    "garbage",
+    { command: "terminal.toggle", shortcut },
+    { command: "someFuture.toggle", shortcut },
+    { command: "terminal.toggle", shortcut: { ...shortcut, key: "" } },
+    { command: "terminal.toggle", shortcut: { ...shortcut, key: "x".repeat(65) } },
+    null,
+    { command: "thread.regenerateTitle", shortcut },
+    { command: "thread.regenerateTitles", shortcut },
+    { command: "filePicker.toggle", shortcut },
+  ]);
+  expect(parsed.map((rule) => rule.command)).toEqual([
+    "terminal.toggle",
+    "thread.regenerateTitle",
+    "filePicker.toggle",
+  ]);
+});
 
-it.effect("accepts a title regeneration shortcut and drops unknown commands", () =>
-  Effect.gen(function* () {
-    const parsed = yield* decode(ResolvedKeybindingsConfig, [
-      { command: "thread.regenerateTitle", shortcut },
-      { command: "thread.regenerateTitles", shortcut },
-    ]);
-    assert.deepEqual(
-      parsed.map((rule) => rule.command),
-      ["thread.regenerateTitle"],
-    );
-  }),
-);
-
-it.effect("drops resolved rules with commands this build does not know", () =>
-  Effect.gen(function* () {
-    const parsed = yield* decode(ResolvedKeybindingsConfig, [
-      { command: "terminal.toggle", shortcut },
-      { command: "someFuture.toggle", shortcut },
-      { command: "filePicker.toggle", shortcut },
-    ]);
-    assert.deepEqual(
-      parsed.map((rule) => rule.command),
-      ["terminal.toggle", "filePicker.toggle"],
-    );
-  }),
-);
-
-it.effect("round-trips resolved Space shortcuts", () =>
-  Effect.gen(function* () {
-    const codec = Schema.fromJsonString(ResolvedKeybindingsConfig);
-    const rules = [
-      {
-        command: "terminal.toggle" as const,
-        shortcut: { ...shortcut, key: " ", metaKey: true, modKey: false },
-      },
-    ];
-    const encoded = yield* Schema.encodeEffect(codec)(rules);
-    const parsed = yield* decode(codec, encoded);
-    assert.deepEqual(parsed, rules);
-  }),
-);
-
-it.effect("drops malformed resolved rule entries", () =>
-  Effect.gen(function* () {
-    const parsed = yield* decode(ResolvedKeybindingsConfig, [
-      "garbage",
-      { command: "terminal.toggle", shortcut },
-      { command: "terminal.toggle", shortcut: { ...shortcut, key: "" } },
-      { command: "terminal.toggle", shortcut: { ...shortcut, key: "x".repeat(65) } },
-      null,
-    ]);
-    assert.deepEqual(
-      parsed.map((rule) => rule.command),
-      ["terminal.toggle"],
-    );
-  }),
-);
+it("round-trips resolved Space shortcuts", () => {
+  const codec = Schema.fromJsonString(ResolvedKeybindingsConfig);
+  const rules = [
+    {
+      command: "terminal.toggle" as const,
+      shortcut: { ...shortcut, key: " ", metaKey: true, modKey: false },
+    },
+  ];
+  expect(Schema.decodeSync(codec)(Schema.encodeSync(codec)(rules))).toEqual(rules);
+});

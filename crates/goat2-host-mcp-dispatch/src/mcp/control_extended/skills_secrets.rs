@@ -1,6 +1,7 @@
 //! `skill.list`, `skill.set_enabled`, `secret.list` and `secret.fetch` host handlers.
 
 use super::*;
+use crate::mcp::refusal;
 
 use tokio::sync::broadcast;
 
@@ -22,11 +23,9 @@ pub(super) async fn handle_skill_list(host: &Host, caller: &Caller, args: Value)
         && !crate::bot::capabilities::effective_thread_capabilities(host, &caller.thread_id)
             .personal_skills
     {
-        return SurfaceResult::err(
-            ErrorCode::PermissionDenied,
+        return refusal::denied(
             "capability_denied",
             "This thread cannot list personal skills; built-in skills remain available with scope built_in.",
-            false,
         );
     }
     if !matches!(scope, "all" | "global" | "built_in") {
@@ -67,12 +66,7 @@ pub(super) async fn handle_skill_list(host: &Host, caller: &Caller, args: Value)
         {
             Ok(inv) => inv,
             Err(err) => {
-                return SurfaceResult::err(
-                    ErrorCode::Internal,
-                    "skill_list_failed",
-                    err.to_string(),
-                    false,
-                );
+                return refusal::internal("skill_list_failed", err.to_string());
             }
         };
         inventory
@@ -248,20 +242,13 @@ pub(super) async fn handle_skill_set_enabled(
     {
         Ok(Ok(settings)) => settings,
         Ok(Err(message)) => {
-            return SurfaceResult::err(
-                ErrorCode::Internal,
+            return refusal::internal(
                 "settings_update_failed",
                 crate::control::redact_host_text(host, &message),
-                false,
             );
         }
         Err(_) => {
-            return SurfaceResult::err(
-                ErrorCode::Internal,
-                "settings_update_failed",
-                "Settings update task failed.",
-                false,
-            );
+            return refusal::internal("settings_update_failed", "Settings update task failed.");
         }
     };
 
@@ -377,11 +364,9 @@ fn may_ask_for_vault_use(_host: &Host, _caller: &Caller) -> bool {
 }
 
 pub(super) fn personal_vaults_denied() -> SurfaceResult {
-    SurfaceResult::err(
-        ErrorCode::PermissionDenied,
+    refusal::denied(
         "capability_denied",
         "This thread cannot access personal vaults.",
-        false,
     )
 }
 
@@ -407,11 +392,9 @@ fn check_vault_use(
         return Err(personal_vaults_denied());
     }
     if !vault_use_allowed(host, caller) {
-        return Err(SurfaceResult::err(
-            ErrorCode::PermissionDenied,
+        return Err(refusal::denied(
             "vault_use_disabled",
             "Agents cannot use saved secrets on their own right now.",
-            false,
         ));
     }
     Ok(())

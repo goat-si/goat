@@ -1,29 +1,9 @@
-//! The desktop app engine behind screen.app (the AppEngine port, screen/app_port.rs) over
-//! goat-cu's cua-driver (cua-driver-rs-v0.73.1-goat.1): one driver per host, started with a
-//! capability manifest that admits exactly the apps a person allowed, the approval / pause /
-//! lease gates before any app call, and the desktop automation engine (cua::desktop) for each
-//! method.
-//!
-//! What this module covers, and what is refused (typed, NotSent):
-//! - list_apps, list_windows (with other threads' use marked), bind_app (window matching),
-//!   get_window_state / get_accessibility_tree (desktop observe), and the inputs click,
-//!   right_click, scroll, drag, type_text, press_key, set_value, bring_to_front and invoke_menu
-//!   (prepareDesktopInput / validateMenuInput, withoutWindowWatch and applyDesktopPointerArgs,
-//!   then the driver's own outcome).
-//! - launch_app (bind: true answers the opened window's binding).
-//! - app.verifyState reads the window like app.observe, and with a condition waits like app.waitFor; select_text goes through the input gates
-//!   to the driver's select_text.
-//! - hover: a window-scoped move_cursor, which never moves the person's pointer
-//!   (docs/parity/cursor.md R15). It answers a hover receipt only where the driver delivered a
-//!   pointer-free hover (macOS AXShowAlternateUI / Electron / Chromium, Linux Hyprland), else a
-//!   Tier 2 `hover_not_delivered` refusal; Windows refuses before dispatch (engine/hover.rs).
-//!   list_menu_bar_extras is read-only.
-//! - screenshot: an AppImage beside the value, never while secure input is on (checked by the
-//!   host every 5 ms through the capture).
-//! - Approvals: an app with no answer gets one person-only needs-you approval (cua::desk;
-//!   Approve = Allow once, Always allow this session = Always allow, Decline = Deny) through
-//!   [ApprovalDesk] and the call is refused app_needs_approval, nothing sent; the next call reads
-//!   the answer.
+//! `screen.app` routes desktop calls through one goat-cu driver per host
+//! (cua-driver-rs-v0.73.1-goat.1). The manifest limits apps. Approval, pause and lease checks
+//! precede dispatch. Missing approval raises one person-only [ApprovalDesk] request and returns
+//! `app_needs_approval` without sending. The next call reads the answer. See `cua::desktop` for
+//! window binding, observation and input guards, and `engine/hover.rs` for pointer-free delivery
+//! (docs/parity/cursor.md R15). Screenshot capture checks secure input every 5 ms.
 
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
@@ -64,6 +44,7 @@ use super::desktop::input_plan::{
 };
 use super::desktop::observations::ScreenObservations;
 use super::desktop::observe::{ObserveCall, ObserveDeps, ObserveDriver, forget_reads, run_observe};
+use super::desktop::secure_fields::SecureFields;
 use super::desktop::stale_targets::StaleTargets;
 use super::desktop::target_points::apply_desktop_pointer_args;
 use super::desktop::tree_effect::{TreeBaseline, confirm_by_tree};
@@ -107,6 +88,13 @@ use crate::screen::app_port::{
     AppMethod, AppReadiness, AppReply, CuaActivityState, Effect, TurnEndReason,
 };
 
+/// Builds a step's future in a frame of its own and leaves it on the heap. Built in the caller, each step of a method
+/// holds stack there for the whole call, which overflowed the 2 MiB worker stack in unoptimized Windows builds.
+#[inline(never)]
+fn on_heap<F: Future>(step: impl FnOnce() -> F) -> std::pin::Pin<Box<F>> {
+    Box::pin(step())
+}
+
 mod action_batch;
 mod activity_stop;
 mod app_engine;
@@ -120,6 +108,7 @@ mod closed_menu;
 mod construct;
 mod cursor_targets;
 mod driver_adapters;
+mod driver_args;
 mod dropdown_select;
 mod errors_redaction;
 mod expected_change;
@@ -177,14 +166,12 @@ pub use self::remote_proxy_guard::{
 use self::settle::SettleRequest;
 pub use self::stage_placement::{StageAnswer, StageFrame, StageRequest};
 
-/// `computer_use_disabled`: computer use is off on this host (#4146). Only a person turns it on,
-/// so the next step never tells its reader (often an agent) to do it.
+/// Only a person can enable computer use. Never direct the agent to enable it.
 pub const COMPUTER_USE_DISABLED_MESSAGE: &str =
     "Computer use is turned off in Settings > Computer use.";
 /// The next step for [COMPUTER_USE_DISABLED_MESSAGE].
 pub const COMPUTER_USE_DISABLED_NEXT_STEP: &str = "Only a person can turn it back on, in Settings > Computer use. Ask them if you need desktop apps, and stop desktop app work until they do.";
-/// [COMPUTER_USE_DISABLED_MESSAGE] and [COMPUTER_USE_DISABLED_NEXT_STEP] in one line, for answers
-/// with a single text.
+/// Single-line message and next step for disabled computer use.
 pub const COMPUTER_USE_DISABLED_TEXT: &str = "Computer use is turned off in Settings > Computer use. Only a person can turn it back on, in Settings > Computer use. Ask them if you need desktop apps, and stop desktop app work until they do.";
 use self::errors_redaction::{
     collect_bound_window_secure_state, extract_capture_reply_secure_state, not_sent,
@@ -209,8 +196,7 @@ use self::readiness_wedge::{
     platform_preflight_not_ready,
 };
 
-/// Maximum wall-clock RPC budget for a single input driver call before returning a bounded
-/// `unknown_outcome` + `timeout_suspect` recycle (default 12s, C1).
+/// On timeout report `unknown_outcome` and recycle the suspect driver.
 const DEFAULT_PER_INPUT_RPC_TIMEOUT: Duration = Duration::from_secs(12);
 
 /// Where a person answers an app approval: the host's needs-you requests.
@@ -340,8 +326,8 @@ pub trait ApprovalDesk: Send + Sync {
     async fn run_active(&self, _thread: &ThreadId) -> bool {
         true
     }
-    /// G36: open the person-only "allow computer use" request (cua::desk::permission_request_id)
-    /// naming the app the grants belong to and the missing ones, once per thread and run.
+    /// Ask the person once per thread and run, naming the app and missing grants
+    /// (cua::desk::permission_request_id).
     async fn ask_permissions(
         &self,
         _thread: &ThreadId,
@@ -366,15 +352,11 @@ pub trait ApprovalDesk: Send + Sync {
     }
 }
 
-/// The desktop permission guide shown beside System Settings, reached through the attached
-/// desktop relay (ShowPermissionGuide / ClosePermissionGuide). server.rs implements it over
-/// the relay.
+/// Desktop relay for the System Settings guide (`ShowPermissionGuide` / `ClosePermissionGuide`).
 #[async_trait]
 pub trait PermissionGuide: Send + Sync {
-    /// Show the guide for `permission` ("accessibility" | "screen_recording") with `app` (the
-    /// helper bundle, a real path) as the app to drag in. Returns the shown guide's id, or None
-    /// when no desktop showed it (refused, none attached). The engine bounds the call by
-    /// `deadline` itself.
+    /// Show the helper bundle path to drag into accessibility or screen_recording settings.
+    /// Return the guide ID or None if unavailable or refused. The engine enforces `deadline`.
     async fn show(
         &self,
         thread: &ThreadId,
@@ -389,29 +371,19 @@ pub trait PermissionGuide: Send + Sync {
 
 /// How long a readiness answer is reused (the probe starts a driver).
 const READY_FOR: Duration = Duration::from_secs(10);
-/// Consecutive crashes or startup failures with zero answered calls before opening the crash-loop
-/// circuit breaker.
+/// Consecutive crashes or startup failures with no answered calls before the breaker opens.
 const CRASH_LOOP_THRESHOLD: u32 = 3;
-/// Default cooldown duration while the crash-loop circuit breaker is open.
 const CRASH_LOOP_COOLDOWN: Duration = Duration::from_secs(15);
-/// Maximum driver respawns permitted within [RESPAWN_CAP_WINDOW] before tripping the breaker.
-/// Only respawns that recover from a driver fault are charged (see [DriverRestartReason]).
+/// Only fault-related starts count toward this cap per [RESPAWN_CAP_WINDOW].
 const RESPAWN_CAP_MAX: usize = 6;
-/// Sliding window for the bounded respawn cap.
 const RESPAWN_CAP_WINDOW: Duration = Duration::from_secs(60);
 /// Deterministic cleanup timeout for `turn_ended` daemon RPCs before escalating to process kill.
 const TURN_ENDED_TIMEOUT: Duration = Duration::from_millis(1500);
-/// Environment variable opt-out for direct driver transport (`mcp_stdio` | `embedded_daemon`).
-const TRANSPORT_ENV: &str = "GOAT2_CUA_TRANSPORT";
-/// Whether a person's ordinary keyboard or pointer use pauses computer use. GOAT 1 judges such
-/// input but never pauses admitted background work on it (v1 apps/server/src/cua/
-/// ComputerUseLeases.ts humanInput @ aff016ec4486: answers agents/refused only; its pauses are
-/// takeover and screen lock), and the owner chose that for GOAT 2 on 2026-12-03: moving the mouse
-/// elsewhere must not stop a background Calculator. Off, no input monitor runs and the helper never
-/// gets a hide with reason human_input, which interrupts its in-flight native work
-/// (McpNativeSession.swift interruptNativeMcp) and left calls waiting for their deadline. Stop, Esc,
-/// screen lock and secure input still stop computer use; a pause that does hold still refuses
-/// every app call at once (see [CuaAppEngine::hold_while_paused]).
+/// Ordinary input must leave background work running (v1
+/// apps/server/src/cua/ComputerUseLeases.ts `humanInput` @ aff016ec4486, owner 2026-12-03).
+/// Disable the monitor because a `human_input` hide interrupts native calls until timeout
+/// (McpNativeSession.swift `interruptNativeMcp`). Stop, Esc, screen lock, secure input and
+/// [CuaAppEngine::hold_while_paused] still apply.
 const ORDINARY_INPUT_PAUSES: bool = false;
 
 /// Outcome returned when host-wide emergency stop halts active computer-use sessions.
@@ -422,7 +394,6 @@ pub struct EmergencyStopReport {
     pub halted_threads: Vec<ThreadId>,
 }
 
-/// Outcome of attempting to recover a live driver whose host session ended (`DF-704`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SessionRecoveryOutcome {
     /// Envelope did not report a dead session (or reported a protocol error like
@@ -437,26 +408,16 @@ enum SessionRecoveryOutcome {
     DeferredRecycleInFlight,
 }
 
-/// Why `driver_for_thread` starts a driver. Only starts that may come from a driver fault count
-/// against the bounded respawn cap ([RESPAWN_CAP_MAX] per [RESPAWN_CAP_WINDOW]); the host's own
-/// restart of a healthy driver does not, so approving many apps in a minute never reads as a
-/// crash loop.
+/// Repeated app approvals must never count as a driver crash loop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DriverRestartReason {
-    /// No driver is running: the first start, or a start after a crash, a dropped connection, a
-    /// dead session that could not be revived or a failed start. Charged.
+    /// Charged initial start or restart after loss, failed revival or failed startup.
     Start,
-    /// The running driver is not trusted to answer: its connection is lost, a call timed out or
-    /// wedged it (`timeout_suspect`), its session could not be revived
-    /// (`session_recycle_pending`) or a cancelled capture left it unsettled
-    /// (`capture_cancel_dirty`). Charged; the faulty driver is shut down even when the cap
-    /// refuses its replacement.
+    /// Lost connection, `timeout_suspect`, `session_recycle_pending` or `capture_cancel_dirty`.
+    /// Shut down even if the cap blocks this charged replacement.
     Recover,
-    /// The host restarts a healthy driver on purpose: its capability manifest must admit a newly
-    /// approved app, or new grants / the Esc tap need a fresh process
-    /// (`Inner::reconfigure_restart_pending`). Never charged, so the cap never refuses it and
-    /// never kills the healthy driver; the crash-loop cooldown still refuses it before the
-    /// running driver is touched.
+    /// Healthy restart for manifest, grant or Esc tap changes. Exempt from the cap, but
+    /// crash-loop cooldown still blocks it before touching the driver.
     Reconfigure,
 }
 
@@ -485,16 +446,14 @@ struct Inner {
     /// True after a driver shutdown failed to confirm exit; fences follow-up actions, driver
     /// restart, and cursor sync until positive termination proof + recovery confirmation.
     unconfirmed_stop_fence: bool,
-    /// True after any driver call timed out or returned a wedged-driver signal: never replay
-    /// mutations, and recycle the driver connection on the next call (bumping `generation` and
-    /// retiring stale reads/snapshots).
+    /// Never replay timed-out mutations. Recycle on the next call, advancing `generation` to
+    /// retire stale reads and snapshots.
     timeout_suspect: bool,
     /// Consecutive `desktop_busy` refusals on the current driver generation without an intervening
     /// successful mutating call (reads bypass `desktop-input.lock` and never reset this counter).
     /// Reaching `DESKTOP_BUSY_RECYCLE_THRESHOLD` arms `timeout_suspect`.
     consecutive_desktop_busy: u32,
-    /// `DF-704` Step 2 drain guard: true when in-place `start_session` revival failed while
-    /// another thread had an in-flight call on the cached driver, deferring recycle until drained.
+    /// After failed revival, defer recycling until other threads' calls drain.
     session_recycle_pending: bool,
     /// Number of settled driver calls answered by the current driver generation.
     answered_calls_in_generation: u64,
@@ -523,8 +482,7 @@ struct Inner {
     resume_cards: Vec<(i64, ThreadId, RunId)>,
     /// bind_app's answers: (thread, pid, window) -> (app id, bundle id).
     bindings: HashMap<(ThreadId, u64, u64), (String, Option<String>)>,
-    /// Bindings created implicitly by app name/bundle (no explicit `windowId` or window mention),
-    /// eligible for read-only ghost-window single-replacement rebinding (`CUA-N1`).
+    /// Only implicit app binds can follow a sole replacement window on reads.
     implicit_window_bindings: HashSet<(ThreadId, u64, u64)>,
     /// Bound windows by (thread, targetRef id).
     bound: HashMap<(ThreadId, String), BoundWindow>,
@@ -535,8 +493,8 @@ struct Inner {
     /// window may stay in front after the lease, so a saved secret typed there needs the person
     /// whatever delivery the fill names, in every run.
     raised_unattended: HashSet<u64>,
-    /// Active per-window foreground leases acquired via a successful `bring_to_front`, cleared on
-    /// `end_foreground`, turn end, stop/pause/revoke, or target drop (`D017`).
+    /// Successful `bring_to_front` leases end on `end_foreground`, turn end, stop, pause,
+    /// revocation or target drop.
     foreground_window_leases: HashSet<(ThreadId, RunId, u64)>,
     foreign: foreign_input::ForeignInputs,
     /// The engine's slot, here so dropping a target ends its hold.
@@ -545,22 +503,20 @@ struct Inner {
     quiet_raise: bool,
     /// The newest admitted input of each thread, for the picture at its run's end.
     last_input: HashMap<ThreadId, AppCallCtx>,
-    /// The place of the running call in an app.batch that goes one by one, if it is in one: such a
-    /// step is never escalated to the foreground, and only the first may be sent again after a
-    /// stale refusal.
+    /// Sequential batch index. Never escalate these steps to foreground. Only the first may
+    /// retry a stale refusal.
     batch_step: Option<u64>,
     /// Duration (ms) spent in cold driver resolve/startup during the current call, if any.
     last_driver_resolve_ms: Option<u64>,
-    /// Per-thread stale/dropped target reasons for actionable rebind guidance (`DF-205`).
+    /// Reasons to rebind stale or dropped targets.
     stale_targets: HashMap<ThreadId, StaleTargets>,
-    /// Per-(thread, cell_id) window trackers across reads, batches, and verified inputs (`DF-205`).
+    /// Track windows across reads, batches and verified inputs per cell.
     cell_trackers: HashMap<(ThreadId, String), CellWindowTracker>,
     /// Recent pid window lists captured on `bind_app` (`(thread, pid) -> (cell_id, windows)`).
     bound_windows_cache: HashMap<(ThreadId, u64), (String, Vec<WindowEntry>)>,
-    /// Deduplicated `list_apps` cache `(driver_generation, fetched_at, app_rows)` (`DF-603`).
+    /// Cached `list_apps` rows keyed by driver generation and fetch time.
     last_apps_list: Option<(u64, std::time::Instant, Vec<Value>)>,
-    /// Batch call keys `(thread, cell_id, call_id)` whose browser surface was already verified as
-    /// native across all members during `preflight_batch` (`DF-410`).
+    /// Batch keys whose members all passed native browser surface checks.
     preflighted_browser_groups: HashSet<(ThreadId, String, u64)>,
     /// What the next driver dispatch checks on the clipboard counter; `send_input_raw` takes it.
     clipboard_intent: Option<crate::cua::desktop::clipboard_owner::ClipboardIntent>,
@@ -569,6 +525,7 @@ struct Inner {
     observations: HashMap<ThreadId, ScreenObservations>,
     epoch: u64,
     snapshot_deltas: crate::cua::desktop::snapshot_delta::SnapshotDeltaStore,
+    secure_fields: SecureFields,
     ephemeral_frames: crate::cua::desktop::ephemeral_screenshot::EphemeralScreenshotStore,
     active_recordings: crate::cua::native_recording::ActiveNativeRecordingTracker,
     silent_freeze: crate::cua::desktop::silent_freeze::SilentFreezeTracker,
@@ -577,8 +534,7 @@ struct Inner {
 }
 
 impl Inner {
-    /// Prunes unconfirmed stop handles whose process has positively exited.
-    /// Returns `true` when at least one unconfirmed driver process is still alive.
+    /// Return whether any unconfirmed stop still has a live process.
     fn retain_alive_unconfirmed_stops(&mut self) -> bool {
         self.unconfirmed_stops.retain(|handle| handle.is_alive());
         !self.unconfirmed_stops.is_empty()
@@ -603,10 +559,9 @@ impl Inner {
                 .or_default()
                 .record_dropped(target_id, bound.bundle_id.clone(), bound.window_id, reason);
         }
-        self.observations
-            .entry(thread.clone())
-            .or_default()
-            .evict_target(target_id);
+        if let Some(obs) = self.observations.get_mut(thread) {
+            obs.evict_target(target_id);
+        }
         removed
     }
 
@@ -620,6 +575,7 @@ impl Inner {
         for id in ids {
             self.drop_bound_target(thread, &id, reason);
         }
+        self.observations.remove(thread);
         self.cell_trackers.retain(|(t, _), _| t != thread);
         self.bound_windows_cache.retain(|(t, _), _| t != thread);
     }
@@ -715,8 +671,7 @@ pub struct CuaAppEngine {
     /// Host data dir for dynamic helper resolution & re-verification on every use;
     /// None in static unit tests constructed via [CuaAppEngine::new].
     data_dir: Option<std::path::PathBuf>,
-    /// The launch and probe resolved when the engine was made: a fallback beside the per-use
-    /// resolution of a real host, filled in by a background warm-up there (P4-B).
+    /// Background warm-up supplies fallback launch and probe settings for per-use resolution.
     boot: Arc<std::sync::OnceLock<construct::BootLaunch>>,
     desk: Arc<dyn ApprovalDesk>,
     inner: Arc<tokio::sync::Mutex<Inner>>,
@@ -726,9 +681,8 @@ pub struct CuaAppEngine {
     /// Lock-free / non-blocking kill handle for the currently running driver so emergency stop
     /// cancels in-flight calls and terminates the child immediately before waiting on `inner`.
     active_kill: Arc<std::sync::Mutex<Option<DriverKillHandle>>>,
-    /// Set when an in-flight capture (`get_window_state`) is cancelled/dropped before settling:
-    /// keeps the overlay redacted (`build_overlay_show_command` returns `None`) and forces a clean
-    /// driver restart on the next call so a late helper capture never paints the overlay.
+    /// An unsettled cancelled capture keeps the overlay hidden until a clean restart on the next
+    /// call, so a late helper capture cannot include it.
     capture_cancel_dirty: Arc<std::sync::atomic::AtomicBool>,
     /// Cross-OS secure-input signal updated by helpers/drivers (essential on Windows/Linux where
     /// macOS `IsSecureEventInputEnabled()` is unavailable, and additive on macOS).
@@ -775,8 +729,7 @@ pub struct CuaAppEngine {
     session_expiries: Arc<std::sync::Mutex<HashMap<ThreadId, tokio::time::Instant>>>,
     /// Per-thread monotonic + wall-ms expiry of admitted input leases.
     lease_expiries: Arc<std::sync::Mutex<HashMap<ThreadId, (tokio::time::Instant, i64)>>>,
-    /// Single background timer waking at the latest active session/lease expiry to publish
-    /// `CuaActivityState { active: false, .. }` automatically when idle.
+    /// Publish inactive at the last session or lease expiry using one timer.
     activity_expiry_task: Arc<std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>>,
     /// The window held in front, for the desktop shell.
     foreground_mark: foreground_mark::ForegroundSlot,
@@ -784,21 +737,17 @@ pub struct CuaAppEngine {
     in_flight_calls: Arc<std::sync::atomic::AtomicUsize>,
     /// Reference-counted active threads for in-flight computer-use calls.
     in_flight_threads: Arc<std::sync::Mutex<HashMap<ThreadId, usize>>>,
-    /// Lock-free mirror of `inner.pending_approvals.len()` so `personStop` is accepted while an
-    /// approval prompt is pending (`DF-705`).
+    /// Mirror pending approvals outside the lock so prompts accept `personStop`.
     pending_approval_count: Arc<std::sync::atomic::AtomicUsize>,
-    /// Active safety callbacks (`on_emergency_stop` / `on_human_input`) retained for
-    /// `EmbeddedDaemon` drivers (`WL-106`/`WL-207`).
+    /// Retain stop and human-input callbacks for `EmbeddedDaemon`.
     embedded_callbacks: Arc<std::sync::Mutex<Option<DriverCallbacks>>>,
-    /// Host strict-input-guards toggle (default `true`, matching v1 strict-by-default) (`DF-411`).
+    /// Strict by default, as in v1.
     strict_input_guards_default: Arc<std::sync::atomic::AtomicBool>,
     /// True while the OS session is locked (screen lock / sleep / user switched away).
     session_locked: Arc<std::sync::atomic::AtomicBool>,
-    /// Whether macOS Input Monitoring (physical Esc tap) is currently known to be available
-    /// for the process that actually owns the event tap (the helper when using a helper, else host).
+    /// Live tap on the owning process (helper or host).
     escape_tap_available: Arc<std::sync::atomic::AtomicBool>,
-    /// Through a helper, where `escape_tap_available` comes from: the running helper's overlay
-    /// channel only, never a permission probe (NEW-P1-ESC).
+    /// Only the current helper overlay channel can confirm a running tap.
     helper_escape_tap: Arc<callbacks::HelperEscapeTap>,
     /// The system clipboard's change counter (same-cell paste ownership).
     pasteboard: Arc<dyn crate::cua::desktop::clipboard_owner::PasteboardChangeCount>,
@@ -815,8 +764,7 @@ pub struct CuaAppEngine {
     activity_tx: tokio::sync::watch::Sender<CuaActivityState>,
     /// Timeout waiting for fd 3 overlay hide `ack` before screenshot capture (default 250ms).
     overlay_hide_ack_timeout: std::sync::RwLock<Duration>,
-    /// Per-input RPC deadline cap (default 12s, C1) so a wedged macOS AX call never stalls the
-    /// whole cell for 30s+.
+    /// Bound wedged macOS AX calls independently of the cell deadline.
     input_rpc_timeout: std::sync::RwLock<Duration>,
     /// The last readiness found only the helper's grants missing; calls wait for them.
     grants_missing: std::sync::atomic::AtomicBool,
@@ -831,19 +779,17 @@ pub struct CuaAppEngine {
     declined: std::sync::Mutex<HashSet<(ThreadId, RunId)>>,
     /// The desktop's permission guide, attached by server.rs after the host opens.
     guide: std::sync::OnceLock<Arc<dyn PermissionGuide>>,
-    /// Per-session 1x Screen Recording permission guide gate (`DF-703`): prevents repeated CUA
-    /// calls in the same session from re-triggering Screen Recording guide / OS TCC prompt loops.
+    /// Show the Screen Recording guide and TCC prompt once per session.
     screen_recording_guide_gate: super::permissions::ScreenRecordingGuideGate,
     /// Persisted `HostSettings.computer_use_enabled` live watch (defaults to enabled when unattached).
     settings:
         Arc<std::sync::RwLock<Option<tokio::sync::watch::Receiver<goat2_contracts::HostSettings>>>>,
     /// Fallback enabled flag for unit tests without a settings watch (default true).
     enabled_default: Arc<std::sync::atomic::AtomicBool>,
-    /// Explicit approval gate for remote shared-computer callers (`G2-DSK-5` 3b).
+    /// Require explicit approval for remote shared-computer callers.
     remote_proxy_guard: Arc<remote_proxy_guard::RemoteApprovalGate>,
-    /// Bumped on every screen lock and every turn-off through `set_enabled`: a capture compares
-    /// it across its driver call, so a lock or turn-off reversed before the frame came back still
-    /// drops that frame (`capture_stop_refusal`).
+    /// Compare across capture to discard frames spanning a lock or disable via `set_enabled`,
+    /// even if reversed before the driver replies.
     hard_stop_epoch: std::sync::atomic::AtomicU64,
     /// Host-owned native cursor configuration synchronized to the driver.
     cursor_config: std::sync::RwLock<HostCursorConfig>,
@@ -912,9 +858,8 @@ fn focus_landed(value: &Value) -> bool {
         || value.get("focus_confirmed") == Some(&Value::Bool(true))
 }
 
-/// The launch the person approved names one bundle: only that bundle id (and bind) reaches the
-/// planner, so a cell's path, prefer_path, launch_path or name can never open another app that
-/// the host's shared driver manifest admitted for a different conversation.
+/// Only forward the approved bundle ID and bind flag. Path or name overrides could target
+/// another conversation's app in the shared manifest.
 fn launch_args(bundle_id: &str, args: &Value) -> Value {
     json!({"bundle_id": bundle_id, "bind": args.get("bind") == Some(&Value::Bool(true))})
 }

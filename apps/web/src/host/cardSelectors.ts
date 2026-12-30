@@ -5,7 +5,7 @@ import { FAILED_START_SUMMARY, isFailedStartHold } from "@goat2/client";
 import type { BotProfile, ThreadCard } from "./wire.ts";
 import type { PoolFence } from "./hostStatus.ts";
 import type { HostState } from "./store.ts";
-import { cardRevision } from "./cardRevisions.ts";
+import { cardRevision } from "@goat2/client/card-sync";
 import { resolveLauncherOwnerKey, threadKey } from "./threadIdentity.ts";
 
 /** The thread's workspace preparation failed: no run exists and waiting input starts none until retry. */

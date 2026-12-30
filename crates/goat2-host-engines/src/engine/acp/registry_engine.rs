@@ -281,6 +281,8 @@ impl RegistryAgentEngine {
         self.clear_instance_setup(instance_id);
         self.clear_instance_methods(instance_id);
         lock(&self.session_pages).remove(instance_id);
+        lock(&self.probing).remove(instance_id);
+        lock(&self.confirmed).remove(instance_id);
         self.flows.end(instance_id);
         if let Some(Detached::Running { abort, .. }) = lock(&self.detached).remove(instance_id) {
             abort.abort();

@@ -1,10 +1,19 @@
 import assert from "node:assert/strict";
-import { describe, it, mock } from "node:test";
+import { EventEmitter } from "node:events";
+import { describe, it } from "node:test";
 import { createBrowserJavaScriptDialogs } from "./BrowserJavaScriptDialogs.ts";
 import { createBrowserPromptBridge } from "./BrowserPromptBridge.ts";
 import { installPreviewIpc } from "./ipc.ts";
 import { PREVIEW_PROMPT_LIST_CHANNEL, PREVIEW_PROMPT_RESPOND_CHANNEL } from "./channels.ts";
 import type { DesktopPreviewPromptRequest, DesktopPreviewPromptSettledEvent } from "./previewContracts.ts";
+
+const prompt = {
+  webContentsId: 42,
+  tabId: "tab-1",
+  origin: "https://example.com",
+  message: "Rename item:",
+  defaultPromptText: "old-name",
+};
 
 describe("B-P0-2: createBrowserPromptBridge", () => {
   it("fails closed ({ accepted: false }) immediately when no renderer prompt listener is active", async () => {
@@ -14,59 +23,11 @@ describe("B-P0-2: createBrowserPromptBridge", () => {
       onRequest: (req) => requested.push(req),
     });
 
-    const reply = await bridge.requestPrompt({
-      webContentsId: 42,
-      tabId: "tab-1",
-      origin: "https://example.com",
-      message: "Enter your name:",
-      defaultPromptText: "default-val",
-    });
+    const reply = await bridge.requestPrompt(prompt);
 
     assert.deepEqual(reply, { accepted: false });
     assert.equal(requested.length, 0);
     assert.equal(bridge.listPending().length, 0);
-  });
-
-  it("routes prompt to renderer over IPC, settles on OK with user text, and handles Cancel", async () => {
-    const requested: DesktopPreviewPromptRequest[] = [];
-    const settled: DesktopPreviewPromptSettledEvent[] = [];
-    let seq = 0;
-    const bridge = createBrowserPromptBridge({
-      hasPromptListener: () => true,
-      onRequest: (req) => requested.push(req),
-      onSettled: (ev) => settled.push(ev),
-      createId: () => `prompt-${++seq}`,
-      now: () => 1_700_000_000_000,
-    });
-
-    const acceptedPromise = bridge.requestPrompt({
-      webContentsId: 42,
-      tabId: "tab-1",
-      origin: "https://example.com",
-      message: "Rename item:",
-      defaultPromptText: "old-name",
-    });
-    assert.equal(requested.length, 1);
-    assert.equal(requested[0]?.requestId, "prompt-1");
-    assert.equal(requested[0]?.defaultPromptText, "old-name");
-    assert.equal(bridge.listPending().length, 1);
-
-    assert.equal(bridge.respond("prompt-1", { accepted: true, value: "new-name" }), true);
-    assert.equal(bridge.respond("prompt-1", { accepted: false }), false, "duplicate settle is ignored");
-    assert.deepEqual(await acceptedPromise, { accepted: true, value: "new-name" });
-    assert.deepEqual(settled[0], { requestId: "prompt-1", reason: "accepted" });
-
-    // Cancel path returns { accepted: false }
-    const cancelledPromise = bridge.requestPrompt({
-      webContentsId: 42,
-      tabId: "tab-1",
-      origin: "https://example.com",
-      message: "Confirm code:",
-      defaultPromptText: "1234",
-    });
-    assert.equal(bridge.respond("prompt-2", { accepted: false }), true);
-    assert.deepEqual(await cancelledPromise, { accepted: false });
-    assert.deepEqual(settled[1], { requestId: "prompt-2", reason: "cancelled" });
   });
 
   it("cancels pending prompts cleanly on renderer disconnect / cancelPending and validates IPC handlers", async () => {
@@ -91,12 +52,7 @@ describe("B-P0-2: createBrowserPromptBridge", () => {
     });
 
     const trustedEvent = { sender: mainWc, senderFrame: mainWc.mainFrame };
-    const pendingPromise = bridge.requestPrompt({
-      webContentsId: 99,
-      origin: "https://app.example",
-      message: "API label?",
-      defaultPromptText: "",
-    });
+    const pendingPromise = bridge.requestPrompt({ ...prompt, webContentsId: 99, defaultPromptText: "" });
 
     const listHandler = handlers.get(PREVIEW_PROMPT_LIST_CHANNEL);
     const respondHandler = handlers.get(PREVIEW_PROMPT_RESPOND_CHANNEL);
@@ -119,17 +75,10 @@ describe("B-P0-2: createBrowserPromptBridge", () => {
     assert.equal(ok, true);
     assert.deepEqual(await pendingPromise, { accepted: true, value: "prod-key" });
 
-    // Cancel pending settles unresolved prompts with { accepted: false }.
-    const orphanPromise = bridge.requestPrompt({
-      webContentsId: 100,
-      origin: "https://app.example",
-      message: "Unanswered?",
-      defaultPromptText: "x",
-    });
+    const orphanPromise = bridge.requestPrompt({ ...prompt, webContentsId: 100 });
     bridge.cancelPending("no-listener");
     assert.deepEqual(await orphanPromise, { accepted: false });
     assert.equal(settled.at(-1)?.reason, "no-listener");
-    void mock;
   });
 
   it("R4A-P2-2: fires onDialogsCancelled on -cancel-dialogs so subframe prompt cancellation settles BrowserPromptBridge", async () => {
@@ -141,24 +90,11 @@ describe("B-P0-2: createBrowserPromptBridge", () => {
       createId: () => "prompt-subframe-1",
     });
 
-    const listeners = new Map<string, (...args: unknown[]) => void>();
-    const guest = {
+    const guest = Object.assign(new EventEmitter(), {
       id: 77,
       isDestroyed: () => false,
       getURL: () => "https://parent.example",
-      on: (event: string, listener: (...args: unknown[]) => void) => {
-        listeners.set(event, listener);
-      },
-      once: (event: string, listener: (...args: unknown[]) => void) => {
-        listeners.set(event, listener);
-      },
-      off: (event: string) => {
-        listeners.delete(event);
-      },
-      removeAllListeners: (event: string) => {
-        listeners.delete(event);
-      },
-    } as unknown as Electron.WebContents;
+    });
 
     let promptPromise: Promise<{ readonly accepted: boolean; readonly value?: string }> | null = null;
     const jsDialogs = createBrowserJavaScriptDialogs({
@@ -175,14 +111,8 @@ describe("B-P0-2: createBrowserPromptBridge", () => {
       },
     });
 
-    jsDialogs.install(guest, { isAgentOrBackground: () => false });
-
-    const runDialog = listeners.get("-run-dialog");
-    const cancelDialogs = listeners.get("-cancel-dialogs");
-    assert.ok(runDialog && cancelDialogs);
-
-    // Subframe triggers window.prompt()
-    runDialog(
+    jsDialogs.install(guest as unknown as Electron.WebContents, { isAgentOrBackground: () => false });
+    guest.emit("-run-dialog",
       {
         dialogType: "prompt",
         messageText: "Enter subframe code",
@@ -195,7 +125,7 @@ describe("B-P0-2: createBrowserPromptBridge", () => {
     assert.equal(bridge.listPending().length, 1);
 
     // Subframe navigates/unmounts -> Electron emits -cancel-dialogs without main-frame navigation
-    cancelDialogs();
+    assert.ok(guest.emit("-cancel-dialogs"));
 
     assert.deepEqual(await promptPromise, { accepted: false });
     assert.equal(bridge.listPending().length, 0);

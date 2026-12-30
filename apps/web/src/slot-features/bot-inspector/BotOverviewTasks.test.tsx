@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { readdirSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
@@ -13,20 +13,27 @@ import { taskListState } from "../../bot-home/taskListState.ts";
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
 let cleanup: (() => void) | null = null;
-afterEach(() => {
+function resetView() {
   cleanup?.();
   cleanup = null;
+}
+
+afterEach(() => {
+  resetView();
   setWebLocaleForTest(null);
   document.body.innerHTML = "";
 });
 
-function render(node: ReturnType<typeof createElement>): HTMLElement {
+type TaskProps = Parameters<typeof BotOverviewTasks>[0];
+
+function renderTasks(
+  tasks: TaskProps["tasks"],
+  { now = new Date("2026-12-01T12:00:00Z"), onOpenTask = vi.fn(), ...options }: Partial<Omit<TaskProps, "tasks">> = {},
+) {
   const host = document.createElement("div");
   document.body.appendChild(host);
   const root = createRoot(host);
-  act(() => {
-    root.render(node);
-  });
+  act(() => root.render(createElement(BotOverviewTasks, { tasks, now, onOpenTask, ...options })));
   cleanup = () => {
     act(() => root.unmount());
     host.remove();
@@ -88,13 +95,7 @@ describe("BotOverviewTasks", () => {
       }),
     ];
 
-    const host = render(
-      createElement(BotOverviewTasks, {
-        tasks,
-        now: new Date("2026-12-01T12:00:00Z"),
-        onOpenTask,
-      }),
-    );
+    const host = renderTasks(tasks, { onOpenTask });
 
     const rows = [...host.querySelectorAll<HTMLButtonElement>("button[data-task]")];
     // Remote rows carry their machine-scoped store key (threadKey), as the store keys remote cards.
@@ -110,22 +111,22 @@ describe("BotOverviewTasks", () => {
 
     // Distinct status glyphs: NEVER show a checkmark path on failed or needs_you!
     const CHECKMARK_PATH = "M20 6 9 17l-5-5";
-    const needGlyph = host.querySelector<HTMLElement>('[data-task="need-1"] [data-task-glyph="needs_you"]');
-    const failGlyph = host.querySelector<HTMLElement>(`[data-task='${FAIL_KEY}'] [data-task-glyph="failed"]`);
-    const runGlyph = host.querySelector<HTMLElement>(`[data-task='${RUN_KEY}'] [data-task-glyph="running"]`);
-    const doneGlyph = host.querySelector<HTMLElement>('[data-task="done-1"] [data-task-glyph="done"]');
+    const glyph = (key: string, status: string) => {
+      const icon = host.querySelector<HTMLElement>(`[data-task='${key}'] [data-task-glyph="${status}"]`);
+      expect(icon).not.toBeNull();
+      return icon!.innerHTML;
+    };
+    const needGlyph = glyph("need-1", "needs_you");
+    const failGlyph = glyph(FAIL_KEY, "failed");
+    const runGlyph = glyph(RUN_KEY, "running");
+    const doneGlyph = glyph("done-1", "done");
 
-    expect(needGlyph).not.toBeNull();
-    expect(failGlyph).not.toBeNull();
-    expect(runGlyph).not.toBeNull();
-    expect(doneGlyph).not.toBeNull();
-
-    expect(needGlyph!.innerHTML).not.toContain(CHECKMARK_PATH);
-    expect(needGlyph!.innerHTML).toContain("--signal-needs");
-    expect(failGlyph!.innerHTML).not.toContain(CHECKMARK_PATH);
-    expect(failGlyph!.innerHTML).toContain("--goat2-danger");
-    expect(runGlyph!.innerHTML).not.toContain(CHECKMARK_PATH);
-    expect(doneGlyph!.innerHTML).toContain(CHECKMARK_PATH);
+    expect(needGlyph).not.toContain(CHECKMARK_PATH);
+    expect(needGlyph).toContain("--signal-needs");
+    expect(failGlyph).not.toContain(CHECKMARK_PATH);
+    expect(failGlyph).toContain("--goat2-danger");
+    expect(runGlyph).not.toContain(CHECKMARK_PATH);
+    expect(doneGlyph).toContain(CHECKMARK_PATH);
 
     // Remote tasks show quiet peer pill; local tasks show none.
     expect(host.querySelector('[data-task="need-1"] [data-task-peer]')).toBeNull();
@@ -134,9 +135,7 @@ describe("BotOverviewTasks", () => {
     expect(host.querySelector(`[data-task='${RUN_KEY}'] [data-task-peer]`)?.textContent).toBe("Mac Studio");
 
     // Clicking a task row invokes onOpenTask with its store key (machine-scoped for a remote task).
-    act(() => {
-      rows[1]!.click();
-    });
+    act(() => rows[1]!.click());
     expect(onOpenTask).toHaveBeenCalledWith(FAIL_KEY);
   });
 
@@ -153,23 +152,12 @@ describe("BotOverviewTasks", () => {
     ];
 
     setWebLocaleForTest("en");
-    const host = render(
-      createElement(BotOverviewTasks, {
-        tasks,
-        now: new Date("2026-12-01T12:00:00Z"),
-        onOpenTask: vi.fn(),
-      }),
-    );
+    const host = renderTasks(tasks);
 
     // 2 active rows + first 2 newest done rows = 4 visible initially.
     const initialRows = [...host.querySelectorAll<HTMLButtonElement>("button[data-task]")];
     expect(initialRows).toHaveLength(4);
-    expect(initialRows.map((r) => r.getAttribute("data-task"))).toEqual([
-      "need-1",
-      "run-1",
-      "done-8",
-      "done-7",
-    ]);
+    expect(initialRows.map((r) => r.getAttribute("data-task"))).toEqual(["need-1", "run-1", "done-8", "done-7"]);
 
     const toggle = host.querySelector<HTMLButtonElement>("button[data-tasks-done-toggle]");
     expect(toggle).not.toBeNull();
@@ -177,21 +165,15 @@ describe("BotOverviewTasks", () => {
     expect(toggle?.getAttribute("aria-expanded")).toBe("false");
 
     // Expand all done rows.
-    act(() => {
-      toggle!.click();
-    });
+    act(() => toggle!.click());
     expect(host.querySelectorAll("button[data-task]")).toHaveLength(10);
     expect(toggle?.textContent).toBe("Hide done");
     expect(toggle?.getAttribute("aria-expanded")).toBe("true");
 
     // Switch locale to Korean and verify localized labels.
-    act(() => {
-      setWebLocaleForTest("ko");
-    });
+    act(() => setWebLocaleForTest("ko"));
     expect(toggle?.textContent).toBe("완료된 작업 접기");
-    act(() => {
-      toggle!.click();
-    });
+    act(() => toggle!.click());
     expect(toggle?.textContent).toBe("완료된 작업 6개 더 보기");
     expect(host.querySelectorAll("button[data-task]")).toHaveLength(4);
   });
@@ -205,7 +187,7 @@ describe("BotOverviewTasks", () => {
       { workKey: "c", threadId: "c", title: "Task c", state: "waiting_reset", since: "2026-12-01T11:50:00Z", resumeAt: "2026-12-01T15:00:00Z" },
       { workKey: "changelog", title: "Write the changelog", state: "queued", since: "2026-12-01T11:55:00Z" },
     ] as const;
-    const host = render(createElement(BotOverviewTasks, { tasks: [running("a"), running("b"), running("c")], work, now: new Date("2026-12-01T12:00:00Z"), onOpenTask: vi.fn(), listState: "ready" }));
+    const host = renderTasks([running("a"), running("b"), running("c")], { work, listState: "ready" });
     const row = (key: string) => host.querySelector<HTMLElement>(`[data-task="${key}"]`)!;
     expect(row("a").textContent).toContain("1/3 deliverables");
     expect(row("b").textContent).toContain("No progress · 20m");
@@ -217,9 +199,8 @@ describe("BotOverviewTasks", () => {
     expect(queued.textContent).toContain("Queued");
     expect(queued.tagName).not.toBe("BUTTON");
 
-    cleanup?.();
-    cleanup = null;
-    const plain = render(createElement(BotOverviewTasks, { tasks: [running("b")], now: new Date("2026-12-01T12:00:00Z"), onOpenTask: vi.fn(), listState: "ready" }));
+    resetView();
+    const plain = renderTasks([running("b")], { listState: "ready" });
     expect(plain.textContent).not.toContain("No progress");
   });
 
@@ -232,7 +213,7 @@ describe("BotOverviewTasks", () => {
       { workKey: "q", threadId: "q", title: "Task q", state: "waiting_for_you", since: "2026-12-01T11:45:00Z" },
       { workKey: "gone", threadId: "t-elsewhere", title: "Index the docs", state: "no_progress", since: "2026-12-01T11:30:00Z", machine: "mac-studio" },
     ] as const;
-    const host = render(createElement(BotOverviewTasks, { tasks: [limited, asking], work, now: new Date("2026-12-01T12:00:00Z"), onOpenTask: vi.fn(), listState: "ready" }));
+    const host = renderTasks([limited, asking], { work, listState: "ready" });
     const u = host.querySelector<HTMLElement>('[data-task="u"]')!;
     expect(u.textContent).toContain("Waiting for usage reset");
     expect(u.textContent).not.toContain("Needs you");
@@ -248,7 +229,7 @@ describe("BotOverviewTasks", () => {
     setWebLocaleForTest("en");
     const remote = makeTask("same", { status: "running", activeRunId: "r1", activeRunStartedAt: "2026-12-01T11:30:00Z", machine: { nodeId: "n-2", name: "lidge" } } as Partial<ThreadCard>);
     const work = [{ workKey: "same", threadId: "same", title: "Local twin", state: "no_progress", since: "2026-12-01T11:30:00Z", machine: "cc-09" }] as const;
-    const host = render(createElement(BotOverviewTasks, { tasks: [remote], work, now: new Date("2026-12-01T12:00:00Z"), onOpenTask: vi.fn(), listState: "ready" }));
+    const host = renderTasks([remote], { work, listState: "ready" });
     const key = threadKey("same", { nodeId: "n-2", name: "lidge" } as ThreadCard["machine"]);
     const remoteRow = [...host.querySelectorAll<HTMLElement>("[data-task]")].find((el) => el.dataset.task === key)!;
     expect(remoteRow.textContent).not.toContain("No progress");
@@ -259,7 +240,7 @@ describe("BotOverviewTasks", () => {
     setWebLocaleForTest("en");
     const card = makeTask("ask", { status: "running", activeRunId: "r-ask", activeRunStartedAt: "2026-12-01T11:30:00Z" });
     const work = [{ workKey: "ask", threadId: "ask", title: "Task ask", state: "waiting_for_you", since: "2026-12-01T11:55:00Z" }] as const;
-    const host = render(createElement(BotOverviewTasks, { tasks: [card], work, now: new Date("2026-12-01T12:00:00Z"), onOpenTask: vi.fn(), listState: "ready" }));
+    const host = renderTasks([card], { work, listState: "ready" });
     const row = host.querySelector<HTMLElement>('[data-task="ask"]')!;
     expect(row.textContent).toContain("Needs you");
     expect(row.querySelector('[data-task-glyph="needs_you"]')).not.toBeNull();
@@ -267,17 +248,15 @@ describe("BotOverviewTasks", () => {
 
   it("names a task stopped by a tools change on its row and in its spoken name; a plain done row does not (PRD part7/index done-condition 2)", () => {
     setWebLocaleForTest("en");
-    const host = render(
-      createElement(BotOverviewTasks, {
-        tasks: [
-          makeTask("tools", { status: "idle", latestRunOutcome: "tools_changed", latestRunReason: "Stopped: Scout's tools changed", updatedAt: "2026-12-01T11:50:00Z" }),
-          makeTask("done", { status: "idle", latestRunOutcome: "completed", updatedAt: "2026-12-01T11:40:00Z" }),
-        ],
-        now: new Date("2026-12-01T12:00:00Z"),
-        onOpenTask: vi.fn(),
-        listState: "ready",
+    const host = renderTasks([
+      makeTask("tools", {
+        status: "idle",
+        latestRunOutcome: "tools_changed",
+        latestRunReason: "Stopped: Scout's tools changed",
+        updatedAt: "2026-12-01T11:50:00Z",
       }),
-    );
+      makeTask("done", { status: "idle", latestRunOutcome: "completed", updatedAt: "2026-12-01T11:40:00Z" }),
+    ], { listState: "ready" });
     const stopped = host.querySelector<HTMLElement>('[data-task="tools"]')!;
     expect(stopped.textContent).toContain("Stopped: tools changed");
     expect(stopped.getAttribute("aria-label")).toContain("Stopped: tools changed");
@@ -285,40 +264,21 @@ describe("BotOverviewTasks", () => {
     expect(done.textContent).not.toContain("Stopped");
   });
 
-  it("renders localized empty state and App.tsx omits the dead Planned routines placeholder from Bot Home Overview", () => {
+  it("renders localized empty state", () => {
     setWebLocaleForTest("en");
-    const host = render(
-      createElement(BotOverviewTasks, {
-        tasks: [],
-        now: new Date("2026-12-01T12:00:00Z"),
-        onOpenTask: vi.fn(),
-      }),
-    );
+    const host = renderTasks([]);
     expect(host.querySelector("[data-tasks-empty]")?.textContent).toBe("No tasks yet.");
-
-    // The app shell is App.tsx and the modules it re-exports from src/app/.
-    const appDir = path.resolve(import.meta.dirname, "../../app");
-    const appSource = [path.resolve(import.meta.dirname, "../../App.tsx"), ...readdirSync(appDir).filter((f) => f.endsWith(".tsx")).map((f) => path.join(appDir, f))]
-      .map((file) => readFileSync(file, "utf8"))
-      .join("\n");
-    expect(appSource).not.toContain('<Planned id="routines"');
-    expect(appSource).not.toContain("<P.RoutinesSection");
   });
 
   it("shows a task's times in the interface language", async () => {
     await loadWebLocale("ko");
     setWebLocaleForTest("ko");
-    const host = render(
-      createElement(BotOverviewTasks, {
-        tasks: [
-          makeTask("t-run-ko", { status: "running", activeRunStartedAt: "2026-12-01T11:55:48Z" }),
-          makeTask("t-still-ko", { status: "running", activeRunStartedAt: "2026-12-01T11:00:00Z" }),
-        ],
-        work: [{ workId: "w-1", threadId: "t-still-ko", state: "no_progress", since: "2026-12-01T10:50:00Z", title: "Still" }] as never,
-        now: new Date("2026-12-01T12:00:00Z"),
-        onOpenTask: vi.fn(),
-      }),
-    );
+    const host = renderTasks([
+      makeTask("t-run-ko", { status: "running", activeRunStartedAt: "2026-12-01T11:55:48Z" }),
+      makeTask("t-still-ko", { status: "running", activeRunStartedAt: "2026-12-01T11:00:00Z" }),
+    ], {
+      work: [{ workId: "w-1", threadId: "t-still-ko", state: "no_progress", since: "2026-12-01T10:50:00Z", title: "Still" }] as never,
+    });
     expect(host.querySelector('[data-task="t-run-ko"] [data-task-meta]')?.textContent).toContain("4분 12초");
     expect(host.querySelector('[data-task="t-still-ko"] [data-task-meta]')?.textContent).toContain("1시간 10분");
   });
@@ -326,13 +286,7 @@ describe("BotOverviewTasks", () => {
   it("changes a task's times with the language while the list is open", async () => {
     await loadWebLocale("ko");
     setWebLocaleForTest("en");
-    const host = render(
-      createElement(BotOverviewTasks, {
-        tasks: [makeTask("t-run-live", { status: "running", activeRunStartedAt: "2026-12-01T11:55:48Z" })],
-        now: new Date("2026-12-01T12:00:00Z"),
-        onOpenTask: vi.fn(),
-      }),
-    );
+    const host = renderTasks([makeTask("t-run-live", { status: "running", activeRunStartedAt: "2026-12-01T11:55:48Z" })]);
     const meta = () => host.querySelector('[data-task="t-run-live"] [data-task-meta]')?.textContent;
     expect(meta()).toContain("4m 12s");
     act(() => setWebLocaleForTest("ko"));
@@ -346,20 +300,13 @@ describe("BotOverviewTasks", () => {
     try {
       setWebLocaleForTest("en");
       const now = new Date("2026-12-01T12:00:10Z");
-      const host = render(
-        createElement(BotOverviewTasks, {
-          tasks: [
-            makeTask("t-run-live", {
-              title: "Live worker",
-              status: "running",
-              activeRunStartedAt: "2026-12-01T12:00:05Z",
-              updatedAt: "2026-12-01T12:00:10Z",
-            }),
-          ],
-          now,
-          onOpenTask: vi.fn(),
-        }),
-      );
+      const live = makeTask("t-run-live", {
+        title: "Live worker",
+        status: "running",
+        activeRunStartedAt: "2026-12-01T12:00:05Z",
+        updatedAt: "2026-12-01T12:00:10Z",
+      });
+      const host = renderTasks([live], { now });
       expect(host.querySelector('[data-task="t-run-live"] [data-task-meta]')?.textContent).toContain("5s");
 
       act(() => {
@@ -375,7 +322,7 @@ describe("BotOverviewTasks", () => {
 describe("BotOverviewTasks list states (UX-STATE-01)", () => {
   it("shows a loading skeleton while cards load instead of the empty state", () => {
     setWebLocaleForTest("en");
-    const host = render(createElement(BotOverviewTasks, { tasks: [], now: new Date("2026-12-01T12:00:00Z"), onOpenTask: vi.fn(), listState: "loading" }));
+    const host = renderTasks([], { listState: "loading" });
     const loading = host.querySelector('[data-tasks-loading][role="status"]');
     expect(loading?.getAttribute("aria-label")).toBe("Loading tasks");
     expect(host.querySelector("[data-tasks-empty]")).toBeNull();
@@ -383,26 +330,24 @@ describe("BotOverviewTasks list states (UX-STATE-01)", () => {
 
   it("says the host is out of reach when offline, and keeps saved tasks visible under an offline note", () => {
     setWebLocaleForTest("en");
-    const host = render(createElement(BotOverviewTasks, { tasks: [], now: new Date("2026-12-01T12:00:00Z"), onOpenTask: vi.fn(), listState: "offline" }));
+    const host = renderTasks([], { listState: "offline" });
     expect(host.querySelector("[data-tasks-offline]")?.textContent).toBe("Can't reach your host. Tasks show here when it reconnects.");
     expect(host.querySelector("[data-tasks-empty]")).toBeNull();
-    cleanup?.();
-    cleanup = null;
+    resetView();
 
-    const withTasks = render(createElement(BotOverviewTasks, { tasks: [makeTask("a", { title: "Saved task" })], now: new Date("2026-12-01T12:00:00Z"), onOpenTask: vi.fn(), listState: "offline" }));
+    const withTasks = renderTasks([makeTask("a", { title: "Saved task" })], { listState: "offline" });
     expect(withTasks.querySelector("[data-tasks-offline]")?.textContent).toBe("Offline · showing saved tasks");
     expect(withTasks.querySelector('[data-task="a"]')).not.toBeNull();
   });
 
   it("renders a single compact empty row inside the card without verbose prose, and localizes offline state in KO", () => {
     setWebLocaleForTest("en");
-    const host = render(createElement(BotOverviewTasks, { tasks: [], now: new Date("2026-12-01T12:00:00Z"), onOpenTask: vi.fn(), listState: "ready" }));
+    const host = renderTasks([], { listState: "ready" });
     expect(host.querySelector("[data-tasks-empty]")?.textContent).toBe("No tasks yet.");
     expect(host.querySelector("[data-tasks-empty-hint]")).toBeNull();
-    cleanup?.();
-    cleanup = null;
+    resetView();
     setWebLocaleForTest("ko");
-    const ko = render(createElement(BotOverviewTasks, { tasks: [], now: new Date("2026-12-01T12:00:00Z"), onOpenTask: vi.fn(), listState: "offline" }));
+    const ko = renderTasks([], { listState: "offline" });
     expect(ko.querySelector("[data-tasks-offline]")?.textContent).toBe("호스트에 연결할 수 없어요. 다시 연결되면 작업이 여기에 표시돼요.");
   });
 });
@@ -424,11 +369,10 @@ describe("BotOverviewTasks remote tasks (terra P1)", () => {
     setWebLocaleForTest("en");
     const onOpenTask = vi.fn();
     const machine = { nodeId: "peer-1", name: "Mac Studio" };
-    const host = render(createElement(BotOverviewTasks, {
-      tasks: [makeTask("t-same", { title: "Local twin" }), makeTask("t-same", { title: "Remote twin", machine })],
-      now: new Date("2026-12-01T12:00:00Z"),
-      onOpenTask,
-    }));
+    const host = renderTasks([
+      makeTask("t-same", { title: "Local twin" }),
+      makeTask("t-same", { title: "Remote twin", machine }),
+    ], { onOpenTask });
     const rows = [...host.querySelectorAll<HTMLButtonElement>("[data-task]")];
     expect(rows.map((r) => r.getAttribute("data-task"))).toEqual(["t-same", threadKey("t-same", machine)]);
     act(() => rows[1]!.click());
@@ -457,13 +401,7 @@ describe("BotOverviewTasks running spinner (visible-animate-spin)", () => {
     vi.stubGlobal("matchMedia", (query: string) => ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} }));
     const visibilitySpy = vi.spyOn(document, "visibilityState", "get").mockImplementation(() => visibility);
     try {
-      const host = render(
-        createElement(BotOverviewTasks, {
-          tasks: [makeTask("t-run", { status: "running", activeRunStartedAt: "2026-12-01T11:59:00Z" })],
-          now: new Date("2026-12-01T12:00:00Z"),
-          onOpenTask: vi.fn(),
-        }),
-      );
+      const host = renderTasks([makeTask("t-run", { status: "running", activeRunStartedAt: "2026-12-01T11:59:00Z" })]);
       const glyph = host.querySelector<HTMLElement>('[data-task-glyph="running"]');
       expect(glyph).not.toBeNull();
       // The always-on [data-spin] animation is gone; the visible-only utility replaces it.
@@ -487,8 +425,7 @@ describe("BotOverviewTasks running spinner (visible-animate-spin)", () => {
       document.dispatchEvent(new Event("visibilitychange"));
       expect(glyph?.style.getPropertyValue("--visible-animation-state")).toBe("running");
     } finally {
-      cleanup?.();
-      cleanup = null;
+      resetView();
       visibilitySpy.mockRestore();
       vi.unstubAllGlobals();
     }
@@ -512,12 +449,13 @@ describe("BotOverviewTasks running spinner (visible-animate-spin)", () => {
 describe("board handoffs", () => {
   it("offers handoffs only on matching local rows and keeps task navigation", () => {
     const open = vi.fn();
-    const host = render(createElement(BotOverviewTasks, {
-      tasks: [makeTask("local"), makeTask("other"), makeTask("remote", { machine: { nodeId: "p", name: "Peer" } })],
-      now: new Date("2026-12-01T12:00:00Z"), onOpenTask: open,
+    const host = renderTasks([
+      makeTask("local"), makeTask("other"), makeTask("remote", { machine: { nodeId: "p", name: "Peer" } }),
+    ], {
+      onOpenTask: open,
       handoffs: new Map([["local", "m1"], ["remote", "m2"]]),
       botThreadId: "bot", client: {} as never,
-    }));
+    });
     expect(host.querySelectorAll("[data-task-handoff]")).toHaveLength(1);
     expect(host.querySelector("[data-task-handoff]")?.getAttribute("data-task-handoff")).toBe("local");
     act(() => host.querySelector<HTMLButtonElement>('[data-task="local"]')!.click());

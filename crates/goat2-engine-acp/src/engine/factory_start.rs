@@ -4,6 +4,13 @@ use std::sync::{MutexGuard, PoisonError};
 
 use super::*;
 
+#[path = "preflight_cache.rs"]
+mod preflight_cache;
+use self::preflight_cache::{
+    capture_candidates, evict_preflight_winner, lookup_preflight_winner, preflight_cache_key,
+    store_preflight_winner,
+};
+
 /// Locks a value of the starting session that is only ever replaced or taken as a whole (why the
 /// agent ended, the shutdown signal), so a panic elsewhere never leaves half of one.
 fn locked<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -91,13 +98,31 @@ impl AcpEngineFactory {
     ) -> Result<StartedAcp, StartFailure> {
         let launch = launch_for(self.flavor.as_ref(), &spec)?;
         let deadline = tokio::time::Instant::now() + self.timeouts.request;
-        let mut candidates = launch.program_candidates().peekable();
-        let first = candidates.next();
-        let alternatives = candidates.peek().is_some();
-        let candidates = first.into_iter().chain(candidates);
+        let candidates: Vec<PathBuf> = launch.program_candidates().collect();
+        let alternatives = candidates.len() > 1;
         if alternatives && let Some(check) = self.credential_free_launch(&launch, &spec) {
+            // Reuse a verified preflight winner when the ordered candidate prefix and scrubbed
+            // launch environment are unchanged on disk, avoiding a double-spawn on every start.
+            let cache_key = preflight_cache_key(self.flavor.driver(), &launch, &check, &candidates);
+            if let Some(cached_program) = lookup_preflight_winner(cache_key, &candidates) {
+                let mut result = self
+                    .start_from_path(
+                        &spec,
+                        session_gate,
+                        launch,
+                        deadline,
+                        std::iter::once(cached_program),
+                    )
+                    .await;
+                if let Err(failure) = &mut result {
+                    evict_preflight_winner(cache_key);
+                    failure.retryable = false;
+                }
+                return result;
+            }
             // Initialize with metadata only. Hand the real environment to one
             // verified program, once, even if its credentialed launch dies.
+            let before_stamps = capture_candidates(&candidates);
             let run = Arc::new(crate::sign_in::SignInRun::new(
                 crate::sign_in::SignInAction::Discover,
             ));
@@ -110,12 +135,13 @@ impl AcpEngineFactory {
                 session_gate.clone(),
                 check,
                 deadline,
-                candidates,
+                candidates.iter().cloned(),
             ))
             .await;
             let Some(program) = run.program.get() else {
                 return checked;
             };
+            store_preflight_winner(cache_key, &candidates, &before_stamps, program);
             let mut result = self
                 .start_from_path(
                     &spec,
@@ -126,12 +152,19 @@ impl AcpEngineFactory {
                 )
                 .await;
             if let Err(failure) = &mut result {
+                evict_preflight_winner(cache_key);
                 failure.retryable = false;
             }
             return result;
         }
-        self.start_from_path(&spec, session_gate, launch, deadline, candidates)
-            .await
+        self.start_from_path(
+            &spec,
+            session_gate,
+            launch,
+            deadline,
+            candidates.into_iter(),
+        )
+        .await
     }
 
     /// When credentials or the GOAT bridge are present, a launch for metadata
@@ -317,6 +350,7 @@ impl AcpEngineFactory {
             writable_extra_roots(spec.engine.additional_workspace_roots.as_ref(), deadline).await;
         let shared = Arc::new(Shared {
             flavor: Arc::clone(&flavor),
+            goat_turn: Mutex::default(),
             provider_instance_key: spec.engine.provider_instance_id.to_string(),
             thread_id: spec.thread_id.clone(),
             provider_instance_id: spec.engine.provider_instance_id.clone(),

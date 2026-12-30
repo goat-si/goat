@@ -7,7 +7,6 @@ import { botPreviewLine, type BotRowData } from "../host/cardSelectors.ts";
 import { threadKey } from "../host/threadIdentity.ts";
 import { openBotChats } from "./botChatTabs.ts";
 
-/** Bots the shelf shows before Show more. */
 export const SHELF_MAX = 3;
 
 type Cards = Readonly<Record<string, ThreadCard | undefined>>;
@@ -78,7 +77,6 @@ export function moreBotChats(rows: readonly BotRowData[], bots: Readonly<Record<
 export const sameChats = (a: readonly BotChatInfo[], b: readonly BotChatInfo[]): boolean =>
   a.length === b.length && a.every((chat, i) => (Object.keys(chat) as (keyof BotChatInfo)[]).every((key) => chat[key] === b[i]?.[key]));
 
-/** The cards of the threads that hold shared conversations, out of all the cards there are. */
 export const roomCards = (rooms: readonly BotRoom[], cards: Cards): Cards => Object.fromEntries(rooms.map((room) => [room.ownerThreadId, cards[room.ownerThreadId]]));
 export const sameCards = (a: Cards, b: Cards): boolean => Object.keys(a).length === Object.keys(b).length && Object.entries(a).every(([id, card]) => b[id] === card);
 
@@ -142,7 +140,6 @@ export function searchHome(query: string, rows: readonly BotRowData[], chats: re
   return sortItems([...bots, ...more, ...rooms.filter((item) => item.kind === "room" && has(item.title, item.line, ...item.members.map((row) => row.name)))]);
 }
 
-/** Bots in the order the home shows them, for the previous and next bot shortcuts. */
 export function homeBotOrder(rows: readonly BotRowData[]): string[] {
   const shelf = shelfRows(rows).map((row) => row.botId);
   return [...shelf, ...rosterRows(rows, shelf).map((row) => row.botId)];

@@ -1,7 +1,5 @@
-// Add provider: checking the machine again for provider CLIs a person installed outside GOAT (in a terminal), so a
-// newly installed CLI turns its row into Add without a restart. Per machine (provider port): one check runs at a time,
-// and the automatic ones (the catalog opens, the window comes back) start at most once per RECHECK_MIN_GAP_MS. One
-// machine's check never holds back, or shows on, another's.
+// Check for newly installed CLIs once per machine at a time so one machine never delays another or shares its status.
+import { subscribeToSet } from "../lib/subscribeToSet.ts";
 import { useSyncExternalStore } from "react";
 import { useProviderPort } from "./context.tsx";
 import type { HostProviderPort } from "./hostProviderPort.ts";
@@ -13,7 +11,6 @@ interface RecheckState { readonly checking: boolean; readonly error: string | nu
 
 const IDLE: RecheckState = { checking: false, error: null };
 
-/** One machine's checks, and the catalogs watching them. */
 class Rechecks {
   state: RecheckState = IDLE;
   private running: Promise<void> | null = null;
@@ -32,13 +29,7 @@ class Rechecks {
 
   readonly snapshot = () => this.state;
 
-  /** Listens to this machine's checks only. */
-  readonly listen = (listener: () => void) => {
-    this.listeners.add(listener);
-    return () => {
-      this.listeners.delete(listener);
-    };
-  };
+  readonly listen = subscribeToSet(this.listeners);
 
   /** Listens, and watches the window: subscribing checks once, and so does every return to it while subscribed. */
   readonly watch = (listener: () => void) => {
@@ -59,10 +50,7 @@ class Rechecks {
     };
   };
 
-  /**
-   * Check unless a check of this machine runs; an automatic one also waits for the gap since the last start. A manual
-   * check that fails shows why; an automatic one that fails stays quiet (nobody asked for it), and the next one retries.
-   */
+  /** Show manual failures and retry silent automatic failures on the next check. */
   run(mode: "auto" | "manual"): Promise<void> | null {
     if (this.running) return null;
     const now = Date.now();

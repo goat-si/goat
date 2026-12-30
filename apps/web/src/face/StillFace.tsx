@@ -7,7 +7,6 @@ import type { ReactNode } from "react";
 import { cn } from "../lib/utils";
 import { SLEEP_LID, SLEEP_LID_WIDTH } from "./sleepArt.ts";
 
-/** One flat colour up to this size. */
 export const FLAT_MAX_PX = 20;
 /** From this size a face stands on a soft shadow and takes touch. */
 export const HERO_MIN_PX = 56;
@@ -56,7 +55,6 @@ export function StillEyes({ art, ink }: { readonly art: GoatBotSplitEyeArt; read
   );
 }
 
-/** Two closed lids that curve down, each the shared line under an SVG matrix or an outline of its own. */
 export function SleepingEyes({ lids, ink }: { readonly lids: readonly [string, string]; readonly ink: string }) {
   return (
     <g data-face-eyes="" stroke={ink} strokeWidth={SLEEP_LID_WIDTH} strokeLinecap="round">

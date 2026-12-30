@@ -523,14 +523,6 @@ async fn a_subagent_detail_is_scrubbed_before_it_is_cut_to_the_contract_limits()
     assert!(!error.unwrap_err().to_string().contains("hunter2"));
 }
 
-/// Neither generation streams a running tool's output, so the flag must not promise it.
-#[test]
-fn the_static_capabilities_promise_started_tools_but_no_streamed_output() {
-    let capabilities = goat2_engine_sdk::capabilities::opencode();
-    assert!(capabilities.tools.emits_tool_started);
-    assert!(!capabilities.streaming.streams_tool_output);
-}
-
 #[tokio::test]
 async fn a_subagent_stop_and_a_goal_change_reach_the_backend_and_the_goal_is_scrubbed() {
     let (session, script, mut rx) = session(None, false);

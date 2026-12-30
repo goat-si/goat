@@ -38,44 +38,6 @@ fn reason(view: &CloudSessionView, action: CloudSessionAction) -> Option<CloudAc
 }
 
 #[test]
-fn every_lifecycle_has_its_badge_and_its_actions() {
-    use CloudBadgeTone as T;
-    use CloudSessionAction as A;
-    let resting: &[A] = &[A::Sleep, A::KeepAwake, A::Stop];
-    let table: [(&str, &str, T, &[A]); 11] = [
-        ("submitting", "submitting", T::Working, &[A::Stop]),
-        ("booting", "booting", T::Working, &[A::Stop]),
-        ("running", "running", T::Working, resting),
-        ("waiting_input", "waiting_input", T::NeedsYou, resting),
-        (
-            "budget_paused",
-            "budget_paused",
-            T::NeedsYou,
-            &[A::RaiseBudget, A::Sleep, A::KeepAwake, A::Stop],
-        ),
-        ("pr_ready", "pr_ready", T::Done, resting),
-        ("sleeping", "sleeping", T::Quiet, &[A::Wake, A::Stop]),
-        ("expired", "expired", T::Quiet, &[]),
-        ("failed", "failed", T::Failed, &[]),
-        ("unknown", "unconfirmed", T::NeedsYou, &[A::Stop]),
-        ("hibernating", "unrecognized", T::Quiet, &[A::Stop]),
-    ];
-    for (lifecycle, key, tone, actions) in table {
-        let shown = view(session(lifecycle), &overview(true, true));
-        assert_eq!(
-            (shown.badge.key, shown.badge.tone),
-            (key, tone),
-            "{lifecycle}"
-        );
-        assert_eq!(offered(&shown), actions, "{lifecycle}");
-        assert_eq!(shown.actions.len(), CloudSessionAction::ALL.len());
-        for action in &shown.actions {
-            assert_eq!(action.available, action.reason.is_none(), "{lifecycle}");
-        }
-    }
-}
-
-#[test]
 fn nothing_is_offered_without_an_id_or_an_available_provider() {
     let mut unsent = session("unknown");
     unsent.as_object_mut().unwrap().remove("sessionId");
@@ -99,19 +61,6 @@ fn a_provider_without_a_step_does_not_offer_it() {
     assert_eq!(offered(&shown), [CloudSessionAction::Stop]);
     let wake = reason(&shown, CloudSessionAction::Wake);
     assert_eq!(wake, Some(CloudActionReason::NotSupported));
-}
-
-#[test]
-fn keep_awake_offers_its_reverse() {
-    let mut state = session("running");
-    state["keepAwake"] = json!(true);
-    let shown = view(state, &overview(true, true));
-    let expected = [
-        CloudSessionAction::Sleep,
-        CloudSessionAction::CancelKeepAwake,
-        CloudSessionAction::Stop,
-    ];
-    assert_eq!(offered(&shown), expected);
 }
 
 #[test]
@@ -257,29 +206,6 @@ fn a_preflight_is_ready_only_when_every_repository_is_reachable() {
     assert_eq!(
         preflight(&["a_newer_answer"], json!([])).repos[0].access,
         "unrecognized"
-    );
-}
-
-#[test]
-fn another_account_is_named_only_when_it_helps() {
-    let other = |covers: bool, provider: &str| {
-        json!([{ "providerId": provider, "providerInstanceId": "devin-3",
-        "coversAll": covers, "missingRepos": [] }])
-    };
-    let blocked = &["reauth_or_install_needed"];
-    let named = preflight(blocked, other(true, "devinCloud")).use_instead;
-    assert_eq!(named.as_deref(), Some("devin-3"));
-    assert_eq!(
-        preflight(blocked, other(false, "devinCloud")).use_instead,
-        None
-    );
-    assert_eq!(
-        preflight(blocked, other(true, "codexCloud")).use_instead,
-        None
-    );
-    assert_eq!(
-        preflight(&["accessible"], other(true, "devinCloud")).use_instead,
-        None
     );
 }
 

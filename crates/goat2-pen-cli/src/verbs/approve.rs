@@ -21,8 +21,7 @@ pub(super) fn run(inv: &Invocation<'_>) -> i32 {
     };
     run_with(&home, &pos, &mut io::stdin().lock(), &mut out, &mut err)
 }
-/// `daemon.NormalizeFingerprint`: Go's `strings.ToUpper` maps each rune by its simple case mapping, so a rune whose
-/// upper case is several runes (`ß`) stays as it is.
+/// Match Go's simple uppercase mapping. Leave multi-rune expansions such as ß unchanged.
 fn norm(s: &str) -> String {
     s.trim()
         .replace(' ', "")

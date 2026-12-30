@@ -60,21 +60,12 @@ fn run_fake_worker(mode: &str) -> i32 {
             let _ = out.flush();
             sleep_forever()
         }
-        "recycle_after_embed" => embed_worker::serve_with_limits(
-            Arc::new(FakeBackend::new("ok")),
-            BufReader::new(std::io::stdin()),
-            std::io::stdout(),
-            embed_worker::WorkerLimits {
-                idle_exit: embed_worker::idle_exit_from_env(),
-                idle_trim_after: Duration::from_secs(15),
-                max_rss_bytes: 100,
-                max_age: None,
-            },
-            true,
-            || Some(200),
-        ),
-        "slow_then_recycle" => embed_worker::serve_with_limits(
-            Arc::new(FakeBackend::new("slow_embed")),
+        "recycle_after_embed" | "slow_then_recycle" => embed_worker::serve_with_limits(
+            Arc::new(FakeBackend::new(if mode == "slow_then_recycle" {
+                "slow_embed"
+            } else {
+                "ok"
+            })),
             BufReader::new(std::io::stdin()),
             std::io::stdout(),
             embed_worker::WorkerLimits {
@@ -582,6 +573,40 @@ fn manager_with_helper(
     mm
 }
 
+fn open_helper_svc(
+    data_dir: &Path,
+    backend: &Arc<HelperBekkoInferenceBackend>,
+    idle: Duration,
+) -> (
+    Arc<BekkoModelManager>,
+    Arc<super::super::service::MemoryService>,
+) {
+    let mm = manager_with_helper(data_dir, backend, idle);
+    let svc = super::super::service::MemoryService::open_with_model_manager(
+        data_dir.to_path_buf(),
+        "home-mac",
+        true,
+        false,
+        Arc::clone(&mm),
+    )
+    .expect("open service");
+    (mm, svc)
+}
+
+async fn write_note(svc: &super::super::service::MemoryService, path: &str, content: &str) {
+    svc.write_file(goat2_memory::EditRequest {
+        path: path.to_owned(),
+        content: content.to_owned(),
+        base_revision: None,
+        require_base_if_exists: false,
+        allow_shrink: false,
+        actor: "ui".to_owned(),
+        source: None,
+    })
+    .await
+    .expect("write");
+}
+
 #[test]
 fn the_manager_marks_a_lost_worker_unloaded_and_rewarms_with_a_new_one() {
     let data = tempfile::tempdir().expect("tempdir");
@@ -671,28 +696,13 @@ async fn search_keeps_exact_and_fts_when_the_worker_dies_and_rewarms_in_the_back
     let data = tempfile::tempdir().expect("tempdir");
     let fake = Fake::new("ok");
     let backend = fake.backend();
-    let mm = manager_with_helper(data.path(), &backend, Duration::from_secs(600));
-    let svc = super::super::service::MemoryService::open_with_model_manager(
-        data.path().to_path_buf(),
-        "home-mac",
-        true,
-        false,
-        Arc::clone(&mm),
+    let (mm, svc) = open_helper_svc(data.path(), &backend, Duration::from_secs(600));
+    write_note(
+        &svc,
+        "projects/bekko.md",
+        "# Bekko\n\n## Current\n- Folder-first Markdown memory with local semantic vectors.\n",
     )
-    .expect("open service");
-    svc.write_file(goat2_memory::EditRequest {
-        path: "projects/bekko.md".to_owned(),
-        content:
-            "# Bekko\n\n## Current\n- Folder-first Markdown memory with local semantic vectors.\n"
-                .to_owned(),
-        base_revision: None,
-        require_base_if_exists: false,
-        allow_shrink: false,
-        actor: "ui".to_owned(),
-        source: None,
-    })
-    .await
-    .expect("write");
+    .await;
     assert_eq!(
         svc.handle_semantic_action("prewarm")
             .await
@@ -721,8 +731,7 @@ async fn search_keeps_exact_and_fts_when_the_worker_dies_and_rewarms_in_the_back
         .search_hybrid(request())
         .await
         .expect("search never errors");
-    assert!(!degraded.used_semantic);
-    assert!(!degraded.hits.is_empty(), "Exact + FTS5 still answer");
+    assert!(!degraded.used_semantic && !degraded.hits.is_empty());
     assert!(process_gone(pid));
 
     let (mm2, b) = (Arc::clone(&mm), Arc::clone(&backend));
@@ -733,10 +742,11 @@ async fn search_keeps_exact_and_fts_when_the_worker_dies_and_rewarms_in_the_back
     })
     .await
     .expect("wait");
-    let again = svc.search_hybrid(request()).await.expect("search");
     assert!(
-        again.used_semantic,
-        "semantic recall is back without a restart"
+        svc.search_hybrid(request())
+            .await
+            .expect("search")
+            .used_semantic
     );
 }
 
@@ -750,28 +760,13 @@ async fn searches_beside_a_stalled_rebuild_answer_from_fts_within_their_own_budg
     config.request_base_timeout = Duration::from_secs(4);
     config.per_text_timeout = Duration::ZERO;
     let backend = Arc::new(HelperBekkoInferenceBackend::new(config));
-    let mm = manager_with_helper(data.path(), &backend, Duration::from_secs(600));
-    let svc = super::super::service::MemoryService::open_with_model_manager(
-        data.path().to_path_buf(),
-        "home-mac",
-        true,
-        false,
-        Arc::clone(&mm),
+    let (_mm, svc) = open_helper_svc(data.path(), &backend, Duration::from_secs(600));
+    write_note(
+        &svc,
+        "projects/bekko.md",
+        "# Bekko\n\n## Current\n- Folder-first Markdown memory with local semantic vectors.\n",
     )
-    .expect("open service");
-    svc.write_file(goat2_memory::EditRequest {
-        path: "projects/bekko.md".to_owned(),
-        content:
-            "# Bekko\n\n## Current\n- Folder-first Markdown memory with local semantic vectors.\n"
-                .to_owned(),
-        base_revision: None,
-        require_base_if_exists: false,
-        allow_shrink: false,
-        actor: "ui".to_owned(),
-        source: None,
-    })
-    .await
-    .expect("write");
+    .await;
     assert_eq!(
         svc.handle_semantic_action("prewarm")
             .await
@@ -861,26 +856,13 @@ async fn an_index_build_replaces_a_worker_that_died_while_idle() {
     let data = tempfile::tempdir().expect("tempdir");
     let fake = Fake::new("ok");
     let backend = fake.backend();
-    let mm = manager_with_helper(data.path(), &backend, Duration::from_secs(600));
-    let svc = super::super::service::MemoryService::open_with_model_manager(
-        data.path().to_path_buf(),
-        "home-mac",
-        true,
-        false,
-        mm,
+    let (_mm, svc) = open_helper_svc(data.path(), &backend, Duration::from_secs(600));
+    write_note(
+        &svc,
+        "projects/killed.md",
+        "# Killed\n\n## Current\n- The next build starts a new worker.\n",
     )
-    .expect("open service");
-    svc.write_file(goat2_memory::EditRequest {
-        path: "projects/killed.md".to_owned(),
-        content: "# Killed\n\n## Current\n- The next build starts a new worker.\n".to_owned(),
-        base_revision: None,
-        require_base_if_exists: false,
-        allow_shrink: false,
-        actor: "ui".to_owned(),
-        source: None,
-    })
-    .await
-    .expect("write");
+    .await;
     svc.handle_semantic_action("rebuild")
         .await
         .expect("rebuild");
@@ -904,26 +886,13 @@ async fn session_starts_do_not_keep_an_idle_worker_and_a_search_brings_it_back()
     let data = tempfile::tempdir().expect("tempdir");
     let fake = Fake::new("ok");
     let backend = fake.backend();
-    let mm = manager_with_helper(data.path(), &backend, Duration::from_secs(1));
-    let svc = super::super::service::MemoryService::open_with_model_manager(
-        data.path().to_path_buf(),
-        "home-mac",
-        true,
-        false,
-        Arc::clone(&mm),
+    let (mm, svc) = open_helper_svc(data.path(), &backend, Duration::from_secs(1));
+    write_note(
+        &svc,
+        "projects/idle.md",
+        "# Idle\n\n## Current\n- The worker leaves when nothing embeds.\n",
     )
-    .expect("open service");
-    svc.write_file(goat2_memory::EditRequest {
-        path: "projects/idle.md".to_owned(),
-        content: "# Idle\n\n## Current\n- The worker leaves when nothing embeds.\n".to_owned(),
-        base_revision: None,
-        require_base_if_exists: false,
-        allow_shrink: false,
-        actor: "ui".to_owned(),
-        source: None,
-    })
-    .await
-    .expect("write");
+    .await;
     svc.handle_semantic_action("rebuild")
         .await
         .expect("rebuild");
@@ -1012,98 +981,73 @@ fn worker_serve_with_limits_recycles_cleanly_on_rss_and_max_age_and_idle_trim() 
     let embed_resp: Response = serde_json::from_str(lines[2]).unwrap();
     assert!(embed_resp.ok && embed_resp.id == 2 && embed_resp.recycling);
 
+    let spawn_idle_limits =
+        |send_load: bool, limits: embed_worker::WorkerLimits, rss: u64, msg: &str| {
+            let (keep_open, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+            let (done_tx, done_rx) = std::sync::mpsc::channel();
+            if send_load {
+                keep_open
+                    .send(br#"{"op":"load","id":1,"model":"m","tokenizer":"t"}"#.to_vec())
+                    .unwrap();
+                keep_open.send(b"\n".to_vec()).unwrap();
+            }
+            std::thread::spawn(move || {
+                let code = embed_worker::serve_with_limits(
+                    Arc::new(FakeBackend::new("ok")),
+                    BufReader::new(IdleInput(rx)),
+                    std::io::sink(),
+                    limits,
+                    false,
+                    move || Some(rss),
+                );
+                let _ = done_tx.send(code);
+            });
+            assert_eq!(done_rx.recv_timeout(Duration::from_secs(10)).expect(msg), 0);
+            drop(keep_open);
+        };
+
     // 2. Max-age recycle while idle (even when idle_exit is much longer).
-    let (keep_open, rx) = std::sync::mpsc::channel::<Vec<u8>>();
-    let (done_tx, done_rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let code = embed_worker::serve_with_limits(
-            Arc::new(FakeBackend::new("ok")),
-            BufReader::new(IdleInput(rx)),
-            std::io::sink(),
-            embed_worker::WorkerLimits {
-                idle_exit: Duration::from_secs(60),
-                idle_trim_after: Duration::from_millis(20),
-                max_rss_bytes: 0,
-                max_age: Some(Duration::from_millis(80)),
-            },
-            false,
-            || Some(100),
-        );
-        let _ = done_tx.send(code);
-    });
-    assert_eq!(
-        done_rx
-            .recv_timeout(Duration::from_secs(10))
-            .expect("worker exits on max_age"),
-        0
+    spawn_idle_limits(
+        false,
+        embed_worker::WorkerLimits {
+            idle_exit: Duration::from_secs(60),
+            idle_trim_after: Duration::from_millis(20),
+            max_rss_bytes: 0,
+            max_age: Some(Duration::from_millis(80)),
+        },
+        100,
+        "worker exits on max_age",
     );
-    drop(keep_open);
 
     // 3. Idle trim firing after a real request does not extend the idle_exit deadline.
-    let (keep_open2, rx2) = std::sync::mpsc::channel::<Vec<u8>>();
-    let (done_tx2, done_rx2) = std::sync::mpsc::channel();
-    keep_open2
-        .send(br#"{"op":"load","id":1,"model":"m","tokenizer":"t"}"#.to_vec())
-        .unwrap();
-    keep_open2.send(b"\n".to_vec()).unwrap();
     let started = Instant::now();
-    std::thread::spawn(move || {
-        let code = embed_worker::serve_with_limits(
-            Arc::new(FakeBackend::new("ok")),
-            BufReader::new(IdleInput(rx2)),
-            std::io::sink(),
-            embed_worker::WorkerLimits {
-                idle_exit: Duration::from_millis(80),
-                idle_trim_after: Duration::from_millis(20),
-                max_rss_bytes: 0,
-                max_age: None,
-            },
-            false,
-            || Some(100),
-        );
-        let _ = done_tx2.send(code);
-    });
-    assert_eq!(
-        done_rx2
-            .recv_timeout(Duration::from_secs(10))
-            .expect("worker exits on idle_exit after idle_trim"),
-        0
+    spawn_idle_limits(
+        true,
+        embed_worker::WorkerLimits {
+            idle_exit: Duration::from_millis(80),
+            idle_trim_after: Duration::from_millis(20),
+            max_rss_bytes: 0,
+            max_age: None,
+        },
+        100,
+        "worker exits on idle_exit after idle_trim",
     );
     assert!(started.elapsed() < Duration::from_secs(5));
-    drop(keep_open2);
 
     // 4. Idle trim exits cleanly before idle_exit if footprint stays above max_rss_bytes.
-    let (keep_open3, rx3) = std::sync::mpsc::channel::<Vec<u8>>();
-    let (done_tx3, done_rx3) = std::sync::mpsc::channel();
-    keep_open3
-        .send(br#"{"op":"load","id":1,"model":"m","tokenizer":"t"}"#.to_vec())
-        .unwrap();
-    keep_open3.send(b"\n".to_vec()).unwrap();
     let started3 = Instant::now();
-    std::thread::spawn(move || {
-        let code = embed_worker::serve_with_limits(
-            Arc::new(FakeBackend::new("ok")),
-            BufReader::new(IdleInput(rx3)),
-            std::io::sink(),
-            embed_worker::WorkerLimits {
-                idle_exit: Duration::from_secs(60),
-                idle_trim_after: Duration::from_millis(25),
-                max_rss_bytes: 512,
-                max_age: None,
-            },
-            false,
-            || Some(1024),
-        );
-        let _ = done_tx3.send(code);
-    });
-    assert_eq!(
-        done_rx3
-            .recv_timeout(Duration::from_secs(10))
-            .expect("worker exits on idle_trim RSS ceiling"),
-        0
+    spawn_idle_limits(
+        true,
+        embed_worker::WorkerLimits {
+            idle_exit: Duration::from_secs(60),
+            idle_trim_after: Duration::from_millis(25),
+            max_rss_bytes: 512,
+            max_age: None,
+        },
+        1024,
+        "worker exits on idle_trim RSS ceiling",
     );
     assert!(started3.elapsed() < Duration::from_secs(5));
-    drop(keep_open3);
 }
 
 #[test]
@@ -1182,30 +1126,17 @@ async fn mid_rebuild_worker_recycle_finishes_rebuild_without_wedging_fallback() 
     let data = tempfile::tempdir().expect("tempdir");
     let fake = Fake::new("recycle_after_embed");
     let backend = fake.backend();
-    let mm = manager_with_helper(data.path(), &backend, Duration::from_secs(600));
-    let svc = super::super::service::MemoryService::open_with_model_manager(
-        data.path().to_path_buf(),
-        "home-mac",
-        true,
-        false,
-        Arc::clone(&mm),
-    )
-    .expect("open service");
+    let (_mm, svc) = open_helper_svc(data.path(), &backend, Duration::from_secs(600));
 
     // Write enough chunks (>4, since build embeds 4 chunks per batch) so multiple batches run
     // and the worker recycles mid-rebuild after batch 1.
     for i in 0..6 {
-        svc.write_file(goat2_memory::EditRequest {
-            path: format!("concepts/recycle-{i}.md"),
-            content: format!("# Topic {i}\n\n## Current\n- Fact number {i} for recycle test.\n"),
-            base_revision: None,
-            require_base_if_exists: false,
-            allow_shrink: false,
-            actor: "ui".to_owned(),
-            source: None,
-        })
-        .await
-        .expect("write");
+        write_note(
+            &svc,
+            &format!("concepts/recycle-{i}.md"),
+            &format!("# Topic {i}\n\n## Current\n- Fact number {i} for recycle test.\n"),
+        )
+        .await;
     }
 
     let status = svc
@@ -1215,7 +1146,7 @@ async fn mid_rebuild_worker_recycle_finishes_rebuild_without_wedging_fallback() 
     assert_ne!(
         status.state,
         MemorySemanticState::FallbackFtsOnly,
-        "clean mid-rebuild recycle must never wedge into FallbackFtsOnly: {status:?}"
+        "{status:?}"
     );
     assert_eq!(
         status.vector_build.as_ref().map(|b| b.outcome.as_str()),
@@ -1223,11 +1154,7 @@ async fn mid_rebuild_worker_recycle_finishes_rebuild_without_wedging_fallback() 
         "{status:?}"
     );
     assert!(status.indexed_chunks >= 6);
-    assert!(
-        backend.spawn_count() >= 2,
-        "expected transparent worker respawn across batches, got {}",
-        backend.spawn_count()
-    );
+    assert!(backend.spawn_count() >= 2, "got {}", backend.spawn_count());
     assert_eq!(backend.consecutive_failures(), 0);
 }
 
@@ -1241,34 +1168,19 @@ async fn h23_watchdog_unloads_warm_worker_suppresses_prewarm_and_keeps_exact_fts
     let data = tempfile::tempdir().expect("tempdir");
     let fake = Fake::new("ok");
     let backend = fake.backend();
-    let mm = manager_with_helper(data.path(), &backend, Duration::from_secs(600));
-    let svc = super::super::service::MemoryService::open_with_model_manager(
-        data.path().to_path_buf(),
-        "home-mac",
-        true,
-        false,
-        Arc::clone(&mm),
-    )
-    .expect("open service");
+    let (mm, svc) = open_helper_svc(data.path(), &backend, Duration::from_secs(600));
 
     let now = UNIX_EPOCH + Duration::from_secs(10_000);
     let monitor = Monitor::new_with_watchdog(Settings::default(), now, WatchdogConfig::default());
     let (pressure_tx, pressure_rx) = tokio::sync::watch::channel(Snapshot::quiet(now));
     svc.attach_pressure_monitor(&monitor, pressure_rx);
 
-    svc.write_file(goat2_memory::EditRequest {
-        path: "projects/pressure.md".to_owned(),
-        content:
-            "# Pressure\n\n## Current\n- Exact and FTS5 recall stay alive under memory pressure.\n"
-                .to_owned(),
-        base_revision: None,
-        require_base_if_exists: false,
-        allow_shrink: false,
-        actor: "ui".to_owned(),
-        source: None,
-    })
-    .await
-    .expect("write");
+    write_note(
+        &svc,
+        "projects/pressure.md",
+        "# Pressure\n\n## Current\n- Exact and FTS5 recall stay alive under memory pressure.\n",
+    )
+    .await;
     assert_eq!(
         svc.handle_semantic_action("prewarm")
             .await
@@ -1328,4 +1240,174 @@ async fn h23_watchdog_unloads_warm_worker_suppresses_prewarm_and_keeps_exact_fts
         .expect("rebuild skips cleanly under pressure");
     assert_eq!(after_rebuild.state, MemorySemanticState::ReadyUnloaded);
     assert_eq!(backend.spawn_count(), spawns_before);
+}
+
+#[test]
+fn helper_idle_unload_env_parses_positive_override_and_defaults_to_60s() {
+    assert_eq!(HELPER_IDLE_UNLOAD, Duration::from_secs(60));
+    assert_eq!(helper_idle_unload_from_env(None), Duration::from_secs(60));
+    assert_eq!(
+        helper_idle_unload_from_env(Some("")),
+        Duration::from_secs(60)
+    );
+    assert_eq!(
+        helper_idle_unload_from_env(Some("0")),
+        Duration::from_secs(60)
+    );
+    assert_eq!(
+        helper_idle_unload_from_env(Some("invalid")),
+        Duration::from_secs(60)
+    );
+    assert_eq!(
+        helper_idle_unload_from_env(Some(" 45 ")),
+        Duration::from_secs(45)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn startup_background_with_up_to_date_vectors_spawns_zero_embed_workers() {
+    let data = tempfile::tempdir().expect("tempdir");
+    // Phase 1: create one memory file and build its vector index cleanly.
+    {
+        let fake = Fake::new("ok");
+        let backend = fake.backend();
+        let mm = manager_with_helper(data.path(), &backend, Duration::from_secs(600));
+        let svc = super::super::service::MemoryService::open_with_model_manager(
+            data.path().to_path_buf(),
+            "home-mac",
+            true,
+            false,
+            Arc::clone(&mm),
+        )
+        .expect("open service");
+        svc.write_file(goat2_memory::EditRequest {
+            path: "concepts/lazy-boot.md".to_owned(),
+            content: "# Lazy Boot\n\n## Current\n- Startup must not spawn an idle ONNX worker when vectors are current.\n"
+                .to_owned(),
+            base_revision: None,
+            require_base_if_exists: false,
+            allow_shrink: false,
+            actor: "ui".to_owned(),
+            source: None,
+        })
+        .await
+        .expect("write");
+        let rebuilt = svc
+            .handle_semantic_action("rebuild")
+            .await
+            .expect("rebuild");
+        assert!(rebuilt.indexed_chunks > 0);
+        svc.shutdown();
+    }
+
+    // Phase 2: reopen and run `start_background()` on the already up-to-date vault.
+    let fake = Fake::new("ok");
+    let backend = fake.backend();
+    let mm = manager_with_helper(data.path(), &backend, Duration::from_secs(600));
+    let svc = super::super::service::MemoryService::open_with_model_manager(
+        data.path().to_path_buf(),
+        "home-mac",
+        true,
+        false,
+        Arc::clone(&mm),
+    )
+    .expect("reopen service");
+    svc.start_background();
+
+    // Wait for the startup vector sync task to finish checking the index.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        if mm.status().indexed_chunks > 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    assert_eq!(
+        backend.spawn_count(),
+        0,
+        "idle startup with up-to-date vectors must not spawn --memory-embed-worker"
+    );
+    assert_eq!(mm.status().state, MemorySemanticState::ReadyUnloaded);
+    assert_eq!(backend.worker_pid(), None);
+    svc.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn clean_recycle_during_search_does_not_immediately_respawn_worker() {
+    use goat2_memory::search::HybridSearchV2Request;
+
+    let data = tempfile::tempdir().expect("tempdir");
+    let fake = Fake::new("recycle_after_embed");
+    let backend = fake.backend();
+    let (mm, svc) = open_helper_svc(data.path(), &backend, Duration::from_secs(600));
+
+    svc.write_file(goat2_memory::EditRequest {
+        path: "projects/recycle-search.md".to_owned(),
+        content: "# Recycle\n\n## Current\n- Semantic search stays lazy after a planned recycle.\n"
+            .to_owned(),
+        base_revision: None,
+        require_base_if_exists: false,
+        allow_shrink: false,
+        actor: "ui".to_owned(),
+        source: None,
+    })
+    .await
+    .expect("write");
+    let rebuilt = svc
+        .handle_semantic_action("rebuild")
+        .await
+        .expect("rebuild");
+    assert!(rebuilt.indexed_chunks > 0);
+    assert_eq!(
+        svc.handle_semantic_action("prewarm")
+            .await
+            .expect("prewarm")
+            .state,
+        MemorySemanticState::ReadyWarm
+    );
+    let spawns_before_search = backend.spawn_count();
+
+    // Search embeds the query and the worker cleanly recycles on that response (`recycling: true`).
+    let res = svc
+        .search_hybrid(HybridSearchV2Request {
+            query: "planned recycle".to_owned(),
+            time_budget_ms: Some(10_000),
+            ..Default::default()
+        })
+        .await
+        .expect("search");
+    assert!(res.used_semantic);
+    assert!(!res.hits.is_empty());
+
+    // Wait briefly to confirm NO immediate background respawn happened right after the clean recycle.
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    assert_eq!(
+        backend.spawn_count(),
+        spawns_before_search,
+        "search must not immediately respawn a worker that cleanly recycled"
+    );
+    assert_eq!(mm.status().state, MemorySemanticState::ReadyUnloaded);
+
+    // A subsequent search lazily respawns the worker on demand.
+    let _ = svc
+        .search_hybrid(HybridSearchV2Request {
+            query: "planned recycle".to_owned(),
+            time_budget_ms: Some(10_000),
+            ..Default::default()
+        })
+        .await
+        .expect("second search");
+    let b = Arc::clone(&backend);
+    tokio::task::spawn_blocking(move || {
+        wait_for(
+            "lazy respawn on next search",
+            Duration::from_secs(10),
+            || b.spawn_count() > spawns_before_search,
+        )
+    })
+    .await
+    .expect("wait");
+    svc.shutdown();
 }

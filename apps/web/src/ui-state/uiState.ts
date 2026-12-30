@@ -3,7 +3,6 @@
 import { useSyncExternalStore } from "react";
 import { cloudThreadKey } from "@goat2/client";
 import type { MachineRef } from "@goat2/contracts-rs";
-import { capReadPositions, MAX_READ_POSITIONS } from "../threads/readState.ts";
 import {
   moveGoat2RailDestination,
   resetGoat2RailPrefs,
@@ -37,7 +36,6 @@ export interface UiState {
   pinned: string[];
   /** Bots added to the rail from "…" (the main bot is always there). */
   railBots: string[];
-  /** Left rail destination order & visibility preferences (G23 Item D / destinationRail.logic.ts). */
   railPrefs?: { order: string[]; shown: string[]; hidden: string[] };
   /** No longer written (read state is readPositions); pruned to {} after a full card sync. */
   readMarks: Record<string, string>;
@@ -81,16 +79,13 @@ export const cloudSessionKey = (ref: CloudSessionRef): string => cloudThreadKey(
 /** Whose right panel shows in thread mode: the open thread's, job's or cloud session's, or New chat's (null). */
 export const panelKeyOf = (ui: Pick<UiState, "threadId" | "externalJobId" | "cloudSessionRef">): string | null =>
   ui.cloudSessionRef ? cloudSessionKey(ui.cloudSessionRef) : ui.externalJobId ? JOB_KEY_PREFIX + ui.externalJobId : ui.threadId;
-/** New chat shows only while nothing else is open in thread mode. */
 export const isNewChatOpen = (ui: Pick<UiState, "mode" | "threadId" | "externalJobId" | "cloudSessionRef">): boolean =>
   ui.mode === "threads" && ui.threadId === null && !ui.externalJobId && !ui.cloudSessionRef;
 
-/** Where the return banner leads: the bot chat the person was in. */
 export interface BotReturnTarget {
   readonly botId: string;
 }
 
-/** Universal return context captured when entering Settings from any operating workspace. */
 export interface SettingsReturnContext {
   readonly mode: Exclude<UiState["mode"], "settings">;
   readonly botId?: string | null;
@@ -100,7 +95,6 @@ export interface SettingsReturnContext {
   readonly fleetTab?: UiState["fleetTab"];
 }
 
-/** Capture the active operating workspace before transitioning into Settings. */
 export function buildReturnContext(state: UiState): SettingsReturnContext | null {
   if (state.mode === "settings") return state.returnContext ?? null;
   return {
@@ -111,7 +105,6 @@ export function buildReturnContext(state: UiState): SettingsReturnContext | null
   };
 }
 
-/** Build the UiState patch that restores a previously captured returnContext in one step. */
 export function buildReturnPatch(ctx: SettingsReturnContext | null | undefined): Partial<UiState> {
   const mode = ctx?.mode ?? "threads";
   return {
@@ -124,7 +117,6 @@ export function buildReturnPatch(ctx: SettingsReturnContext | null | undefined):
   };
 }
 
-/** Modes that keep a return target: the connection, fleet, and settings flows opened from a workspace. */
 const RETURN_MODES: ReadonlySet<UiState["mode"]> = new Set(["settings", "routines", "fleet"]);
 
 export const DEFAULT_UI: UiState = {
@@ -165,10 +157,6 @@ export class UiStore {
         saved = JSON.parse(localStorage.getItem(key) ?? "{}");
       } catch {
         saved = {};
-      }
-      if (saved.hostReadState === true && saved.readPositions) {
-        const capped = capReadPositions(saved.readPositions, MAX_READ_POSITIONS);
-        if (capped && capped !== saved.readPositions) saved = { ...saved, readPositions: capped };
       }
       if (saved.mode === "fleet") {
         const legacyTab = saved.fleetTab;
@@ -218,7 +206,7 @@ export class UiStore {
     const leavingThread = (p.threadId !== undefined && p.threadId !== this.state.threadId) || (p.mode !== undefined && p.mode !== this.state.mode);
     const enteringSettings = p.mode === "settings" && this.state.mode !== "settings" && p.returnContext === undefined;
     const capturedReturnContext = enteringSettings ? buildReturnContext(this.state) : undefined;
-    // Going anywhere but Settings or Routines ends the return trip, so a later visit to Settings never offers a stale way back.
+    // Clear the return target on leaving the flow so later Settings visits cannot offer stale navigation.
     const leavingReturnModes = p.mode !== undefined && !RETURN_MODES.has(p.mode);
     const leavingReturnFlow = leavingReturnModes && p.returnTo === undefined && this.state.returnTo != null;
     const clearingReturnContext = leavingReturnModes && p.returnContext === undefined && this.state.returnContext != null;

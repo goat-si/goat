@@ -68,11 +68,13 @@ pub fn clamp_bytes(text: &str, max: usize) -> (String, bool) {
     if text.len() <= max {
         return (text.to_owned(), false);
     }
-    let mut end = max;
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    (format!("{}\u{2026}", &text[..end]), true)
+    (
+        format!(
+            "{}\u{2026}",
+            goat2_host_kit::primitives::truncate_utf8_bytes(text, max)
+        ),
+        true,
+    )
 }
 
 /// The attachments an item carries.

@@ -1,10 +1,5 @@
-//! Meter persistence: the relay saves the accounts that would lose something if forgotten, so a restart resets neither
-//! a month's bytes nor a control allowance, and restores them before it serves. A snapshot that cannot be read whole,
-//! or whose values could not have been counted, is refused, so a damaged file never starts the relay with counts
-//! silently at zero.
-//!
-//! Ports: `pen/internal/relayserver/meterstate.go`. Go writes accounts in map order; this writes them sorted by key.
-//! Where Go's error wraps an `encoding/json` error (`meter state: <json error>`) the JSON part's wording differs.
+//! Restore usage and control allowances before serving. Reject incomplete or impossible snapshots. Unlike
+//! `pen/internal/relayserver/meterstate.go`, output sorts account keys and JSON errors use Rust wording.
 
 use std::io::{self, Write};
 
@@ -86,8 +81,7 @@ impl Saved {
     }
 }
 
-/// Decodes `{"v":..,"accounts":[..]}` as `json.Unmarshal` into Go's `meterState`: a repeated `accounts` member decodes into the
-/// elements the earlier one left, those a shorter array cut off included ([`gojson::GoSlice`]).
+/// Repeated `accounts` reuse elements even past a truncated array's end ([`gojson::GoSlice`]).
 fn decode(b: &[u8]) -> gojson::Decoded<(i64, Vec<Saved>)> {
     let raw = Raw::document(b)?;
     let mut v = 0i64;
@@ -107,8 +101,7 @@ fn decode(b: &[u8]) -> gojson::Decoded<(i64, Vec<Saved>)> {
     Ok((v, accounts.items().unwrap_or_default()))
 }
 
-/// `parseMeterAccountKey`: `acct:<accountId>`, `node:<nodeId>`, or a legacy bare node id or account id (3 bytes or
-/// more).
+/// `parseMeterAccountKey` accepts `acct:`, `node:` and legacy bare IDs of at least three bytes.
 pub fn parse_meter_account_key(id: &str) -> Option<String> {
     if let Some(rest) = id.strip_prefix(ACCT_KEY_PREFIX) {
         return valid_account_id(rest).then(|| account_billing_key(rest));
@@ -122,8 +115,7 @@ pub fn parse_meter_account_key(id: &str) -> Option<String> {
     (id.len() >= 3 && valid_account_id(id)).then(|| account_billing_key(id))
 }
 
-/// `fmt.Sscanf(month, "%04d-%02d")` and the check that `fmt.Sprintf` of the result gives the text back: `YYYY-MM`
-/// or `-YYY-MM` (a non-zero negative year), month 01 to 12.
+/// Round-trip Go's `%04d-%02d` format with months 01–12 and nonzero years for `-YYY-MM`.
 fn parse_month(s: &str) -> Option<(i64, i64)> {
     let (ys, ms) = if let Some(rest) = s.strip_prefix('-') {
         let (y, m) = rest.split_once('-')?;
@@ -151,8 +143,7 @@ fn parse_month(s: &str) -> Option<(i64, i64)> {
 }
 
 impl MeterBook {
-    /// `WriteMeter`: the accounts that are not idle, as `{"v":2,"accounts":[...]}` and a newline, streamed through a buffer
-    /// one account at a time (the book's lock is held only to copy the account handles).
+    /// Stream non-idle accounts as newline-terminated v2 JSON. Lock the book only to copy handles.
     pub fn write_meter(&self, w: &mut dyn Write) -> io::Result<()> {
         let now = self.now();
         let mut bw = io::BufWriter::with_capacity(64 << 10, w);
@@ -190,8 +181,7 @@ impl MeterBook {
         bw.flush()
     }
 
-    /// `RestoreMeter`: load a snapshot [`MeterBook::write_meter`] wrote, before the relay counts anything. An
-    /// allowance above the burst is cut to it, and a refill time after now starts from now. Errors carry Go's text.
+    /// Restore before counting. Clamp allowance to burst and future refill times to now.
     pub fn restore_meter(&self, b: &[u8]) -> Result<(), String> {
         let (v, accounts) = decode(b).map_err(|_| "meter state: invalid JSON".to_string())?;
         if v != METER_STATE_VERSION {

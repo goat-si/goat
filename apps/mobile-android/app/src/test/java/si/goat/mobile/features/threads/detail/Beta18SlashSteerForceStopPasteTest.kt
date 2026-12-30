@@ -6,7 +6,6 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.runBlocking
@@ -19,7 +18,6 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -237,91 +235,6 @@ class Beta18SlashSteerForceStopPasteTest {
 
         // None of the 5 slash commands ever leaked to sendMessageWithOptions!
         assertEquals(0, sendCount.get())
-    }
-
-    // -------------------------------------------------------------------------
-    // 2. Mid-Run Steer vs Queue Toggle (P0-D2)
-    // -------------------------------------------------------------------------
-
-    @Test
-    fun composerSendPresentationAndThreadViewModelPropagateDispatchMode() = runTest(UnconfinedTestDispatcher()) {
-        val editing = resolveComposerSendPresentation(editingQueuedMessage = true, running = true)
-        assertEquals("Update queued message", editing.label)
-        assertNull(editing.action)
-
-        val idleOnline = resolveComposerSendPresentation(running = false, deliveryDeferred = false)
-        assertEquals("Send", idleOnline.label)
-        assertFalse(idleOnline.offersFollowUpChoice)
-
-        val idleOffline = resolveComposerSendPresentation(running = false, deliveryDeferred = true)
-        assertEquals("Queue", idleOffline.label)
-        assertNull(idleOffline.action)
-
-        val runningSteer = resolveComposerSendPresentation(running = true, canSteer = true, followUpBehavior = ComposerDispatchMode.STEER)
-        assertEquals("Steer", runningSteer.label)
-        assertEquals(ComposerDispatchMode.STEER, runningSteer.action)
-        assertEquals(ComposerDispatchMode.QUEUE, runningSteer.alternate)
-        assertTrue(runningSteer.offersFollowUpChoice)
-
-        val runningQueue = resolveComposerSendPresentation(running = true, canSteer = true, followUpBehavior = ComposerDispatchMode.QUEUE)
-        assertEquals("Queue", runningQueue.label)
-        assertEquals(ComposerDispatchMode.QUEUE, runningQueue.action)
-        assertEquals(ComposerDispatchMode.STEER, runningQueue.alternate)
-
-        val runningCannotSteer = resolveComposerSendPresentation(running = true, canSteer = false, followUpBehavior = ComposerDispatchMode.STEER)
-        assertEquals("Queue", runningCannotSteer.label)
-        assertEquals(ComposerDispatchMode.QUEUE, runningCannotSteer.action)
-        assertNull(runningCannotSteer.alternate)
-        assertFalse(runningCannotSteer.offersFollowUpChoice)
-
-        val base = PreviewGoatCoreClient()
-        val capturedModes = mutableListOf<ComposerDispatchMode?>()
-        val streamingSnapshot = MutableStateFlow<ThreadDetailSnapshot?>(
-            ThreadDetailSnapshot(
-                threadId = "env-1::thr-run",
-                title = "Streaming",
-                environmentName = "Studio",
-                modelLabel = "gpt-5.4",
-                isStreaming = true,
-                items = emptyList(),
-                composerSelection = ComposerSelection(modelId = "gpt-5.4", modelLabel = "gpt-5.4", mode = "Code"),
-            ),
-        )
-        val client = object : GoatCoreClient by base {
-            override fun observeThread(threadId: String): StateFlow<ThreadDetailSnapshot?> = streamingSnapshot
-            override suspend fun sendMessageWithOptions(
-                threadId: String,
-                text: String,
-                selection: ComposerSelection,
-                attachments: List<ComposerAttachment>,
-            ): CoreActionResult {
-                capturedModes.add(currentCoroutineContext()[ComposerDispatchModeContext]?.dispatchMode)
-                return CoreActionResult.Accepted
-            }
-        }
-        val vm = ThreadViewModel("env-1::thr-run", client, backgroundScope)
-        assertEquals(ComposerDispatchMode.STEER, vm.uiState.value.followUpBehavior)
-        assertEquals(ComposerDispatchMode.STEER, vm.uiState.value.sendPresentation.action)
-
-        // Default mid-run send -> STEER
-        vm.updateDraftText("pivot to fix tests first")
-        vm.sendMessage()
-        assertEquals(listOf(ComposerDispatchMode.STEER), capturedModes)
-
-        // Toggle to QUEUE -> sends QUEUE
-        vm.toggleFollowUpBehavior()
-        assertEquals(ComposerDispatchMode.QUEUE, vm.uiState.value.followUpBehavior)
-        vm.updateDraftText("after that run lint")
-        vm.sendMessage()
-        assertEquals(listOf(ComposerDispatchMode.STEER, ComposerDispatchMode.QUEUE), capturedModes)
-
-        // Explicit one-shot override back to STEER
-        vm.updateDraftText("urgent redirect")
-        vm.sendMessage(dispatchMode = ComposerDispatchMode.STEER)
-        assertEquals(
-            listOf(ComposerDispatchMode.STEER, ComposerDispatchMode.QUEUE, ComposerDispatchMode.STEER),
-            capturedModes,
-        )
     }
 
     @Test

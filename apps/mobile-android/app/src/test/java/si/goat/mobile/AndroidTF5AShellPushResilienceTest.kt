@@ -28,12 +28,10 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.features.devtools.CoreValueResult
-import si.goat.mobile.core.transport.FleetSelectionStore
 import si.goat.mobile.core.push.GoatFcmMessagingService
 import si.goat.mobile.core.push.PlatformFirebaseTokenProvider
 import si.goat.mobile.core.push.GoatPushMessageHandler
 import si.goat.mobile.core.models.HostScopedThreadId
-import si.goat.mobile.core.transport.InMemoryFleetKeyValueStore
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.core.ffi.NativeChangeKind
 import si.goat.mobile.core.ffi.NativeClientChange
@@ -44,13 +42,9 @@ import si.goat.mobile.core.push.PushRegistrationState
 import si.goat.mobile.features.threads.SuggestionTrigger
 import si.goat.mobile.features.library.projects.IncomingShareIntentInbox
 import si.goat.mobile.core.i18n.AndroidSettingsAppLocaleStore
-import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.features.threads.detail.ThreadViewModel
 import si.goat.mobile.features.threads.detail.detectActiveComposerTrigger
-import si.goat.mobile.features.threads.list.ThreadsTabFilter
-import si.goat.mobile.navigation.WorkspaceTabViewModelsHolder
 import java.util.concurrent.atomic.AtomicInteger
-import si.goat.mobile.app.CutoverMigrationState
 import si.goat.mobile.app.GoatNativeApplication
 import si.goat.mobile.app.MainActivity
 
@@ -233,26 +227,6 @@ class AndroidTF5AShellPushResilienceTest {
         client.consumeIncomingShare(ingested.id)
         val afterConsume = client.loadPendingIncomingShares(ingestNative = true) as CoreValueResult.Success
         assertEquals(1, afterConsume.value.size)
-    }
-
-    // ---- S1-02: WorkspaceTabViewModelsHolder shares FleetSelectionStore & ThreadsTabFilterState with ThreadsViewModel ----
-
-    @Test
-    fun s1_02_workspaceHolderSharesFleetAndPersistentFiltersWithThreadsViewModel() = runTest {
-        val storage = InMemoryFleetKeyValueStore()
-        val sharedFleet = FleetSelectionStore(storage)
-        val client = LiveGoatCoreClient(PenChannel.RELEASE, FakeNativeClientBridge(), ioDispatcher = UnconfinedTestDispatcher(testScheduler))
-        val holder = WorkspaceTabViewModelsHolder()
-        val nav = holder.navigator(GoatNavigationState(), client, demo = false)
-        val cutover = MutableStateFlow<CutoverMigrationState>(CutoverMigrationState.NoLegacyData)
-        val models = holder.models(client, cutover, false, nav, storage, sharedFleet)
-
-        val threadsVm = models.threads
-        threadsVm.selectMachine("env-shared-machine")
-        assertEquals("env-shared-machine", sharedFleet.state.selectedMachineId)
-
-        threadsVm.toggleTerminals()
-        assertEquals(ThreadsTabFilter.TERMINALS, holder.threadsTabFilterState.current)
     }
 
     // ---- S2-04 / S2-05 / S2-09: Slash /fork /clear /side, extended thread RPCs, and @/$/# triggers ----

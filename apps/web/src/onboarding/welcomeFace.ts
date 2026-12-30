@@ -1,6 +1,4 @@
-// GOAT as the guide of the first run (PRD 2026-12-23-bot-face-3d, section 3.6). The shell tells it what the flow does,
-// and it tells the face where to look and what to play. The flow never waits for it: a step that ends drops what the face
-// had still to do.
+// First-run navigation never waits for the face. Drop pending moves when the step ends.
 import { type FaceTarget, lookFace, playFace } from "../face/faceStage.ts";
 import { markMotionDelta } from "../motion/motionClock.ts";
 
@@ -21,10 +19,7 @@ const HOP_MS = 900;
 /** Long enough to read as attention, short enough to come back to the person. */
 const LOOK_MS = 2200;
 
-/**
- * Passes once, this long after someone begins to listen. A timer counts on when the system clock is set, and a listener
- * that leaves early starts it anew.
- */
+/** Use elapsed time so clock changes do not affect the delay. Leaving early restarts it on resubscribe. */
 export class Moment {
   private over = false;
   private readonly ms: number;
@@ -83,7 +78,6 @@ export class WelcomeFace {
     this.mostAgents = Math.max(this.mostAgents, agents);
   }
 
-  /** The person writes in a field of the flow. */
   follow(shell: HTMLElement | null, field: EventTarget): void {
     if (field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement) lookFace(shell, field);
   }

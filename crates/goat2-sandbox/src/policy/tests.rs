@@ -52,33 +52,24 @@ fn json_rejects_unknown_fields_at_every_level() {
 }
 
 #[test]
-fn json_round_trip_all_network_modes_and_working_dir_validation() {
-    for network in [
-        NetworkPolicy::Deny,
-        NetworkPolicy::LoopbackOnly {
-            allow_local_ports: Vec::new(),
-        },
-        NetworkPolicy::ProxyOnly {
-            proxy_port: Some(8080),
-            proxy_socket: Some(PathBuf::from("/run/goat2/proxy.sock")),
-            allow_local_ports: Vec::new(),
-        },
-        NetworkPolicy::Allowlist {
-            hosts: vec!["api.example.com".to_string()],
-            ports: vec![443],
-        },
-    ] {
-        let policy = SandboxPolicy {
-            network,
-            working_dir: Some(PathBuf::from("/tmp/work")),
-            ..Default::default()
-        };
-        let json = serde_json::to_vec(&policy).unwrap();
-        let decoded = SandboxPolicy::from_json_slice(&json).unwrap();
-        assert_eq!(decoded, policy);
-    }
+fn network_policy_preserves_the_wire_fields_for_each_mode() {
+    use serde_json::json;
 
-    // Cross-variant & invalid proxy_only JSON payloads fail closed.
+    for network in [
+        json!({"mode": "deny"}),
+        json!({"mode": "loopback_only"}),
+        json!({"mode": "proxy_only", "proxy_port": 8080, "proxy_socket": "/run/goat2/proxy.sock"}),
+        json!({"mode": "allowlist", "hosts": ["api.example.com"], "ports": [443]}),
+    ] {
+        let wire = json!({"version": 1, "working_dir": "/tmp/work", "network": network});
+        let policy = SandboxPolicy::from_json_slice(&serde_json::to_vec(&wire).unwrap()).unwrap();
+        assert_eq!(policy.working_dir, Some(PathBuf::from("/tmp/work")));
+        assert_eq!(serde_json::to_value(policy.network).unwrap(), network);
+    }
+}
+
+#[test]
+fn rejects_invalid_network_modes_and_relative_working_dirs() {
     for bad in [
         &br#"{"version": 1, "network": {"mode": "proxy_only"}}"#[..],
         &br#"{"version": 1, "network": {"mode": "proxy_only", "proxy_port": 0}}"#[..],

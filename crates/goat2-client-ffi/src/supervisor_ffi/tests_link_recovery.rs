@@ -4,7 +4,7 @@ use super::*;
 
 const HOST: &str = "h1";
 
-fn host(id: &str) -> FfiSupervisorHostInput {
+pub(crate) fn host(id: &str) -> FfiSupervisorHostInput {
     FfiSupervisorHostInput {
         environment_id: id.into(),
         display_name: id.into(),
@@ -46,10 +46,8 @@ fn connected(now_ms: u64) -> (std::sync::Arc<SupervisorHandle>, String) {
 }
 
 fn phase(handle: &SupervisorHandle, now_ms: u64) -> FfiLinkPhase {
-    handle
-        .link_health(HOST.into(), now_ms)
-        .expect("health")
-        .phase
+    let health = handle.link_health(HOST.into(), now_ms);
+    health.expect("health").phase
 }
 
 fn closes(handle: &SupervisorHandle) -> bool {
@@ -96,12 +94,8 @@ fn an_answer_ends_the_check_and_a_busy_upload_gets_thirty_seconds() {
         .on_keepalive_pong(HOST.into(), socket, 39_999)
         .expect("pong");
     assert_eq!(phase(&handle, 39_999), FfiLinkPhase::Connected);
-    assert!(
-        !handle
-            .link_health(HOST.into(), 39_999)
-            .expect("health")
-            .show_slow_notice
-    );
+    let health = handle.link_health(HOST.into(), 39_999).expect("health");
+    assert!(!health.show_slow_notice);
 }
 
 /// Android answers the core's own ping with an activity at the time of the tick, and waits by itself.
@@ -143,15 +137,10 @@ fn an_app_that_dials_itself_gets_the_floor_of_the_data_cap() {
     handle.on_network_path_change(5_000).expect("path change");
     handle.on_foreground_wake(6_000).expect("wake");
     let health = handle.link_health(HOST.into(), 6_000).expect("health");
-    assert_eq!(
-        health.dial_blocked_until_ms,
-        Some(62_000),
-        "nothing lifts it"
-    );
-    assert!(
-        handle.take_commands().expect("commands").is_empty(),
-        "it starts nothing"
-    );
+    let blocked = health.dial_blocked_until_ms;
+    assert_eq!(blocked, Some(62_000), "nothing lifts it");
+    let started = handle.take_commands().expect("commands");
+    assert!(started.is_empty(), "it starts nothing");
     let other = FfiLinkObservation::Closed {
         close_code: Some(4429),
         retry_at_ms: None,

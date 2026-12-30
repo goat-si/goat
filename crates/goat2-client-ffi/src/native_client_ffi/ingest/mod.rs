@@ -31,6 +31,8 @@ mod shell_sync;
 mod streams;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod turn_tests;
 mod v3_store;
 
 use self::parser::{PeekResult, peek_frame_envelope};
@@ -302,6 +304,18 @@ impl MegazordInner {
                 let mut guard = self.lock_runtime()?;
                 let key = (meta.environment_id.clone(), meta.thread_id.clone());
                 guard.insert_dirty_shell_card(key, card);
+            }
+        }
+
+        // The frames of the thread on the screen name the socket that carries it, also when that is the socket of a hub.
+        if decision.is_visible_thread
+            && let Some(meta) = &decision.thread_meta
+        {
+            if meta.is_running {
+                self.report_running_frame(socket_id, &meta.environment_id, &meta.thread_id)?;
+            } else {
+                // Any socket can have been marked for the turn of a relayed thread.
+                self.report_turns();
             }
         }
 

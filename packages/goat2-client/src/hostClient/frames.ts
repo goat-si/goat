@@ -1,5 +1,3 @@
-// HostClient layer 10: the host frame dispatcher (onFrame / applyFrame). The folds it runs on its maps live in
-// @goat2/client (frameRouter.ts, Part 3 Wave 6A); this layer owns the maps, the listeners and the effects.
 import { apply, isToolOutputFrame } from "../hostStore.ts";
 import type { HostFrame, LogLine } from "@goat2/contracts-rs";
 import { receiveBrowserOwnerFrame } from "../threadCommands.ts";
@@ -48,6 +46,7 @@ export abstract class HostClientFrames extends HostClientConnection {
       else this.sendWaitingCards();
       return;
     }
+    if (this.fleetSummaryFeed.onFrame(frame)) return;
     if (frame.type === "cards_changed") {
       for (const card of frame.cards) this.onFrame({ type: "card_changed", subId: frame.subId, card });
       return;
@@ -71,7 +70,6 @@ export abstract class HostClientFrames extends HostClientConnection {
       return;
     }
     if (frame.type === "error" && frame.subId && frame.subId === this.cleanupSubId) {
-      // The host refused the subscription (not_available until P5-W's slices): it is gone, so nothing to unsubscribe.
       this.cleanupSubId = null;
       this.resetCleanupRuns();
       this.setCleanupFeed(NO_STORAGE_CLEANUP);
@@ -115,11 +113,7 @@ export abstract class HostClientFrames extends HostClientConnection {
       return;
     }
     frame = scopeFrameThread(frame);
-    // Every other frame sees the cards before it, except a thread's own stream (its lines, live text, token usage): those
-    // never read unrelated cards, and publishing for them would undo the hidden cadence while a thread streams (review P1
-    // on c35b7fb). If THIS thread has a pending ended-run clear in cardDraft (an earlier card_changed(idle/queued/failed)
-    // before a new run's run.started / text_append), apply that thread's transient clear now without flushing cardDraft
-    // so the delayed card publish cannot retroactively wipe the new run's live streaming text.
+    // Apply a pending ended-run clear for THIS thread before streaming frames without flushing cardDraft (which would break hidden cadence or retroactively wipe new live text).
     const draft = this.cardDraft;
     const pendingEnd = draft !== null && isThreadInputStreamFrame(frame) ? draft.clearEnded.get(frame.threadId) : undefined;
     if (draft !== null && pendingEnd !== undefined && isThreadInputStreamFrame(frame)) {
@@ -130,8 +124,6 @@ export abstract class HostClientFrames extends HostClientConnection {
     this.applyFrame(frame);
   }
 
-  /** An older host's refusal without reqId or subId: answers the waiting request it belongs to (rejectionAttribution.ts).
-   * True when the frame is handled (answered or dropped). */
   private onAnonymousRejection(code: string, rawMessage: string | undefined): boolean {
     const message = typeof rawMessage === "string" ? rawMessage : "";
     const step = attributeAnonymousRejection({
@@ -173,8 +165,6 @@ export abstract class HostClientFrames extends HostClientConnection {
     }
   }
 
-  /** After a frame is applied: a remote view that failed for an unreachable machine arms its next attempt; one that caught
-   * up ends its schedule; a machine whose cards start over (linked again) retries its waiting views now. */
   private followRemoteThreadRecovery(frame: HostFrame) {
     if (frame.type === "error" && frame.subId !== undefined) {
       for (const [threadId, view] of Object.entries(this.snapshot.state.threads)) {
@@ -197,8 +187,6 @@ export abstract class HostClientFrames extends HostClientConnection {
   }
 
   private applyFrame(frame: HostFrame) {
-    // Hot path: high-frequency text_append deltas coalesce inside the Chunked CoW StreamingDeltaDraft
-    // (one immutable CoW snapshot per frame / TOOL_OUTPUT_BATCH_MS window instead of per-delta spine churn).
     if (frame.type === "text_append") {
       this.stageTextAppend(frame);
       return;
@@ -283,8 +271,6 @@ export abstract class HostClientFrames extends HostClientConnection {
       return;
     }
     if (this.remoteSettingsFeeds.handleFrame(frame)) return;
-    // A host without the providers module refuses the subscription (error {subId, code: not_available}): tell the
-    // provider screens so they say so instead of loading forever.
     if (frame.type === "error" && frame.subId !== undefined && frame.subId === this.providersSubId) {
       const message = frame.message || frame.code;
       this.publishProviderFeed({ status: "refused", refusal: message, providerHandoff: false });
@@ -294,8 +280,6 @@ export abstract class HostClientFrames extends HostClientConnection {
       }
       return;
     }
-    // A host that does not serve settings yet refuses the feed (error {subId, code: not_available}): watchers get null and
-    // keep their own value.
     if (frame.type === "error" && frame.subId !== undefined && frame.subId === this.settingsSubId) {
       this.lastSettings = null;
       this.lastExternalMcpInjectionEnabled = false;
@@ -304,7 +288,7 @@ export abstract class HostClientFrames extends HostClientConnection {
       return;
     }
     if (frame.type === "settings") {
-      if (frame.subId !== this.settingsSubId) return; // a stale subscription's settings
+      if (frame.subId !== this.settingsSubId) return;
       this.lastSettings = frame.settings;
       this.lastExternalMcpInjectionEnabled = frame.externalMcpInjectionEnabled === true;
       this.lastSettingsReadIssue = frame.settingsReadIssue ?? null;
@@ -333,7 +317,7 @@ export abstract class HostClientFrames extends HostClientConnection {
       return;
     }
     if (frame.type === "providers") {
-      if (frame.subId !== this.providersSubId) return; // a stale subscription's list
+      if (frame.subId !== this.providersSubId) return;
       const providers = this.platform.sanitizeProviders(frame.providers);
       this.lastProviders = providers;
       this.publishProviderFeed({ status: "live", providers, refusal: null, providerHandoff: frame.providerHandoff === true });
@@ -343,17 +327,14 @@ export abstract class HostClientFrames extends HostClientConnection {
       }
       return;
     }
-    // Another machine's projects (subscribe_projects with machine) have their own subscriptions.
     if (this.threadGroupsFeed.onFrame(frame)) return;
     if (this.remoteProjectsFeed.onFrame(frame)) return;
-    // Projects (C5-2c subscribe_projects): a host whose projects module has not landed refuses with not_available; the
-    // views then show v1's no-project state with the reason instead of waiting.
     if (frame.type === "error" && frame.subId !== undefined && frame.subId === this.projectsSubId) {
       this.publishProjects({ projects: [], unavailable: frame.message || frame.code });
       return;
     }
     if (frame.type === "projects") {
-      if (frame.subId !== this.projectsSubId) return; // a stale subscription's list
+      if (frame.subId !== this.projectsSubId) return;
       this.publishProjects({ projects: frame.projects, unavailable: null });
       return;
     }
@@ -365,20 +346,18 @@ export abstract class HostClientFrames extends HostClientConnection {
       if (frame.subId === this.projectClonesSubId) this.publishProjectClones({ clones: frame.clones, unavailable: null });
       return;
     }
-    // Fleet (lane R-E): one whole snapshot per change, batched by the host; a refusal keeps the last snapshot shown.
     if (frame.type === "error" && frame.subId !== undefined && frame.subId === this.fleetSubId) {
       this.publishFleet({ snapshot: this.lastFleet?.snapshot ?? null, unavailable: frame.message || frame.code });
       return;
     }
     if (frame.type === "fleet") {
-      if (frame.subId !== this.fleetSubId) return; // a stale subscription's snapshot
+      if (frame.subId !== this.fleetSubId) return;
       // A machine's counters never step back to an older (storeEpoch, counterSeq) the host already moved past.
       const machines = orderFleetMachines(this.fleetCounters, frame.snapshot.machines, Date.now());
       const snapshot = machines === frame.snapshot.machines ? frame.snapshot : { ...frame.snapshot, machines: [...machines] };
       this.publishFleet({ snapshot, unavailable: null });
       return;
     }
-    // Canonical inbox feed (subscribe_inbox, B-F09 / C5-20 / C5-31): supports whole and split snapshots.
     if (frame.type === "error" && frame.subId !== undefined && frame.subId === this.inboxSubId) {
       if (frame.code === "store_error") {
         this.scheduleInboxResync(frame.message || frame.code);
@@ -391,7 +370,7 @@ export abstract class HostClientFrames extends HostClientConnection {
       return;
     }
     if (frame.type === "inbox") {
-      if (frame.subId !== this.inboxSubId) return; // a stale subscription's snapshot
+      if (frame.subId !== this.inboxSubId) return;
       const step = foldInboxSnapshot(this.inboxPartial, frame);
       if (step.kind === "resync") {
         this.scheduleInboxResync(step.reason);
@@ -405,7 +384,6 @@ export abstract class HostClientFrames extends HostClientConnection {
       }
       return;
     }
-    // Usage ledger (subscribe_usage / query_usage): tolerate older hosts gracefully without breaking the WS connection.
     if (frame.type === "usage") {
       if (frame.subId === this.usageSubId) {
         const parsed = parseUsageLedgerSnapshot(frame.snapshot);
@@ -612,7 +590,4 @@ export abstract class HostClientFrames extends HostClientConnection {
       this.loadWatchedDescendants();
     }
   }
-
-  /** Watched remote threads whose subscribe waited for their card's machine (a refusal emptied the cards, P1-01.5):
-   * their cards are back once the feed has caught up, so they subscribe on their machine now. */
 }

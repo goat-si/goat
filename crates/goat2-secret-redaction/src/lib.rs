@@ -14,9 +14,16 @@ mod cards;
 mod lists;
 mod markers;
 mod names;
+mod network;
 mod render;
 mod rules;
 mod spans;
+mod surfaces;
+
+pub use network::{AddressRange, address_range};
+pub use surfaces::{
+    SENSITIVE_SURFACES_JSON, SensitiveSurfaces, hints_at_sensitive_field, sensitive_surfaces,
+};
 
 use rules::{CompiledRule, RULES};
 use spans::{find_first_rule_match, redact_snapshot};

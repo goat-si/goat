@@ -9,10 +9,11 @@
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ClientFrame, HostFrame, LogLine, ThreadCard } from "@goat2/contracts-rs";
+import type { HostFrame, LogLine, ThreadCard } from "@goat2/contracts-rs";
 import { HostClient } from "../host/client.ts";
 import { memoryStorage } from "../host/outbox.ts";
-import type { ConnectionState, Transport } from "../host/transport.ts";
+import { BotChatTestTransport } from "../bot-home/botChatTestHarness.tsx";
+import { item as makeItem } from "../host/fakeHost.ts";
 import { HostProvider } from "../host/HostProvider.tsx";
 import { ProvidersProvider } from "../providers/context.tsx";
 import { listCardsOf, ThreadMode } from "./ThreadMode.tsx";
@@ -42,28 +43,6 @@ vi.mock("@legendapp/list/react", () => ({
 }));
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-
-class TestTransport implements Transport {
-  state: ConnectionState = "open";
-  sent: ClientFrame[] = [];
-  private frameCbs = new Set<(f: HostFrame) => void>();
-  send(frame: ClientFrame): void {
-    this.sent.push(frame);
-  }
-  onFrame(cb: (f: HostFrame) => void): () => void {
-    this.frameCbs.add(cb);
-    return () => {
-      this.frameCbs.delete(cb);
-    };
-  }
-  onState(): () => void {
-    return () => {};
-  }
-  emit(frame: HostFrame): void {
-    for (const cb of this.frameCbs) cb(frame);
-  }
-  close(): void {}
-}
 
 function makeCard(id: string, patch: Partial<ThreadCard> = {}): ThreadCard {
   return {
@@ -180,32 +159,47 @@ function renderWithHost(client: HostClient, node: ReactNode): void {
   });
 }
 
-/** Opens a thread (ThreadMode's t-long by default) with these cards and log lines (the view caught up at the last line). */
-function openThread(cards: ReadonlyArray<ThreadCard>, lines: ReadonlyArray<LogLine>, threadId = "t-long", screen?: ReactNode) {
-  const transport = new TestTransport();
+function threadScreen(ui: UiState = BASE_UI) {
+  return <ThreadMode ui={ui} setUi={vi.fn()} rail={null} lights={null} stamp={null} toggleSidebar={vi.fn()} />;
+}
+
+/** Play log lines and live frames in order, then catch up at the supplied cursor. */
+function openThreadFrames(
+  cards: readonly ThreadCard[],
+  frames: readonly (LogLine | Record<string, unknown>)[],
+  seq: number,
+  threadId = "t-long",
+  screen?: ReactNode,
+) {
+  const transport = new BotChatTestTransport();
   const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
   const cardsSub = transport.sent.find((f) => f.type === "subscribe_cards");
   const cardsSubId = cardsSub?.type === "subscribe_cards" ? cardsSub.subId : "";
   for (const card of cards) transport.emit({ type: "card_changed", subId: cardsSubId, card });
   transport.emit({ type: "cards_caught_up", subId: cardsSubId, cursor: { epoch: "e1", cardSeq: cards.length } });
-  renderWithHost(
-    client,
-    screen ?? <ThreadMode ui={BASE_UI} setUi={vi.fn()} rail={null} lights={null} stamp={null} toggleSidebar={vi.fn()} />,
-  );
+  renderWithHost(client, screen ?? threadScreen());
   const threadSub = transport.sent.find((f) => f.type === "subscribe_thread" && f.threadId === threadId);
   const subId = threadSub?.type === "subscribe_thread" ? threadSub.subId : "";
   act(() => {
-    for (const l of lines) transport.emit({ type: "thread_event", subId, threadId, line: l } as HostFrame);
-    transport.emit({ type: "thread_caught_up", subId, threadId, cursor: { epoch: "e1", seq: lines.at(-1)?.seq ?? 0 } } as HostFrame);
+    for (const f of frames) {
+      const frame = "v" in f ? { type: "thread_event", line: f } : f;
+      transport.emit({ ...frame, subId, threadId } as HostFrame);
+    }
+    transport.emit({ type: "thread_caught_up", subId, threadId, cursor: { epoch: "e1", seq } });
   });
   return { transport, client };
+}
+
+function openThread(cards: readonly ThreadCard[], lines: readonly LogLine[], threadId = "t-long", screen?: ReactNode) {
+  return openThreadFrames(cards, lines, lines.at(-1)?.seq ?? 0, threadId, screen);
 }
 
 it.each(["cursor", "gemini-cli"])("opens a historical %s thread without a provider entry", (provider) => {
   const base = makeCard("t-long");
   const card = { ...base, engine: { ...base.engine, providerInstanceId: provider,
     modelSelection: { instanceId: provider, model: "default" } } };
-  openThread([card], FINISHED_FIRST_TURN, "t-long", <ThreadMode ui={{ ...BASE_UI, sidebarOpen: true, threadsFoldOpen: true }} setUi={vi.fn()} rail={null} lights={null} stamp={null} toggleSidebar={vi.fn()} />);
+  const screen = threadScreen({ ...BASE_UI, sidebarOpen: true, threadsFoldOpen: true });
+  openThread([card], FINISHED_FIRST_TURN, "t-long", screen);
   expect(host.textContent).toContain("Long task");
   expect(listCardsOf({ "t-long": card }, BASE_UI, new Set())["t-long"]?.engine.providerInstanceId).toBe(provider);
   expect(host.querySelector('[data-chat-composer-surface="true"]')).not.toBeNull();
@@ -228,40 +222,36 @@ const runningChild = () =>
     updatedAt: "2026-11-30T10:02:00Z",
   } as Partial<ThreadCard>);
 
-const reasoning = (runId: string, id: string, at: string) => ({
-  id, threadId: "t-long", runId, providerThreadId: null, providerTurnId: null, nativeItemRef: null, parentItemId: null,
-  ordinal: 0, status: "running", title: null, startedAt: at, completedAt: null, updatedAt: at,
-  type: "reasoning", text: "", streaming: true,
-});
+const reasoning = (runId: string, id: string, at: string) =>
+  makeItem("t-long", runId, id, at, {
+    type: "reasoning", status: "running", completedAt: null, text: "", streaming: true,
+  });
 const answer = (seq: number, runId: string, id: string, at: string, text: string) =>
   line(seq, at, {
     type: "item.completed", runId, engineLocator: null,
-    item: {
-      id, threadId: "t-long", runId, providerThreadId: null, providerTurnId: null, nativeItemRef: null, parentItemId: null,
-      ordinal: 0, status: "completed", title: null, startedAt: at, completedAt: at, updatedAt: at,
+    item: makeItem("t-long", runId, id, at, {
       type: "assistant_message", messageId: `m-${id}`, text, streaming: false,
-    },
+    }),
   });
 
-/** Opens t-long and plays these frames in order (log lines as thread_event, live frames as they are), then catches up. */
-function openThreadFrames(cards: ReadonlyArray<ThreadCard>, frames: ReadonlyArray<LogLine | Record<string, unknown>>, seq: number) {
-  const transport = new TestTransport();
-  const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
-  const cardsSub = transport.sent.find((f) => f.type === "subscribe_cards");
-  const cardsSubId = cardsSub?.type === "subscribe_cards" ? cardsSub.subId : "";
-  for (const card of cards) transport.emit({ type: "card_changed", subId: cardsSubId, card });
-  transport.emit({ type: "cards_caught_up", subId: cardsSubId, cursor: { epoch: "e1", cardSeq: cards.length } });
-  renderWithHost(client, <ThreadMode ui={BASE_UI} setUi={vi.fn()} rail={null} lights={null} stamp={null} toggleSidebar={vi.fn()} />);
-  const threadSub = transport.sent.find((f) => f.type === "subscribe_thread" && f.threadId === "t-long");
-  const subId = threadSub?.type === "subscribe_thread" ? threadSub.subId : "";
-  act(() => {
-    for (const f of frames) {
-      const frame = "v" in f ? { type: "thread_event", line: f } : f;
-      transport.emit({ ...frame, subId, threadId: "t-long" } as HostFrame);
-    }
-    transport.emit({ type: "thread_caught_up", subId, threadId: "t-long", cursor: { epoch: "e1", seq } } as HostFrame);
+function runningAhead(id: string, patch: Partial<ThreadCard> = {}) {
+  return makeCard(id, {
+    status: "running",
+    activeRunId: "run-2",
+    activeRunStartedAt: "2026-11-30T10:04:00Z",
+    appliedSeq: 5,
+    ...patch,
   });
-  return { transport, client };
+}
+
+function activeSecondTurn(patch: Partial<ThreadCard> = {}) {
+  return makeCard("t-long", {
+    status: "running",
+    activeRunId: "run-2",
+    activeRunStartedAt: "2026-11-30T10:01:02Z",
+    appliedSeq: 6,
+    ...patch,
+  });
 }
 
 describe("a running thread never looks finished (P0)", () => {
@@ -307,12 +297,7 @@ describe("a running thread never looks finished (P0)", () => {
   });
 
   it("shows the working row and Stop when the card says running and the log has no line of that run yet", async () => {
-    const card = makeCard("t-long", {
-      status: "running",
-      activeRunId: "run-2",
-      activeRunStartedAt: "2026-11-30T10:04:00Z",
-      appliedSeq: 5,
-    } as Partial<ThreadCard>);
+    const card = runningAhead("t-long");
     const { transport, client } = openThread([card], FINISHED_FIRST_TURN);
 
     expect(host.textContent).toContain("Build it");
@@ -353,15 +338,7 @@ describe("a running thread never looks finished (P0)", () => {
   });
 
   it("bot chat: the card running ahead of the log shows the live status footer and Stop, and Stop sends stop_thread", async () => {
-    const card = makeCard("t-bot", {
-      kind: "bot",
-      botId: "main",
-      title: "GOAT",
-      status: "running",
-      activeRunId: "run-2",
-      activeRunStartedAt: "2026-11-30T10:04:00Z",
-      appliedSeq: 5,
-    } as Partial<ThreadCard>);
+    const card = runningAhead("t-bot", { kind: "bot", botId: "main", title: "GOAT" });
     const bot = {
       botId: "main",
       name: "GOAT",
@@ -434,13 +411,7 @@ describe("a finished turn leaves no live row on an idle thread (owner report 202
   });
 
   it("a run that is still active keeps its live row", () => {
-    const parent = makeCard("t-long", {
-      status: "running",
-      activeRunId: "run-2",
-      activeRunStartedAt: "2026-11-30T10:01:02Z",
-      appliedSeq: 6,
-      children: { running: 1, total: 1 },
-    } as Partial<ThreadCard>);
+    const parent = activeSecondTurn({ children: { running: 1, total: 1 } });
     const { client } = openThreadFrames([parent, runningChild()], TWO_TURNS.slice(0, 9), 6);
 
     expect(host.textContent).toContain("First answer");
@@ -451,12 +422,7 @@ describe("a finished turn leaves no live row on an idle thread (owner report 202
   });
 
   it("unifies Send and Stop into a single primary circular slot while running (empty -> Stop, draft -> Send, stopping -> Stop)", async () => {
-    const runningCard = makeCard("t-long", {
-      status: "running",
-      activeRunId: "run-2",
-      activeRunStartedAt: "2026-11-30T10:01:02Z",
-      appliedSeq: 6,
-    } as Partial<ThreadCard>);
+    const runningCard = activeSecondTurn();
     const refCard = makeCard("t-ref", { title: "Reference Thread", cardSeq: 2 });
     const { transport, client } = openThreadFrames([runningCard, refCard], TWO_TURNS.slice(0, 9), 6);
 
@@ -489,45 +455,23 @@ describe("a finished turn leaves no live row on an idle thread (owner report 202
     // 3. Running + draft content + stopping -> Stop ONLY
     const cardsSub = transport.sent.find((f) => f.type === "subscribe_cards");
     const cardsSubId = cardsSub?.type === "subscribe_cards" ? cardsSub.subId : "";
-    await act(async () => {
-      transport.emit({
-        type: "card_changed",
-        subId: cardsSubId,
-        card: makeCard("t-long", {
-          status: "running",
-          activeRunId: "run-2",
-          activeRunStartedAt: "2026-11-30T10:01:02Z",
-          appliedSeq: 6,
-          runStop: { runId: "run-2", requestedAt: "2026-11-30T10:01:10Z", background: false },
-        } as Partial<ThreadCard>),
-      });
+    const publishStop = (unresponsiveAt?: string) => act(async () => {
+      const runStop = {
+        runId: "run-2",
+        requestedAt: "2026-11-30T10:01:10Z",
+        ...(unresponsiveAt ? { unresponsiveAt } : {}),
+        background: false,
+      };
+      transport.emit({ type: "card_changed", subId: cardsSubId, card: activeSecondTurn({ runStop }) });
       // discipline-allow: test-fixed-sleep waits for in-process CARD_PUBLISH_MS (150ms) timer, no child process
       await new Promise((resolve) => setTimeout(resolve, 170));
     });
+    await publishStop();
     expect(stoppingButton()).not.toBeNull();
     expect(sendButton()).toBeNull();
 
     // 4. Running + draft content + unresponsive stop -> clickable Retry Stop ONLY (never Send)
-    await act(async () => {
-      transport.emit({
-        type: "card_changed",
-        subId: cardsSubId,
-        card: makeCard("t-long", {
-          status: "running",
-          activeRunId: "run-2",
-          activeRunStartedAt: "2026-11-30T10:01:02Z",
-          appliedSeq: 6,
-          runStop: {
-            runId: "run-2",
-            requestedAt: "2026-11-30T10:01:10Z",
-            unresponsiveAt: "2026-11-30T10:01:20Z",
-            background: false,
-          },
-        } as Partial<ThreadCard>),
-      });
-      // discipline-allow: test-fixed-sleep waits for in-process CARD_PUBLISH_MS (150ms) timer, no child process
-      await new Promise((resolve) => setTimeout(resolve, 170));
-    });
+    await publishStop("2026-11-30T10:01:20Z");
     const retryStop = stopButton();
     expect(retryStop).not.toBeNull();
     expect(retryStop?.getAttribute("aria-disabled")).not.toBe("true");
@@ -537,13 +481,7 @@ describe("a finished turn leaves no live row on an idle thread (owner report 202
   });
 
   it("never sends vcs_diff or renders a checkpoint load banner when ThreadColumn opens a running worker thread", async () => {
-    const workerCard = makeCard("t-long", {
-      kind: "worker",
-      status: "running",
-      activeRunId: "run-2",
-      activeRunStartedAt: "2026-11-30T10:01:02Z",
-      appliedSeq: 6,
-    } as Partial<ThreadCard>);
+    const workerCard = activeSecondTurn({ kind: "worker" });
     const { transport, client } = openThreadFrames([workerCard], FINISHED_FIRST_TURN, 3);
     await act(async () => {
       await Promise.resolve();

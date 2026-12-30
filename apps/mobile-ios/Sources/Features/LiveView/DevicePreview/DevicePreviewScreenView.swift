@@ -114,7 +114,7 @@ public struct DevicePreviewScreenView: View {
     private var embeddedLayout: some View {
         VStack(spacing: 0) {
             HStack(spacing: 4) {
-                DevicePreviewBarButton(symbol: "xmark", label: GoatL10n.sourceText("Close device preview", locale: language), isEnabled: true, action: onClose)
+                DevicePreviewBarButton(symbol: "chevron.down", label: GoatL10n.sourceText("Hide device preview", ko: "기기 미리보기 접기", locale: language), isEnabled: true, action: onClose)
                 Text(viewModel.selectedPreview?.name ?? DevicePreviewL10n.string(.devices))
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(palette.foreground.color)
@@ -237,7 +237,7 @@ public struct DevicePreviewScreenView: View {
                         .zIndex(0)
                 }
                 HStack(spacing: 4) {
-                    DevicePreviewBarButton(symbol: "xmark", label: GoatL10n.sourceText("Close device preview", locale: language), isEnabled: true, action: onClose)
+                    DevicePreviewBarButton(symbol: "chevron.down", label: GoatL10n.sourceText("Hide device preview", ko: "기기 미리보기 접기", locale: language), isEnabled: true, action: onClose)
                     Text(viewModel.selectedPreview?.name ?? DevicePreviewL10n.string(.devices))
                         .font(.body.weight(.medium))
                         .foregroundStyle(palette.foreground.color)
@@ -261,8 +261,8 @@ public struct DevicePreviewScreenView: View {
             .transition(.opacity)
         } else {
             HStack(spacing: 4) {
-                DevicePreviewBarButton(symbol: "xmark", label: GoatL10n.sourceText("Close device preview", locale: language), isEnabled: true, action: onClose)
-                DevicePreviewBarButton(symbol: "chevron.down", label: GoatL10n.sourceText("Show device controls", locale: language), isEnabled: true) {
+                DevicePreviewBarButton(symbol: "chevron.down", label: GoatL10n.sourceText("Hide device preview", ko: "기기 미리보기 접기", locale: language), isEnabled: true, action: onClose)
+                DevicePreviewBarButton(symbol: "ellipsis", label: GoatL10n.sourceText("Show device controls", locale: language), isEnabled: true) {
                     viewModel.showControls()
                 }
             }

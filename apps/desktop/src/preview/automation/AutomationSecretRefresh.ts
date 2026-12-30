@@ -1,6 +1,4 @@
-// Refreshes the thread's masking memory with the page's current secret field values (and cookies) before a read whose
-// result may carry page text: evaluate, waitForFunction and tab.pdf all run it, so a secret the page shows now is masked
-// (or, for a PDF, refuses the print) even if no observe() saw it yet.
+// Refresh before reads so even secrets missed by observe() are masked or block PDF export.
 import { isSensitiveField } from "@goat2/secret-redaction";
 import type { DesktopPreviewTabState } from "../previewContracts.ts";
 import { refusal, type AgentTabRef, type AutomationRefusal } from "./AutomationPort.ts";

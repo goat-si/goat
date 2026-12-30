@@ -1,7 +1,5 @@
-// Seam for v1 packages/client-runtime/src/state/runtime.ts (goat 916b5ccc1b2): only the atom-command surface the lifted
-// provider screens and terminal link validation use. Bodies are copied from v1 (runtime.ts:136-156, 199-207,
-// 352-443, 469-496). v1's RPC runtime,
-// connection registry and schedulers are not carried: GOAT 2 commands run through seam/goat2/providerPort.ts.
+// Atom commands from v1 client-runtime/src/state/runtime.ts:136-156,199-207,352-443,469-496
+// at 916b5ccc1b2 run through the provider port.
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import type * as Exit from "effect/Exit";
@@ -125,11 +123,7 @@ export async function executeAtomCommand<A, E>(
 }
 
 export interface AtomQueryOptions extends AtomCommandOptions {
-  /**
-   * Force a fresh execution instead of accepting a value the atom already
-   * holds (e.g. an SWR-cached result within its stale window). Used by
-   * verification flows where a cached failure must not satisfy a retry.
-   */
+  /** Force a fresh read so a cached failure cannot satisfy a verification retry. */
   readonly refresh?: boolean;
   readonly signal?: AbortSignal;
 }

@@ -6,7 +6,6 @@ import type {
   ProviderCapabilities,
   ServerProviderEntry,
   ThreadCard,
-  ThreadTokenUsageSnapshot,
 } from "@goat2/contracts-rs";
 import { DEFAULT_CLIENT_SETTINGS } from "@goat2/contracts";
 import { __setClientSettingsForTests } from "../hooks/useSettings.ts";
@@ -16,7 +15,7 @@ import type {
   UsageLedgerBucket,
   UsageLedgerSnapshot,
 } from "./usageData.ts";
-import { V1UsageScreen } from "./V1UsageScreen.tsx";
+import { V1UsageScreen, type V1UsageScreenProps } from "./V1UsageScreen.tsx";
 import { resetUsageLimitsRefreshForTests } from "./limitsRefresh.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -25,35 +24,24 @@ const NOW = Date.parse("2026-11-30T12:00:00.000Z");
 const CHECKED_AT = "2026-11-30T11:55:00.000Z";
 const EMPTY_CAPS = {} as ProviderCapabilities;
 
-function makeProvider(
-  instanceId: string,
-  driver: string,
-  overrides: Partial<ServerProviderEntry> = {},
-): ServerProviderEntry {
+function codexProvider(): ServerProviderEntry {
   return {
-    instanceId,
-    driver,
+    instanceId: "codex",
+    driver: "codex",
     enabled: true,
     capabilities: EMPTY_CAPS,
     probe: {
       installed: true,
       version: "1.0.0",
       status: "ready",
-      auth: { status: "authenticated", label: `${driver} Pro`, email: `${instanceId}@example.com` },
+      auth: { status: "authenticated", label: "codex Pro", email: "codex@example.com" },
       models: [],
       checkedAt: CHECKED_AT,
     },
-    ...overrides,
   };
 }
 
-function makeCard(
-  id: string,
-  providerInstanceId: string,
-  model: string,
-  contextUsage?: ThreadTokenUsageSnapshot,
-  extra: Partial<ThreadCard> = {},
-): ThreadCard {
+function codexCard(id: string, extra: Partial<ThreadCard>): ThreadCard {
   return {
     id,
     kind: "thread",
@@ -62,8 +50,8 @@ function makeCard(
     botId: null,
     parent: null,
     engine: {
-      providerInstanceId,
-      modelSelection: { instanceId: providerInstanceId, model },
+      providerInstanceId: "codex",
+      modelSelection: { instanceId: "codex", model: "gpt-6.1-sol" },
       runtimeMode: "full-access",
       cwd: "/tmp/repo",
     },
@@ -78,7 +66,6 @@ function makeCard(
     epoch: 1,
     appliedSeq: 1,
     cardSeq: 1,
-    ...(contextUsage ? { contextUsage } : {}),
     ...extra,
   } as unknown as ThreadCard;
 }
@@ -92,7 +79,7 @@ function setInputValue(el: HTMLInputElement, value: string): void {
 let unmount: (() => void) | null = null;
 let disposeSettings: Disposable | null = null;
 
-function mountScreen(props: Parameters<typeof V1UsageScreen>[0]) {
+async function mountScreen(props: Pick<V1UsageScreenProps, "entries"> & Partial<V1UsageScreenProps>) {
   const host = document.createElement("div");
   document.body.appendChild(host);
   const root = createRoot(host);
@@ -100,32 +87,45 @@ function mountScreen(props: Parameters<typeof V1UsageScreen>[0]) {
     act(() => root.unmount());
     host.remove();
   };
-  return {
-    host,
-    async render(nextProps: Parameters<typeof V1UsageScreen>[0] = props) {
-      await act(async () => {
-        root.render(
-          <V1I18n>
-            <V1UsageScreen {...nextProps} />
-          </V1I18n>,
-        );
-      });
-    },
-  };
+  await act(async () => {
+    root.render(
+      <V1I18n>
+        <V1UsageScreen
+          providersRefused={null}
+          cards={{}}
+          onRefreshProviders={async () => {}}
+          onOpenThread={() => {}}
+          now={NOW}
+          {...props}
+        />
+      </V1I18n>,
+    );
+  });
+  return host;
+}
+
+function click(element: HTMLElement | null | undefined) {
+  return act(async () => {
+    element?.click();
+  });
+}
+
+function toggle(host: HTMLElement, label: string, selector = '[data-slot="toggle"]') {
+  return [...host.querySelectorAll<HTMLButtonElement>(selector)].find((b) => b.textContent?.trim() === label);
 }
 
 function makeLedgerAgg(partial: Partial<UsageLedgerAggregate> = {}): UsageLedgerAggregate {
-  const inputTokens = partial.inputTokens ?? 0;
-  const cacheReadTokens = partial.cacheReadTokens ?? 0;
-  const cacheWriteTokens = partial.cacheWriteTokens ?? 0;
-  const outputTokens = partial.outputTokens ?? 0;
-  const reasoningTokens = partial.reasoningTokens ?? 0;
-  const totalTokens =
-    partial.totalTokens ??
-    inputTokens + cacheReadTokens + cacheWriteTokens + outputTokens + reasoningTokens;
+  const {
+    inputTokens = 0,
+    cacheReadTokens = 0,
+    cacheWriteTokens = 0,
+    outputTokens = 0,
+    reasoningTokens = 0,
+    estimatedCostUsd = 0,
+    reportedCostUsd,
+  } = partial;
   const denom = inputTokens + cacheReadTokens + cacheWriteTokens;
-  const estimatedCostUsd = partial.estimatedCostUsd ?? 0;
-  const reportedCostUsd = partial.reportedCostUsd;
+  const totalTokens = partial.totalTokens ?? denom + outputTokens + reasoningTokens;
   const effectiveCostUsd = partial.effectiveCostUsd ?? reportedCostUsd ?? estimatedCostUsd;
   return {
     eventCount: partial.eventCount ?? (totalTokens > 0 ? 1 : 0),
@@ -144,77 +144,60 @@ function makeLedgerAgg(partial: Partial<UsageLedgerAggregate> = {}): UsageLedger
   };
 }
 
+function pricedCodex(
+  eventCount: number,
+  estimatedCostUsd: number,
+  tokens: Pick<UsageLedgerAggregate, "inputTokens" | "cacheReadTokens" | "outputTokens">,
+) {
+  return makeLedgerAgg({ ...tokens, eventCount, estimatedCostUsd, pricedEventCount: eventCount });
+}
+
+function codexBucket(
+  window: UsageLedgerBucket["window"],
+  totals: UsageLedgerAggregate,
+  byDay: UsageLedgerBucket["byDay"],
+  bySession: UsageLedgerBucket["bySession"] = [],
+): UsageLedgerBucket {
+  return {
+    window,
+    totals,
+    byProvider: [{ provider: "codex", aggregate: totals }],
+    byModel: [{ provider: "codex", model: "gpt-6.1-sol", aggregate: totals }],
+    byDay,
+    bySession,
+  };
+}
+
+function linkedSession(aggregate: UsageLedgerAggregate): UsageLedgerBucket["bySession"][number] {
+  return {
+    provider: "codex",
+    sessionId: "t-linked",
+    models: ["gpt-6.1-sol"],
+    lastSeen: "2026-11-30T11:30:00.000Z",
+    aggregate,
+  };
+}
+
+function codexDay(day: string, aggregate: UsageLedgerAggregate): UsageLedgerBucket["byDay"][number] {
+  return { day, provider: "codex", aggregate };
+}
+
 function makeLedgerSnapshot(): UsageLedgerSnapshot {
-  const todayCodex = makeLedgerAgg({
-    eventCount: 4,
-    inputTokens: 100_000,
-    cacheReadTokens: 200_000,
-    outputTokens: 50_000,
-    totalTokens: 350_000,
-    estimatedCostUsd: 1.5,
-    effectiveCostUsd: 1.5,
-    pricedEventCount: 4,
-  });
-  const weekCodex = makeLedgerAgg({
-    eventCount: 10,
-    inputTokens: 300_000,
-    cacheReadTokens: 500_000,
-    outputTokens: 200_000,
-    totalTokens: 1_000_000,
-    estimatedCostUsd: 3.0,
-    effectiveCostUsd: 3.0,
-    pricedEventCount: 10,
-  });
+  const todayCodex = pricedCodex(4, 1.5, { inputTokens: 100_000, cacheReadTokens: 200_000, outputTokens: 50_000 });
+  const weekCodex = pricedCodex(10, 3.0, { inputTokens: 300_000, cacheReadTokens: 500_000, outputTokens: 200_000 });
   const weekClaude = makeLedgerAgg({
     eventCount: 8,
     inputTokens: 100_000,
     cacheReadTokens: 200_000,
     cacheWriteTokens: 100_000,
     outputTokens: 100_000,
-    totalTokens: 500_000,
     reportedCostUsd: 4.0,
-    estimatedCostUsd: 0,
-    effectiveCostUsd: 4.0,
     pricedEventCount: 8,
   });
-  const monthCodex = makeLedgerAgg({
-    eventCount: 30,
-    inputTokens: 1_000_000,
-    cacheReadTokens: 2_000_000,
-    outputTokens: 500_000,
-    totalTokens: 3_500_000,
-    estimatedCostUsd: 12.0,
-    effectiveCostUsd: 12.0,
-    pricedEventCount: 30,
-  });
-  const allCodex = makeLedgerAgg({
-    eventCount: 60,
-    inputTokens: 2_000_000,
-    cacheReadTokens: 4_000_000,
-    outputTokens: 1_000_000,
-    totalTokens: 7_000_000,
-    estimatedCostUsd: 24.0,
-    effectiveCostUsd: 24.0,
-    pricedEventCount: 60,
-  });
+  const monthCodex = pricedCodex(30, 12.0, { inputTokens: 1_000_000, cacheReadTokens: 2_000_000, outputTokens: 500_000 });
+  const allCodex = pricedCodex(60, 24.0, { inputTokens: 2_000_000, cacheReadTokens: 4_000_000, outputTokens: 1_000_000 });
 
-  const today: UsageLedgerBucket = {
-    window: "today",
-    totals: todayCodex,
-    byProvider: [{ provider: "codex", aggregate: todayCodex }],
-    byModel: [{ provider: "codex", model: "gpt-6.1-sol", aggregate: todayCodex }],
-    byDay: [{ day: "2026-11-30", provider: "codex", aggregate: todayCodex }],
-    bySession: [
-      {
-        provider: "codex",
-        sessionId: "t-linked",
-        models: ["gpt-6.1-sol"],
-        lastSeen: "2026-11-30T11:30:00.000Z",
-        aggregate: todayCodex,
-      },
-    ],
-  };
-
+  const today = codexBucket("today", todayCodex, [codexDay("2026-11-30", todayCodex)], [linkedSession(todayCodex)]);
   const week7d: UsageLedgerBucket = {
     window: "week7d",
     totals: makeLedgerAgg({
@@ -238,22 +221,12 @@ function makeLedgerSnapshot(): UsageLedgerSnapshot {
       { provider: "claude", model: "claude-opus-4-6", aggregate: weekClaude },
     ],
     byDay: [
-      {
-        day: "2026-11-26",
-        provider: "codex",
-        aggregate: makeLedgerAgg({ totalTokens: 650_000, effectiveCostUsd: 1.5, estimatedCostUsd: 1.5 }),
-      },
+      codexDay("2026-11-26", makeLedgerAgg({ totalTokens: 650_000, estimatedCostUsd: 1.5 })),
       { day: "2026-11-28", provider: "claude", aggregate: weekClaude },
-      { day: "2026-11-30", provider: "codex", aggregate: todayCodex },
+      codexDay("2026-11-30", todayCodex),
     ],
     bySession: [
-      {
-        provider: "codex",
-        sessionId: "t-linked",
-        models: ["gpt-6.1-sol"],
-        lastSeen: "2026-11-30T11:30:00.000Z",
-        aggregate: weekCodex,
-      },
+      linkedSession(weekCodex),
       {
         provider: "claude",
         sessionId: "cli-ext-42",
@@ -264,44 +237,18 @@ function makeLedgerSnapshot(): UsageLedgerSnapshot {
     ],
   };
 
-  const month30d: UsageLedgerBucket = {
-    window: "month30d",
-    totals: monthCodex,
-    byProvider: [{ provider: "codex", aggregate: monthCodex }],
-    byModel: [{ provider: "codex", model: "gpt-6.1-sol", aggregate: monthCodex }],
-    byDay: [
-      {
-        day: "2026-11-10",
-        provider: "codex",
-        aggregate: makeLedgerAgg({ totalTokens: 2_500_000, effectiveCostUsd: 9.0, estimatedCostUsd: 9.0 }),
-      },
-      { day: "2026-11-30", provider: "codex", aggregate: weekCodex },
-    ],
-    bySession: [],
-  };
-
-  const all: UsageLedgerBucket = {
-    window: "all",
-    totals: allCodex,
-    byProvider: [{ provider: "codex", aggregate: allCodex }],
-    byModel: [{ provider: "codex", model: "gpt-6.1-sol", aggregate: allCodex }],
-    byDay: [
-      {
-        day: "2026-10-15",
-        provider: "codex",
-        aggregate: makeLedgerAgg({ totalTokens: 3_500_000, effectiveCostUsd: 12.0, estimatedCostUsd: 12.0 }),
-      },
-      { day: "2026-11-30", provider: "codex", aggregate: monthCodex },
-    ],
-    bySession: [],
-  };
-
   return {
     generatedAt: CHECKED_AT,
     today,
     week7d,
-    month30d,
-    all,
+    month30d: codexBucket("month30d", monthCodex, [
+      codexDay("2026-11-10", makeLedgerAgg({ totalTokens: 2_500_000, estimatedCostUsd: 9.0 })),
+      codexDay("2026-11-30", weekCodex),
+    ]),
+    all: codexBucket("all", allCodex, [
+      codexDay("2026-10-15", makeLedgerAgg({ totalTokens: 3_500_000, estimatedCostUsd: 12.0 })),
+      codexDay("2026-11-30", monthCodex),
+    ]),
   };
 }
 
@@ -336,40 +283,29 @@ describe("V1UsageScreen live CLI usage ledger integration", () => {
     const onRefreshUsage = vi.fn().mockResolvedValue(undefined);
     const ledger = makeLedgerSnapshot();
     const cards: Record<string, ThreadCard> = {
-      "t-linked": makeCard("t-linked", "codex", "gpt-6.1-sol", undefined, {
+      "t-linked": codexCard("t-linked", {
         title: "Linked GOAT thread",
         engineRef: { driver: "codex", id: "t-linked" },
       }),
     };
 
-    const screen = mountScreen({
-      entries: [makeProvider("codex", "codex")],
-      providersRefused: null,
+    const host = await mountScreen({
+      entries: [codexProvider()],
       cards,
       usageLedger: ledger,
       onRefreshProviders,
       onRefreshUsage,
       onOpenThread,
-      now: NOW,
     });
-    await screen.render();
-    const { host } = screen;
 
     // Header refresh button triggers both provider refresh and usage ledger refresh.
     const refreshBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Refresh provider limits"]');
-    await act(async () => {
-      refreshBtn?.click();
-    });
+    await click(refreshBtn);
     expect(onRefreshProviders).toHaveBeenCalledTimes(2); // once automatically on opening Remaining (v1 UsagePage.tsx:324-331), once by the button
     expect(onRefreshUsage).toHaveBeenCalledTimes(1);
 
     // Switch to Tokens & cost tab.
-    const tokensTabBtn = [...host.querySelectorAll<HTMLButtonElement>('[data-slot="toggle"]')].find(
-      (b) => b.textContent?.trim() === "Tokens & cost",
-    );
-    await act(async () => {
-      tokensTabBtn?.click();
-    });
+    await click(toggle(host, "Tokens & cost"));
 
     // Default range is 7d -> 1.50M tokens across Codex (1M) + Claude (500K), daily chart mounted, cache write shown.
     expect(host.querySelector("[data-usage-range-selector]")).not.toBeNull();
@@ -383,9 +319,7 @@ describe("V1UsageScreen live CLI usage ledger integration", () => {
     const linkedRow = host.querySelector<HTMLButtonElement>('[data-usage-thread-row="t-linked"]');
     expect(linkedRow).not.toBeNull();
     expect(linkedRow?.textContent).toContain("Linked GOAT thread");
-    await act(async () => {
-      linkedRow?.click();
-    });
+    await click(linkedRow);
     expect(onOpenThread).toHaveBeenCalledWith("t-linked");
 
     const cliRow = host.querySelector<HTMLDivElement>('[data-usage-session-row="cli-ext-42"]');
@@ -396,13 +330,9 @@ describe("V1UsageScreen live CLI usage ledger integration", () => {
 
     // Switch ranges: Today -> 350K, 30d -> 3.50M, All -> 7M.
     const clickRange = async (label: string) => {
-      const btn = [...host.querySelectorAll<HTMLButtonElement>('[data-usage-range-selector] [data-slot="toggle"]')].find(
-        (b) => b.textContent?.trim() === label,
-      );
+      const btn = toggle(host, label, '[data-usage-range-selector] [data-slot="toggle"]');
       expect(btn).toBeTruthy();
-      await act(async () => {
-        btn?.click();
-      });
+      await click(btn);
     };
 
     await clickRange("Today");
@@ -422,40 +352,24 @@ describe("V1UsageScreen live CLI usage ledger integration", () => {
 
   it("filters ledger totals, chart, and models via the provider menu and recalculates ledger cost with custom price overrides", async () => {
     const ledger = makeLedgerSnapshot();
-    const screen = mountScreen({
+    const host = await mountScreen({
       entries: [], // No active provider entries — ledger alone populates Codex & Claude in provider filter!
-      providersRefused: null,
-      cards: {},
       usageLedger: ledger,
-      onRefreshProviders: async () => {},
-      onOpenThread: () => {},
-      now: NOW,
     });
-    await screen.render();
-    const { host } = screen;
 
-    const tokensTabBtn = [...host.querySelectorAll<HTMLButtonElement>('[data-slot="toggle"]')].find(
-      (b) => b.textContent?.trim() === "Tokens & cost",
-    );
-    await act(async () => {
-      tokensTabBtn?.click();
-    });
+    await click(toggle(host, "Tokens & cost"));
 
     const filterTrigger = host.querySelector<HTMLButtonElement>("[data-usage-provider-filter]");
     expect(filterTrigger?.textContent).toContain("All providers");
     expect(host.textContent).toContain("claude-opus-4-6");
     expect(host.textContent).toContain("1.50M");
 
-    await act(async () => {
-      filterTrigger?.click();
-    });
+    await click(filterTrigger);
     const claudeItem = [...document.querySelectorAll<HTMLElement>('[data-slot="menu-checkbox-item"]')].find(
       (item) => item.textContent?.includes("Claude Code"),
     );
     expect(claudeItem).toBeTruthy();
-    await act(async () => {
-      claudeItem?.click();
-    });
+    await click(claudeItem);
 
     expect(host.textContent).not.toContain("claude-opus-4-6");
     expect(host.textContent).toContain("1M");
@@ -468,17 +382,13 @@ describe("V1UsageScreen live CLI usage ledger integration", () => {
       (item) => item.textContent?.includes("Show all providers"),
     );
     expect(showAllItem).toBeTruthy();
-    await act(async () => {
-      showAllItem?.click();
-    });
+    await click(showAllItem);
     expect(filterTrigger?.textContent).toContain("All providers");
     expect(host.textContent).toContain("claude-opus-4-6");
 
     const pricesTrigger = host.querySelector<HTMLButtonElement>("[data-usage-model-prices-trigger]");
     expect(pricesTrigger).not.toBeNull();
-    await act(async () => {
-      pricesTrigger?.click();
-    });
+    await click(pricesTrigger);
     const modelInput = document.querySelector<HTMLInputElement>("#usage-price-model");
     const inputRate = document.querySelector<HTMLInputElement>("#usage-price-inputCostPerMillionTokens");
     const outputRate = document.querySelector<HTMLInputElement>("#usage-price-outputCostPerMillionTokens");
@@ -504,37 +414,23 @@ describe("V1UsageScreen live CLI usage ledger integration", () => {
   });
 
   it("never stands in the threads' live snapshots for the CLI history while usageLedger is null", async () => {
-    const screen = mountScreen({
-      entries: [makeProvider("codex", "codex")],
-      providersRefused: null,
+    const host = await mountScreen({
+      entries: [codexProvider()],
       cards: {
-        "t-snap": makeCard(
-          "t-snap",
-          "codex",
-          "gpt-6.1-sol",
-          {
+        "t-snap": codexCard("t-snap", {
+          title: "Snapshot-only thread",
+          contextUsage: {
             usedTokens: 20_000,
             totalProcessedTokens: 250_000,
             inputTokens: 200_000,
             outputTokens: 50_000,
           },
-          { title: "Snapshot-only thread" },
-        ),
+        }),
       },
       usageLedger: null,
-      onRefreshProviders: async () => {},
-      onOpenThread: () => {},
-      now: NOW,
     });
-    await screen.render();
-    const { host } = screen;
 
-    const tokensTabBtn = [...host.querySelectorAll<HTMLButtonElement>('[data-slot="toggle"]')].find(
-      (b) => b.textContent?.trim() === "Tokens & cost",
-    );
-    await act(async () => {
-      tokensTabBtn?.click();
-    });
+    await click(toggle(host, "Tokens & cost"));
 
     expect(host.querySelector("[data-usage-range-selector]")).toBeNull();
     expect(host.querySelector("[data-usage-daily-chart]")).toBeNull();

@@ -434,10 +434,6 @@ fn passes_luhn(digits: &[u8]) -> bool {
     sum.is_multiple_of(10)
 }
 
-// ---------------------------------------------------------------------------
-// Static regexes & cue lists
-// ---------------------------------------------------------------------------
-
 pub(super) static PII_KOREAN_RRN_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\b\d{6}-[1-4]\d{6}\b").expect("korean rrn regex compiles"));
 

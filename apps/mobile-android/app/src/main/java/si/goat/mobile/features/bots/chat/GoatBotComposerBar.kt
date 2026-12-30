@@ -90,6 +90,8 @@ import si.goat.mobile.features.threads.detail.ComposerModelPickerSheet
 import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.features.adaptive.adaptiveComposerInput
+import si.goat.mobile.features.adaptive.goatChatColumn
 import si.goat.mobile.features.voice.VoiceTranscriber
 import si.goat.mobile.features.voice.live.LiveVoiceTriggerButton
 import si.goat.mobile.features.voice.live.rememberLiveVoiceCallRunning
@@ -302,7 +304,7 @@ private fun GoatBotComposerBarContent(
 
     Column(
         modifier = modifier
-            .fillMaxWidth()
+            .goatChatColumn()
             .padding(horizontal = GoatLayout.ComposerScreenInset)
             .padding(top = 4.dp, bottom = 10.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -343,6 +345,50 @@ private fun GoatBotComposerBarContent(
         val dictationActive = voiceTranscriber != null &&
             isGoatBotDictationActive(slice.environmentId, slice.activeThreadId)
         val onPasteImages = ingestPastedUris.takeIf { slice.canAttach && !dictationActive }
+        var pendingSecretDispatch by remember(slice.conversationKey) { mutableStateOf<(() -> Unit)?>(null) }
+        pendingSecretDispatch?.let { sendAnyway ->
+            val isKo = java.util.Locale.getDefault().language.equals("ko", ignoreCase = true)
+            AlertDialog(
+                onDismissRequest = { pendingSecretDispatch = null },
+                containerColor = colors.card,
+                titleContentColor = colors.foreground,
+                textContentColor = colors.foreground,
+                title = { Text(if (isKo) "메시지에 비밀 키가 포함되어 있습니다" else "Secret key detected in message") },
+                text = {
+                    Text(
+                        if (isKo) {
+                            "전송하기 전에 API 키나 토큰을 숨길 수 있습니다."
+                        } else {
+                            "You can remove detected API keys or tokens before sending."
+                        },
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        val cleaned = si.goat.mobile.features.secrets.ComposerSecretScanner.redactDetected(slice.composerText)
+                        viewModel.updateComposerOf(slice.draftKey, cleaned)
+                        pendingSecretDispatch = null
+                    }) {
+                        Text(if (isKo) "키 숨기기" else "Hide key")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = {
+                        pendingSecretDispatch = null
+                        sendAnyway()
+                    }) {
+                        Text(if (isKo) "그대로 보내기" else "Send anyway", color = colors.danger)
+                    }
+                },
+            )
+        }
+        fun guardSecretSend(dispatch: () -> Unit) {
+            if (si.goat.mobile.features.secrets.ComposerSecretScanner.detect(slice.composerText).isNotEmpty()) {
+                pendingSecretDispatch = dispatch
+            } else {
+                dispatch()
+            }
+        }
         val hasExtras = slice.hasExtras || triggers.targetBot != null
         BotTypedApprovalHint(typedApproval.word(slice.composerText, hasExtras), typedApproval.refusal(slice.composerText))
         slice.followUpMode?.takeIf { triggers.targetBot == null }?.let { GoatBotFollowUpModeRow(it, viewModel::selectFollowUpMode) }
@@ -420,6 +466,7 @@ private fun GoatBotComposerBarContent(
                         onValueChange = triggers.onTextEdited,
                         placeholder = localizedComposerPlaceholder(slice.placeholder),
                         enabled = slice.canType,
+                        modifier = Modifier.adaptiveComposerInput(),
                         externalRevision = externalRevision + triggers.triggerRevision,
                         resetKey = slice.conversationKey,
                         onPasteImageUris = onPasteImages?.let { onDroppedImageUris },
@@ -453,7 +500,7 @@ private fun GoatBotComposerBarContent(
                             disabled = !canSend,
                             isFocused = isFocused,
                             onDraftChange = { viewModel.updateComposerOf(slice.draftKey, it) },
-                            onSend = viewModel::send,
+                            onSend = { guardSecretSend(viewModel::send) },
                         )
                     }
                 }
@@ -469,7 +516,7 @@ private fun GoatBotComposerBarContent(
                     GoatComposerSendButton(
                         canSend = slice.canSubmit && !slice.isSending && !triggers.isSendingWithContext && !dictationActive && !typedApproval.busy,
                         isRunning = slice.showsStopAction,
-                        onSend = { typedApproval.send(slice.composerText, hasExtras, triggers.onDispatchSend) },
+                        onSend = { guardSecretSend { typedApproval.send(slice.composerText, hasExtras, triggers.onDispatchSend) } },
                         onStop = viewModel::stopActiveRun,
                         stopPending = slice.isStoppingRun,
                         sendContentDescription = copy("Send message"),

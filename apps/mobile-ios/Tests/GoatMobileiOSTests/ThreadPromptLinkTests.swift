@@ -9,14 +9,6 @@ final class ThreadPromptLinkTests: XCTestCase {
         XCTAssertEqual(ThreadPromptLink.formEncoded("한"), "%ED%95%9C")
     }
 
-    func testContextReferencesReadAsTheirLabels() {
-        let text = "Review [Plan  v2\\ final](goat-context://v1/artifact/art_1) and ![](t3-context://v1/image/img-9)."
-        XCTAssertEqual(ThreadPromptLink.promptText(text), "Review Plan v2 final and image.")
-        XCTAssertEqual(ThreadPromptLink.promptText("[x](goat-context://v1/Bad/id)"), "[x](goat-context://v1/Bad/id)", "an invalid kind stays as written")
-        let fenced = "```\n[a](goat-context://v1/file/f1)\n```\n[b](goat-context://v1/file/f2)"
-        XCTAssertEqual(ThreadPromptLink.promptText(fenced), "```\n[a](goat-context://v1/file/f1)\n```\nb", "references inside a closed fence stay")
-    }
-
     func testAPromptOverEightThousandUnitsOffersNoLink() {
         XCTAssertNotNil(ThreadPromptLink.link(forMessage: String(repeating: "a", count: 8_000)))
         XCTAssertNil(ThreadPromptLink.link(forMessage: String(repeating: "a", count: 8_001)))

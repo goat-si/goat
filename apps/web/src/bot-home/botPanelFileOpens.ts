@@ -1,7 +1,4 @@
-// A file or folder link in a bot's chat opens that thread's Files surface through the right-panel store
-// (ChatMarkdown -> rightPanelStore.openFile), and an artifact chip opens the artifact there (TurnArtifactCards ->
-// openArtifactInThreadPanel). The thread view mounts its panel from the store; the bot layout shows its inspector there
-// instead, so Workspace listens here and swaps the thread's panel in (owner bugs 2026-12-11, 2026-12-12).
+// Bot Home normally shows the inspector, so Workspace must swap in the thread panel for file and artifact links.
 import { scopedThreadKey } from "@goat2/client/scoped-refs";
 import { rightPanelThreadRef } from "../rightPanel/rightPanelControls.ts";
 import { selectThreadRightPanelState, useRightPanelStore } from "../rightPanelStore.ts";

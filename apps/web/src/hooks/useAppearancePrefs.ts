@@ -1,8 +1,5 @@
-// GOAT 2 seam (Wave 6-W3, Part 6 Appearance + #6C Typography): applies live appearance CSS variables and data
-// attributes onto document.documentElement from ClientSettings (interface/prompt/code/terminal font families and sizes,
-// font smoothing, chat width, diff color scheme, high contrast), host-synced appearance palette state (with localStorage
-// cache fallback), plus device-local reduced-motion and advanced-typography preferences, delegating font CSS variable
-// application to verbatim-lifted apps/web/src/appearanceFonts.ts (@916b5ccc1b2; see docs/PROVENANCE.md).
+// Combine client fonts and layout with the host palette and device-local motion and typography preferences.
+import { subscribeToSet } from "../lib/subscribeToSet.ts";
 import {
   DEFAULT_LAYOUT,
   applyLayoutToDom,
@@ -106,12 +103,7 @@ export function setReducedMotion(enabled: boolean): boolean {
   return persisted;
 }
 
-export function subscribeReducedMotion(listener: () => void): () => void {
-  reducedMotionListeners.add(listener);
-  return () => {
-    reducedMotionListeners.delete(listener);
-  };
-}
+export const subscribeReducedMotion = subscribeToSet(reducedMotionListeners);
 
 export function useReducedMotion(): boolean {
   return useSyncExternalStore(subscribeReducedMotion, getReducedMotion, () => false);

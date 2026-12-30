@@ -1,5 +1,6 @@
 package si.goat.mobile
 
+import si.goat.mobile.testsupport.LinkedSecretStore
 import android.os.Looper
 import androidx.fragment.app.FragmentActivity
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -34,15 +35,12 @@ import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.core.rpc.LiveGoatCoreClientProjections
 import si.goat.mobile.core.ffi.NativeChangeKind
 import si.goat.mobile.core.ffi.NativeClientChange
-import si.goat.mobile.core.transport.PairingLinkParser
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.core.ffi.PenPairingHttpResponse
 import si.goat.mobile.features.usage.UsageProviderKind
 import si.goat.mobile.features.usage.UsageWindowRequest
-import si.goat.mobile.features.pairing.pairing.PenPairingRequest
 import si.goat.mobile.core.storage.BiometricApprovalAuthorizer
 import si.goat.mobile.core.storage.BiometricAuthorizationResult
-import si.goat.mobile.core.storage.SecureSecretStore
 import si.goat.mobile.features.usage.widget.buildWidgetSnapshot
 import si.goat.mobile.navigation.GoatDeepLink
 import si.goat.mobile.navigation.GoatRoute
@@ -51,8 +49,6 @@ import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.GoatThreadTarget
 import si.goat.mobile.features.inbox.InboxBiometricOutcome
 import si.goat.mobile.navigation.WorkspaceTab
-import java.io.ByteArrayOutputStream
-import java.nio.charset.StandardCharsets
 import java.util.concurrent.CopyOnWriteArrayList
 import si.goat.mobile.app.CutoverMigrationState
 import si.goat.mobile.app.MainActivity
@@ -77,17 +73,6 @@ class M3IntAndroidRound5Session2FixesTest {
     @After
     fun tearDown() {
         GoatCoreLog.testSink = null
-    }
-
-    private class InMemoryStore : SecureSecretStore {
-        private val map = LinkedHashMap<String, String>()
-        override fun contains(key: String): Boolean = map.containsKey(key)
-        override fun getString(key: String): String? = map[key]
-        override fun putString(key: String, value: String): Boolean {
-            map[key] = value
-            return true
-        }
-        override fun remove(key: String): Boolean = map.remove(key) != null
     }
 
     @Test
@@ -438,7 +423,7 @@ class M3IntAndroidRound5Session2FixesTest {
         val unpairedClient = LiveGoatCoreClient(
             penChannel = PenChannel.DEV,
             bridge = bridge,
-            secretStore = InMemoryStore(),
+            secretStore = LinkedSecretStore(),
             ioDispatcher = dispatcher,
             clockMs = { 1_766_112_510_000L },
         )
@@ -509,7 +494,7 @@ class M3IntAndroidRound5Session2FixesTest {
             assertEquals(InboxBiometricOutcome.Cancelled, cancelAuthorizer.authorizeApproval("Approve"))
 
             // N15-302: no UnboundGoatCoreClient.DEFAULT_LIBRARY_SECTIONS in live/cutover initial snapshots.
-            val live = LiveGoatCoreClient(PenChannel.DEV, FakeNativeClientBridge(), InMemoryStore(), UnconfinedTestDispatcher(testScheduler))
+            val live = LiveGoatCoreClient(PenChannel.DEV, FakeNativeClientBridge(), LinkedSecretStore(), UnconfinedTestDispatcher(testScheduler))
             assertTrue(live.workspace.value.librarySections.isEmpty())
             val gated = CutoverGatedGoatCoreClient(
                 penChannel = PenChannel.DEV,
@@ -573,7 +558,7 @@ class M3IntAndroidRound5Session2FixesTest {
         val client = LiveGoatCoreClient(
             penChannel = PenChannel.DEV,
             bridge = bridge,
-            secretStore = InMemoryStore(),
+            secretStore = LinkedSecretStore(),
             ioDispatcher = dispatcher,
             clockMs = { 1_766_112_510_000L },
         )
@@ -590,28 +575,5 @@ class M3IntAndroidRound5Session2FixesTest {
         )
         client.scheduleDrain()
         return client
-    }
-
-    private fun buildPenQrV2Link(seed: Int): String {
-        val out = ByteArrayOutputStream()
-        out.write(2)
-        out.write(ByteArray(16) { (seed + it).toByte() })
-        out.write(ByteArray(32) { (seed + 16 + it).toByte() })
-        out.write(ByteArray(32) { (seed + 48 + it).toByte() })
-        val expiresAt = 1_766_112_510L + 600L
-        out.write(((expiresAt ushr 24) and 0xFF).toInt())
-        out.write(((expiresAt ushr 16) and 0xFF).toInt())
-        out.write(((expiresAt ushr 8) and 0xFF).toInt())
-        out.write((expiresAt and 0xFF).toInt())
-        val relay = "wss://158-180-76-7.sslip.io".toByteArray(StandardCharsets.US_ASCII)
-        out.write(1)
-        out.write(relay.size)
-        out.write(relay)
-        out.write(1)
-        out.write(4)
-        out.write(byteArrayOf(100, 64, 1, (seed and 0xFF).toByte()))
-        out.write((47021 ushr 8) and 0xFF)
-        out.write(47021 and 0xFF)
-        return "goat2-dev://pair?pen=${PairingLinkParser.encodeBase64Url(out.toByteArray())}"
     }
 }

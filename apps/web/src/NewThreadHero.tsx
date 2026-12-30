@@ -38,7 +38,6 @@ export function NewThreadHero() {
   );
 }
 
-/** Thread mode publishes the host's projects (subscribe_projects) and its refusal, for v1's project lists. */
 // P14-4b: the hook lives in newThreadDraft.ts, so the entry (app/Workspace.tsx through surfaces.ts) does not load this hero.
 export { usePublishHostProjects } from "./newThreadDraft";
 

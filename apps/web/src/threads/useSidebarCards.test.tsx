@@ -70,7 +70,7 @@ it("coalesces nonquiet host publications before waking the visual parent, and fl
 });
 
 it("accumulates authoritative replacement keys across held publications for the actual projector", async () => {
-  const { publishCardRevision } = await import("../host/cardRevisions.ts");
+  const { publishCardRevision } = await import("@goat2/client/card-sync");
   vi.useFakeTimers();
   const make = (id: string) => blankCard(id, "user", id, "2026-01-01", { botId: null, parent: null, model: "m", cwd: "/w" });
   let cards = Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`t${i}`, make(`t${i}`)]));
@@ -157,7 +157,7 @@ it("keeps quiet-selected display fields when a quiet frame follows a held select
 it("does not retain intermediate selected maps", async () => {
   const { setFlagsFromString } = await import("node:v8");
   const { runInNewContext } = await import("node:vm");
-  const { publishCardRevision } = await import("../host/cardRevisions.ts");
+  const { publishCardRevision } = await import("@goat2/client/card-sync");
   setFlagsFromString("--expose_gc");
   const gc = runInNewContext("gc") as () => void;
   vi.useFakeTimers();

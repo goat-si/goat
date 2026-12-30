@@ -1,4 +1,3 @@
-// Terminal lifecycle, OSC scanning, Needs-you gating and the chat bridge (Part 7 MUX-3).
 export {
   createOscScanner,
   MAX_OSC_PAYLOAD,

@@ -10,10 +10,14 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use goat2_contracts::{ArtifactCapabilities, ArtifactKind};
-use goat2_host::config::{EngineChoice, HostConfig};
+use goat2_host::config::HostConfig;
 use goat2_host_store::artifacts::CreateArtifact;
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message;
+
+#[path = "support/fake_config.rs"]
+mod fake_config;
+use fake_config::fake_config;
 
 type Socket =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
@@ -33,18 +37,9 @@ impl Live {
         unsafe { std::env::set_var(goat2_host::artifacts::SWITCH_ENV, "1") };
         let dir = tempfile::tempdir().unwrap();
         let cfg = HostConfig {
-            data_dir: dir.path().to_path_buf(),
-            port: 0,
             ui_token: Some(UI_TOKEN.into()),
-            engine: EngineChoice::Fake,
-            codex_bin: None,
-            claude_bin: None,
-            grok_bin: None,
-            fx_bin: None,
-            antigravity_bin: None,
-            exit_on_stdin_close: false,
-            owner: Default::default(),
             owner_id: Some("install-artifacts-share".into()),
+            ..fake_config(dir.path())
         };
         let running = goat2_host::server::start(cfg).await.unwrap();
         let url = format!("{}?token={UI_TOKEN}", running.ready.ws_url);

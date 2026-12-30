@@ -87,6 +87,7 @@ fun PullRequestFilesSheet(
         },
         onLoadMore = holder::loadMore,
         onRetry = holder::retry,
+        onToggleViewed = holder::toggleViewed,
         modifier = modifier,
     )
 }
@@ -102,6 +103,7 @@ internal fun PullRequestFilesSheetContent(
     onSelectFile: (String) -> Unit,
     onLoadMore: () -> Unit,
     onRetry: () -> Unit,
+    onToggleViewed: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val tr = pullRequestTranslator()
@@ -148,6 +150,7 @@ internal fun PullRequestFilesSheetContent(
                             directory = null,
                             enabled = canOpenFile(item.file.path),
                             onClick = { onSelectFile(item.file.path) },
+                            onToggleViewed = onToggleViewed?.let { toggle -> { toggle(item.file.path) } },
                         )
                     }
                 }

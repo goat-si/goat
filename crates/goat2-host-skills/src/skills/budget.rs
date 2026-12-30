@@ -1,5 +1,4 @@
-//! Isolated builtin vs user/workspace skill pool budgets and compact first-turn skill index
-//! (PRD Part 2-03 §1.2).
+//! Separate built-in and custom skill budgets for the first-turn index and turn prompts.
 
 use std::path::Path;
 
@@ -7,8 +6,7 @@ use goat2_contracts::{GlobalSkillEntry, SkillSource};
 
 use super::prompt_paths::compress_path_with_home;
 
-// Budgets here are UTF-16 code units (a JavaScript string's `length`), the unit every skill
-// prompt budget in this crate uses.
+// Prompt budgets count UTF-16 code units, matching JavaScript string length.
 
 /// Independent budget for the built-in platform skill pool in the first-turn index, counting its
 /// section header and omission line.
@@ -16,9 +14,7 @@ pub const BUILTIN_SKILL_INDEX_BUDGET_CHARS: usize = 20_000;
 /// Independent budget for the user/workspace custom skill pool in the first-turn index, counting
 /// its section header and omission line.
 pub const CUSTOM_SKILL_INDEX_BUDGET_CHARS: usize = 20_000;
-/// Built-in skill budget on a turn while custom skills need the room: custom skills always keep
-/// `MAX_TOTAL - BUILTIN_SKILL_TURN_BUDGET_CHARS` (28,000), and built-ins may use whatever the
-/// custom skills mentioned in that turn leave free.
+/// Built-ins may borrow unused space from the 28,000 units reserved for custom skills.
 pub const BUILTIN_SKILL_TURN_BUDGET_CHARS: usize = 20_000;
 /// Maximum built-in skill slots per turn (reserving >= 5 of 8 slots for custom skills).
 pub const MAX_BUILTIN_SKILLS_PER_TURN: usize = 3;
@@ -43,8 +39,7 @@ impl Default for SkillIndexBudgets {
     }
 }
 
-/// Rendered first-turn skill index with per-pool accounting (`*_chars` are UTF-16 code units of
-/// each rendered section, header and omission line included).
+/// Section sizes include headers and omission notices in UTF-16 units.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FirstTurnSkillIndex {
     pub rendered: String,
@@ -56,9 +51,7 @@ pub struct FirstTurnSkillIndex {
     pub custom_chars: usize,
 }
 
-/// Extracts a compact 1-line trigger from a skill description, discarding subsequent paragraphs
-/// and truncating cleanly at `max_chars` Unicode scalar values so long descriptions stay deferred
-/// until activation.
+/// Clip the first nonempty line by Unicode scalar count.
 fn compact_one_line_trigger(description: Option<&str>, max_chars: usize) -> Option<String> {
     let raw = description?.trim();
     if raw.is_empty() || max_chars == 0 {
@@ -101,9 +94,7 @@ fn omission_line(omitted: usize, label: &str) -> String {
     format!("\n({omitted} additional {label} skills omitted due to pool budget)")
 }
 
-/// Reorder only custom candidates for admission. Built-ins retain their
-/// original slots and their own budget. Render survivors in input order.
-/// MCP definitions are served separately and never charged to a skill pool.
+/// Reorder only custom admissions. Keep render order and built-in slots. Exclude MCP costs.
 pub(super) fn select_skills<T>(
     items: &[T],
     scope: impl Fn(&T) -> SkillSource + Copy,
@@ -129,8 +120,7 @@ pub(super) fn select_skills<T>(
     selected
 }
 
-/// One rendered index section: `header`, as many entry lines as fit, and an omission line when
-/// some do not. The whole section, header and omission line included, stays within `max_units`.
+/// The header and omission line count toward each section's budget.
 struct PackedSection {
     rendered: String,
     included: usize,
@@ -155,7 +145,6 @@ fn pack_section(
             )
         })
         .collect();
-    // Each line costs its own length plus the newline before it.
     let full_units = utf16_len(header)
         + all_lines
             .iter()
@@ -195,7 +184,6 @@ fn pack_section(
     if omitted > 0 {
         rendered.push_str(&omission_line(omitted, label));
     }
-    // Nothing fit and not even the header with its omission line does: leave the section out.
     if lines.is_empty() && (omitted == 0 || utf16_len(&rendered) > max_units) {
         return PackedSection {
             rendered: String::new(),
@@ -213,10 +201,7 @@ fn pack_section(
     }
 }
 
-/// Renders a compact first-turn skill index with strictly isolated built-in (`20,000`-char)
-/// and user/workspace custom (`20,000`-char) budgets, omitting full descriptions/bodies until
-/// activation. Disabled skills and `disable-model-invocation` (`user_invocation_only == Some(true)`)
-/// entries are excluded.
+/// Index triggers by pool, excluding disabled and user-only skills. Defer bodies to activation.
 pub fn format_first_turn_skill_index(
     entries: &[GlobalSkillEntry],
     home_dir: Option<&Path>,

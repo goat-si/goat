@@ -1,5 +1,4 @@
-// Seam for v1 apps/web/src/components/settings/settingsSearch.ts (goat 916b5ccc1b2): v1's settings search registry
-// (1,397 lines across every settings page) is not carried; the provider page's rows keep v1's anchor ids and titles.
+// Provider rows keep the anchor IDs and titles from v1 settingsSearch.ts (916b5ccc1b2).
 import type { KeybindingCommand } from "@goat2/contracts";
 import * as Schema from "effect/Schema";
 import { msg } from "gt-react";
@@ -14,7 +13,6 @@ import {
 } from "../../settings/SettingsMode.tsx";
 import { type SettingsScopeSearch } from "./settingsScope";
 
-// Copied from v1 settingsSearch.ts lines 34–120.
 export type SettingsPath =
   | "/settings/memory"
   | "/settings/memory-storage"
@@ -48,7 +46,7 @@ export type SettingsPath =
   | "/settings/about"
   | "/settings/security-system";
 
-export type SettingsSearchScope =
+type SettingsSearchScope =
   | "environment"
   | "environment-defaults"
   | "project-defaults"
@@ -56,7 +54,7 @@ export type SettingsSearchScope =
   | "checkout"
   | "connections";
 
-export interface SettingsSearchItem {
+interface SettingsSearchItem {
   readonly id: string;
   readonly title: string;
   readonly to: SettingsPath;
@@ -119,8 +117,7 @@ const SETTINGS_SECTION_LABELS_EN: Readonly<Record<SettingsPath, string>> = {
   "/settings/security-system": "Security & System",
 };
 
-// Section names as gt-react's m() shows them. GOAT 1's catalog lacks these, so they come from GOAT 2's catalog, read on
-// each access so a language switch shows it (m() passes a plain string through unchanged).
+// Read catalog labels on access so language switches update strings that m() passes through.
 const CATALOG_SECTION_KEYS: Readonly<Partial<Record<SettingsPath, WebTranslationKey>>> = {
   "/settings/developer": "settings.section.developer",
   "/settings/projects-git": "settings.section.projectsGit",
@@ -136,8 +133,7 @@ export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = O
   ),
 );
 
-// Plain registry titles GOAT 1's catalog lacks, by their English text. They show from GOAT 2's catalog, read on each
-// access (m() passes the shown text through), and search keeps matching the English.
+// Translate plain registry titles on access while keeping their English text searchable.
 const CATALOG_TITLE_KEYS: Readonly<Record<string, WebTranslationKey>> = {
   "Math rendering": "settings.general.reading.mathTitle",
   "Privacy mask": "settings.general.reading.privacyMaskTitle",
@@ -161,12 +157,10 @@ const CATALOG_TITLE_KEYS: Readonly<Record<string, WebTranslationKey>> = {
 
 const ENGLISH_TITLES = new WeakMap<object, string>();
 
-/** The English title search matches, also while the entry shows another language. */
 function englishTitle(item: { readonly title: string }): string {
   return ENGLISH_TITLES.get(item) ?? item.title;
 }
 
-/** An entry whose title (and, outside English, its English title as a search term) is read from GOAT 2's catalog. */
 function withCatalogTitle<Item extends { readonly title: string; readonly searchTerms?: ReadonlyArray<string> }>(
   item: Item,
 ): Item {
@@ -190,17 +184,14 @@ const PROVIDER_ROWS = {
   providers: { id: "providers", title: "Providers" },
 } as const;
 
-// P5-N: the Thread notifications row (v1 settingsSearch.ts:531-536), routed to live /settings/notifications.
 const NOTIFICATION_ROWS = {
   "thread-notifications": { id: "thread-notifications", title: "Thread notifications" },
 } as const;
 
-// v1 settingsSearchBetaItems.ts:18-25: the tool-call visibility row's anchor id and title (P3-R).
 const TIMELINE_ROWS = {
   "tool-call-visibility": { id: "tool-call-visibility", title: msg("Tool calls in chat") },
 } as const;
 
-// #6C: v1 settingsSearch.ts:339-374 typography row anchor ids and titles.
 const TYPOGRAPHY_ROWS = {
   "interface-font": { id: "interface-font", title: msg("Interface font") },
   "prompt-font": { id: "prompt-font", title: msg("Prompt font") },
@@ -210,12 +201,10 @@ const TYPOGRAPHY_ROWS = {
   "word-wrap": { id: "word-wrap", title: msg("Word wrap") },
 } as const;
 
-// W6-W4: Settings › Shortcuts (KeybindingsSettingsPanel) anchor & title.
 const KEYBINDINGS_ROWS = {
   keybindings: { id: "keybindings", title: msg("Keybindings") },
 } as const;
 
-// W8: Settings › Storage (StorageSettingsScreen) row anchor ids & titles (v1 settingsSearch.ts:210-250).
 const STORAGE_ROWS = {
   "storage-worktrees": { id: "storage-worktrees", title: msg("Worktree cleanup") },
   "storage-worktrees-location": { id: "storage-worktrees-location", title: msg("Worktree location") },
@@ -248,8 +237,7 @@ export function searchableSetting(id: SettingsSearchItemId): { readonly id: stri
   return row === undefined ? { id, title: id } : withCatalogTitle(row);
 }
 
-// The seam indexes the row exposed to the provider settings page.
-export const PROVIDER_SEARCH_ITEMS: ReadonlyArray<SettingsSearchItem> = Object.values(PROVIDER_ROWS).map(
+const PROVIDER_SEARCH_ITEMS: ReadonlyArray<SettingsSearchItem> = Object.values(PROVIDER_ROWS).map(
   (row) => withCatalogTitle({
     ...row,
     to: "/settings/providers" as const,
@@ -257,10 +245,8 @@ export const PROVIDER_SEARCH_ITEMS: ReadonlyArray<SettingsSearchItem> = Object.v
   }),
 );
 
-// Live GOAT 2 settings pages indexed for CommandPalette settings search (G20).
 export const LIVE_SETTINGS_SEARCH_ITEMS: ReadonlyArray<SettingsSearchItem> = ([
   ...PROVIDER_SEARCH_ITEMS,
-  // v1 settingsSearchUpdatesItems.ts:29 @ 916b5ccc1b2.
   { id: "keep-awake-while-agents-work", title: "Keep awake while agents work", to: "/settings/general", targetId: "keep-awake-while-agents-work", searchTerms: ["sleep", "inhibit", "caffeinate", "idle"] },
   { id: "general-tool-call-visibility", title: "Tool calls in chat", to: "/settings/general", targetId: "tool-call-visibility", searchTerms: ["tools", "timeline", "zen", "hide successful", "chat"] },
   { id: "general-language", title: "Language", to: "/settings/general", targetId: "language", searchTerms: ["locale", "i18n", "translation"] },
@@ -292,7 +278,6 @@ export const LIVE_SETTINGS_SEARCH_ITEMS: ReadonlyArray<SettingsSearchItem> = ([
     to: "/settings/general",
     searchTerms: ["general", "defaults", "composer", "snooze", "display", "diff", "sidebar", "browser", "links", "model", "text generation", "confirmations"],
   },
-  // v1 settingsSearch.ts:911-917 @ 916b5ccc1b2; the GOAT 2 sidebar calls this Source Control.
   { id: "source-control", title: "Source Control", to: "/settings/source-control", searchTerms: ["git", "forge", "pull requests"] },
   {
     id: "appearance",
@@ -592,11 +577,7 @@ export function isAdvancedTypographyTarget(targetId: string): boolean {
   return ADVANCED_TYPOGRAPHY_TARGET_IDS.has(targetId);
 }
 
-/**
- * Opens the persisted section a search result lives in before jumping to it, so
- * its row is mounted to scroll to. The terminal reads the same flag, so it must
- * stay on after the jump.
- */
+/** Mount the target before scrolling. The terminal shares the persisted flag, so leave it on. */
 export function revealSettingsSearchTarget(targetId: string): void {
   if (isAdvancedTypographyTarget(targetId)) {
     writeLocalStorageValue(TYPOGRAPHY_ADVANCED_STORAGE_KEY, true, false, Schema.Boolean);

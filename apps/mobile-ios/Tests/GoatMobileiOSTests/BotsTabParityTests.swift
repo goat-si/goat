@@ -316,50 +316,21 @@ final class BotsTabParityTests: XCTestCase {
         XCTAssertEqual(NewBotNaming.generatedName(taken: ["New bot"]), "New bot 2")
         XCTAssertEqual(NewBotNaming.generatedName(taken: ["New bot", "New bot 2", "Other"]), "New bot 3")
 
-        XCTAssertEqual(
+        func open(mounted: Bool = true, active: String = "m", result: String, thread: String?) -> CreatedBotOpen {
             NewBotCreateRouting.open(
-                tabMounted: true,
-                activeMachineID: "m",
+                tabMounted: mounted,
+                activeMachineID: active,
                 openedOnMachineID: "m",
-                resultMachineID: "m",
+                resultMachineID: result,
                 botID: "bot-new",
-                sessionThreadID: "thr"
-            ),
-            .goatBot("bot-new")
-        )
-        XCTAssertEqual(
-            NewBotCreateRouting.open(
-                tabMounted: true,
-                activeMachineID: "m",
-                openedOnMachineID: "m",
-                resultMachineID: "other",
-                botID: "bot-new",
-                sessionThreadID: "thr-2"
-            ),
-            .thread(threadID: "thr-2", machineID: "other")
-        )
-        XCTAssertEqual(
-            NewBotCreateRouting.open(
-                tabMounted: false,
-                activeMachineID: "m",
-                openedOnMachineID: "m",
-                resultMachineID: "m",
-                botID: "bot-new",
-                sessionThreadID: nil
-            ),
-            .none
-        )
-        XCTAssertEqual(
-            NewBotCreateRouting.open(
-                tabMounted: true,
-                activeMachineID: "moved",
-                openedOnMachineID: "m",
-                resultMachineID: "other",
-                botID: "bot-new",
-                sessionThreadID: "thr-2"
-            ),
-            .none
-        )
+                sessionThreadID: thread
+            )
+        }
+
+        XCTAssertEqual(open(result: "m", thread: "thr"), .goatBot("bot-new"))
+        XCTAssertEqual(open(result: "other", thread: "thr-2"), .thread(threadID: "thr-2", machineID: "other"))
+        XCTAssertEqual(open(mounted: false, result: "m", thread: nil), .none)
+        XCTAssertEqual(open(active: "moved", result: "other", thread: "thr-2"), .none)
     }
 
     func testBotsSourcesOmitFabricatedAffordances() throws {
@@ -371,13 +342,13 @@ final class BotsTabParityTests: XCTestCase {
         let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
             .filter { $0.pathExtension == "swift" }
         XCTAssertFalse(files.isEmpty)
-        // The long-press menu holds Pin and Hide since 2026-12-29. Only the shared modifier draws it.
-        for file in files where file.lastPathComponent != "BotPinActions.swift" {
-            XCTAssertFalse(try String(contentsOf: file, encoding: .utf8).contains(".contextMenu {"), file.lastPathComponent)
-        }
         let banned = [".refreshable", "Message Bot", "Open conversation"]
         for file in files {
             let text = try String(contentsOf: file, encoding: .utf8)
+            // Only the shared modifier draws the long-press menu for Pin and Hide.
+            if file.lastPathComponent != "BotPinActions.swift" {
+                XCTAssertFalse(text.contains(".contextMenu {"), file.lastPathComponent)
+            }
             for token in banned {
                 XCTAssertFalse(text.contains(token), "\(file.lastPathComponent) contains \(token)")
             }

@@ -38,7 +38,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 mod live_html;
-pub use live_html::rich_build_live_html_document_json;
+pub use live_html::{rich_build_live_html_document_json, rich_build_live_html_script_json};
 
 /// Canonical envelope version for structured `wire_*_json` and `rich_*_json` FFI calls
 /// (excluding `wire_redact_diagnostics_json`, which returns the scrubbed JSON/text directly).
@@ -779,38 +779,6 @@ mod card_status_tests {
         let env: Value = serde_json::from_str(raw).expect("valid JSON envelope");
         assert_eq!(env["ok"], true, "unexpected error envelope: {env}");
         env["data"].clone()
-    }
-
-    /// Thread id | candidate fields | bucket | rank.
-    const CANDIDATES: &str = r#"
-activity | {"activityRunStatus":"starting"} | priority | Working
-background | {"pendingBackgroundTasks":[{"kind":"subagent"}],"childKind":"subthread"} | priority | Working
-dev-server | {"pendingBackgroundTasks":[{"kind":"command"}]} | active |
-handoff | {"requestKind":"handoff"} | priority | NeedsYou
-raised-hand | {"hasPendingApprovals":true,"snoozedUntilMs":20000} | priority | NeedsYou
-old-question | {"requestKind":"question","needsYouAtMs":2000,"snoozedAtMs":3000,"snoozedUntilMs":20000} | snoozed |
-archived | {"runtimeStatus":"running","archived":true} | archived |
-"#;
-
-    #[test]
-    fn sort_ranks_activity_background_attention_snooze_and_archived_from_card_status() {
-        for line in CANDIDATES.trim().lines() {
-            let cells: Vec<&str> = line.split('|').map(str::trim).collect();
-            let mut row: Value = serde_json::from_str(cells[1]).expect(line);
-            row["environmentId"] = json!("env");
-            row["threadId"] = json!(cells[0]);
-            let input = json!({"schemaVersion": 1, "nowMs": 10_000, "candidates": [row]});
-            let sorted = data(&wire_sort_priority_threads_json(input.to_string()));
-            let placed = &sorted[cells[2]][0];
-            if cells[2] == "priority" {
-                assert_eq!(placed["threadId"], cells[0], "{line}");
-                assert_eq!(placed["rank"], cells[3], "{line}");
-                let kind = row["childKind"].as_str().unwrap_or("none");
-                assert_eq!(placed["childKind"], kind, "{line}");
-            } else {
-                assert_eq!(placed, &json!(format!("env:{}", cells[0])), "{line}");
-            }
-        }
     }
 
     /// Card fields | status | rank | section, for a card last updated at 12:00 and read at 13:00.

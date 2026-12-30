@@ -100,6 +100,87 @@ fn payload_still_registers_external_servers_when_builtin_mcp_url_is_empty() {
 }
 
 #[cfg(unix)]
+fn probe_target(id: &str) -> ProviderTarget {
+    ProviderTarget {
+        instance_id: ProviderInstanceId::new(id),
+        launch: None,
+        home: None,
+        shared_home: None,
+        server_url: None,
+        server_password: None,
+    }
+}
+
+#[cfg(unix)]
+fn mcp_spec(dir: &std::path::Path, thread: &str, instance: &str, model: &str) -> SessionSpec {
+    SessionSpec::new(
+        ThreadId::from(thread),
+        goat2_contracts::EngineConfig {
+            additional_workspace_roots: None,
+            interaction_mode: None,
+            provider_instance_id: ProviderInstanceId::new(instance),
+            model_selection: goat2_contracts::ModelSelection {
+                instance_id: ProviderInstanceId::new(instance),
+                model: model.into(),
+                options: None,
+            },
+            runtime_mode: goat2_contracts::RuntimeMode::ApprovalRequired,
+            cwd: dir.to_string_lossy().into_owned(),
+        },
+        goat2_engine_api::McpEndpoint {
+            url: "http://127.0.0.1:4242/mcp".into(),
+            bearer_token: "goat-claude-tok-012345".into(),
+        },
+    )
+}
+
+#[cfg(unix)]
+fn clear_anthropic_auth(options: &mut ClaudeEngineOptions) {
+    for key in ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"] {
+        options.launch.env.push((key.into(), String::new()));
+    }
+}
+
+#[cfg(unix)]
+fn clear_cloud_providers(options: &mut ClaudeEngineOptions) {
+    for key in [
+        "CLAUDE_CODE_USE_BEDROCK",
+        "CLAUDE_CODE_USE_VERTEX",
+        "CLAUDE_CODE_USE_FOUNDRY",
+    ] {
+        options.launch.env.push((key.into(), String::new()));
+    }
+}
+
+#[cfg(unix)]
+async fn send_usage_ping(handle: &goat2_engine_api::EngineHandle, id: &str) {
+    let settings = TurnSettings::new(
+        goat2_contracts::ModelSelection {
+            instance_id: ProviderInstanceId::new("claudeAgent"),
+            model: "claude-sonnet-4-5".into(),
+            options: None,
+        },
+        goat2_contracts::RuntimeMode::ApprovalRequired,
+    );
+    let _ = handle
+        .session
+        .start_turn(
+            vec![EngineInput {
+                authored_text: None,
+                authored_range: None,
+                source_range: None,
+                native_skills: None,
+                kind: goat2_engine_api::EngineInputKind::Prompt,
+                input_id: InputId::from(id),
+                text: "ping".into(),
+                attachments: Vec::new(),
+            }],
+            &settings,
+        )
+        .await;
+}
+
+#[cfg(unix)]
 #[tokio::test]
 async fn fake_claude_receives_external_mcp_set_servers_and_redacts_secrets() {
     let dir = std::env::temp_dir().join(format!("goat2-claude-mcp-{}", util::uuid()));
@@ -169,25 +250,7 @@ for line in sys.stdin:
                 },
             },
         ],
-        ..SessionSpec::new(
-            ThreadId::from("thr-claude-mcp"),
-            goat2_contracts::EngineConfig {
-                additional_workspace_roots: None,
-                interaction_mode: None,
-                provider_instance_id: goat2_contracts::ProviderInstanceId::from("claudeAgent"),
-                model_selection: goat2_contracts::ModelSelection {
-                    instance_id: goat2_contracts::ProviderInstanceId::from("claudeAgent"),
-                    model: "claude-sonnet-4-5".into(),
-                    options: None,
-                },
-                runtime_mode: goat2_contracts::RuntimeMode::ApprovalRequired,
-                cwd: dir.to_string_lossy().into_owned(),
-            },
-            goat2_engine_api::McpEndpoint {
-                url: "http://127.0.0.1:4242/mcp".into(),
-                bearer_token: "goat-claude-tok-012345".into(),
-            },
-        )
+        ..mcp_spec(&dir, "thr-claude-mcp", "claudeAgent", "claude-sonnet-4-5")
     };
 
     let handle = factory.start(spec).await.expect("start fake claude");
@@ -276,24 +339,10 @@ for line in sys.stdin:
 
     let mut options = ClaudeEngineOptions::default();
     options.launch.binary = fake_cli;
-    options
-        .launch
-        .env
-        .push(("ANTHROPIC_API_KEY".into(), String::new()));
-    options
-        .launch
-        .env
-        .push(("ANTHROPIC_AUTH_TOKEN".into(), String::new()));
+    clear_anthropic_auth(&mut options);
     let factory = ClaudeEngineFactory::new(options);
 
-    let target = ProviderTarget {
-        instance_id: ProviderInstanceId::new("claudeAgent"),
-        launch: None,
-        home: None,
-        shared_home: None,
-        server_url: None,
-        server_password: None,
-    };
+    let target = probe_target("claudeAgent");
     let probe_out = factory
         .probe_instance_full(&target, &ProbeOptions::default())
         .await
@@ -302,25 +351,7 @@ for line in sys.stdin:
 
     let spec = SessionSpec {
         instance: Some(target),
-        ..SessionSpec::new(
-            ThreadId::from("thr-claude-usage"),
-            goat2_contracts::EngineConfig {
-                additional_workspace_roots: None,
-                interaction_mode: None,
-                provider_instance_id: ProviderInstanceId::new("claudeAgent"),
-                model_selection: goat2_contracts::ModelSelection {
-                    instance_id: ProviderInstanceId::new("claudeAgent"),
-                    model: "claude-sonnet-4-5".into(),
-                    options: None,
-                },
-                runtime_mode: goat2_contracts::RuntimeMode::ApprovalRequired,
-                cwd: dir.to_string_lossy().into_owned(),
-            },
-            goat2_engine_api::McpEndpoint {
-                url: "http://127.0.0.1:4242/mcp".into(),
-                bearer_token: "goat-claude-tok-012345".into(),
-            },
-        )
+        ..mcp_spec(&dir, "thr-claude-usage", "claudeAgent", "claude-sonnet-4-5")
     };
 
     let mut handle = factory.start(spec).await.expect("start fake claude");
@@ -404,44 +435,17 @@ for line in sys.stdin:
 
     let mut options = ClaudeEngineOptions::default();
     options.launch.binary = fake_cli;
-    options
-        .launch
-        .env
-        .push(("ANTHROPIC_API_KEY".into(), String::new()));
-    options
-        .launch
-        .env
-        .push(("ANTHROPIC_AUTH_TOKEN".into(), String::new()));
+    clear_anthropic_auth(&mut options);
     let factory = ClaudeEngineFactory::new(options);
 
-    let target = ProviderTarget {
-        instance_id: ProviderInstanceId::new("claudeAgent"),
-        launch: None,
-        home: None,
-        shared_home: None,
-        server_url: None,
-        server_password: None,
-    };
+    let target = probe_target("claudeAgent");
     let spec = SessionSpec {
         instance: Some(target.clone()),
-        ..SessionSpec::new(
-            ThreadId::from("thr-claude-pre-probe"),
-            goat2_contracts::EngineConfig {
-                additional_workspace_roots: None,
-                interaction_mode: None,
-                provider_instance_id: ProviderInstanceId::new("claudeAgent"),
-                model_selection: goat2_contracts::ModelSelection {
-                    instance_id: ProviderInstanceId::new("claudeAgent"),
-                    model: "claude-sonnet-4-5".into(),
-                    options: None,
-                },
-                runtime_mode: goat2_contracts::RuntimeMode::ApprovalRequired,
-                cwd: dir.to_string_lossy().into_owned(),
-            },
-            goat2_engine_api::McpEndpoint {
-                url: "http://127.0.0.1:4242/mcp".into(),
-                bearer_token: "goat-claude-tok-012345".into(),
-            },
+        ..mcp_spec(
+            &dir,
+            "thr-claude-pre-probe",
+            "claudeAgent",
+            "claude-sonnet-4-5",
         )
     };
 
@@ -456,30 +460,7 @@ for line in sys.stdin:
     assert!(matches!(probe_out.usage, ProbeUsageUpdate::Snapshot(_)));
 
     // Trigger a sparse live five_hour rate_limit_event on the pre-existing session.
-    let settings = TurnSettings::new(
-        goat2_contracts::ModelSelection {
-            instance_id: ProviderInstanceId::new("claudeAgent"),
-            model: "claude-sonnet-4-5".into(),
-            options: None,
-        },
-        goat2_contracts::RuntimeMode::ApprovalRequired,
-    );
-    let _ = handle
-        .session
-        .start_turn(
-            vec![EngineInput {
-                authored_text: None,
-                authored_range: None,
-                source_range: None,
-                native_skills: None,
-                kind: goat2_engine_api::EngineInputKind::Prompt,
-                input_id: InputId::from("in-1"),
-                text: "ping".into(),
-                attachments: Vec::new(),
-            }],
-            &settings,
-        )
-        .await;
+    send_usage_ping(&handle, "in-1").await;
 
     let mut received = None;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
@@ -560,28 +541,10 @@ for line in sys.stdin:
         .launch
         .env
         .push(("ARGV_LOG".into(), argv_log.to_string_lossy().into_owned()));
-    options
-        .launch
-        .env
-        .push(("CLAUDE_CODE_USE_BEDROCK".into(), String::new()));
-    options
-        .launch
-        .env
-        .push(("CLAUDE_CODE_USE_VERTEX".into(), String::new()));
-    options
-        .launch
-        .env
-        .push(("CLAUDE_CODE_USE_FOUNDRY".into(), String::new()));
+    clear_cloud_providers(&mut options);
     let factory = ClaudeEngineFactory::new(options);
 
-    let target = ProviderTarget {
-        instance_id: ProviderInstanceId::new("claudeAgent-bedrock"),
-        launch: None,
-        home: None,
-        shared_home: None,
-        server_url: None,
-        server_password: None,
-    };
+    let target = probe_target("claudeAgent-bedrock");
     let probe_out = factory
         .probe_instance_full(&target, &ProbeOptions::default())
         .await
@@ -595,24 +558,11 @@ for line in sys.stdin:
 
     let spec = SessionSpec {
         instance: Some(target),
-        ..SessionSpec::new(
-            ThreadId::from("thr-claude-bedrock-route"),
-            goat2_contracts::EngineConfig {
-                additional_workspace_roots: None,
-                interaction_mode: None,
-                provider_instance_id: ProviderInstanceId::new("claudeAgent-bedrock"),
-                model_selection: goat2_contracts::ModelSelection {
-                    instance_id: ProviderInstanceId::new("claudeAgent-bedrock"),
-                    model: "claude-opus-4-6".into(),
-                    options: None,
-                },
-                runtime_mode: goat2_contracts::RuntimeMode::ApprovalRequired,
-                cwd: dir.to_string_lossy().into_owned(),
-            },
-            goat2_engine_api::McpEndpoint {
-                url: "http://127.0.0.1:4242/mcp".into(),
-                bearer_token: "goat-claude-tok-012345".into(),
-            },
+        ..mcp_spec(
+            &dir,
+            "thr-claude-bedrock-route",
+            "claudeAgent-bedrock",
+            "claude-opus-4-6",
         )
     };
 
@@ -701,28 +651,10 @@ for line in sys.stdin:
         .launch
         .env
         .push(("ARGV_LOG".into(), argv_log.to_string_lossy().into_owned()));
-    options
-        .launch
-        .env
-        .push(("CLAUDE_CODE_USE_BEDROCK".into(), String::new()));
-    options
-        .launch
-        .env
-        .push(("CLAUDE_CODE_USE_VERTEX".into(), String::new()));
-    options
-        .launch
-        .env
-        .push(("CLAUDE_CODE_USE_FOUNDRY".into(), String::new()));
+    clear_cloud_providers(&mut options);
     let factory = ClaudeEngineFactory::new(options);
 
-    let target = ProviderTarget {
-        instance_id: ProviderInstanceId::new("claudeAgent-bedrock-sticky"),
-        launch: None,
-        home: None,
-        shared_home: None,
-        server_url: None,
-        server_password: None,
-    };
+    let target = probe_target("claudeAgent-bedrock-sticky");
 
     // 1. Initial Bedrock probe caches `claude-opus-4-6 -> us.anthropic.claude-opus-4-6-v1`.
     std::fs::write(&mode_file, "bedrock").unwrap();
@@ -843,57 +775,14 @@ for line in sys.stdin:
         "PROBE_GATE".into(),
         gate_file.to_string_lossy().into_owned(),
     ));
-    options
-        .launch
-        .env
-        .push(("ANTHROPIC_API_KEY".into(), String::new()));
-    options
-        .launch
-        .env
-        .push(("ANTHROPIC_AUTH_TOKEN".into(), String::new()));
-    options
-        .launch
-        .env
-        .push(("CLAUDE_CODE_USE_BEDROCK".into(), String::new()));
-    options
-        .launch
-        .env
-        .push(("CLAUDE_CODE_USE_VERTEX".into(), String::new()));
-    options
-        .launch
-        .env
-        .push(("CLAUDE_CODE_USE_FOUNDRY".into(), String::new()));
+    clear_anthropic_auth(&mut options);
+    clear_cloud_providers(&mut options);
     let factory = ClaudeEngineFactory::new(options);
 
-    let target = ProviderTarget {
-        instance_id: ProviderInstanceId::new("claudeAgent"),
-        launch: None,
-        home: None,
-        shared_home: None,
-        server_url: None,
-        server_password: None,
-    };
+    let target = probe_target("claudeAgent");
     let spec = SessionSpec {
         instance: Some(target.clone()),
-        ..SessionSpec::new(
-            ThreadId::from("thr-claude-p2-1"),
-            goat2_contracts::EngineConfig {
-                additional_workspace_roots: None,
-                interaction_mode: None,
-                provider_instance_id: ProviderInstanceId::new("claudeAgent"),
-                model_selection: goat2_contracts::ModelSelection {
-                    instance_id: ProviderInstanceId::new("claudeAgent"),
-                    model: "claude-sonnet-4-5".into(),
-                    options: None,
-                },
-                runtime_mode: goat2_contracts::RuntimeMode::ApprovalRequired,
-                cwd: dir.to_string_lossy().into_owned(),
-            },
-            goat2_engine_api::McpEndpoint {
-                url: "http://127.0.0.1:4242/mcp".into(),
-                bearer_token: "goat-claude-tok-012345".into(),
-            },
-        )
+        ..mcp_spec(&dir, "thr-claude-p2-1", "claudeAgent", "claude-sonnet-4-5")
     };
 
     let mut handle = factory.start(spec).await.expect("start fake claude");
@@ -910,30 +799,7 @@ for line in sys.stdin:
     // Give probe_instance_full a moment to record probe_started_ms, then fire a live event.
     // discipline-allow: test-fixed-sleep moved unchanged from engine.rs
     tokio::time::sleep(Duration::from_millis(50)).await;
-    let settings = TurnSettings::new(
-        goat2_contracts::ModelSelection {
-            instance_id: ProviderInstanceId::new("claudeAgent"),
-            model: "claude-sonnet-4-5".into(),
-            options: None,
-        },
-        goat2_contracts::RuntimeMode::ApprovalRequired,
-    );
-    let _ = handle
-        .session
-        .start_turn(
-            vec![EngineInput {
-                authored_text: None,
-                authored_range: None,
-                source_range: None,
-                native_skills: None,
-                kind: goat2_engine_api::EngineInputKind::Prompt,
-                input_id: InputId::from("in-live"),
-                text: "ping".into(),
-                attachments: Vec::new(),
-            }],
-            &settings,
-        )
-        .await;
+    send_usage_ping(&handle, "in-live").await;
 
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     let mut saw_live = false;

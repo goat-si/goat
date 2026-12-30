@@ -55,6 +55,12 @@ fn write(path: &Path, text: &str) {
     std::fs::write(path, text).unwrap();
 }
 
+fn temp_root() -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    (dir, root)
+}
+
 fn service() -> Arc<FilesService> {
     FilesService::new(NotifyBackend::factory())
 }
@@ -102,8 +108,7 @@ mod search_tests {
     use std::path::Path;
 
     fn ws(files: &[(&str, &[u8])]) -> (tempfile::TempDir, String) {
-        let dir = tempfile::tempdir().unwrap();
-        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let (dir, root) = super::temp_root();
         // A git workspace: the listing (and so search) answers ignore questions as git does.
         assert!(
             goat2_host_testkit::git()
@@ -755,8 +760,7 @@ mod search_tests {
         );
         // Review on 0b8e879b3: the root itself is walked from "/" without links, so a folder above
         // it swapped for a link to another tree after the root was resolved is refused.
-        let base = tempfile::tempdir().unwrap();
-        let base = std::fs::canonicalize(base.path()).unwrap();
+        let (_dir, base) = super::temp_root();
         std::fs::create_dir_all(base.join("up/ws")).unwrap();
         let ws_root = base.join("up/ws");
         assert!(anchored::open_root(&ws_root).is_ok());
@@ -1214,8 +1218,7 @@ fn one_os_watch_per_open_folder_shared_by_tabs_and_none_when_closed() {
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn the_platform_watcher_reports_changes_in_open_folders_only() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let (_dir, root) = temp_root();
     std::fs::create_dir_all(root.join("src/closed")).unwrap();
     let svc = service();
     assert_eq!(svc.hub.watch_count(), 0);
@@ -1429,8 +1432,7 @@ fn an_ancestor_gitignore_edit_reaches_open_descendants() {
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn a_recreated_folder_is_watched_again() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let (_dir, root) = temp_root();
     std::fs::create_dir_all(root.join("src")).unwrap();
     let svc = service();
     let cwd = root.to_str().unwrap().to_owned();
@@ -1483,8 +1485,7 @@ async fn a_recreated_folder_is_watched_again() {
 #[tokio::test]
 async fn an_append_to_a_file_in_an_open_folder_is_reported_and_a_read_is_not() {
     use std::io::Write;
-    let dir = tempfile::tempdir().unwrap();
-    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let (_dir, root) = temp_root();
     std::fs::create_dir_all(root.join("docs")).unwrap();
     std::fs::write(root.join("docs/notes.md"), "one\n").unwrap();
     let svc = service();
@@ -1594,8 +1595,7 @@ fn parity_with_bom_config_include_and_inactive_worktree_config() {
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn a_folder_replaced_by_rename_is_watched_again_without_a_new_set() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let (_dir, root) = temp_root();
     std::fs::create_dir_all(root.join("src")).unwrap();
     std::fs::create_dir_all(root.join("incoming")).unwrap();
     let svc = service();
@@ -1692,8 +1692,7 @@ fn parity_with_bracket_classes_and_an_unclosed_bracket() {
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn the_only_watched_folder_deleted_and_made_again_is_watched_again() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let (_dir, root) = temp_root();
     std::fs::create_dir_all(root.join("src")).unwrap();
     let svc = service();
     let cwd = root.to_str().unwrap().to_owned();
@@ -1729,8 +1728,7 @@ async fn the_only_watched_folder_deleted_and_made_again_is_watched_again() {
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn open_folders_below_a_replaced_parent_are_watched_again() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let (_dir, root) = temp_root();
     std::fs::create_dir_all(root.join("parent/nested")).unwrap();
     std::fs::create_dir_all(root.join("incoming/nested")).unwrap();
     let svc = service();
@@ -1764,8 +1762,7 @@ async fn open_folders_below_a_replaced_parent_are_watched_again() {
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn a_watched_root_moved_by_an_unwatched_ancestor_is_watched_again() {
-    let dir = tempfile::tempdir().unwrap();
-    let base = std::fs::canonicalize(dir.path()).unwrap();
+    let (_dir, base) = temp_root();
     std::fs::create_dir_all(base.join("top/ws")).unwrap();
     let svc = service();
     let cwd = base.join("top/ws").to_str().unwrap().to_owned();
@@ -1836,8 +1833,7 @@ mod file_io_tests {
     const B: usize = 8 * 1024 * 1024 - 80 * 1024;
 
     fn ws() -> (tempfile::TempDir, String) {
-        let dir = tempfile::tempdir().unwrap();
-        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let (dir, root) = super::temp_root();
         let cwd = root.to_str().unwrap().to_owned();
         (dir, cwd)
     }
@@ -2666,8 +2662,7 @@ mod anchored_list_tests {
 
     #[test]
     fn entries_come_from_the_held_folder_and_a_swapped_root_is_refused() {
-        let base = tempfile::tempdir().unwrap();
-        let base = std::fs::canonicalize(base.path()).unwrap();
+        let (_dir, base) = super::temp_root();
         let root = base.join("ws");
         std::fs::create_dir_all(root.join("src")).unwrap();
         std::fs::write(root.join("a.txt"), "").unwrap();
@@ -2706,8 +2701,7 @@ mod anchored_list_tests {
     /// returned the outside folder's names and passed the recheck.
     #[test]
     fn a_parent_swapped_and_restored_around_the_read_is_refused() {
-        let base = tempfile::tempdir().unwrap();
-        let base = std::fs::canonicalize(base.path()).unwrap();
+        let (_dir, base) = super::temp_root();
         let root = base.join("ws");
         std::fs::create_dir_all(root.join("a/b")).unwrap();
         std::fs::write(root.join("a/b/mine.txt"), "").unwrap();
@@ -2769,8 +2763,7 @@ mod anchored_list_tests {
         use super::{file_io, file_io::FileFailure};
         use std::os::unix::fs::PermissionsExt;
         const B: usize = 4 * 1024 * 1024;
-        let base = tempfile::tempdir().unwrap();
-        let base = std::fs::canonicalize(base.path()).unwrap();
+        let (_dir, base) = super::temp_root();
         let repo = base.join("repo");
         let outside = base.join("outside");
         let internal = base.join("goat2-data");
@@ -2958,8 +2951,7 @@ mod anchored_list_tests {
         use super::service;
         use goat2_contracts::WorkspaceEntryKind;
         use std::os::unix::fs::PermissionsExt;
-        let base = tempfile::tempdir().unwrap();
-        let base = std::fs::canonicalize(base.path()).unwrap();
+        let (_dir, base) = super::temp_root();
         let repo = base.join("repo");
         let skill_dir = base.join("skills/aside-jun");
         let refs_dir = skill_dir.join("references");
@@ -3276,8 +3268,7 @@ mod s4b_host_cross_platform_tests {
 
     #[test]
     fn outside_repo_listing_and_guards_work_cross_platform() {
-        let base = tempfile::tempdir().unwrap();
-        let base = std::fs::canonicalize(base.path()).unwrap();
+        let (_dir, base) = super::temp_root();
         let repo = base.join("repo");
         let outside = base.join("outside-folder");
         let internal = base.join("goat2-data");
@@ -3388,8 +3379,7 @@ mod s4b_host_cross_platform_tests {
         use crate::files::policy::ThreadInternalScope;
         const B: usize = 8 * 1024 * 1024 - 80 * 1024;
 
-        let dir = tempfile::tempdir().unwrap();
-        let base = std::fs::canonicalize(dir.path()).unwrap();
+        let (_dir, base) = super::temp_root();
         let repo = base.join("repo");
         let gestalt = base.join(".gestalt");
         let sibling = base.join("iosforge");
@@ -3435,113 +3425,26 @@ mod s4b_host_cross_platform_tests {
         // Positive reads: in-workspace `.env`, `.gestalt/doc.md`, sibling doc, `.env.example`,
         // external file symlink, global user-readable internal (`skills/`, `memory/`),
         // and requesting thread's own `artifacts/`.
-        assert_eq!(
-            file_io::read_with_scope(cwd, ".env", false, None, Some(&internal), Some(&scope_a), B)
-                .unwrap()
-                .contents,
-            "LOCAL_DEV=1"
-        );
-        assert_eq!(
-            file_io::read_with_scope(
-                cwd,
-                gestalt.join("doc.md").to_str().unwrap(),
-                false,
-                None,
-                Some(&internal),
-                Some(&scope_a),
-                B
-            )
-            .unwrap()
-            .contents,
-            "# Gestalt Doc"
-        );
-        assert_eq!(
-            file_io::read_with_scope(
-                cwd,
-                sibling.join("notes.md").to_str().unwrap(),
-                false,
-                None,
-                Some(&internal),
-                Some(&scope_a),
-                B
-            )
-            .unwrap()
-            .contents,
-            "# Sibling Doc"
-        );
-        assert_eq!(
-            file_io::read_with_scope(
-                cwd,
-                sibling.join(".env.example").to_str().unwrap(),
-                false,
-                None,
-                Some(&internal),
-                Some(&scope_a),
-                B
-            )
-            .unwrap()
-            .contents,
-            "EXAMPLE=1"
-        );
-        assert_eq!(
-            file_io::read_with_scope(
-                cwd,
-                "ext-doc.md",
-                false,
-                None,
-                Some(&internal),
-                Some(&scope_a),
-                B
-            )
-            .unwrap()
-            .contents,
-            "# Sibling Doc"
-        );
-        assert_eq!(
-            file_io::read_with_scope(
-                cwd,
-                internal.join("skills/dev/SKILL.md").to_str().unwrap(),
-                false,
-                None,
-                Some(&internal),
-                Some(&scope_a),
-                B
-            )
-            .unwrap()
-            .contents,
-            "# Skill"
-        );
-        assert_eq!(
-            file_io::read_with_scope(
-                cwd,
-                internal.join("memory/USER.md").to_str().unwrap(),
-                false,
-                None,
-                Some(&internal),
-                Some(&scope_a),
-                B
-            )
-            .unwrap()
-            .contents,
-            "# Memory"
-        );
-        assert_eq!(
-            file_io::read_with_scope(
-                cwd,
-                internal
-                    .join("threads/thr-a/artifacts/plan.md")
-                    .to_str()
-                    .unwrap(),
-                false,
-                None,
-                Some(&internal),
-                Some(&scope_a),
-                B
-            )
-            .unwrap()
-            .contents,
-            "# Plan A"
-        );
+        let read = |path: &str| {
+            file_io::read_with_scope(cwd, path, false, None, Some(&internal), Some(&scope_a), B)
+        };
+        for (path, expected) in [
+            (std::path::PathBuf::from(".env"), "LOCAL_DEV=1"),
+            (gestalt.join("doc.md"), "# Gestalt Doc"),
+            (sibling.join("notes.md"), "# Sibling Doc"),
+            (sibling.join(".env.example"), "EXAMPLE=1"),
+            ("ext-doc.md".into(), "# Sibling Doc"),
+            (internal.join("skills/dev/SKILL.md"), "# Skill"),
+            (internal.join("memory/USER.md"), "# Memory"),
+            (internal.join("threads/thr-a/artifacts/plan.md"), "# Plan A"),
+        ] {
+            assert_eq!(
+                read(path.to_str().unwrap()).unwrap().contents,
+                expected,
+                "{}",
+                path.display()
+            );
+        }
 
         // Security negatives: `.ssh`, `.aws`, external `.env`, symlink-to-secret, `/etc/shadow`
         // ALL fail with `SensitivePathBlocked` (same error whether existing or missing).
@@ -3554,16 +3457,7 @@ mod s4b_host_cross_platform_tests {
             "/etc/shadow".to_owned(),
         ] {
             assert_eq!(
-                file_io::read_with_scope(
-                    cwd,
-                    &secret,
-                    false,
-                    None,
-                    Some(&internal),
-                    Some(&scope_a),
-                    B
-                )
-                .unwrap_err(),
+                read(&secret).unwrap_err(),
                 FileFailure::SensitivePathBlocked,
                 "must fail closed as SensitivePathBlocked: {secret}"
             );
@@ -3577,16 +3471,7 @@ mod s4b_host_cross_platform_tests {
             internal.join("threads/thr-a/artifacts/../card.json"),
         ] {
             assert_eq!(
-                file_io::read_with_scope(
-                    cwd,
-                    blocked_internal.to_str().unwrap(),
-                    false,
-                    None,
-                    Some(&internal),
-                    Some(&scope_a),
-                    B
-                )
-                .unwrap_err(),
+                read(blocked_internal.to_str().unwrap()).unwrap_err(),
                 FileFailure::WorkspacePathOutsideRoot,
                 "must fail closed as WorkspacePathOutsideRoot: {}",
                 blocked_internal.display()
@@ -3630,8 +3515,7 @@ mod s4b_host_cross_platform_tests {
         use crate::files::file_io::FileFailure;
         use std::fs;
 
-        let dir = tempfile::tempdir().unwrap();
-        let base = fs::canonicalize(dir.path()).unwrap();
+        let (_dir, base) = super::temp_root();
         let repo = base.join("repo");
         let ssh = base.join(".ssh");
         fs::create_dir_all(&repo).unwrap();
@@ -3660,8 +3544,7 @@ mod s4b_host_cross_platform_tests {
         use goat2_contracts::{AgentSurfaceErrorCode, WorkspaceEntryKind};
 
         const B: usize = 1024 * 1024;
-        let dir = tempfile::tempdir().unwrap();
-        let base = std::fs::canonicalize(dir.path()).unwrap();
+        let (_dir, base) = super::temp_root();
         let repo = base.join("workspace");
         let switched_root = base.join("other-project");
         let sibling = base.join("sibling");

@@ -16,7 +16,7 @@ import { HostClient } from '../host/client'
 import { memoryStorage } from '../host/outbox'
 import { demoWorld } from '../host/demoWorld'
 import { FakeHost } from '../host/fakeHost'
-import { withOwnerLoad } from '../host/demoOwnerLoad'
+import { withOwnerLoad } from '../test/demoOwnerLoad'
 import { UiStore } from '../ui-state/uiState'
 import { applyPreviewDesktopState, openGoat2BrowserTab, removeGoat2BrowserTabs } from '../previewStateStore'
 

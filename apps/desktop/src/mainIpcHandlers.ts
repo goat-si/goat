@@ -11,7 +11,7 @@ import {
   validateOpenFilePath,
   type DesktopRendererDeepLink,
 } from "./app/deepLinks.ts";
-import { setDesktopUiStrings } from "./i18n/desktopText.ts";
+import { desktopUiStringsVersion, setDesktopUiStrings } from "./i18n/desktopText.ts";
 import { IPC_CHANNELS } from "./ipcChannels.ts";
 import type { NotificationIpcMain } from "./notifications/desktopNotificationIpc.ts";
 import type { BrowserPermissionResponseDecision } from "./preview/BrowserPermissions.ts";
@@ -48,16 +48,13 @@ export interface MainIpcBindings {
     isLoaded(win: Electron.BrowserWindow): boolean;
     load(win: Electron.BrowserWindow, url?: string): void;
   };
-  /** P15: how main builds its windows, for the thread popouts (window/threadPopouts.ts). */
   readonly threadPopoutWindow: ThreadPopoutWindowOptions;
   readonly revealReturn: (win: Electron.BrowserWindow) => void;
   readonly reveal: (win: Electron.BrowserWindow) => void;
-  /** Part 4-2 2.9c: leaves every tab's and the window page's HTML fullscreen; OS fullscreen stays (window/fullscreenExit.ts). */
   readonly exitFullscreen: (win: Electron.BrowserWindow | undefined) => void;
   readonly subsystemsInstalled: () => boolean;
   readonly applicationUrl: string;
   readonly appUserModelId: string;
-  /** The app icon file for Linux notifications, when the package has one. */
   readonly notificationIcon: string | undefined;
 }
 
@@ -68,7 +65,6 @@ export function createMainIpcHandlers(b: MainIpcBindings) {
     const win = trusted ? BrowserWindow.fromWebContents(event.sender) : null;
     return handleSecretCapture(secretCaptureGuard, trusted, win, payload, process.platform);
   };
-  // Loaded on first use so the clipboard module stays out of the boot chunk.
   const voiceStealthClipboardWrite = async (event: Electron.IpcMainInvokeEvent, payload: unknown) => {
     if (!b.trustedInvoke(event)) throw new Error("Untrusted IPC sender.");
     const mod = await import("./voice/stealthPasteboard.ts");
@@ -77,7 +73,9 @@ export function createMainIpcHandlers(b: MainIpcBindings) {
     return mod.copyDictationWithElectron(request);
   };
   const onUiStrings = (event: Electron.IpcMainEvent, payload: unknown) => {
-    if (!b.trustedInvoke(event) || !setDesktopUiStrings(payload)) return;
+    if (!b.trustedInvoke(event)) return;
+    const before = desktopUiStringsVersion();
+    if (!setDesktopUiStrings(payload) || desktopUiStringsVersion() === before) return;
     b.refreshApplicationMenu();
     b.syncTrayComputerUseFromSafety();
     b.desktopTray()?.refresh();
@@ -168,15 +166,12 @@ export function createMainIpcHandlers(b: MainIpcBindings) {
     if (!b.trustedInvoke(event)) throw new Error("Untrusted IPC sender.");
     return b.permissionDock().listPending();
   };
-  // A notification click brings the window forward (v1 desktopBridge.revealWindow, ipc/methods/window.ts:399-414 @
-  // 916b5ccc1b2: only the asking window).
   const revealWindowIpc = (event: Electron.IpcMainInvokeEvent) => {
     if (!b.trustedInvoke(event)) return;
     const win = BrowserWindow.fromWebContents(event.sender);
     if (win && !win.isDestroyed()) b.revealReturn(win);
   };
 
-  // P15 thread popouts (window/threadPopoutWindow.ts): built on the first request, from the subsystems chunk.
   let threadPopouts: ThreadPopouts | undefined;
   const popouts = (): ThreadPopouts =>
     (threadPopouts ??= b.lazy().installThreadPopouts({
@@ -197,15 +192,12 @@ export function createMainIpcHandlers(b: MainIpcBindings) {
         if (contents !== undefined && !contents.isDestroyed() && b.isAppUrl(contents.getURL())) contents.send(IPC_CHANNELS.THREAD_POPOUT_CLOSED, ref);
       },
     }));
-  /** Opens a thread in its own window, or focuses the one it has; past the cap the renderer is told so. */
   const openThreadPopout = (event: Electron.IpcMainInvokeEvent, payload: unknown) => {
     if (!b.trustedInvoke(event)) throw new Error("Untrusted IPC sender.");
     const request = b.lazy().parseThreadPopoutRequest(payload);
     if (request === null) throw new Error("Invalid thread popout request.");
     return popouts().open(request);
   };
-  /** Closes a thread's popout; with dock, shows the thread in the main window (also for a thread with no popout), and with
-   * keepOpen the popout stays (a tab clicked in it opens over there). */
   const closeThreadPopout = (event: Electron.IpcMainInvokeEvent, payload: unknown) => {
     if (!b.trustedInvoke(event)) throw new Error("Untrusted IPC sender.");
     const ref = b.lazy().parseThreadPopoutRef(payload);
@@ -225,17 +217,17 @@ export function createMainIpcHandlers(b: MainIpcBindings) {
     ipcMain.handle(IPC_CHANNELS.THREAD_POPOUT_OPEN, (event, payload) => openThreadPopout(event, payload));
     ipcMain.handle(IPC_CHANNELS.THREAD_POPOUT_CLOSE, (event, payload) => closeThreadPopout(event, payload));
     ipcMain.handle(IPC_CHANNELS.THREAD_POPOUT_LIST, (event) => listThreadPopouts(event));
-    // The page left a View menu zoom to its window (window/panelZoomPreload.ts).
     ipcMain.on(IPC_CHANNELS.ZOOM_WINDOW, (event, value: unknown) => {
       const direction = parseZoomDirection(value);
       const win = direction !== null && b.trustedInvoke(event) ? BrowserWindow.fromWebContents(event.sender) : null;
       if (direction !== null && win !== null) b.threadPopoutWindow.zoom(direction, win);
     });
   };
-  // The dock / taskbar badge (v1 ipc/methods/notificationBadge.ts:10-47: same payload checks, a PNG overlay on Windows,
-  // the badge count elsewhere). GOAT 2 shows the inbox count (PRD part6/health.md 알림 "배지 숫자 = 인박스 숫자"), so it is
-  // not cleared while a window has focus as v1's unseen-notification count was.
+  // Badge reflects inbox count (not cleared on focus); Windows uses a taskbar PNG overlay.
   const BADGE_IMAGE = /^data:image\/png;base64,[a-z0-9+/]+={0,2}$/i;
+  let lastBadgeCount: number | null = null;
+  let lastBadgePng: string | null = null;
+  let badgeAppliedWindows = new WeakSet<Electron.BrowserWindow>();
   const setNotificationBadge = (event: Electron.IpcMainInvokeEvent, badge: unknown) => {
     if (!b.trustedInvoke(event)) return;
     const { count, image } = (typeof badge === "object" && badge !== null ? badge : {}) as { count?: unknown; image?: unknown };
@@ -243,19 +235,33 @@ export function createMainIpcHandlers(b: MainIpcBindings) {
     const png = typeof image === "string" && image.length <= 16_384 && BADGE_IMAGE.test(image) ? image : null;
     try {
       if (process.platform === "win32") {
+        const unchanged = lastBadgeCount === count && lastBadgePng === png;
+        const targets = unchanged
+          ? b.liveAppWindows().filter((win) => !badgeAppliedWindows.has(win))
+          : b.liveAppWindows();
+        if (targets.length === 0) return;
         const overlay = count > 0 && png ? nativeImage.createFromDataURL(png) : null;
-        for (const win of b.liveAppWindows()) {
-          win.setOverlayIcon(overlay?.isEmpty() ? null : overlay, count > 0 ? `${count} waiting on you` : "");
+        const effective = overlay?.isEmpty() ? null : overlay;
+        const description = count > 0 ? `${count} waiting on you` : "";
+        if (!unchanged) {
+          lastBadgeCount = count;
+          lastBadgePng = png;
+          badgeAppliedWindows = new WeakSet<Electron.BrowserWindow>();
+        }
+        for (const win of targets) {
+          win.setOverlayIcon(effective, description);
+          badgeAppliedWindows.add(win);
         }
       } else {
+        if (lastBadgeCount === count) return;
         app.setBadgeCount(count);
+        lastBadgeCount = count;
       }
     } catch (error) {
       b.log(`notification badge not set: ${String(error)}`);
     }
   };
 
-  // External editor / Finder launcher, folder picker, file drag, powerSaveBlocker, and deep-link/open-file bridges.
   const MAX_QUEUED_EVENTS = 32;
   const pendingDeepLinks: DesktopRendererDeepLink[] = [];
   const pendingOpenFiles: string[] = [];
@@ -460,11 +466,10 @@ export function createMainIpcHandlers(b: MainIpcBindings) {
   const shouldRevealExisting = (win: Electron.BrowserWindow | undefined): win is Electron.BrowserWindow =>
     win !== undefined && !win.isDestroyed() && (win.isVisible() || win.isMinimized() || b.isHiddenBackgroundWindow?.(win) === true);
 
-  /** A thread or settings link for the main window's page; queued until that page listens (a cold start included). */
   function deliverDeepLink(link: DesktopRendererDeepLink): void {
     const existingWin = b.mainWindow();
     const win = existingWin ?? (b.subsystemsInstalled() ? b.createWindow() : undefined);
-    // Only reveal an already-created window that has painted (or a hidden background window); a fresh cold-start window reveals on ready-to-show.
+    // Cold-start windows reveal on ready-to-show; only reveal already-visible, minimized, or background windows here.
     if (shouldRevealExisting(existingWin)) b.reveal(existingWin);
     if (win !== undefined && !win.isDestroyed() && b.isAppUrl(win.webContents.getURL()) && deepLinkReadyContents.has(win.webContents)) {
       win.webContents.send(IPC_CHANNELS.DEEP_LINK, link);
@@ -489,10 +494,8 @@ export function createMainIpcHandlers(b: MainIpcBindings) {
     return true;
   }
 
-  /** v1 DesktopClerk resumeProviderAuth pattern: a link to the app's own origin opens in the main window. */
   function openAppLink(url: string | undefined): boolean {
     if (url === undefined || !b.isAppUrl(url)) return false;
-    // Part 4-2 2.9c: an accepted app link is never shown behind a page in HTML fullscreen.
     b.exitFullscreen(b.mainWindow());
     const win = b.mainWindow();
     if (win === undefined || !b.windowLoader().isLoaded(win)) {
@@ -506,11 +509,9 @@ export function createMainIpcHandlers(b: MainIpcBindings) {
   }
 
   function openIncomingUrl(url: string | undefined): boolean {
-    // Part 4-2 2.9c: every GOAT link leaves HTML fullscreen first, goat:// too (GOAT 1's, which this app never takes);
-    // the popout dock path (closeThreadPopout) delivers its link without it.
+    // Exit HTML fullscreen before handling any incoming GOAT deep link.
     if (isGoatDeepLinkSchemeUrl(url)) b.exitFullscreen(b.mainWindow());
     const classified = classifyIncomingDeepLink(url, b.applicationUrl);
-    // #5665: every received link is logged (scheme, host and decision only), so "nothing happened" can be diagnosed.
     const line = describeIncomingDeepLink(url, classified, b.applicationUrl);
     if (line !== null) b.log(line);
     if (classified === null) return false;
@@ -521,7 +522,6 @@ export function createMainIpcHandlers(b: MainIpcBindings) {
       return true;
     }
     if (classified.kind === "thread") {
-      // P15: a link to a thread that is popped out brings its popout forward.
       const openKey =
         classified.machineId === undefined ? classified.threadId : b.lazy().threadOpenKey({ threadId: classified.threadId, machineId: classified.machineId });
       if (threadPopouts?.focusThread(openKey, b.exitFullscreen) === true) return true;
@@ -529,7 +529,6 @@ export function createMainIpcHandlers(b: MainIpcBindings) {
       return true;
     }
     if (classified.kind === "settings") {
-      // #5621: Settings opens in the main window's page, also when the link started the app.
       deliverDeepLink(classified);
       return true;
     }
@@ -552,17 +551,8 @@ export function createMainIpcHandlers(b: MainIpcBindings) {
     return false;
   }
 
-  /**
-   * Builds the lazily loaded subsystems in the order main.ts built them at load before SB-02. Runs once, in whenReady,
-   * before the tray, the menu and the first window: the updater, snapshot, passkey and browser installers register their
-   * IPC handlers here, so they exist before any renderer can call them.
-   */
-
-  // The dock/taskbar badge and the N-2 main-process notification service (retained OS notifications, dismissed across
-  // devices, clicks replayed after a reload).
   const installNotificationIpc = (ipcMain: IpcMain) => {
     ipcMain.handle(IPC_CHANNELS.SET_NOTIFICATION_BADGE, (event, badge) => setNotificationBadge(event, badge));
-    // The service loads in its own chunk (the boot chunk has a byte budget); the handlers wait for it.
     const listeners = new Map<string, (event: never, payload?: unknown) => unknown>();
     const collect: NotificationIpcMain = { handle: (channel, l) => listeners.set(channel, l), on: (channel, l) => listeners.set(channel, l) };
     const loaded = import("./notifications/desktopNotificationIpc.ts").then(({ installDesktopNotificationIpc, electronNotificationOptions }) =>
@@ -642,7 +632,6 @@ export function createMainIpcHandlers(b: MainIpcBindings) {
     closeThreadPopouts: () => threadPopouts?.closeAll(),
     keepOnTop: { state: () => threadPopouts?.keepOnTop.state() ?? { checked: false, enabled: false }, toggle: () => threadPopouts?.keepOnTop.toggle() },
     threadPopoutsMainWindowChanged: () => threadPopouts?.mainWindowChanged(),
-    /** The app window in front, a thread popout or else the main window: the View menu's reload, devtools and zoom act on it. */
     frontAppWindow: (): Electron.BrowserWindow | undefined => {
       const focused = BrowserWindow.getFocusedWindow();
       return focused !== null && !focused.isDestroyed() && threadPopouts?.isPopout(focused) === true ? focused : b.mainWindow();

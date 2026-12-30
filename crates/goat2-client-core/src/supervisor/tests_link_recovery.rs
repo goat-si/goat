@@ -1,13 +1,7 @@
 //! Wake, path change, probes and replacement dials, on a virtual clock.
 
+use super::*;
 use crate::contracts::AppLifecyclePhase;
-
-use super::{
-    CatalogHostInput, ConnectionStatus, ConnectionSupervisor, DrainState, GovernorHostState,
-    HostRole, LinkPhase, MachineConnectionKind, PEN_OVER_CAP_BACKOFF_MS, PeerReachability,
-    RouteCandidate, RouteKind, RoutePreference, SocketEventDisposition, SocketEvictionReason,
-    SupervisorCommand,
-};
 
 pub(super) fn host(id: &str) -> CatalogHostInput {
     CatalogHostInput {
@@ -53,6 +47,48 @@ fn connect(sup: &mut ConnectionSupervisor, id: &str, at: u64) -> String {
     );
     let _ = sup.take_commands();
     socket
+}
+
+/// A dial of "home" that began at 1 000.
+fn dialing() -> (ConnectionSupervisor, String) {
+    let mut sup = ConnectionSupervisor::with_default_config();
+    sup.upsert_host(host("home")).expect("host");
+    let dial = sup.request_connect("home", vec![], 1_000).expect("dial");
+    (sup, dial[0].clone())
+}
+
+/// [connected] at 1 000 and a path change at 5 000, with the replacement it dialed.
+fn replacing() -> (ConnectionSupervisor, String, String) {
+    let (mut sup, socket) = connected(1_000);
+    sup.on_network_path_change(5_000);
+    let replacement = dials(&sup.take_commands())[0].0.clone();
+    (sup, socket, replacement)
+}
+
+/// The check of [replacing] ends in silence.
+fn run_out(sup: &mut ConnectionSupervisor, socket: &str) {
+    sup.on_inbound_progress("home", socket, 7_500, false, 8_500);
+    sup.tick(8_500);
+}
+
+fn dial(sup: &mut ConnectionSupervisor, id: &str, via: Vec<RouteCandidate>, at: u64) -> String {
+    sup.request_connect(id, via, at).expect("dial").remove(0)
+}
+
+fn assert_closes(sup: &mut ConnectionSupervisor, socket: &str, reason: SocketEvictionReason) {
+    assert_eq!(closes(&sup.take_commands()), [(socket.into(), reason)]);
+}
+
+fn phase(sup: &ConnectionSupervisor, now_ms: u64) -> LinkPhase {
+    sup.link_health("home", now_ms).expect("health").phase
+}
+
+fn is_up(sup: &ConnectionSupervisor) -> bool {
+    sup.connection_status("home") == ConnectionStatus::Connected
+}
+
+fn is_reconnecting(sup: &ConnectionSupervisor) -> bool {
+    sup.connection_status("home") == ConnectionStatus::Reconnecting
 }
 
 /// Without the replacement switch, as an app that tracks one socket per host runs.
@@ -125,13 +161,10 @@ fn is_ping(c: &SupervisorCommand) -> bool {
 }
 
 fn is_timeout(c: &SupervisorCommand) -> bool {
-    matches!(
-        c,
-        SupervisorCommand::CloseSocket {
-            reason: SocketEvictionReason::KeepaliveTimeout,
-            ..
-        }
-    )
+    let close = closes(std::slice::from_ref(c));
+    close
+        .iter()
+        .any(|(_, why)| *why == SocketEvictionReason::KeepaliveTimeout)
 }
 
 fn is_dial(c: &SupervisorCommand) -> bool {
@@ -173,18 +206,10 @@ fn a_second_silent_socket_in_a_row_gets_twice_the_time_and_an_answer_resets_it()
     let ping = up + 10_000;
     let _ = sup.take_commands();
     sup.tick(ping);
-    for (when, open) in [
-        (ping + 3_500, true),
-        (ping + 6_999, true),
-        (ping + 7_000, false),
-    ] {
+    for when in [ping + 3_500, ping + 6_999, ping + 7_000] {
         sup.on_inbound_progress("home", &next, when - up, false, when);
         sup.tick(when);
-        assert_eq!(
-            sup.connection_status("home") == ConnectionStatus::Connected,
-            open,
-            "at {when}"
-        );
+        assert_eq!(is_up(&sup), when < ping + 7_000, "at {when}");
     }
 
     let (mut sup, socket) = connected(1_000);
@@ -193,10 +218,7 @@ fn a_second_silent_socket_in_a_row_gets_twice_the_time_and_an_answer_resets_it()
     sup.tick(21_050);
     sup.on_inbound_progress("home", &socket, 13_500, false, 24_550);
     sup.tick(24_550);
-    assert_eq!(
-        sup.connection_status("home"),
-        ConnectionStatus::Reconnecting
-    );
+    assert!(is_reconnecting(&sup));
 }
 
 #[test]
@@ -209,11 +231,7 @@ fn the_answer_time_follows_the_measured_round_trip() {
         sup.on_inbound_progress("home", &socket, when - 13_000, false, when);
         sup.set_parallel_replacement_enabled(false, when);
         sup.tick(when);
-        assert_eq!(
-            sup.connection_status("home") == ConnectionStatus::Connected,
-            open,
-            "2 s of round trip give 6 s, at {when}"
-        );
+        assert_eq!(is_up(&sup), open, "2 s of round trip give 6 s, at {when}");
     }
 }
 
@@ -245,7 +263,7 @@ fn a_wake_leaves_a_socket_that_answers_alone() {
     let _ = sup.take_commands();
     let seen = run(&mut sup, 65_080, 75_000, Some((&socket, 65_080)));
     assert!(seen.is_empty(), "{seen:?}");
-    assert_eq!(sup.connection_status("home"), ConnectionStatus::Connected);
+    assert!(is_up(&sup));
 }
 
 #[test]
@@ -275,7 +293,7 @@ fn a_deadline_from_before_the_sleep_does_not_close_the_socket_unasked() {
     let _ = sup.take_commands();
     sup.on_foreground_wake(71_000);
     sup.tick(71_000);
-    assert_eq!(sup.connection_status("home"), ConnectionStatus::Connected);
+    assert!(is_up(&sup));
     assert_eq!(probes(&sup.take_commands()), 1);
     let seen = run(&mut sup, 71_000, 80_000, Some((&socket, 1_000)));
     assert_eq!(at(&seen, is_timeout), 74_500);
@@ -303,23 +321,13 @@ fn the_lifecycle_call_and_the_wake_work_in_either_order() {
 
 #[test]
 fn a_frame_buffered_before_the_path_died_does_not_save_the_socket_or_stop_the_replacement() {
-    let (mut sup, socket) = connected(1_000);
-    sup.on_network_path_change(5_000);
-    let replacement = dials(&sup.take_commands())[0].0.clone();
+    let (mut sup, socket, replacement) = replacing();
     sup.on_socket_activity("home", &socket, 5_005);
     assert!(closes(&sup.take_commands()).is_empty(), "replacement stays");
-    assert_eq!(
-        sup.link_health("home", 5_005).expect("health").phase,
-        LinkPhase::Probing
-    );
-    assert_eq!(
-        sup.on_socket_connected("home", &replacement, None, 5_600),
-        SocketEventDisposition::Applied
-    );
-    assert_eq!(
-        closes(&sup.take_commands()),
-        vec![(socket, SocketEvictionReason::RaceLost)]
-    );
+    assert_eq!(phase(&sup, 5_005), LinkPhase::Probing);
+    let opened = sup.on_socket_connected("home", &replacement, None, 5_600);
+    assert_eq!(opened, SocketEventDisposition::Applied);
+    assert_closes(&mut sup, &socket, SocketEvictionReason::RaceLost);
 }
 
 #[test]
@@ -333,19 +341,12 @@ fn late_bytes_move_the_deadline_of_a_recovery_probe_once_and_a_dead_path_still_e
 
 #[test]
 fn only_a_pong_ends_a_recovery_probe_and_takes_the_replacement_back() {
-    let (mut sup, socket) = connected(1_000);
-    sup.on_network_path_change(5_000);
-    let replacement = dials(&sup.take_commands())[0].0.clone();
+    let (mut sup, socket, replacement) = replacing();
     // The app has dialed it.
     sup.on_keepalive_pong("home", &socket, 5_120);
-    assert_eq!(
-        closes(&sup.take_commands()),
-        vec![(replacement.clone(), SocketEvictionReason::RaceLost)]
-    );
-    assert_eq!(
-        sup.on_socket_connected("home", &replacement, None, 5_200),
-        SocketEventDisposition::StaleDropped
-    );
+    assert_closes(&mut sup, &replacement, SocketEvictionReason::RaceLost);
+    let opened = sup.on_socket_connected("home", &replacement, None, 5_200);
+    assert_eq!(opened, SocketEventDisposition::StaleDropped);
     assert_eq!(sup.active_socket_count(), 1);
     // The route is not on cooldown: the next path change may use it again.
     sup.on_network_path_change(9_000);
@@ -368,7 +369,7 @@ fn activity_in_the_same_millisecond_ends_a_routine_probe() {
     assert_eq!(probes(&sup.take_commands()), 1);
     sup.on_socket_activity("home", &socket, 70_000);
     sup.tick(80_000);
-    assert_eq!(sup.connection_status("home"), ConnectionStatus::Connected);
+    assert!(is_up(&sup));
 }
 
 #[test]
@@ -378,10 +379,7 @@ fn activity_from_before_the_ping_is_no_answer() {
     sup.tick(46_000);
     sup.on_socket_activity("home", &socket, 45_999);
     sup.tick(56_000);
-    assert_eq!(
-        sup.connection_status("home"),
-        ConnectionStatus::Reconnecting
-    );
+    assert!(is_reconnecting(&sup));
 }
 
 #[test]
@@ -389,17 +387,11 @@ fn an_early_close_needs_to_know_that_no_bytes_came() {
     let (mut sup, _) = connected_single(1_000);
     sup.on_foreground_wake(20_000);
     sup.tick(23_500);
-    assert_eq!(sup.connection_status("home"), ConnectionStatus::Connected);
-    assert_eq!(
-        sup.next_deadline_ms(23_500),
-        Some(30_000),
-        "10 s without it"
-    );
+    assert!(is_up(&sup));
+    let due = sup.next_deadline_ms(23_500);
+    assert_eq!(due, Some(30_000), "10 s without it");
     sup.tick(30_000);
-    assert_eq!(
-        sup.connection_status("home"),
-        ConnectionStatus::Reconnecting
-    );
+    assert!(is_reconnecting(&sup));
 }
 
 #[test]
@@ -412,11 +404,7 @@ fn a_slow_stream_is_never_cut() {
         now += 500;
         sup.on_inbound_progress("home", &socket, now % 1_500, false, now);
         sup.tick(now);
-        assert_eq!(
-            sup.connection_status("home"),
-            ConnectionStatus::Connected,
-            "at {now}"
-        );
+        assert!(is_up(&sup), "at {now}");
     }
 }
 
@@ -424,20 +412,84 @@ fn a_slow_stream_is_never_cut() {
 fn a_busy_uplink_gets_thirty_seconds() {
     let (mut sup, socket) = connected_single(1_000);
     sup.on_foreground_wake(20_000);
-    for (when, open) in [
-        (23_500, true),
-        (30_000, true),
-        (49_999, true),
-        (50_000, false),
-    ] {
+    for when in [23_500, 30_000, 49_999, 50_000] {
         sup.on_inbound_progress("home", &socket, when - 1_000, true, when);
         sup.tick(when);
-        assert_eq!(
-            sup.connection_status("home") == ConnectionStatus::Connected,
-            open,
-            "at {when}"
-        );
+        assert_eq!(is_up(&sup), when < 50_000, "at {when}");
     }
+}
+
+/// How long a check may stay without its answer, whatever else arrives.
+const ANSWER_LIMIT: u64 = 180_000;
+
+#[test]
+fn frames_that_answer_nothing_never_carry_a_check_past_its_limit() {
+    for case in ["wakes", "failed leg", "taken over", "answered"] {
+        let (mut sup, socket) = connected(1_000);
+        sup.set_parallel_replacement_enabled(case == "failed leg", 1_000);
+        let start = if case == "taken over" { 11_000 } else { 20_000 };
+        if case == "failed leg" {
+            sup.on_network_path_change(start);
+            let leg = dials(&sup.take_commands())[0].0.clone();
+            sup.on_socket_closed("home", &leg, Some(1006), "refused".into(), 20_300);
+        } else if case == "taken over" {
+            sup.tick(start);
+        } else {
+            sup.on_foreground_wake(start);
+        }
+        let _ = sup.take_commands();
+        let limit = start + ANSWER_LIMIT;
+        for now in (start + 1_000..limit).step_by(1_000) {
+            sup.on_inbound_progress("home", &socket, 0, false, now);
+            if ["wakes", "taken over"].contains(&case) && now % 40_000 == 0 {
+                sup.on_foreground_wake(now);
+                sup.on_network_path_change(now + 1);
+            }
+            sup.tick(now + 1);
+            assert!(is_up(&sup), "{case} at {now}");
+        }
+        let answered = case == "answered";
+        if answered {
+            sup.on_keepalive_pong("home", &socket, limit - 1);
+        }
+        sup.on_inbound_progress("home", &socket, 0, false, limit);
+        let _ = sup.take_commands();
+        sup.tick(limit);
+        assert_eq!(
+            sup.take_commands().iter().any(is_timeout),
+            !answered,
+            "{case}"
+        );
+        assert_eq!(is_up(&sup), answered, "{case}");
+        let after = run(&mut sup, limit, limit + 1_000, None);
+        assert_eq!(after.iter().any(|(_, c)| is_dial(c)), !answered, "{case}");
+    }
+}
+
+#[test]
+fn silence_then_frames_then_a_wake_keep_the_first_limit_and_one_grace() {
+    let (mut sup, socket) = connected(1_000);
+    sup.on_network_path_change(20_000);
+    for now in (24_000..20_000 + ANSWER_LIMIT + 10_000).step_by(5_000) {
+        sup.on_inbound_progress("home", &socket, 4_000, false, now);
+        sup.tick(now);
+        assert!(is_up(&sup), "the replacement is on its way at {now}");
+        sup.on_inbound_progress("home", &socket, 0, false, now + 500);
+        sup.on_foreground_wake(now + 900);
+    }
+    sup.tick(20_000 + ANSWER_LIMIT + 10_000);
+    assert!(is_reconnecting(&sup));
+}
+
+#[test]
+fn an_app_that_was_frozen_past_the_limit_asks_again() {
+    let (mut sup, socket) = connected_single(1_000);
+    sup.on_foreground_wake(20_000);
+    sup.on_inbound_progress("home", &socket, 0, false, 900_000);
+    sup.on_foreground_wake(900_000);
+    sup.tick(900_000);
+    assert!(is_up(&sup));
+    assert_eq!(probes(&sup.take_commands()), 2);
 }
 
 // ---- 3. Path change ----
@@ -445,10 +497,7 @@ fn a_busy_uplink_gets_thirty_seconds() {
 fn open_circuit(sup: &mut ConnectionSupervisor, id: &str) -> u64 {
     sup.upsert_host(host(id)).expect("host");
     let mut now = 1_000;
-    let mut socket = sup
-        .request_connect(id, vec![], now)
-        .expect("dial")
-        .remove(0);
+    let mut socket = dial(sup, id, vec![], now);
     for _ in 0..10 {
         sup.on_socket_closed(id, &socket, Some(1006), "down".into(), now);
         let _ = sup.take_commands();
@@ -538,12 +587,7 @@ fn a_path_change_brings_an_offline_supervisor_back() {
 #[test]
 fn a_dial_on_the_old_path_is_replaced_at_half_a_second_of_age() {
     for (age, at_once) in [(500, 1), (499, 0)] {
-        let mut sup = ConnectionSupervisor::with_default_config();
-        sup.upsert_host(host("home")).expect("host");
-        let old = sup
-            .request_connect("home", vec![], 1_000)
-            .expect("dial")
-            .remove(0);
+        let (mut sup, old) = dialing();
         let _ = sup.take_commands();
         let report = sup.on_network_path_change(1_000 + age);
         assert_eq!(report.dials_restarted, at_once, "age {age}");
@@ -565,12 +609,7 @@ fn a_dial_on_the_old_path_is_replaced_at_half_a_second_of_age() {
 
 #[test]
 fn a_young_dial_that_connected_is_not_replaced() {
-    let mut sup = ConnectionSupervisor::with_default_config();
-    sup.upsert_host(host("home")).expect("host");
-    let old = sup
-        .request_connect("home", vec![], 1_000)
-        .expect("dial")
-        .remove(0);
+    let (mut sup, old) = dialing();
     sup.on_network_path_change(1_200);
     sup.on_socket_connected("home", &old, None, 1_400);
     let _ = sup.take_commands();
@@ -605,16 +644,10 @@ fn hysteresis_does_not_protect_a_socket_under_a_recovery_probe() {
         let (mut sup, socket) = connected_single(1_000);
         sup.on_foreground_wake(3_000);
         let _ = sup.take_commands();
-        let next = sup
-            .request_connect("home", route.into_iter().collect(), 3_100)
-            .expect("the app dials beside it")
-            .remove(0);
+        let next = dial(&mut sup, "home", route.into_iter().collect(), 3_100);
         let _ = sup.take_commands();
         sup.on_socket_connected("home", &next, None, 3_200);
-        assert_eq!(
-            closes(&sup.take_commands()),
-            vec![(socket, SocketEvictionReason::RaceLost)]
-        );
+        assert_closes(&mut sup, &socket, SocketEvictionReason::RaceLost);
     }
 }
 
@@ -622,18 +655,11 @@ fn hysteresis_does_not_protect_a_socket_under_a_recovery_probe() {
 fn a_racer_that_fails_beside_a_suspect_socket_puts_no_route_on_cooldown() {
     let (mut sup, _) = connected_single(1_000);
     sup.on_foreground_wake(3_000);
-    let racer = sup
-        .request_connect("home", vec![lan()], 3_100)
-        .expect("dial")
-        .remove(0);
+    let racer = dial(&mut sup, "home", vec![lan()], 3_100);
     sup.on_socket_closed("home", &racer, Some(1006), "no route".into(), 3_200);
     let _ = sup.take_commands();
-    assert_eq!(
-        sup.request_connect("home", vec![lan()], 3_300)
-            .expect("dial again")
-            .len(),
-        1
-    );
+    let again = sup.request_connect("home", vec![lan()], 3_300);
+    assert_eq!(again.expect("dial again").len(), 1);
 }
 
 // ---- 4c. Parallel replacement ----
@@ -676,7 +702,7 @@ fn no_replacement_beside_a_busy_upload_after_a_wake() {
     }
     sup.on_keepalive_pong("home", &socket, 49_999);
     sup.tick(50_000);
-    assert_eq!(sup.connection_status("home"), ConnectionStatus::Connected);
+    assert!(is_up(&sup));
 }
 
 #[test]
@@ -692,78 +718,51 @@ fn the_old_socket_stays_until_the_replacement_answers_and_ten_seconds_at_most() 
     let (mut sup, socket) = connected(1_000);
     sup.on_network_path_change(5_000);
     let _ = sup.take_commands();
-    sup.on_inbound_progress("home", &socket, 7_500, false, 8_500);
-    sup.tick(8_500);
+    run_out(&mut sup, &socket);
     assert!(closes(&sup.take_commands()).is_empty());
-    let health = sup.link_health("home", 8_500).expect("health");
-    assert_eq!(health.phase, LinkPhase::Reconnecting);
+    assert_eq!(phase(&sup, 8_500), LinkPhase::Reconnecting);
     sup.tick(18_499);
     assert!(closes(&sup.take_commands()).is_empty());
     assert_eq!(sup.next_deadline_ms(18_499), Some(18_500));
     sup.tick(18_500);
     assert_eq!(closes(&sup.take_commands()).len(), 2, "both end");
     assert_eq!(sup.active_socket_count(), 0);
-    assert_eq!(
-        sup.connection_status("home"),
-        ConnectionStatus::Reconnecting
-    );
+    assert!(is_reconnecting(&sup));
 }
 
 #[test]
 fn an_answer_still_saves_the_old_socket_after_the_probe_ran_out() {
     let (mut sup, socket) = connected(1_000);
     sup.on_network_path_change(5_000);
-    sup.on_inbound_progress("home", &socket, 7_500, false, 8_500);
-    sup.tick(8_500);
+    run_out(&mut sup, &socket);
     let _ = sup.take_commands();
     sup.on_keepalive_pong("home", &socket, 9_000);
     assert_eq!(closes(&sup.take_commands()).len(), 1);
-    assert_eq!(
-        sup.link_health("home", 9_000).expect("health").phase,
-        LinkPhase::Connected
-    );
+    assert_eq!(phase(&sup, 9_000), LinkPhase::Connected);
 }
 
 #[test]
 fn a_replacement_that_fails_closes_the_old_socket_only_after_the_probe_ran_out() {
     // Before: nothing happens to the old socket, and no second replacement starts.
-    let (mut sup, socket) = connected(1_000);
-    sup.on_network_path_change(5_000);
-    let replacement = dials(&sup.take_commands())[0].0.clone();
+    let (mut sup, socket, replacement) = replacing();
     sup.on_socket_closed("home", &replacement, Some(1006), "refused".into(), 5_300);
     sup.tick(7_000);
     assert!(sup.take_commands().is_empty());
-    sup.on_inbound_progress("home", &socket, 7_500, false, 8_500);
-    sup.tick(8_500);
-    assert_eq!(
-        closes(&sup.take_commands()),
-        vec![(socket, SocketEvictionReason::KeepaliveTimeout)]
-    );
+    run_out(&mut sup, &socket);
+    assert_closes(&mut sup, &socket, SocketEvictionReason::KeepaliveTimeout);
 
     // After: it closes at once.
-    let (mut sup, socket) = connected(1_000);
-    sup.on_network_path_change(5_000);
-    let replacement = dials(&sup.take_commands())[0].0.clone();
-    sup.on_inbound_progress("home", &socket, 7_500, false, 8_500);
-    sup.tick(8_500);
+    let (mut sup, socket, replacement) = replacing();
+    run_out(&mut sup, &socket);
     sup.on_socket_closed("home", &replacement, Some(1006), "refused".into(), 9_000);
-    assert_eq!(
-        closes(&sup.take_commands()),
-        vec![(socket, SocketEvictionReason::KeepaliveTimeout)]
-    );
-    assert_eq!(
-        sup.connection_status("home"),
-        ConnectionStatus::Reconnecting
-    );
+    assert_closes(&mut sup, &socket, SocketEvictionReason::KeepaliveTimeout);
+    assert!(is_reconnecting(&sup));
 }
 
 #[test]
 fn a_node_without_a_free_slot_leaves_the_old_socket_its_full_time() {
-    let (mut sup, socket) = connected(1_000);
-    sup.on_network_path_change(5_000);
-    let replacement = dials(&sup.take_commands())[0].0.clone();
-    sup.on_inbound_progress("home", &socket, 7_500, false, 8_500);
-    sup.tick(8_500);
+    let (mut sup, socket, replacement) = replacing();
+    run_out(&mut sup, &socket);
     sup.on_socket_closed("home", &replacement, Some(4429), "busy".into(), 9_000);
     sup.tick(18_499);
     assert!(closes(&sup.take_commands()).is_empty());
@@ -773,9 +772,7 @@ fn a_node_without_a_free_slot_leaves_the_old_socket_its_full_time() {
 
 #[test]
 fn the_nodes_4409_for_the_old_socket_keeps_the_replacement() {
-    let (mut sup, socket) = connected(1_000);
-    sup.on_network_path_change(5_000);
-    let replacement = dials(&sup.take_commands())[0].0.clone();
+    let (mut sup, socket, replacement) = replacing();
     sup.on_socket_closed("home", &socket, Some(4409), "replaced".into(), 5_400);
     assert!(sup.take_commands().is_empty(), "nothing is cancelled");
     assert!(matches!(
@@ -784,58 +781,45 @@ fn the_nodes_4409_for_the_old_socket_keeps_the_replacement() {
     ));
     assert_eq!(sup.active_socket_count(), 1);
     sup.on_socket_connected("home", &replacement, None, 5_450);
-    assert_eq!(sup.connection_status("home"), ConnectionStatus::Connected);
+    assert!(is_up(&sup));
     assert_eq!(sup.active_socket_count(), 1);
 }
 
 #[test]
 fn a_4430_on_the_replacement_keeps_the_old_socket_and_forbids_another() {
-    let (mut sup, socket) = connected(1_000);
-    sup.on_network_path_change(5_000);
-    let replacement = dials(&sup.take_commands())[0].0.clone();
+    let (mut sup, socket, replacement) = replacing();
     sup.on_socket_closed("home", &replacement, Some(4430), "cap".into(), 5_300);
     sup.on_keepalive_pong("home", &socket, 5_400);
     sup.on_network_path_change(6_000);
     assert!(dials(&sup.take_commands()).is_empty());
-    assert_eq!(sup.connection_status("home"), ConnectionStatus::Connected);
+    assert!(is_up(&sup));
 }
 
 #[test]
 fn an_occupied_racer_slot_gets_no_replacement() {
     let (mut sup, _) = connected(1_000);
     let peer = connect(&mut sup, "peer", 1_100);
-    let upgrade = sup
-        .request_connect("peer", vec![lan()], 30_000)
-        .expect("upgrade")
-        .remove(0);
+    let upgrade = dial(&mut sup, "peer", vec![lan()], 30_000);
     let _ = sup.take_commands();
     sup.on_foreground_wake(31_000);
     sup.tick(32_000);
     let cmds = sup.take_commands();
     assert!(dials(&cmds).is_empty(), "{cmds:?}");
-    assert!(
-        !closes(&cmds)
-            .iter()
-            .any(|(id, _)| *id == upgrade || *id == peer)
-    );
+    let closed = closes(&cmds);
+    assert!(!closed.iter().any(|(id, _)| *id == upgrade || *id == peer));
 }
 
 #[test]
 fn the_background_takes_the_replacement_and_the_probe_back() {
-    let (mut sup, socket) = connected(1_000);
-    sup.on_network_path_change(5_000);
-    let replacement = dials(&sup.take_commands())[0].0.clone();
+    let (mut sup, socket, replacement) = replacing();
     sup.set_lifecycle_phase(AppLifecyclePhase::Background, 5_500);
-    assert_eq!(
-        closes(&sup.take_commands()),
-        vec![(replacement, SocketEvictionReason::Background)]
-    );
+    assert_closes(&mut sup, &replacement, SocketEvictionReason::Background);
     assert_eq!(sup.active_socket_count(), 1);
     sup.on_foreground_wake(60_000);
     sup.tick(60_000);
     assert!(closes(&sup.take_commands()).is_empty());
     sup.on_keepalive_pong("home", &socket, 60_100);
-    assert_eq!(sup.connection_status("home"), ConnectionStatus::Connected);
+    assert!(is_up(&sup));
 }
 
 // ---- 5. Battery ----

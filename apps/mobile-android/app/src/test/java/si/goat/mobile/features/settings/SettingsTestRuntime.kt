@@ -1,5 +1,6 @@
 package si.goat.mobile.features.settings
 
+import si.goat.mobile.testsupport.foregroundApplication
 import si.goat.mobile.testsupport.InMemorySecretStore
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
@@ -18,13 +19,11 @@ import org.junit.Assert.fail
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
-import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import si.goat.mobile.FakeNativeClientBridge
 import si.goat.mobile.core.ffi.NativeChangeKind
 import si.goat.mobile.core.ffi.NativeClientChange
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
-import si.goat.mobile.core.storage.SecureSecretStore
 import si.goat.mobile.core.transport.LiveGoatCoreClientPairing
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.features.library.projects.ApprovalCodec
@@ -43,7 +42,7 @@ internal fun TestScope.attachLiveClient(
     dispatcher: kotlinx.coroutines.CoroutineDispatcher,
     envId: String = "env-hub-1",
 ): Pair<LiveGoatCoreClient, String> {
-    val appContext = RuntimeEnvironment.getApplication()
+    val appContext = foregroundApplication()
     val store = InMemorySecretStore()
     store.putString(
         LiveGoatCoreClientPairing.KEY_PAIRED_HOSTS,

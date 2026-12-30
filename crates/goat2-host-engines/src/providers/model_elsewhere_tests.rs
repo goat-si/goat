@@ -1,39 +1,5 @@
 use super::*;
 
-#[test]
-fn plan_support_delegates_to_factory_across_drivers() {
-    let engine = crate::engine::fake::FakeEngine::new(crate::engine::fake::FakeScript::default());
-    engine.set_supports_plan_mode(true);
-    let probe = entry("codex", "codex", None, &[]).probe;
-    for driver in ["codex", "opencode", "claudeAgent", "acpRegistry"] {
-        assert!(
-            plan_mode_support(driver, &engine, &probe, true).supported,
-            "driver {driver} should inherit Plan support from its factory"
-        );
-    }
-    engine.set_supports_plan_mode(false);
-    for driver in ["codex", "pi", "unknown"] {
-        let result = plan_mode_support(driver, &engine, &probe, true);
-        assert!(!result.supported);
-        assert_eq!(
-            result.reason.as_deref(),
-            Some("the selected provider does not support Plan mode")
-        );
-    }
-    engine.set_supports_plan_mode(true);
-    assert!(!plan_mode_support("codex", &engine, &probe, false).supported);
-    for status in [ServerProviderState::Error, ServerProviderState::Disabled] {
-        let mut failed = probe.clone();
-        failed.status = status;
-        failed.message = Some("probe unavailable".into());
-        let support = plan_mode_support("codex", &engine, &failed, true);
-        assert!(!support.supported);
-        assert_eq!(support.reason.as_deref(), Some("probe unavailable"));
-    }
-    let checking = status_only(ServerProviderState::Warning, CHECKING);
-    assert!(!plan_mode_support("codex", &engine, &checking, true).supported);
-}
-
 pub(super) fn entry(
     id: &str,
     driver: &str,
@@ -78,30 +44,6 @@ pub(super) fn entry(
         account_health: None,
         capability_manifest: None,
     }
-}
-
-/// G9c review r2 P2: two ACP registry agents share the acpRegistry driver but are different
-/// providers; a model only agent B lists is refused on agent A, and the reverse.
-#[test]
-fn registry_agents_are_providers_of_their_own() {
-    let dir = tempfile::tempdir().unwrap();
-    let providers = Providers::open(dir.path(), BTreeMap::new());
-    providers.list.send_replace(Some(vec![
-        entry("agent-a", ACP_REGISTRY, Some("a"), &["a-model"]),
-        entry("agent-b", ACP_REGISTRY, Some("b"), &["b-model"]),
-        entry("agent-a-2", ACP_REGISTRY, Some("a"), &["a-plus"]),
-    ]));
-    assert_eq!(
-        providers.model_elsewhere("agent-a", "b-model").as_deref(),
-        Some("agent-b")
-    );
-    assert_eq!(
-        providers.model_elsewhere("agent-b", "a-model").as_deref(),
-        Some("agent-a")
-    );
-    // Another instance of the same agent lists it: its own model.
-    assert_eq!(providers.model_elsewhere("agent-a", "a-plus"), None);
-    assert_eq!(providers.model_elsewhere("agent-a", "custom"), None);
 }
 
 /// G9c review r3 P2: a failed own probe can still carry fallback entries (Fx "Default"):

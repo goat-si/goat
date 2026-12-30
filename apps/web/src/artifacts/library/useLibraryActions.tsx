@@ -1,7 +1,6 @@
-// What a person does to artifacts in the library: star, archive, delete, for one or for a selection, and undoing an archive.
 import { useRef, useState, type ReactNode } from "react";
 import type { HostClient } from "../../host/client.ts";
-import { servesArtifactLibrary, type ArtifactLibraryView, type ArtifactsFeed } from "../../host/artifacts.ts";
+import { servesArtifactLibrary, type ArtifactLibraryView, type ArtifactsFeed } from "@goat2/client";
 import { useWebT } from "../../i18n/index.ts";
 import { confirmDialog } from "../../surfaces.ts";
 import { deleteArtifact, getArtifact, setArtifactArchived, setArtifactStarred, type ArtifactAnswer } from "../api.ts";
@@ -9,7 +8,6 @@ import { LibraryBar } from "./LibraryStates.tsx";
 import type { LibraryRow } from "./libraryModel.ts";
 
 const UNDO_MS = 8_000;
-/** Commands of one action on their way at once. */
 const AT_ONCE = 6;
 
 export interface LibraryActions {
@@ -20,7 +18,6 @@ export interface LibraryActions {
   readonly star: (rows: readonly LibraryRow[], starred: boolean) => Promise<void>;
   /** Archives, or restores in the archive. */
   readonly archive: (rows: readonly LibraryRow[]) => Promise<void>;
-  /** The selection's bar, or what was just archived. */
   readonly bar: ReactNode;
 }
 

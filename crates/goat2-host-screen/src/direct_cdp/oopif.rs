@@ -17,6 +17,7 @@ use super::pierce::is_sensitive_origin;
 use super::redact::{has_sensitive_host_label, is_sensitive_subframe_url};
 use super::tab::{FrameScope, OpError, TabHandle};
 use futures_util::future::join_all;
+use goat2_secret_redaction::sensitive_surfaces;
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
@@ -47,33 +48,6 @@ const TREE_BUDGET: Duration = Duration::from_secs(1);
 mod logs;
 pub(crate) use logs::{ChildContexts, LogSource, log_source, sweep_after_child_log, sweep_secrets};
 
-const SENSITIVE_VALUES_FN: &str = include_str!("js/sensitive_values.js");
-
-/// Path parts that mark a sign-in, consent, payment or CAPTCHA page on an ordinary host.
-const SENSITIVE_PATH_PARTS: &[&str] = &[
-    "3ds",
-    "3dsecure",
-    "authorize",
-    "captcha",
-    "checkout",
-    "consent",
-    "hcaptcha",
-    "log-in",
-    "login",
-    "oauth",
-    "oauth2",
-    "oidc",
-    "pay",
-    "payment",
-    "payments",
-    "recaptcha",
-    "saml",
-    "sign-in",
-    "signin",
-    "sso",
-    "turnstile",
-];
-
 /// Whether a child frame at `url` stays closed to agents.
 pub(crate) fn is_fenced_frame_url(url: &str, blocked_hosts: &[String]) -> bool {
     if is_sensitive_origin(url, blocked_hosts) || is_sensitive_subframe_url(url) {
@@ -89,7 +63,10 @@ pub(crate) fn is_fenced_frame_url(url: &str, blocked_hosts: &[String]) -> bool {
     }
     let sensitive_path = parsed.path().split('/').any(|part| {
         let stem = part.split('.').next().unwrap_or_default();
-        SENSITIVE_PATH_PARTS.contains(&stem.to_ascii_lowercase().as_str())
+        sensitive_surfaces()
+            .path_parts
+            .iter()
+            .any(|listed| stem.eq_ignore_ascii_case(listed))
     });
     let has = |wanted: &str| parsed.query_pairs().any(|(key, _)| key == wanted);
     sensitive_path || (has("client_id") && has("response_type"))
@@ -305,7 +282,7 @@ impl FrameMap {
 /// Where an `<iframe>` element shows its document, measured in the walk that covers the element.
 /// `this` is the element; same-origin frames around it are followed up to that walk's viewport.
 /// Null when it is gone, hidden, or scaled unevenly (its content cannot be placed then).
-const FRAME_BOX_FN: &str = "function () { \
+pub(crate) const FRAME_BOX_FN: &str = "function () { \
 var reg = globalThis.__goat2_isolated_reg__; \
 var id = reg && reg.elToId instanceof WeakMap ? reg.elToId.get(this) : undefined; \
 if (id === undefined || !this.isConnected) return null; \
@@ -492,7 +469,10 @@ pub(crate) async fn session_point(on: &TabHandle, x: f64, y: f64) -> Option<(f64
 /// Every sensitive value the frame's document (and its same-origin frames) holds, plus its cookies
 /// when the browser is external. None when the list may be incomplete.
 async fn frame_secrets(on: &TabHandle) -> Option<DynamicSecrets> {
-    let swept = on.call_world(SENSITIVE_VALUES_FN, &[]).await.ok()?;
+    let swept = on
+        .call_world(super::scripts::SENSITIVE_VALUES_FN, &[])
+        .await
+        .ok()?;
     let sensitive_values: Vec<String> = swept["values"]
         .as_array()?
         .iter()
@@ -594,7 +574,7 @@ fn withhold_fenced_subframes(raw: &mut Value, blocked_hosts: &[String]) {
 
 /// The addresses of the document an element is in and of the same-origin frames around it, innermost
 /// first; null when the element is gone.
-const ELEMENT_ADDRESSES_FN: &str = "(function (id) { \
+pub(crate) const ELEMENT_ADDRESSES_FN: &str = "(function (id) { \
 var reg = globalThis.__goat2_isolated_reg__; \
 var ref = reg && reg.idToEl instanceof Map ? reg.idToEl.get(id) : null; \
 var el = ref && typeof WeakRef === 'function' && ref instanceof WeakRef ? ref.deref() : ref; \

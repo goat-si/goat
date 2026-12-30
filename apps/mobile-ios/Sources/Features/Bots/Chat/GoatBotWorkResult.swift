@@ -58,7 +58,7 @@ struct GoatBotWorkResultFold {
 
     /// Whether the host wrote the line itself for work that no known report explains.
     static func isHostLine(_ entry: [String: Any]) -> Bool {
-        words(entry["kind"])?.lowercased() == "result" && words(entry["source"])?.lowercased() == "fallback" && !(entry["work"] is [String: Any])
+        TextValue.nonEmpty(entry["kind"])?.lowercased() == "result" && TextValue.nonEmpty(entry["source"])?.lowercased() == "fallback" && !(entry["work"] is [String: Any])
     }
 
     /// Folds the held lines that a report of an older page explains.
@@ -75,28 +75,28 @@ struct GoatBotWorkResultFold {
 
     /// A `child.reported` line. Lines come in log order.
     mutating func record(_ entry: [String: Any]) {
-        guard let threadID = Self.words(entry["childThreadId"]) else { return }
+        guard let threadID = TextValue.nonEmpty(entry["childThreadId"]) else { return }
         reports.append(GoatBotWorkReport(
-            threadID: threadID, runID: Self.words(entry["childRunId"]), outcome: Self.outcome(Self.words(entry["status"]) ?? ""),
+            threadID: threadID, runID: TextValue.nonEmpty(entry["childRunId"]), outcome: Self.outcome(TextValue.nonEmpty(entry["status"]) ?? ""),
             summary: (entry["summary"] as? String) ?? ""
         ))
     }
 
     /// The result a `user.notified` line stands for, or nil when it is a message.
     mutating func result(for entry: [String: Any]) -> GoatBotWorkResult? {
-        guard Self.words(entry["kind"])?.lowercased() == "result", let text = Self.words(entry["text"]) else { return nil }
+        guard TextValue.nonEmpty(entry["kind"])?.lowercased() == "result", let text = TextValue.nonEmpty(entry["text"]) else { return nil }
         if let work = entry["work"] as? [String: Any] { return named(work, text: text) }
-        guard Self.words(entry["source"])?.lowercased() == "fallback" else { return nil }
+        guard TextValue.nonEmpty(entry["source"])?.lowercased() == "fallback" else { return nil }
         return worker(text) ?? Self.routine(text)
     }
 
     // MARK: The line names the work
 
     private mutating func named(_ work: [String: Any], text: String) -> GoatBotWorkResult? {
-        let kind = Self.words(work["kind"])?.lowercased()
-        guard kind == "child" || kind == "schedule", let title = Self.words(work["title"]),
-              let state = Self.words(work["state"])?.lowercased(), !Self.asksThePerson(state) else { return nil }
-        let threadID = Self.words(work["threadId"])
+        let kind = TextValue.nonEmpty(work["kind"])?.lowercased()
+        guard kind == "child" || kind == "schedule", let title = TextValue.nonEmpty(work["title"]),
+              let state = TextValue.nonEmpty(work["state"])?.lowercased(), !Self.asksThePerson(state) else { return nil }
+        let threadID = TextValue.nonEmpty(work["threadId"])
         if kind == "schedule" {
             guard GoatBotResultFooter.of(text) != .asks else { return nil }
             let hostLine = Self.routine(text)
@@ -105,7 +105,7 @@ struct GoatBotWorkResultFold {
                 threadID: threadID, machineID: botMachineID
             )
         }
-        let runID = Self.words(work["runId"])
+        let runID = TextValue.nonEmpty(work["runId"])
         let report = threadID.flatMap { id in
             reports.lastIndex { $0.threadID == id && (runID == nil || $0.runID == nil || $0.runID == runID) }
         }
@@ -128,7 +128,7 @@ struct GoatBotWorkResultFold {
         guard text.hasPrefix(title) else { return text }
         let rest = text.dropFirst(title.count)
         guard let colon = rest.range(of: ": ") else { return "" }
-        return trimmed(String(rest[colon.upperBound...]))
+        return TextValue.trimmed(String(rest[colon.upperBound...]))
     }
 
     // MARK: The line of a host that does not name it
@@ -156,12 +156,12 @@ struct GoatBotWorkResultFold {
 
     /// The title of a "title state: words" line that repeats these words of the worker.
     private static func title(of text: String, outcome: GoatBotWorkResult.Outcome, said: String) -> String? {
-        let words = trimmed(cut(said))
+        let words = TextValue.trimmed(cut(said))
         // Without words of the worker only the state would match, and a bot can write that too.
         guard !words.isEmpty else { return nil }
         let tail = " " + hostWord(outcome) + ": " + words
         guard text.hasSuffix(tail) else { return nil }
-        let title = trimmed(String(text.dropLast(tail.count)))
+        let title = TextValue.trimmed(String(text.dropLast(tail.count)))
         // The host cuts a title at 80 characters.
         guard !title.isEmpty, title.unicodeScalars.count <= 80, !title.contains(where: \.isNewline) else { return nil }
         return title
@@ -182,7 +182,7 @@ struct GoatBotWorkResultFold {
         }
         guard let cut = rest.range(of: failed), cut.lowerBound > rest.startIndex, !rest[..<cut.lowerBound].contains("\n") else { return nil }
         return GoatBotWorkResult(
-            source: .routine, title: String(rest[..<cut.lowerBound]), outcome: .failed, report: trimmed(String(rest[cut.upperBound...]))
+            source: .routine, title: String(rest[..<cut.lowerBound]), outcome: .failed, report: TextValue.trimmed(String(rest[cut.upperBound...]))
         )
     }
 
@@ -215,12 +215,6 @@ struct GoatBotWorkResultFold {
     private static func asksThePerson(_ state: String) -> Bool {
         ["needs_input", "needs_you", "needs_approval", "waiting", "blocked"].contains(state)
     }
-
-    private static func words(_ value: Any?) -> String? {
-        (value as? String).map(trimmed).flatMap { $0.isEmpty ? nil : $0 }
-    }
-
-    private static func trimmed(_ text: String) -> String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
 }
 
 extension GoatBotChatRow {

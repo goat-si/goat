@@ -21,9 +21,7 @@ pub const RECORDS_FILE: &str = "machine-decommissions.json";
 pub const FINALIZE_MARKER: &str = "decommission-finalize.json";
 
 pub fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+    goat2_host_kit::primitives::now_ms()
 }
 
 pub fn clamp(message: &str) -> String {
@@ -87,11 +85,8 @@ impl DecommissionStore {
 
     pub fn persist(&self, map: &BTreeMap<String, MachineDecommissionRecord>) -> Result<(), String> {
         let list: Vec<_> = map.values().collect();
-        let text =
-            serde_json::to_vec_pretty(&json!({"records": list})).map_err(|e| e.to_string())?;
-        let tmp = self.path.with_extension("json.tmp");
-        std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
-        std::fs::rename(&tmp, &self.path).map_err(|e| e.to_string())
+        goat2_host_kit::durable_fs::write_json_atomic(&self.path, &json!({"records": list}), true)
+            .map_err(|e| e.to_string())
     }
 
     /// The record of `node_id`.
@@ -371,10 +366,7 @@ pub fn tail(bytes: &[u8]) -> String {
 }
 
 pub fn write_marker(path: &Path, value: &Value) -> Result<(), String> {
-    let text = serde_json::to_vec_pretty(value).map_err(|e| e.to_string())?;
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+    goat2_host_kit::durable_fs::write_json_atomic(path, value, true).map_err(|e| e.to_string())
 }
 
 /// The machine's side of a decommission request: what it removes itself and whether it interrupts its runs.

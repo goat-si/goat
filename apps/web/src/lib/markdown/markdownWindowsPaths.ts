@@ -79,8 +79,7 @@ function unfinishedDrivePathExec(text: string, meter?: LinearScanMeter): RegExpE
   return null;
 }
 
-// A drive path that has not reached whitespace yet: `C:`, `C:\Users\me`, `C:/work`.
-// The exec/test surface keeps clipboard callers unchanged while replacing the original regex.
+// Match a trailing drive path without whitespace, including a bare drive prefix like `C:`.
 export const UNFINISHED_DRIVE_PATH = {
   exec: unfinishedDrivePathExec,
   test(text: string, meter?: LinearScanMeter): boolean {
@@ -117,11 +116,8 @@ function keepWindowsPathEscape(this: EscapeCompileContext) {
   scan.scannedTo = text.value.length;
 }
 
-/**
- * CommonMark reads the `\.` in `C:\me\.t3\shot.png` as an escape. Every backslash in a
- * Windows path is a separator, so link, image, and definition destinations that are
- * Windows paths keep the text as written, and so do escapes inside drive paths.
- */
+/** Keep backslashes in Windows paths, including link, image and definition destinations.
+ * CommonMark would otherwise treat separators before punctuation as escapes. */
 export function remarkKeepWindowsPaths(this: Processor) {
   (this.data().fromMarkdownExtensions ??= []).push({
     exit: {

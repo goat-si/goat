@@ -1,14 +1,6 @@
-//! A Vault fence profile that was compiled before it is needed.
-//!
-//! Compiling the text takes some 25 milliseconds and applying the result far less than one. So a host that starts many short
-//! programs lets the launcher compile a profile once ([compile_vault_fence]) and sends the result along with the policy.
-//!
-//! The launcher still works out the text itself, from the policy and the disk as they are at that moment, and takes the
-//! compiled form only when it was made from the very same text. After applying it the launcher also looks whether the
-//! hidden places are closed. So a compiled form can make a start faster and never weaker.
-//!
-//! The functions of the system library behind this are not documented. They are looked up while the launcher runs, and
-//! without them it loads the text as always.
+//! Reuse `compile_vault_fence` output only if the profile regenerated from current policy and disk
+//! matches exactly. Verify hidden paths after applying it. Resolve undocumented macOS APIs at
+//! runtime and load text if unavailable.
 
 #[cfg(any(target_os = "macos", test))]
 use sha2::{Digest, Sha256};
@@ -18,7 +10,7 @@ pub const MAX_COMPILED_PROFILE_BYTES: usize = 1024 * 1024;
 #[cfg(any(target_os = "macos", test))]
 const DIGEST_BYTES: usize = 32;
 
-/// What [enter](crate::macos_vault_fence::enter_vault_fence_with) loaded.
+/// Profile loaded by `enter_vault_fence_with`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProfileForm {
     Text,
@@ -89,10 +81,8 @@ mod system {
         (!found.is_null()).then_some(found)
     }
 
-    /// Compile the profile of `policy`, for a later start with the same one. This changes nothing for this process.
-    ///
-    /// Only the launcher calls this, in a process made for it, because the library's structure is not documented. If a later
-    /// macOS changes it, that process ends and the host starts everything with the text.
+    /// Compile without applying. Run only in a dedicated launcher so an incompatible private macOS
+    /// ABI can terminate that process while the host retains the text profile.
     pub fn compile_vault_fence(policy: &VaultFencePolicy) -> Result<Vec<u8>, FenceRefusal> {
         let plan = policy.plan()?;
         let text = crate::macos_vault_fence::compile_vault_fence_profile(&plan)

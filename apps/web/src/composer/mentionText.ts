@@ -1,7 +1,5 @@
-// Text matching for the composer's "@", "$" and "/" menus: folding, the match tiers and their scores.
 // A menu scores thousands of thread titles per keystroke, so everything that depends only on the text being searched
 // (its folded form, word starts and letter mask) is prepared once and kept with the candidate (mentionRanking.ts).
-// Pure, deterministic, zero DOM/IO dependencies.
 
 export type TextMatchTier =
   | "none"
@@ -55,9 +53,7 @@ const HANGUL_SYLLABLE_START = 0xac00;
 const HANGUL_SYLLABLE_END = 0xd7a3;
 const HANGUL_CHOSEONG_STRIDE = 588; // 21 jungseong * 28 jongseong
 
-/**
- * NFKD-folds Latin diacritics, recomposes Hangul/CJK to NFC, and lowercases.
- */
+/** Recompose after stripping Latin accents so Hangul syllables stay intact. */
 export function foldSearchText(value: string): string {
   if (!value) return "";
   if (PLAIN_TEXT.test(value)) return value.toLowerCase();
@@ -81,7 +77,6 @@ export function extractHangulChoseong(text: string): string {
   return parts.join("");
 }
 
-/** True when `query` is non-empty and consists only of Hangul choseong consonants (ignoring spaces). */
 function isHangulChoseongQuery(query: string): boolean {
   const compact = query.replace(/\s+/g, "");
   if (compact.length === 0) return false;
@@ -129,7 +124,6 @@ interface WordStart {
   readonly rest: number | string;
 }
 
-/** A text to search in, with everything a match needs that does not depend on the query. */
 export interface PreparedText {
   readonly raw: string;
   readonly nfc: string;
@@ -171,10 +165,7 @@ function lettersOf(folded: string): number {
   return letters;
 }
 
-/**
- * Word starts on the original (case-preserving, NFC-normalized) text, so camelCase (`VisualStudioCode`, `VSCode`) and
- * `-_./:` boundaries both register cleanly.
- */
+/** Find boundaries before case folding so camelCase initials survive. */
 function wordStartsOf(nfc: string, folded: string, plain: boolean): WordStart[] {
   const starts: WordStart[] = [];
   for (let i = 0; i < nfc.length; i += 1) {
@@ -228,12 +219,11 @@ function matchAcronym(query: string, target: PreparedText): { readonly span: num
 
 function matchHangulChoseong(compactQuery: string, target: PreparedText): { readonly span: number } | null {
   const targetChoseong = (target.choseong ??= extractHangulChoseong(target.raw));
-  // 1. Direct match in target choseong (preserves exact spacing / contiguity).
   const directIdx = targetChoseong.indexOf(compactQuery);
   if (directIdx >= 0) {
     return { span: compactQuery.length };
   }
-  // 2. Match ignoring spaces in target choseong (e.g., `ㅋㅋㅇ` across spaced Korean titles).
+  // Allow spaces between initials in Korean titles.
   let qi = 0;
   let firstIdx = -1;
   let lastIdx = -1;
@@ -245,7 +235,6 @@ function matchHangulChoseong(compactQuery: string, target: PreparedText): { read
       lastIdx = ti;
       qi += 1;
     } else if (qi > 0) {
-      // Restart contiguous choseong match from current position
       qi = ch === compactQuery[0] ? 1 : 0;
       firstIdx = qi === 1 ? ti : -1;
       lastIdx = firstIdx;
@@ -290,12 +279,8 @@ const fzfRow = () => new Int32Array(MAX_FZF_TARGET_LENGTH);
 const FZF_ROWS = [fzfRow(), fzfRow(), fzfRow(), fzfRow(), fzfRow(), fzfRow(), fzfRow(), fzfRow()] as const;
 const FZF_BONUSES = fzfRow();
 
-/**
- * Bounded fzf-v2 style DP scorer for scattered subsequence matches.
- * Constants: char +16, boundary +10 (start/ws) / +9 (path) / +8 (sep), camel/digit +7,
- * consecutive +4, first-char bonus x2, gap -3 open / -1 extend. Target capped at 256 chars.
- * Normalized into [0.20, 0.49] (strictly < 0.50 so scattered never beats mid-word or triggers latches).
- */
+// Bound fzf-style scoring to 256 characters per target.
+// Scores stay in [0.20, 0.49] so scattered matches rank below mid-word hits and never trigger latches.
 export function scoreFzfScattered(
   foldedQuery: string,
   rawTarget: string,
@@ -343,7 +328,6 @@ export function scoreFzfScattered(
           currM[j] = 16 + b * 2;
           currFirst[j] = j;
         } else {
-          // Option 1: consecutive match from (i - 1, j - 1)
           const consecPrev = prevM[j - 1] ?? NEG_INF;
           let best = NEG_INF;
           let bestStart = -1;
@@ -351,11 +335,9 @@ export function scoreFzfScattered(
             best = consecPrev + 16 + Math.max(4, b);
             bestStart = prevFirst[j - 1] ?? -1;
           }
-          // Option 2: gapped match from best D at j - 1 (already includes gap penalties up to j - 1)
+          // D already includes gap penalties through j - 1.
           const gapPrev = prevD[j - 1] ?? NEG_INF;
           if (gapPrev > NEG_INF / 2) {
-            // If gapPrev came from j - 1 directly (no gap yet), we open a gap (-3) only if j - 1 was NOT consecutive.
-            // Specifically prevD[j - 1] tracks gap extension from the last match; open gap penalty is applied on transition.
             const candidateScore = gapPrev + 16 + b;
             if (candidateScore > best) {
               best = candidateScore;
@@ -367,12 +349,8 @@ export function scoreFzfScattered(
         }
       }
 
-      // Propagate D[j] = max(currM[j], currD[j - 1] - 1, currM[j - 1] - 3)
-      // Wait: to accurately distinguish opening a gap (-3) vs extending (-1):
-      // From currM[j] (just matched at j): score is currM[j].
-      // To carry forward to j + 1:
-      //   - from currM[j - 1] (opening 1-char gap at j): currM[j - 1] - 3
-      //   - from currD[j - 1] (extending existing gap at j): currD[j - 1] - 1
+      // D carries the best score through j, including any gap penalty.
+      // Keep the corresponding start index so the span check uses the same match.
       let dBest = currM[j] ?? NEG_INF;
       let dFirst = currFirst[j] ?? -1;
       if (j > 0) {
@@ -408,7 +386,6 @@ export function scoreFzfScattered(
     }
   }
   if (bestScore <= NEG_INF / 2) return null;
-  // Reject sprawling cross-word scattered matches (span > qLen * 3).
   if (bestSpan > qLen * 3) return null;
 
   // Normalize into [0.20, 0.49] relative to theoretical best consecutive match for this query length.
@@ -422,11 +399,7 @@ export function scoreFzfScattered(
   };
 }
 
-/**
- * Tight single-segment boundary-anchored fuzzy match (e.g. `lop` in `cxc-loop` or `loop`):
- * starts at a word/segment boundary, never crosses any separator char, and `span <= qLen + 2`
- * (at most 2 skipped chars within a single word segment).
- */
+/** Start at a word boundary and skip at most two characters without crossing a separator. */
 function matchSegmentFuzzy(
   foldedQuery: string,
   target: PreparedText,
@@ -476,7 +449,6 @@ function findBoundarySubstring(foldedTarget: string, foldedQuery: string): boole
   return false;
 }
 
-/** Scores one prepared query token against one prepared text; null when no tier matches. */
 export function scoreText(
   query: PreparedToken,
   target: PreparedText,
@@ -501,11 +473,9 @@ export function scoreText(
   const at = lettersMissing ? -1 : foldedTarget.indexOf(foldedQuery);
 
   if (at === 0) {
-    // 1. Exact match: 1.00
     if (foldedTarget.length === foldedQuery.length) {
       return { m: 1.0 * weight, tier: "exact", span: foldedTarget.length, matchedField: fieldKind };
     }
-    // 2. Prefix of target: 0.90 + 0.05 * (len(q) / len(target))
     const ratio = foldedQuery.length / Math.max(1, foldedTarget.length);
     return {
       m: (0.9 + 0.05 * Math.min(1, ratio)) * weight,
@@ -515,7 +485,6 @@ export function scoreText(
     };
   }
 
-  // 3. Prefix of any word: 0.85
   if (at > 0 || !target.plain) {
     for (const { index, rest } of wordsOf(target)) {
       if (index === 0) continue;
@@ -533,26 +502,22 @@ export function scoreText(
     return null;
   }
 
-  // 4. Acronym over word / camelCase / -_./ starts: 0.80
   const acronym = lettersMissing ? null : matchAcronym(foldedQuery, target);
   if (acronym) {
     return { m: 0.8 * weight, tier: "acronym", span: acronym.span, matchedField: fieldKind };
   }
 
-  // 5. Hangul Choseong initials: 0.78
   const choseong = query.choseong === null ? null : matchHangulChoseong(query.choseong, target);
   if (choseong) {
     return { m: 0.78 * weight, tier: "choseong", span: choseong.span, matchedField: fieldKind };
   }
   if (lettersMissing) return null;
 
-  // 6. Contiguous substring at a word/separator boundary: 0.70
   if (at > 0 && findBoundarySubstring(foldedTarget, foldedQuery)) {
     return { m: 0.7 * weight, tier: "boundary-substring", span: foldedQuery.length, matchedField: fieldKind };
   }
 
-  // 7. Tight single-segment boundary-anchored match (0.62): strictly above midword-substring (0.55),
-  // strictly gated off for apps (`allowScattered === false`) and secondary fields.
+  // A close match at a word start outranks a mid-word hit. Apps and secondary fields opt out.
   if (allowScattered && fieldKind !== "secondary") {
     const segFuzzy = matchSegmentFuzzy(foldedQuery, target);
     if (segFuzzy) {
@@ -560,12 +525,10 @@ export function scoreText(
     }
   }
 
-  // 8. Contiguous mid-word substring: 0.55
   if (at > 0) {
     return { m: 0.55 * weight, tier: "midword-substring", span: foldedQuery.length, matchedField: fieldKind };
   }
 
-  // 9. Scattered subsequence (fzf-v2 DP, normalized into 0.20..0.49), primary/alias ONLY.
   if (!allowScattered || fieldKind === "secondary") return null;
   const fzf = scoreFzfScattered(foldedQuery, target.raw, foldedTarget);
   if (fzf) {

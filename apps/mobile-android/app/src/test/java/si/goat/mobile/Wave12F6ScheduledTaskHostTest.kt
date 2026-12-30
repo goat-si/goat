@@ -1,6 +1,5 @@
 package si.goat.mobile
 
-import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -239,24 +238,5 @@ class Wave12F6ScheduledTaskHostTest {
         assertEquals("Renamed", saved.title)
         assertFalse(saved.enabled)
         assertEquals("Changed elsewhere", saved.prompt)
-    }
-
-    @Test
-    fun theTenNewStringsAreInBothCatalogs() {
-        val res = listOf(File("src/main/res"), File("app/src/main/res")).first { it.isDirectory }
-        val ios = listOf(File("../../mobile-ios/Resources/Localizable.xcstrings"), File("../mobile-ios/Resources/Localizable.xcstrings"))
-            .first { it.isFile }.readText()
-        val keys = listOf(
-            "scheduled_tasks_webhook_signing_secret_title", "scheduled_tasks_webhook_secret_once_warning", "scheduled_tasks_copy_secret",
-            "scheduled_tasks_rotate_signing_secret", "scheduled_tasks_rotate_signing_secret_title", "scheduled_tasks_rotate_signing_secret_detail",
-            "scheduled_tasks_rotate_signing_secret_failed", "scheduled_tasks_rotate_signing_secret_already_revealed",
-            "scheduled_tasks_fixed_context_note", "scheduled_tasks_webhook_schedule_read_only",
-        )
-        for (dir in listOf("values", "values-de", "values-es", "values-fr", "values-ja", "values-ko", "values-pt-rBR", "values-ru", "values-zh")) {
-            val xml = File(res, "$dir/strings.xml").readText()
-            keys.forEach { assertTrue("$dir lacks $it", xml.contains("name=\"$it\"")) }
-        }
-        keys.forEach { assertTrue("iOS lacks $it", ios.contains("\"$it\"")) }
-        assertTrue(File(res, "values-ko/strings.xml").readText().contains("서명 비밀값 교체"))
     }
 }

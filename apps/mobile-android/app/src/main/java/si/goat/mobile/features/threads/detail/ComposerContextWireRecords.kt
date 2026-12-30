@@ -66,8 +66,3 @@ class ComposerContextWireContext(
 ) : AbstractCoroutineContextElement(Key) {
     companion object Key : CoroutineContext.Key<ComposerContextWireContext>
 }
-
-data class PreparedComposerWirePayload(
-    val text: String,
-    val contextRecords: List<ComposerContextWireRecord>,
-)

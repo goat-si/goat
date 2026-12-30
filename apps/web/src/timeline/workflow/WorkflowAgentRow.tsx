@@ -6,7 +6,6 @@ import { ElapsedDuration } from "../../components/chat/ElapsedDuration.tsx";
 import { workflowDurationText, workflowMarkText } from "./workflowPresentation.ts";
 import { WorkflowStatusGlyph } from "./WorkflowStatusGlyph.tsx";
 
-/** One agent of a workflow: what it is, what it does now, and what it used. Opens its detail. */
 export function WorkflowAgentRow({ agent, startedAt, onOpen }: {
   readonly agent: WorkflowAgentView;
   /** When it began, while it runs. */

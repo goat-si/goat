@@ -14,7 +14,6 @@ export interface FleetProviderVersion {
 export interface FleetMachineVersions {
   /** The GOAT version the machine reports (fleet feed), else the update check's. */
   readonly goat: string | null;
-  /** behind: a newer GOAT is out (`goatLatest`); current: checked and up to date; unknown: not checked or no answer. */
   readonly goatState: "behind" | "current" | "unknown";
   readonly goatLatest: string | null;
   /** Installed provider runtimes the check found on this machine, in the host's order. */

@@ -826,7 +826,7 @@
           ]
         ],
         false,
-        "8166 bytes: <!doctype html>\n<html lang=\"ko\">\n  <head>\n    <meta charset=\"utf-8\" />\n    <meta name=\"viewport\" content=\"width=device-w"
+        "asset"
       ]
     ],
     [
@@ -883,7 +883,7 @@
           ]
         ],
         false,
-        "35161 bytes: \"use strict\";\n// goat2-pen dashboard: a static page served by the local pen daemon. The one-time token arrives in the UR"
+        "asset"
       ]
     ],
     [
@@ -940,7 +940,7 @@
           ]
         ],
         false,
-        "8613 bytes: /* goat2-pen dashboard: dense desktop admin page, neutral palette, one accent, no motion. */\n:root {\n  color-scheme: lig"
+        "asset"
       ]
     ],
     [
@@ -997,7 +997,7 @@
           ]
         ],
         false,
-        "8613 bytes: /* goat2-pen dashboard: dense desktop admin page, neutral palette, one accent, no motion. */\n:root {\n  color-scheme: lig"
+        "asset"
       ]
     ],
     [
@@ -1528,7 +1528,7 @@
           ]
         ],
         false,
-        "8166 bytes: <!doctype html>\n<html lang=\"ko\">\n  <head>\n    <meta charset=\"utf-8\" />\n    <meta name=\"viewport\" content=\"width=device-w"
+        "asset"
       ]
     ],
     [
@@ -2242,11 +2242,6 @@
       ]
     ]
   ],
-  "fileSha256": {
-    "/": "c52214326d111bbd1ab15503c1e121b67f4cdd408a1d1f986e2ebaa1deccfcca",
-    "/app.js": "99889aa28a6537c3ab573152d77a72f1b36ba4c66844d426202f1698903d710a",
-    "/style.css": "59e9730019f1024f52d5ac61a4b78235cf34e95bf1d5fc05e76ac5008bdd1ccd"
-  },
   "home": {
     "channel": "release\n",
     "config.json": "{\n  \"relay\": \"https://relay.example\",\n  \"relays\": [\n    \"https://relay.example\"\n  ],\n  \"name\": \"t3node\"\n}\n",

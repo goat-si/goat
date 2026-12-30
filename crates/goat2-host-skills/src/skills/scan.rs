@@ -1,4 +1,4 @@
-//! Finding the skills of one root: which folders and files count, by how its harness reads it.
+//! Discover skill files using the layout rules of each harness.
 
 use std::collections::{BTreeSet, HashSet, VecDeque};
 use std::fs;
@@ -14,17 +14,14 @@ use super::{DiscoveredSkillRoot, read_entries_lenient};
 
 /// Folders between a root and a nested SKILL.md, the skill's own folder included.
 const MAX_DEPTH: usize = 4;
-/// Folders and files looked at in one root.
 const MAX_WALK: usize = 2000;
 
-/// How a harness reads a skill folder, beyond <root>/<skill>/SKILL.md.
+/// How a harness reads a skill folder, beyond `<root>/<skill>/SKILL.md`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct SkillLayout {
-    /// Skills may lie in folders of folders.
     pub nested: bool,
-    /// <root>/<skill>.md with a description is a skill too.
+    /// `<root>/<skill>.md` with a description is a skill too.
     pub files: bool,
-    /// The folder is one skill itself.
     pub single: bool,
 }
 
@@ -54,7 +51,6 @@ impl SkillLayout {
 pub struct SkillRules {
     pub(super) only: Option<BTreeSet<String>>,
     pub(super) except: BTreeSet<String>,
-    /// Leave out what Aside hides.
     pub(super) aside: bool,
     /// Nothing whose real path goes through a folder of this name.
     pub(super) never_under: Option<&'static str>,
@@ -120,7 +116,6 @@ impl RootKey {
     }
 }
 
-/// One skill of a root, as read from disk.
 #[derive(Debug)]
 pub(super) struct ScannedSkill {
     /// Its folder's name, or its file's without .md.
@@ -144,7 +139,6 @@ impl ScannedSkill {
     }
 }
 
-/// What a root holds, before any skill is read.
 #[derive(Default)]
 pub(super) struct Walk {
     /// Where skills may be: name and folder or file. The shallow ones come first.
@@ -210,8 +204,7 @@ pub(super) fn walk(key: &RootKey) -> Walk {
     out
 }
 
-/// Reads one skill found by [walk], up to max_bytes. None when it is unsafe to read or does not
-/// count.
+/// Read a bounded skill, skipping unsafe or excluded entries.
 pub(super) fn read_skill(
     key: &RootKey,
     folder: String,
@@ -253,7 +246,6 @@ pub(super) fn read_skill(
     key.rules.allow(&names, &meta.head_text).then_some(skill)
 }
 
-/// What a typed name is to a skill.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum NameMatch {
     /// The name the skill is listed by.
@@ -263,7 +255,7 @@ pub(super) enum NameMatch {
 }
 
 impl ScannedSkill {
-    fn matches(&self, token: &str) -> Option<NameMatch> {
+    pub(super) fn matches(&self, token: &str) -> Option<NameMatch> {
         let listed = self.declared_name().unwrap_or(&self.folder);
         if listed.eq_ignore_ascii_case(token) {
             Some(NameMatch::Listed)
@@ -272,42 +264,4 @@ impl ScannedSkill {
             folder.then_some(NameMatch::Folder)
         }
     }
-}
-
-/// The skill of this root that $token names, in the order a listing has them: the first listed by the
-/// name, else the first in a folder of the name.
-pub(super) fn find_skill(
-    key: &RootKey,
-    token: &str,
-    max_bytes: usize,
-) -> Option<(NameMatch, ScannedSkill)> {
-    if !key.is_skill_name(token) {
-        return None;
-    }
-    key.real()?;
-    let direct = || {
-        let named = !key.layout.single && is_valid_skill_folder_name(token);
-        named.then(|| read_skill(key, token.to_owned(), key.path.join(token), max_bytes))?
-    };
-    if key.goat {
-        return direct().map(|skill| (NameMatch::Listed, skill));
-    }
-    let mut by_folder = None;
-    for (folder, dir) in walk(key).skills {
-        let skill = read_skill(key, folder, dir, max_bytes);
-        match skill.and_then(|skill| Some((skill.matches(token)?, skill))) {
-            Some(found) if found.0 == NameMatch::Listed => return Some(found),
-            found => by_folder = by_folder.or(found),
-        }
-    }
-    // A folder with more entries than a walk reads.
-    by_folder.or_else(|| {
-        let mut skill = direct()?;
-        // Where the file system ignores case, the folder keeps the name it has.
-        let name = Path::new(&skill.realpath).parent()?.file_name()?.to_str()?;
-        if name.eq_ignore_ascii_case(token) {
-            name.clone_into(&mut skill.folder);
-        }
-        Some((skill.matches(token)?, skill))
-    })
 }

@@ -185,7 +185,6 @@ type SourceResult<T> =
 interface DeviceSettingsSource {
   /** Another machine: connecting a device and tool updates need that machine itself. */
   readonly remote: boolean;
-  /** The other machine's name, for steps a person takes there. */
   readonly machineLabel?: string;
   readonly canConfigure: boolean;
   readonly state: DeviceServiceState;

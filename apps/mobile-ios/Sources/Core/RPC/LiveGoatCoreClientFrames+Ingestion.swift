@@ -92,6 +92,7 @@ extension LiveGoatCoreClientFrames {
             if pool { onHostStatusPoolOwnerUpdated?(environmentID, catalog.poolOwner(for: environmentID)) }
             let jobs = groupsAndJobs.updateJobSupport(root, environmentID: environmentID, socketID: socketID)
             if caps || pool || tabs || pages || jobs { workspaceChanged = true }
+            readsReady(environmentID: environmentID, socketID: socketID)
         case "group_rollups":
             if fleetPages.mayCountGroups(for: environmentID), groupsAndJobs.applyRollups(root, rawJSON: rawJSON, environmentID: environmentID, catalog: catalog) { groupCountsChanged(); workspaceChanged = true }
         case "external_jobs":
@@ -128,6 +129,8 @@ extension LiveGoatCoreClientFrames {
             if outcome.changed { workspaceChanged = true }
         case "cards_caught_up":
             if threadList.finishCatchUp(environmentID: environmentID) { workspaceChanged = true }
+            // An old host may never send its status.
+            if !waitingReads.isReady(environmentID, socketID: socketID) { readsReady(environmentID: environmentID, socketID: socketID) }
             if dropUnansweredCards(root, environmentID: environmentID) { workspaceChanged = true }
             if handleCardsCaughtUpFrame(root, environmentID: environmentID) {
                 workspaceChanged = true; workspaceUrgent = true; cardsCaughtUpEnv = environmentID
@@ -191,6 +194,7 @@ extension LiveGoatCoreClientFrames {
             else { onWorkspaceChanged?() }
         }
         if let cardsCaughtUpEnv { onCardsCaughtUp?(cardsCaughtUpEnv) }
+        if ["fleet", "fleet_delta", "fleet_summary", "card_changed", "cards_changed"].contains(frameType) { wakeWaitingReads(environmentID: environmentID) }
         if ["cards_caught_up", "group_rollups", "fleet", "fleet_delta"].contains(frameType) { onMainListDue?(environmentID, frameType == "cards_caught_up") }
         for changed in changedThreadsToNotify where shouldNotifyCardThreadChanged?(changed.environmentID, changed.rawThreadID) ?? true {
             onThreadChanged?(changed.environmentID, changed.rawThreadID)

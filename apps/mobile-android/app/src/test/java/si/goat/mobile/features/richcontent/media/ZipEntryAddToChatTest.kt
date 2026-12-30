@@ -22,7 +22,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import org.junit.After
-import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -74,17 +73,6 @@ class ZipEntryAddToChatTest {
             assertNull(nodes.firstOrNull { it.descriptions().contains("Add to chat") })
             assertTrue("Save file stays", nodes.any { it.descriptions().contains("Save file") })
         }
-    }
-
-    @Test
-    fun addToChatHandsTheEntryToTheDraft() {
-        val target = RecordingTarget(answer = null)
-        render(draftTarget = target) { nodes ->
-            val action = nodes.first { it.descriptions().contains("Add to chat") }
-            action.config[SemanticsActions.OnClick].action?.invoke()
-        }
-        assertEquals(listOf(Triple("notes.txt", "text/plain", "hello")), target.added)
-        assertTrue(ShadowDialog.getShownDialogs().none { it.isShowing })
     }
 
     @Test

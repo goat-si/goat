@@ -445,7 +445,9 @@ impl ConnectionGovernor {
                     {
                         if probe.is_recovery() && (racing.contains(&env_id) || probe.holds_to_limit)
                         {
-                            let since = *probe.expired_at_ms.get_or_insert(now_ms);
+                            let since = *probe
+                                .expired_at_ms
+                                .get_or_insert(now_ms.min(probe.answer_due_ms));
                             if now_ms < since.saturating_add(REPLACEMENT_LIMIT_MS) {
                                 continue;
                             }

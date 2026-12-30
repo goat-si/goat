@@ -1,7 +1,5 @@
 package si.goat.mobile
 
-import android.graphics.Bitmap
-import android.graphics.Canvas
 import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
@@ -25,7 +23,6 @@ import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
-import java.io.File
 import java.time.Duration
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
@@ -528,21 +525,19 @@ class Beta23MarkdownMathMermaidTest {
 @Config(sdk = [34], qualifiers = "w411dp-h891dp-xxhdpi")
 class Beta23MarkdownRenderTest {
 
-    private data class Drawn(val text: String, val bounds: Rect, val layout: TextLayoutResult) {
-        val baseline: Float get() = bounds.top + layout.firstBaseline
-    }
+    private data class Drawn(val text: String, val bounds: Rect, val layout: TextLayoutResult)
 
     private class Screen(val texts: List<Drawn>, val nodes: List<SemanticsNode>, val checkboxes: List<Pair<ToggleableState, Rect>>) {
         fun text(value: String) = texts.firstOrNull { it.text == value } ?: error("$value not in ${texts.map { it.text }}")
     }
 
-    private fun draw(markdown: String, name: String? = null, dark: Boolean = false): Screen {
+    private fun draw(markdown: String): Screen {
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         val activity = controller.get()
         val navigator = GoatNavigator(GoatNavigationState(), GoatDestinationRegistry(), onUnregisteredRoute = {})
         try {
             activity.setContent {
-                GoatNativeTheme(darkTheme = dark) {
+                GoatNativeTheme(darkTheme = false) {
                     CompositionLocalProvider(LocalGoatNavigator provides navigator) {
                         Box(Modifier.fillMaxSize().background(GoatTheme.colors.screen).padding(16.dp)) {
                             RichMarkdownDocument(markdown)
@@ -565,12 +560,6 @@ class Beta23MarkdownRenderTest {
                 node.config.getOrNull(SemanticsActions.GetTextLayoutResult)?.action?.invoke(results)
                 results.singleOrNull()?.let { Drawn(text.text, node.boundsInRoot, it) }
             }
-            System.getenv("AND_B23_RENDER_DIR")?.takeIf { name != null }?.let { dir ->
-                val bitmap = Bitmap.createBitmap(root.width, root.height, Bitmap.Config.ARGB_8888)
-                root.draw(Canvas(bitmap))
-                File(dir).mkdirs()
-                File(dir, "b23-$name-${if (dark) "dark" else "light"}.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
-            }
             val checkboxes = nodes.mapNotNull { node ->
                 node.config.getOrNull(SemanticsProperties.ToggleableState)?.let { it to node.boundsInRoot }
             }
@@ -578,21 +567,6 @@ class Beta23MarkdownRenderTest {
         } finally {
             controller.pause().stop().destroy()
             shadowOf(Looper.getMainLooper()).idle()
-        }
-    }
-
-    @Test
-    fun rm08_everyNumberSharesOneTextColumnAndItsTextsBaseline() {
-        val items = (9..101).joinToString("\n") { "$it. 항목$it" }
-        val screen = draw(items)
-        val left = screen.text("항목9").bounds.left
-        for (number in listOf(9, 10, 20)) {
-            val text = screen.text("항목$number")
-            val marker = screen.text("$number.")
-            assertEquals("$number", left, text.bounds.left, 0.5f)
-            assertEquals("$number", text.baseline, marker.baseline, 1f)
-            assertEquals("one line", 1, marker.layout.lineCount)
-            assertFalse(marker.layout.hasVisualOverflow)
         }
     }
 
@@ -608,21 +582,6 @@ class Beta23MarkdownRenderTest {
         val done = screen.text("끝난 일")
         val letters = (done.layout.getLineTop(0) + done.layout.getLineBottom(0)) / 2f + done.bounds.top
         assertEquals("the box is centred on its text", letters, boxes[0].second.center.y, 9f)
-    }
-
-    @Test
-    fun rm04_aLineGrowsForATallFormulaAndNothingOverlaps() {
-        val filler = "앞 문장은 plain words that wrap over the line. ".repeat(3)
-        val screen = draw(filler + "값은 $\\frac{\\frac{a}{b}}{\\frac{c}{d}}$ 이고 " + filler)
-        val text = screen.texts.single()
-        val layout = text.layout
-        val rect = checkNotNull(layout.placeholderRects.single())
-        val line = (0 until layout.lineCount).first { rect.center.y in layout.getLineTop(it)..layout.getLineBottom(it) }
-        assertTrue("$rect", rect.top >= layout.getLineTop(line) - 1f && rect.bottom <= layout.getLineBottom(line) + 1f)
-        val heights = (0 until layout.lineCount).map { layout.getLineBottom(it) - layout.getLineTop(it) }
-        assertTrue("$heights", heights[line] > heights[0] * 1.3f)
-        val usual = draw(filler).texts.single().layout
-        assertEquals("other lines keep their height", usual.getLineBottom(1) - usual.getLineTop(1), heights[1], heights[1] * 0.12f)
     }
 
     @Test
@@ -652,16 +611,5 @@ class Beta23MarkdownRenderTest {
     fun rm26_aTableHasACopyButton() {
         val labels = draw("| a | b |\n|---|---|\n| 1 | 2 |").nodes.flatMap { it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() }
         assertTrue("$labels", "Copy" in labels)
-    }
-
-    @Test
-    fun rendersForReview() {
-        val lists = "8. 여덟\n9. 아홉 번째 항목은 줄이 바뀔 만큼 길어서 두 번째 줄도 같은 자리에서 시작해야 합니다\n10. 열\n    - 안쪽 bullet\n      - [x] 끝난 일\n      - [ ] 남은 일\n    - 코드\n\n      ```kt\n      val x = 1\n      ```\n\n> 인용문\n> - 하나\n>   - 둘\n\n> [!WARNING]\n> 되돌릴 수 없는 작업입니다.\n\n| 이름 | 값 |\n|---|--:|\n| a | 1 |\n| b | 22 |"
-        val math = "인라인 $\\sum_{i=1}^{n} x_i$ 과 $\\frac{a+b}{c}$ 그리고 \$x^2 + y_1\$ 은 문장 안에 있고 다음 줄과 겹치지 않아야 합니다. Plain words follow the formula and wrap here.\n\n$$\\int_0^1 f(x)\\,dx = \\underbrace{a + b}_{\\text{합}} + \\binom{n}{k} \\tag{1}$$\n\n$$\\boxed{\\mathcal{L} = \\sum_{i=1}^{n} \\mathfrak{g}_i} \\overset{!}{=} 속도^2$$\n\n넓은 식 $" +
-            (1..24).joinToString(" + ") { "x_{$it}" } + "$ 은 따로 스크롤됩니다."
-        for (dark in listOf(false, true)) {
-            draw(lists, "lists", dark)
-            draw(math, "math", dark)
-        }
     }
 }

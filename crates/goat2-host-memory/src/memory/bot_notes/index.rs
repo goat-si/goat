@@ -57,6 +57,13 @@ pub(super) fn is_corruption_error(err: &BotNotesError) -> bool {
     }
 }
 
+pub(super) fn is_db_moved_error(err: &BotNotesError) -> bool {
+    let BotNotesError::Sqlite(rusqlite::Error::SqliteFailure(code, _)) = err else {
+        return false;
+    };
+    code.extended_code == rusqlite::ffi::SQLITE_READONLY_DBMOVED
+}
+
 pub(super) fn remove_sqlite_files(db_path: &Path) {
     let base = db_path.as_os_str();
     for suffix in ["", "-wal", "-shm"] {
@@ -110,36 +117,7 @@ pub(super) fn configure_auto_vacuum(
     Ok(())
 }
 
-pub(super) fn maintain_sqlite(conn: &Connection, vacuum_pages: u32, truncate: bool) {
-    // PRAGMA incremental_vacuum(N) treats N <= 0 as a full freelist vacuum, so guard N > 0.
-    // It yields one row per freed page; step through all rows so up to N pages are reclaimed.
-    if vacuum_pages > 0
-        && let Ok(mut stmt) = conn.prepare(&format!("PRAGMA incremental_vacuum({vacuum_pages});"))
-        && let Ok(mut rows) = stmt.query([])
-    {
-        while let Ok(Some(_)) = rows.next() {}
-    }
-    let passive: rusqlite::Result<(i64, i64, i64)> =
-        conn.query_row("PRAGMA wal_checkpoint(PASSIVE);", [], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-        });
-    let can_truncate = match passive {
-        Ok((busy, log, checkpointed)) => truncate || (busy == 0 && log > 0 && checkpointed == log),
-        Err(_) => false,
-    };
-    if can_truncate {
-        let _ = conn.busy_timeout(Duration::ZERO);
-        let _ = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE);", [], |r| {
-            Ok((
-                r.get::<_, i64>(0)?,
-                r.get::<_, i64>(1)?,
-                r.get::<_, i64>(2)?,
-            ))
-        });
-        let _ = conn.busy_timeout(Duration::from_millis(SQLITE_BUSY_TIMEOUT_MS));
-    }
-}
-
+const BOT_NOTES_JOURNAL_SIZE_LIMIT_BYTES: i64 = 64 * 1024 * 1024;
 pub(super) fn open_and_init_db(db_path: &Path) -> Result<Connection, BotNotesError> {
     let conn = Connection::open(db_path)?;
     conn.busy_timeout(Duration::from_millis(SQLITE_BUSY_TIMEOUT_MS))?;
@@ -148,7 +126,14 @@ pub(super) fn open_and_init_db(db_path: &Path) -> Result<Connection, BotNotesErr
     configure_auto_vacuum(&conn, db_path)?;
     journal.apply(&conn, "NORMAL")?;
     conn.pragma_update(None, "wal_autocheckpoint", SQLITE_WAL_AUTOCHECKPOINT_PAGES)?;
+    conn.pragma_update(
+        None,
+        "journal_size_limit",
+        BOT_NOTES_JOURNAL_SIZE_LIMIT_BYTES,
+    )?;
     conn.pragma_update(None, "secure_delete", "ON")?;
+    conn.pragma_update(None, "temp_store", "MEMORY")?;
+    conn.pragma_update(None, "mmap_size", 0)?;
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS bot_note_meta (
             bot_id TEXT PRIMARY KEY,
@@ -193,13 +178,14 @@ pub(super) fn sync_bot_index_locked(
         .count() as i64;
 
     let existing: Option<(Option<String>, i64, i64)> = conn
-        .query_row(
+        .prepare_cached(
             "SELECT revision, total_notes, active_notes
              FROM bot_note_meta
              WHERE bot_id = ?1 AND scope = ?2",
-            params![bot_id, scope],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )
+        )?
+        .query_row(params![bot_id, scope], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })
         .optional()?;
 
     if let Some((rev, total, active)) = existing
@@ -212,35 +198,35 @@ pub(super) fn sync_bot_index_locked(
 
     let now = crate::util::now_rfc3339();
     let tx = conn.transaction()?;
-    tx.execute(
-        "DELETE FROM bot_note_fts WHERE bot_id = ?1",
-        params![bot_id],
-    )?;
-    tx.execute(
-        "DELETE FROM bot_note_rows WHERE bot_id = ?1",
-        params![bot_id],
-    )?;
+    tx.prepare_cached("DELETE FROM bot_note_fts WHERE bot_id = ?1")?
+        .execute(params![bot_id])?;
+    tx.prepare_cached("DELETE FROM bot_note_rows WHERE bot_id = ?1")?
+        .execute(params![bot_id])?;
 
-    for note in listed
-        .notes
-        .iter()
-        .filter(|note| note.replaced_by.is_none())
     {
-        let tokens = tokenize_cjk_aware(&note.text).join(" ");
-        let note_index = i64::from(note.index);
-        tx.execute(
+        let mut ins_row = tx.prepare_cached(
             "INSERT INTO bot_note_rows (bot_id, scope, note_index, date, text, tokens)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![bot_id, scope, note_index, note.date, note.text, tokens],
         )?;
-        tx.execute(
+        let mut ins_fts = tx.prepare_cached(
             "INSERT INTO bot_note_fts (bot_id, scope, note_index, text, tokens)
              VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![bot_id, scope, note_index, note.text, tokens],
         )?;
+        for note in listed
+            .notes
+            .iter()
+            .filter(|note| note.replaced_by.is_none())
+        {
+            let tokens = tokenize_cjk_aware(&note.text).join(" ");
+            let note_index = i64::from(note.index);
+            ins_row.execute(params![
+                bot_id, scope, note_index, note.date, note.text, tokens
+            ])?;
+            ins_fts.execute(params![bot_id, scope, note_index, note.text, tokens])?;
+        }
     }
 
-    tx.execute(
+    tx.prepare_cached(
         "INSERT INTO bot_note_meta (bot_id, scope, revision, total_notes, active_notes, updated_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)
          ON CONFLICT(bot_id) DO UPDATE SET
@@ -249,15 +235,15 @@ pub(super) fn sync_bot_index_locked(
             total_notes = excluded.total_notes,
             active_notes = excluded.active_notes,
             updated_at = excluded.updated_at",
-        params![
-            bot_id,
-            scope,
-            listed.revision,
-            total_notes,
-            active_notes,
-            now
-        ],
-    )?;
+    )?
+    .execute(params![
+        bot_id,
+        scope,
+        listed.revision,
+        total_notes,
+        active_notes,
+        now
+    ])?;
 
     tx.commit()?;
     Ok(true)
@@ -268,7 +254,7 @@ pub(super) fn load_bot_rows(
     bot_id: &str,
     scope: &str,
 ) -> Result<Vec<IndexedNoteRow>, BotNotesError> {
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare_cached(
         "SELECT note_index, date, text, tokens
          FROM bot_note_rows
          WHERE bot_id = ?1 AND scope = ?2
@@ -384,7 +370,7 @@ pub(super) fn query_fts_candidates(
 ) -> HashMap<u32, f64> {
     let mut out = HashMap::new();
     if let Some(fts_expr) = build_fts_query(raw_lower, query_tokens)
-        && let Ok(mut stmt) = conn.prepare(
+        && let Ok(mut stmt) = conn.prepare_cached(
             "SELECT note_index, bm25(bot_note_fts) AS rank
              FROM bot_note_fts
              WHERE bot_note_fts MATCH ?1 AND bot_id = ?2 AND scope = ?3

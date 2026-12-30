@@ -19,7 +19,6 @@ mod screen_approval;
 mod session;
 mod skills;
 mod text_generation;
-mod usage;
 mod wire;
 
 pub use factory::MuseFactory;

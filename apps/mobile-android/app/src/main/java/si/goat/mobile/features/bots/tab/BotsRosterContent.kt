@@ -162,7 +162,8 @@ internal fun LazyListScope.botsRosterItems(
     if (sections.hidden.isNotEmpty()) {
         item(key = "hidden-bots-toggle", contentType = "hidden-toggle") {
             val colors = GoatTheme.colors
-            val label = "Hidden bots (${sections.hidden.size})"
+            val isKo = java.util.Locale.getDefault().language.equals("ko", ignoreCase = true)
+            val label = if (isKo) "숨긴 봇 (${sections.hidden.size})" else "Hidden bots (${sections.hidden.size})"
             Row(
                 modifier = itemSemantics
                     .fillMaxWidth()
@@ -170,7 +171,11 @@ internal fun LazyListScope.botsRosterItems(
                     .clickable(enabled = enabled, role = Role.Button, onClick = onToggleHidden)
                     .semantics(mergeDescendants = true) {
                         contentDescription = label
-                        stateDescription = if (hiddenOpen) "Expanded" else "Collapsed"
+                        stateDescription = if (hiddenOpen) {
+                            if (isKo) "펼쳐짐" else "Expanded"
+                        } else {
+                            if (isKo) "접힘" else "Collapsed"
+                        }
                     }
                     .padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,

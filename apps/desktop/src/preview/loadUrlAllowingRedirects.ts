@@ -1,6 +1,3 @@
-// GOAT v1 apps/desktop/src/preview/loadUrlAllowingRedirects.ts:1-49 @ 916b5ccc1b2, adapted: effect/Predicate's
-// hasProperty became an inline check; everything else unchanged.
-
 interface NavigationDetails {
   readonly isMainFrame?: boolean;
   readonly isSameDocument?: boolean;
@@ -50,19 +47,8 @@ export function stopLoad(wc: Electron.WebContents) {
   wc.stop();
 }
 
-/**
- * Loads a URL, settling as success when the page itself redirected the main frame away (via
- * unblocked HTTP redirect, unblocked `will-navigate`, client-side JS / meta-refresh
- * `did-start-navigation` after this load started, or an immediate post-commit redirect).
- * ERR_ABORTED from security-blocked redirects (`event.preventDefault()`), blocked unloads
- * (`will-prevent-unload`), or a newer navigate() replacing this load all stay failures.
- * A load stopLoad() ended settles as success, as upstream's navigate does.
- *
- * With a deadline (the caller's, on `now`'s clock) the wait never outlives it: loadURL() answers on the page's load
- * event, which a slow single-page app with a pending request may not fire for minutes. Shortly before the deadline a
- * load whose main-frame document committed settles as landed (it keeps loading its subresources), and a load that
- * never committed is stopped and rejects, so the tab is never left mid-navigation with a step that never answers.
- */
+// Blocked redirects, prevented unloads and superseded loads still fail on ERR_ABORTED.
+// Subresources can delay loadURL for minutes. Near the deadline accept a committed page or stop an uncommitted one.
 export function loadUrlAllowingRedirects(
   wc: Electron.WebContents,
   url: string,
@@ -164,7 +150,6 @@ export function loadUrlAllowingRedirects(
     const timer = setTimeout(() => {
       if (done) return;
       detach();
-      // The load keeps running (or is stopped below); its own answer is no longer awaited.
       loaded.catch(() => undefined);
       if (committedMainFrame && loads.get(wc) === load) {
         finish(resolve);
@@ -187,15 +172,9 @@ export function loadUrlAllowingRedirects(
 }
 
 const HISTORY_NAV_WAIT_MS = 5_000;
-/** How long a page's refusal to leave is held before it is reported (onPreventUnload below). */
 const UNLOAD_REFUSAL_SETTLE_MS = 100;
 
-/**
- * Reloads the guest itself (`wc.reload()` / `wc.reloadIgnoringCache()`) and waits for the reload's commit
- * (`did-navigate` or a main-frame `did-fail-load`) within the bounded deadline. A CDP `Page.reload` sent to a
- * <webview> guest reloads the embedding window instead and destroys the guest (Electron 45 probe), so an agent reload
- * goes through here. Like navigateHistoryAndWait, a timeout or a destroyed guest rejects with a regular Error.
- */
+// In Electron 45, CDP Page.reload reloads the embedding window and destroys the guest.
 export function reloadAndWait(
   wc: Electron.WebContents,
   ignoreCache: boolean,
@@ -241,13 +220,7 @@ export function reloadAndWait(
   });
 }
 
-/**
- * Triggers Chromium history navigation (`goBack` / `goForward`) and waits for the navigation commit
- * (`did-navigate`, `did-navigate-in-page`, or main-frame `did-fail-load`) within the bounded deadline. The listeners
- * are on before the navigation starts, so a commit in the same turn is not missed.
- * A page that keeps its document (`will-prevent-unload` nobody overrode), a timeout or premature destruction rejects with a regular Error (never `DispatchExpiredError`) so
- * callers record an honest `unknown` / `unverifiable` outcome after dispatch.
- */
+// Listen before dispatch to catch same-turn commits. After dispatch, DispatchExpiredError would imply no attempt.
 export function navigateHistoryAndWait(
   wc: Electron.WebContents,
   direction: "back" | "forward",
@@ -276,10 +249,8 @@ export function navigateHistoryAndWait(
       if (isMainFrame === false || code === ERR_ABORTED) return;
       finish(resolve);
     };
-    // Electron emits it while the page's beforeunload handler asks to stay. Another listener may leave anyway
-    // with preventDefault() (BrowserJavaScriptDialogs.ts), so the answer is read once every listener ran. It is held
-    // until the renderer's own "stay" has reached Chromium, which no event reports: that reply cancels whatever
-    // navigation is pending by then, so a retry started sooner is lost (Electron 45 probe under load).
+    // Wait for other listeners to override the refusal and for Chromium to receive any remaining "stay" reply.
+    // An early retry can be cancelled by that reply without an event (Electron 45).
     const onPreventUnload = (event?: { readonly defaultPrevented?: boolean }) => {
       setTimeout(() => {
         if (event?.defaultPrevented === true) return;

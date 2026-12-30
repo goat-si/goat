@@ -1,15 +1,8 @@
-//! Host-side bounded `snapshot --since` delta store and diff engine.
-//!
-//! Security & correctness invariants:
-//! - Scoped strictly by `(thread_id, pid, window_id, snapshot_id)` so cross-thread or cross-window
-//!   lookups fail closed with `SNAPSHOT_NOT_FOUND (reason: unknown)`.
-//! - Never caches or hashes secure fields (`AXSecureTextField` role or subrole, or `secure: true`):
-//!   all secure values are stripped before hashing or storage.
-//! - Rejects caching any baseline larger than `MAX_BASELINE_BYTES` (1 MiB).
-//! - Tracks explicit `expired` (TTL) and `pruned` (LRU eviction) tombstones so callers get exact
-//!   `SNAPSHOT_NOT_FOUND` reasons (`expired`, `pruned`, `unknown`).
-//! - Partial / filtered / query reads omit `removed` and `unchanged` and never overwrite a full
-//!   window baseline.
+//! Scope `snapshot --since` to thread, PID, window and snapshot. Other scopes return
+//! `SNAPSHOT_NOT_FOUND` with `unknown`. Tombstones distinguish TTL expiry (`expired`) from LRU
+//! eviction (`pruned`). Strip secure values before hashing or storage and reject baselines over
+//! 1 MiB. Partial, filtered and query reads omit `removed` and `unchanged` and never replace a
+//! full baseline.
 
 use std::collections::{HashMap, VecDeque};
 use std::path::Path;
@@ -62,7 +55,7 @@ impl SnapshotRowDigest {
         let parent = row
             .parent
             .map_or_else(|| "root".to_owned(), |p| p.to_string());
-        let key = if let Some(id) = row.id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let key = if let Some(id) = row.lasting_id().map(str::trim) {
             format!("id:{id}:{}", row.role)
         } else if !secure && !row.name.trim().is_empty() {
             format!("name:{}:{}:{}", row.role, row.name.trim(), parent)
@@ -85,8 +78,7 @@ impl SnapshotRowDigest {
         }
     }
 
-    /// Builds deterministically keyed scrubbed digests from `rows`, disambiguating duplicate
-    /// non-id keys with `#2`/`#3` suffixes without relying on rotating `driver_token`s.
+    /// Number duplicate non-ID keys deterministically because driver tokens rotate.
     pub fn build_list<'a>(
         rows: &[DesktopRow],
         subrole_of: impl Fn(&str) -> Option<&'a str>,
@@ -504,12 +496,12 @@ mod tests {
         }
     }
 
-    fn row(token: &str, role: &str, name: &str, text: Option<&str>) -> SnapshotRowDigest {
+    fn row(id: &str, role: &str, name: &str, text: Option<&str>) -> SnapshotRowDigest {
         let dr = DesktopRow {
             role: role.into(),
             name: name.into(),
             text: text.map(str::to_owned),
-            driver_token: token.into(),
+            id: Some(id.into()),
             ..Default::default()
         };
         SnapshotRowDigest::from_desktop_row(&dr, None, false)
@@ -519,8 +511,8 @@ mod tests {
     fn computes_unchanged_added_updated_removed_and_partial_omission() {
         let mut store = SnapshotDeltaStore::new(4, 10_000);
         let base = vec![
-            row("t1", "AXButton", "Save", None),
-            row("t2", "AXTextField", "Title", Some("v1")),
+            row("0", "Button", "Save", None),
+            row("1", "Edit", "Title", Some("v1")),
         ];
         assert!(store.record_full_baseline(scope("s1"), base.clone(), 1_000));
 
@@ -533,8 +525,8 @@ mod tests {
         assert_eq!(same.removed.as_deref(), Some(&[][..]));
 
         let next = vec![
-            row("t2", "AXTextField", "Title", Some("v2")),
-            row("t3", "AXButton", "Publish", None),
+            row("0", "Edit", "Title", Some("v2")),
+            row("1", "Button", "Publish", None),
         ];
         let diff = store
             .diff_since(&scope("s1"), "s3", &next, false, 3_000)
@@ -544,7 +536,7 @@ mod tests {
         assert_eq!(diff.updated.len(), 1);
         assert_eq!(
             diff.removed.as_deref(),
-            Some(&["name:AXButton:Save:root".to_owned()][..])
+            Some(&["name:Button:Save:root".to_owned()][..])
         );
 
         // Partial read omits `removed` and `unchanged`.

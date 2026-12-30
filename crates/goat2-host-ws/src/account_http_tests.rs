@@ -15,23 +15,15 @@ impl PenAccountClient for MockPenClient {
 
 async fn spawn_guarded_app(
     client: Arc<dyn PenAccountClient>,
-    env: AccountHttpEnv,
+    auth_gate_disabled: bool,
     token: &str,
 ) -> (String, tokio::task::JoinHandle<()>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr: SocketAddr = listener.local_addr().unwrap();
     let guard = HttpGuard::for_server(addr.port());
-    let app = router_with_client(client, env, token.to_owned(), guard.clone()).layer(
-        axum::middleware::from_fn_with_state(guard, crate::http_guard::middleware),
-    );
-    let handle = tokio::spawn(async move {
-        let _ = axum::serve(
-            listener,
-            app.into_make_service_with_connect_info::<SocketAddr>(),
-        )
-        .await;
-    });
-    (format!("http://127.0.0.1:{}", addr.port()), handle)
+    let env = AccountHttpEnv::for_test(auth_gate_disabled, false, DEFAULT_LOGIN_URL);
+    let router = router_with_client(client, env, token.to_owned(), guard.clone());
+    spawn_router(router, guard, listener, addr).await
 }
 
 fn http_client() -> reqwest::Client {
@@ -41,17 +33,45 @@ fn http_client() -> reqwest::Client {
         .unwrap()
 }
 
+async fn fetch_account_status(http: &reqwest::Client, base: &str) -> reqwest::Response {
+    http.get(format!("{base}/api/account/status"))
+        .bearer_auth("tok")
+        .send()
+        .await
+        .unwrap()
+}
+
+async fn post_account(
+    http: &reqwest::Client,
+    base: &str,
+    path: &str,
+    body: &'static str,
+) -> reqwest::Response {
+    http.post(format!("{base}{path}"))
+        .bearer_auth("tok")
+        .header("content-type", "application/json")
+        .body(body)
+        .send()
+        .await
+        .unwrap()
+}
+
+#[track_caller]
+fn assert_no_store(resp: &reqwest::Response) {
+    assert_eq!(
+        resp.headers()
+            .get("cache-control")
+            .and_then(|v| v.to_str().ok()),
+        Some("no-store")
+    );
+}
+
 #[tokio::test]
 async fn unauthenticated_and_cross_origin_requests_are_rejected() {
     let client = Arc::new(MockPenClient {
         handler: Box::new(|_| Ok(json!({}))),
     });
-    let (base, handle) = spawn_guarded_app(
-        client,
-        AccountHttpEnv::for_test(false, false, DEFAULT_LOGIN_URL),
-        "secret-ui-token",
-    )
-    .await;
+    let (base, handle) = spawn_guarded_app(client, false, "secret-ui-token").await;
     let http = http_client();
 
     // 1. Missing Bearer token -> 401
@@ -90,27 +110,12 @@ async fn status_auth_gate_flag_and_disabled_github_provider_503() {
     let client = Arc::new(MockPenClient {
         handler: Box::new(|_| Ok(json!({ "bound": false }))),
     });
-    let (base, handle) = spawn_guarded_app(
-        client.clone(),
-        AccountHttpEnv::for_test(false, false, DEFAULT_LOGIN_URL),
-        "tok",
-    )
-    .await;
+    let (base, handle) = spawn_guarded_app(client.clone(), false, "tok").await;
     let http = http_client();
 
-    let resp = http
-        .get(format!("{base}/api/account/status"))
-        .bearer_auth("tok")
-        .send()
-        .await
-        .unwrap();
+    let resp = fetch_account_status(&http, &base).await;
     assert_eq!(resp.status(), reqwest::StatusCode::OK);
-    assert_eq!(
-        resp.headers()
-            .get("cache-control")
-            .and_then(|v| v.to_str().ok()),
-        Some("no-store")
-    );
+    assert_no_store(&resp);
     let body: Value = resp.json().await.unwrap();
     assert_eq!(body["authenticated"], false);
     assert_eq!(body["authGateRequired"], true);
@@ -122,32 +127,22 @@ async fn status_auth_gate_flag_and_disabled_github_provider_503() {
     assert!(body["earlyAccess"].is_null());
 
     // Disabled GitHub returns 503 oauth_provider_not_configured.
-    let resp = http
-        .post(format!("{base}/api/account/login"))
-        .bearer_auth("tok")
-        .header("content-type", "application/json")
-        .body(r#"{"provider":"github"}"#)
-        .send()
-        .await
-        .unwrap();
+    let resp = post_account(
+        &http,
+        &base,
+        "/api/account/login",
+        r#"{"provider":"github"}"#,
+    )
+    .await;
     assert_eq!(resp.status(), reqwest::StatusCode::SERVICE_UNAVAILABLE);
     let err_body: Value = resp.json().await.unwrap();
     assert_eq!(err_body["error"], "oauth_provider_not_configured");
     handle.abort();
 
     // GOAT2_DISABLE_AUTH_GATE=1 flips authGateRequired -> false.
-    let (base_dis, handle_dis) = spawn_guarded_app(
-        client,
-        AccountHttpEnv::for_test(true, false, DEFAULT_LOGIN_URL),
-        "tok",
-    )
-    .await;
-    let body: Value = http
-        .get(format!("{base_dis}/api/account/status"))
-        .bearer_auth("tok")
-        .send()
+    let (base_dis, handle_dis) = spawn_guarded_app(client, true, "tok").await;
+    let body: Value = fetch_account_status(&http, &base_dis)
         .await
-        .unwrap()
         .json()
         .await
         .unwrap();
@@ -223,23 +218,11 @@ async fn login_redeem_logout_flow_strips_raw_jwts_and_enforces_allow_proxy_false
             other => Err(PenAccountError::Refused(format!("unexpected op {other:?}"))),
         }),
     });
-    let (base, handle) = spawn_guarded_app(
-        client,
-        AccountHttpEnv::for_test(false, false, DEFAULT_LOGIN_URL),
-        "tok",
-    )
-    .await;
+    let (base, handle) = spawn_guarded_app(client, false, "tok").await;
     let http = http_client();
 
     // 1. Start device login
-    let resp = http
-        .post(format!("{base}/api/account/login"))
-        .bearer_auth("tok")
-        .header("content-type", "application/json")
-        .body(r#"{"provider":"google"}"#)
-        .send()
-        .await
-        .unwrap();
+    let resp = start_login(&http, &base, "/api/account/login").await;
     assert_eq!(resp.status(), reqwest::StatusCode::OK);
     let text_start = resp.text().await.unwrap();
     assert!(!text_start.contains("eyJ"));
@@ -250,14 +233,13 @@ async fn login_redeem_logout_flow_strips_raw_jwts_and_enforces_allow_proxy_false
     assert_eq!(start["expiresAtMs"], 1796560000000_i64);
 
     // 2. Complete device login
-    let resp = http
-        .post(format!("{base}/api/account/login/complete"))
-        .bearer_auth("tok")
-        .header("content-type", "application/json")
-        .body(r#"{"provider":"google","deviceCode":"dev_123"}"#)
-        .send()
-        .await
-        .unwrap();
+    let resp = post_account(
+        &http,
+        &base,
+        "/api/account/login/complete",
+        r#"{"provider":"google","deviceCode":"dev_123"}"#,
+    )
+    .await;
     assert_eq!(resp.status(), reqwest::StatusCode::OK);
     let text_complete = resp.text().await.unwrap();
     assert!(!text_complete.contains("eyJ"));
@@ -269,24 +251,22 @@ async fn login_redeem_logout_flow_strips_raw_jwts_and_enforces_allow_proxy_false
     assert_eq!(complete["earlyAccess"]["allowProxy"], false);
 
     // 3. Redeem invite code (malformed rejected, valid succeeds with allowProxy=false & zero JWT)
-    let bad = http
-        .post(format!("{base}/api/account/redeem"))
-        .bearer_auth("tok")
-        .header("content-type", "application/json")
-        .body(r#"{"code":"NOT-A-CODE"}"#)
-        .send()
-        .await
-        .unwrap();
+    let bad = post_account(
+        &http,
+        &base,
+        "/api/account/redeem",
+        r#"{"code":"NOT-A-CODE"}"#,
+    )
+    .await;
     assert_eq!(bad.status(), reqwest::StatusCode::BAD_REQUEST);
 
-    let resp = http
-        .post(format!("{base}/api/account/redeem"))
-        .bearer_auth("tok")
-        .header("content-type", "application/json")
-        .body(r#"{"code":"goat-ab12-cd34"}"#)
-        .send()
-        .await
-        .unwrap();
+    let resp = post_account(
+        &http,
+        &base,
+        "/api/account/redeem",
+        r#"{"code":"goat-ab12-cd34"}"#,
+    )
+    .await;
     assert_eq!(resp.status(), reqwest::StatusCode::OK);
     let text_redeem = resp.text().await.unwrap();
     assert!(!text_redeem.contains("eyJ"));
@@ -300,12 +280,8 @@ async fn login_redeem_logout_flow_strips_raw_jwts_and_enforces_allow_proxy_false
     assert_eq!(redeem["earlyAccess"]["monthlyCapBytes"], 1073741824000_u64);
 
     // 4. Subsequent GET /api/account/status reflects redeemed early access
-    let status_after: Value = http
-        .get(format!("{base}/api/account/status"))
-        .bearer_auth("tok")
-        .send()
+    let status_after: Value = fetch_account_status(&http, &base)
         .await
-        .unwrap()
         .json()
         .await
         .unwrap();
@@ -313,14 +289,7 @@ async fn login_redeem_logout_flow_strips_raw_jwts_and_enforces_allow_proxy_false
     assert_eq!(status_after["earlyAccess"]["allowProxy"], false);
 
     // 5. Logout resets authenticated -> false
-    let resp = http
-        .post(format!("{base}/api/account/logout"))
-        .bearer_auth("tok")
-        .header("content-type", "application/json")
-        .body("{}")
-        .send()
-        .await
-        .unwrap();
+    let resp = post_account(&http, &base, "/api/account/logout", "{}").await;
     assert_eq!(resp.status(), reqwest::StatusCode::OK);
     let logged_out: Value = resp.json().await.unwrap();
     assert_eq!(logged_out["authenticated"], false);
@@ -356,22 +325,16 @@ async fn login_complete_passes_expires_and_interval_and_does_not_falsely_waitlis
             other => Err(PenAccountError::Refused(format!("unexpected op {other:?}"))),
         }),
     });
-    let (base, handle) = spawn_guarded_app(
-        client,
-        AccountHttpEnv::for_test(false, false, DEFAULT_LOGIN_URL),
-        "tok",
-    )
-    .await;
+    let (base, handle) = spawn_guarded_app(client, false, "tok").await;
     let http = http_client();
 
-    let resp = http
-        .post(format!("{base}/api/account/login/complete"))
-        .bearer_auth("tok")
-        .header("content-type", "application/json")
-        .body(r#"{"provider":"google","deviceCode":"dev_abc"}"#)
-        .send()
-        .await
-        .unwrap();
+    let resp = post_account(
+        &http,
+        &base,
+        "/api/account/login/complete",
+        r#"{"provider":"google","deviceCode":"dev_abc"}"#,
+    )
+    .await;
     assert_eq!(resp.status(), reqwest::StatusCode::OK);
     let body: Value = resp.json().await.unwrap();
     assert_eq!(body["authenticated"], true);
@@ -412,22 +375,16 @@ async fn login_complete_recovers_200_via_account_status_when_code_already_consum
             other => Err(PenAccountError::Refused(format!("unexpected op {other:?}"))),
         }),
     });
-    let (base, handle) = spawn_guarded_app(
-        client,
-        AccountHttpEnv::for_test(false, false, DEFAULT_LOGIN_URL),
-        "tok",
-    )
-    .await;
+    let (base, handle) = spawn_guarded_app(client, false, "tok").await;
     let http = http_client();
 
-    let resp = http
-        .post(format!("{base}/api/account/login/complete"))
-        .bearer_auth("tok")
-        .header("content-type", "application/json")
-        .body(r#"{"provider":"google","deviceCode":"dev_consumed","expiresIn":300,"interval":3}"#)
-        .send()
-        .await
-        .unwrap();
+    let resp = post_account(
+        &http,
+        &base,
+        "/api/account/login/complete",
+        r#"{"provider":"google","deviceCode":"dev_consumed","expiresIn":300,"interval":3}"#,
+    )
+    .await;
     assert_eq!(resp.status(), reqwest::StatusCode::OK);
     let body: Value = resp.json().await.unwrap();
     assert_eq!(body["authenticated"], true);
@@ -454,19 +411,10 @@ async fn explicit_waitlist_preserved_and_entitlement_claims_decoded_without_leak
             }))
         }),
     });
-    let (base_wl, handle_wl) = spawn_guarded_app(
-        waitlist_client,
-        AccountHttpEnv::for_test(false, false, DEFAULT_LOGIN_URL),
-        "tok",
-    )
-    .await;
+    let (base_wl, handle_wl) = spawn_guarded_app(waitlist_client, false, "tok").await;
     let http = http_client();
-    let wl: Value = http
-        .get(format!("{base_wl}/api/account/status"))
-        .bearer_auth("tok")
-        .send()
+    let wl: Value = fetch_account_status(&http, &base_wl)
         .await
-        .unwrap()
         .json()
         .await
         .unwrap();
@@ -500,38 +448,9 @@ async fn explicit_waitlist_preserved_and_entitlement_claims_decoded_without_leak
             }))
         }),
     });
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr: SocketAddr = listener.local_addr().unwrap();
-    let guard = HttpGuard::for_server(addr.port());
-    let app = router_with_client_and_host(
-        ultra_client,
-        Some(dir.path().to_path_buf()),
-        None,
-        AccountHttpEnv::for_test(false, false, DEFAULT_LOGIN_URL),
-        "tok".to_owned(),
-        guard.clone(),
-    )
-    .layer(axum::middleware::from_fn_with_state(
-        guard,
-        crate::http_guard::middleware,
-    ));
-    let handle_u = tokio::spawn(async move {
-        let _ = axum::serve(
-            listener,
-            app.into_make_service_with_connect_info::<SocketAddr>(),
-        )
-        .await;
-    });
-
-    let resp_text = http
-        .get(format!(
-            "http://127.0.0.1:{}/api/account/status",
-            addr.port()
-        ))
-        .bearer_auth("tok")
-        .send()
+    let (base_u, handle_u) = spawn_data_dir_app(ultra_client, dir.path()).await;
+    let resp_text = fetch_account_status(&http, &base_u)
         .await
-        .unwrap()
         .text()
         .await
         .unwrap();
@@ -565,18 +484,9 @@ async fn status_handles_signed_out_deleting_waitlist_and_pen_unavailable() {
             }))
         }),
     });
-    let (base, handle) = spawn_guarded_app(
-        client_signed_out,
-        AccountHttpEnv::for_test(false, false, DEFAULT_LOGIN_URL),
-        "tok",
-    )
-    .await;
-    let body: Value = http
-        .get(format!("{base}/api/account/status"))
-        .bearer_auth("tok")
-        .send()
+    let (base, handle) = spawn_guarded_app(client_signed_out, false, "tok").await;
+    let body: Value = fetch_account_status(&http, &base)
         .await
-        .unwrap()
         .json()
         .await
         .unwrap();
@@ -596,18 +506,9 @@ async fn status_handles_signed_out_deleting_waitlist_and_pen_unavailable() {
             }))
         }),
     });
-    let (base, handle) = spawn_guarded_app(
-        client_deleting,
-        AccountHttpEnv::for_test(false, false, DEFAULT_LOGIN_URL),
-        "tok",
-    )
-    .await;
-    let body: Value = http
-        .get(format!("{base}/api/account/status"))
-        .bearer_auth("tok")
-        .send()
+    let (base, handle) = spawn_guarded_app(client_deleting, false, "tok").await;
+    let body: Value = fetch_account_status(&http, &base)
         .await
-        .unwrap()
         .json()
         .await
         .unwrap();
@@ -626,18 +527,9 @@ async fn status_handles_signed_out_deleting_waitlist_and_pen_unavailable() {
             }))
         }),
     });
-    let (base, handle) = spawn_guarded_app(
-        client_waitlist.clone(),
-        AccountHttpEnv::for_test(false, false, DEFAULT_LOGIN_URL),
-        "tok",
-    )
-    .await;
-    let body: Value = http
-        .get(format!("{base}/api/account/status"))
-        .bearer_auth("tok")
-        .send()
+    let (base, handle) = spawn_guarded_app(client_waitlist.clone(), false, "tok").await;
+    let body: Value = fetch_account_status(&http, &base)
         .await
-        .unwrap()
         .json()
         .await
         .unwrap();
@@ -645,18 +537,9 @@ async fn status_handles_signed_out_deleting_waitlist_and_pen_unavailable() {
     assert_eq!(body["authGateRequired"], true);
     handle.abort();
 
-    let (base_bypass, handle_bypass) = spawn_guarded_app(
-        client_waitlist,
-        AccountHttpEnv::for_test(true, false, DEFAULT_LOGIN_URL),
-        "tok",
-    )
-    .await;
-    let body: Value = http
-        .get(format!("{base_bypass}/api/account/status"))
-        .bearer_auth("tok")
-        .send()
+    let (base_bypass, handle_bypass) = spawn_guarded_app(client_waitlist, true, "tok").await;
+    let body: Value = fetch_account_status(&http, &base_bypass)
         .await
-        .unwrap()
         .json()
         .await
         .unwrap();
@@ -672,35 +555,15 @@ async fn status_handles_signed_out_deleting_waitlist_and_pen_unavailable() {
             ))
         }),
     });
-    let (base_down, handle_down) = spawn_guarded_app(
-        client_down.clone(),
-        AccountHttpEnv::for_test(false, false, DEFAULT_LOGIN_URL),
-        "tok",
-    )
-    .await;
-    let resp = http
-        .get(format!("{base_down}/api/account/status"))
-        .bearer_auth("tok")
-        .send()
-        .await
-        .unwrap();
+    let (base_down, handle_down) = spawn_guarded_app(client_down.clone(), false, "tok").await;
+    let resp = fetch_account_status(&http, &base_down).await;
     assert_eq!(resp.status(), reqwest::StatusCode::SERVICE_UNAVAILABLE);
     let err_body: Value = resp.json().await.unwrap();
     assert_eq!(err_body["error"], "pen_unavailable");
     handle_down.abort();
 
-    let (base_down_dis, handle_down_dis) = spawn_guarded_app(
-        client_down,
-        AccountHttpEnv::for_test(true, false, DEFAULT_LOGIN_URL),
-        "tok",
-    )
-    .await;
-    let resp = http
-        .get(format!("{base_down_dis}/api/account/status"))
-        .bearer_auth("tok")
-        .send()
-        .await
-        .unwrap();
+    let (base_down_dis, handle_down_dis) = spawn_guarded_app(client_down, true, "tok").await;
+    let resp = fetch_account_status(&http, &base_down_dis).await;
     assert_eq!(resp.status(), reqwest::StatusCode::OK);
     let ok_body: Value = resp.json().await.unwrap();
     assert_eq!(ok_body["authGateRequired"], false);
@@ -722,20 +585,14 @@ async fn login_complete_error_does_not_recover_preexisting_account() {
             _ => Ok(json!({})),
         }),
     });
-    let (base, handle) = spawn_guarded_app(
-        client,
-        AccountHttpEnv::for_test(false, false, DEFAULT_LOGIN_URL),
-        "tok",
+    let (base, handle) = spawn_guarded_app(client, false, "tok").await;
+    let resp = post_account(
+        &http_client(),
+        &base,
+        "/api/account/login/complete",
+        r#"{"provider":"google","deviceCode":"dev_B"}"#,
     )
     .await;
-    let resp = http_client()
-        .post(format!("{base}/api/account/login/complete"))
-        .bearer_auth("tok")
-        .header("content-type", "application/json")
-        .body(r#"{"provider":"google","deviceCode":"dev_B"}"#)
-        .send()
-        .await
-        .unwrap();
     assert_ne!(resp.status(), reqwest::StatusCode::OK);
     handle.abort();
 }
@@ -766,8 +623,8 @@ async fn spawn_router(
     router: Router,
     port_guard: HttpGuard,
     listener: tokio::net::TcpListener,
+    addr: SocketAddr,
 ) -> (String, tokio::task::JoinHandle<()>) {
-    let addr: SocketAddr = listener.local_addr().unwrap();
     let app = router.layer(axum::middleware::from_fn_with_state(
         port_guard,
         crate::http_guard::middleware,
@@ -787,7 +644,8 @@ async fn spawn_data_dir_app(
     data_dir: &std::path::Path,
 ) -> (String, tokio::task::JoinHandle<()>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let guard = HttpGuard::for_server(listener.local_addr().unwrap().port());
+    let addr = listener.local_addr().unwrap();
+    let guard = HttpGuard::for_server(addr.port());
     let router = router_with_client_and_host(
         client,
         Some(data_dir.to_path_buf()),
@@ -796,28 +654,39 @@ async fn spawn_data_dir_app(
         "tok".to_owned(),
         guard.clone(),
     );
-    spawn_router(router, guard, listener).await
+    spawn_router(router, guard, listener, addr).await
 }
 
 async fn start_login(http: &reqwest::Client, base: &str, path: &str) -> reqwest::Response {
-    http.post(format!("{base}{path}"))
-        .bearer_auth("tok")
-        .header("content-type", "application/json")
-        .body(r#"{"provider":"google"}"#)
-        .send()
-        .await
-        .unwrap()
+    post_account(http, base, path, r#"{"provider":"google"}"#).await
+}
+
+async fn assert_full_login_budget(
+    http: &reqwest::Client,
+    base: &str,
+    logins: &std::sync::atomic::AtomicUsize,
+) {
+    for _ in 0..LOGIN_START_LIMIT {
+        assert_eq!(
+            start_login(http, base, "/api/account/login").await.status(),
+            reqwest::StatusCode::OK
+        );
+    }
+    assert_eq!(
+        start_login(http, base, "/api/account/login").await.status(),
+        reqwest::StatusCode::TOO_MANY_REQUESTS
+    );
+    assert_eq!(
+        logins.load(std::sync::atomic::Ordering::SeqCst),
+        LOGIN_START_LIMIT
+    );
 }
 
 #[tokio::test]
 async fn rapid_sign_in_starts_over_both_urls_are_throttled_and_never_reach_pen() {
     let logins = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let (base, handle) = spawn_guarded_app(
-        counting_device_flow_pen(logins.clone()),
-        AccountHttpEnv::for_test(false, false, DEFAULT_LOGIN_URL),
-        "tok",
-    )
-    .await;
+    let (base, handle) =
+        spawn_guarded_app(counting_device_flow_pen(logins.clone()), false, "tok").await;
     let http = http_client();
     let attempts = (0..12).map(|i| {
         let (http, base) = (http.clone(), base.clone());
@@ -843,12 +712,7 @@ async fn rapid_sign_in_starts_over_both_urls_are_throttled_and_never_reach_pen()
                     .and_then(|v| v.parse().ok())
                     .expect("a 429 carries Retry-After in seconds");
                 assert!((1..=60).contains(&retry_after), "{retry_after}");
-                assert_eq!(
-                    resp.headers()
-                        .get("cache-control")
-                        .and_then(|v| v.to_str().ok()),
-                    Some("no-store")
-                );
+                assert_no_store(&resp);
                 let body: Value = resp.json().await.unwrap();
                 assert_eq!(body["error"], "rate_limited");
                 assert!(
@@ -872,12 +736,8 @@ async fn rapid_sign_in_starts_over_both_urls_are_throttled_and_never_reach_pen()
 #[tokio::test]
 async fn unauthenticated_or_invalid_sign_in_starts_spend_no_budget() {
     let logins = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let (base, handle) = spawn_guarded_app(
-        counting_device_flow_pen(logins.clone()),
-        AccountHttpEnv::for_test(false, false, DEFAULT_LOGIN_URL),
-        "tok",
-    )
-    .await;
+    let (base, handle) =
+        spawn_guarded_app(counting_device_flow_pen(logins.clone()), false, "tok").await;
     let http = http_client();
     for _ in 0..10 {
         let resp = http
@@ -888,34 +748,16 @@ async fn unauthenticated_or_invalid_sign_in_starts_spend_no_budget() {
             .await
             .unwrap();
         assert_eq!(resp.status(), reqwest::StatusCode::UNAUTHORIZED);
-        let resp = http
-            .post(format!("{base}/api/account/login"))
-            .bearer_auth("tok")
-            .header("content-type", "application/json")
-            .body(r#"{"provider":"myspace"}"#)
-            .send()
-            .await
-            .unwrap();
+        let resp = post_account(
+            &http,
+            &base,
+            "/api/account/login",
+            r#"{"provider":"myspace"}"#,
+        )
+        .await;
         assert_eq!(resp.status(), reqwest::StatusCode::BAD_REQUEST);
     }
-    for _ in 0..LOGIN_START_LIMIT {
-        assert_eq!(
-            start_login(&http, &base, "/api/account/login")
-                .await
-                .status(),
-            reqwest::StatusCode::OK
-        );
-    }
-    assert_eq!(
-        start_login(&http, &base, "/api/account/login")
-            .await
-            .status(),
-        reqwest::StatusCode::TOO_MANY_REQUESTS
-    );
-    assert_eq!(
-        logins.load(std::sync::atomic::Ordering::SeqCst),
-        LOGIN_START_LIMIT
-    );
+    assert_full_login_budget(&http, &base, &logins).await;
     handle.abort();
 }
 
@@ -1022,12 +864,7 @@ async fn a_start_pen_could_not_take_spends_no_budget() {
             }),
         })
     };
-    let (base, handle) = spawn_guarded_app(
-        pen,
-        AccountHttpEnv::for_test(false, false, DEFAULT_LOGIN_URL),
-        "tok",
-    )
-    .await;
+    let (base, handle) = spawn_guarded_app(pen, false, "tok").await;
     let http = http_client();
     for _ in 0..LOGIN_START_LIMIT + 2 {
         assert_eq!(
@@ -1037,23 +874,6 @@ async fn a_start_pen_could_not_take_spends_no_budget() {
             reqwest::StatusCode::SERVICE_UNAVAILABLE
         );
     }
-    for _ in 0..LOGIN_START_LIMIT {
-        assert_eq!(
-            start_login(&http, &base, "/api/account/login")
-                .await
-                .status(),
-            reqwest::StatusCode::OK
-        );
-    }
-    assert_eq!(
-        start_login(&http, &base, "/api/account/login")
-            .await
-            .status(),
-        reqwest::StatusCode::TOO_MANY_REQUESTS
-    );
-    assert_eq!(
-        logins.load(std::sync::atomic::Ordering::SeqCst),
-        LOGIN_START_LIMIT
-    );
+    assert_full_login_budget(&http, &base, &logins).await;
     handle.abort();
 }

@@ -2,6 +2,10 @@
 
 use super::*;
 
+/// Maximum frames buffered for a single unclaimed background wake before dropping older
+/// intermediate frames (preserving any terminal `"result"` frame so wake replay stays sound).
+const MAX_WAKE_FRAMES: usize = 512;
+
 /// A background wake: Claude's own turn after background work finished (v1 wake turns,
 /// ClaudeAdapterV2.ts:2543-2610), buffered while no GOAT turn runs.
 #[derive(Debug)]
@@ -490,6 +494,17 @@ impl Inner {
             });
         }
         if let Some(wake) = state.wake.as_mut() {
+            if wake.frames.len() >= MAX_WAKE_FRAMES {
+                if let Some(drop_idx) = wake
+                    .frames
+                    .iter()
+                    .position(|f| f.get("type").and_then(Value::as_str) != Some("result"))
+                {
+                    wake.frames.remove(drop_idx);
+                } else {
+                    wake.frames.remove(0);
+                }
+            }
             wake.frames.push(message.clone());
         }
         true

@@ -46,7 +46,7 @@ import { SidebarPriorityHeader } from "../components/sidebar/SidebarPriorityHead
 import { searchSidebarThreads, type SidebarSection } from "../components/Sidebar.logic.ts";
 import { completeSidebarRouteReveal, resolveSidebarRouteReveal } from "../components/sidebar/routeReveal.ts";
 import { findForMessageMatch } from "../components/chat/threadFindStore.ts";
-import { selectProjectGroupingSettings } from "../logicalProject.ts";
+import { selectProjectGroupingSettings } from "@goat2/client/runtime/state/projectGrouping";
 import { usePagedThreadSearch } from "./usePagedThreadSearch.ts";
 import type { Project as WireProject } from "@goat2/contracts-rs";
 import { openOrchestrationBoard, useKeptThreadGroups } from "../features/orchestration/index.ts";
@@ -178,8 +178,8 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   // thread), so the gate can time cards on screen (host/perfHook.ts; nothing runs without the measuring page's hook).
   useLayoutEffect(() => {
     goat2PerfHook()?.("cards_committed", { cards: shells.length, commit: nextSidebarCommit() });
-    pruneProjectCache(cards, tl("sidebar.projects.noProject"), (card) => card.engine.cwd);
-  }, [cards, tl]);
+    if (shellsData.delta === undefined) pruneProjectCache(cards, tl("sidebar.projects.noProject"), (card) => card.engine.cwd);
+  }, [cards, shellsData.delta, tl]);
   const routeOwnerId = openedChild?.ownerId ?? activeThreadId;
   const activeCard = routeOwnerId ? cards[routeOwnerId] : undefined;
   const activeKey = activeCard ? scopedThreadKey(scopeThreadRef(cardEnvironmentId(activeCard), activeCard.id as never)) : null;

@@ -184,15 +184,16 @@ struct RemoteBrowserKeyRow: View {
             HStack(spacing: 6) {
                 ForEach(RemoteBrowserKey.row, id: \.self) { key in
                     Button { onPress(key) } label: {
+                        let keyShape = RoundedRectangle(cornerRadius: 10, style: .continuous)
                         Group {
                             if let symbol = key.symbolName { Image(systemName: symbol) } else { Text(key.caption) }
                         }
                         .font(.system(size: 15, weight: .medium))
                         .foregroundStyle(palette.foreground.color)
                         .frame(minWidth: 48, minHeight: GoatTokens.Layout.minTouchTarget)
-                        .background(palette.groupedCard.color, in: Capsule())
-                        .overlay(Capsule().strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth))
-                        .contentShape(Capsule())
+                        .background(palette.groupedCard.color, in: keyShape)
+                        .overlay(keyShape.strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth))
+                        .contentShape(keyShape)
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(RemoteBrowserL10n.string(key.titleKey, locale: language))

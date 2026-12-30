@@ -1,7 +1,3 @@
-// HTML5 draggable detection & CDP Input.setInterceptDrags / Input.dispatchDragEvent support for browser drag (Wave C / BT-E03a).
-// Uses Chromium's Playwright-style drag interception (Input.setInterceptDrags -> Input.dragIntercepted ->
-// dragEnter/dragOver/drop) so HTML5 `draggable="true"` elements fire real `dragstart`/`drop` while
-// preserving jQuery Sortable / Excalidraw pointer drags untouched, and falls back to probeDraggable.
 import type { AgentTabRef, AutomationPort, AutomationReceipt, CdpLease } from "../preview/automation/AutomationPort.ts";
 import { parseTarget, receiptToOutcome, type ScreenTabOutcome, type ScreenTabTarget } from "./ScreenTabVerify.ts";
 
@@ -18,7 +14,6 @@ export type DragStepOutcome<TOutcome> = { readonly receipt: AutomationReceipt } 
 
 const MAX_DRAG_TEXT_CHARS = 256;
 
-/** Parses a drag endpoint: standard ScreenTabTarget OR a bare CSS `{ x, y }` point (BT-E06b). */
 export function parseDragTarget(raw: unknown): ScreenTabTarget | null {
   const standard = parseTarget(raw);
   if (standard !== null) return standard;
@@ -38,11 +33,7 @@ export function parseDragTarget(raw: unknown): ScreenTabTarget | null {
   return null;
 }
 
-/**
- * Checks whether the drag source at `point` is an HTML5 `draggable="true"` element using the
- * read-only, non-effecting `probeDraggable` port helper (never mutating `port.evaluate` or the
- * per-tab unknown-effect latch). Never throws or blocks normal pointer drags on slow pages.
- */
+// Use the read-only probe so drag detection cannot mark a tab's last effect unknown.
 export async function detectHtml5DragSource(
   port: AutomationPort,
   tabRef: AgentTabRef,
@@ -65,10 +56,7 @@ export async function detectHtml5DragSource(
   }
 }
 
-/**
- * Dispatches CDP HTML5 dragEnter -> dragOver -> drop sequence using only allowlisted text/plain
- * items at the drop point (the source is not a drop target), routing every step through `sendEffect` so unknown or refused outcomes propagate honestly.
- */
+// Send only plain text to the drop target.
 export async function dispatchHtml5DragEvents<TOutcome extends { readonly kind: string }>(
   first: DragPoint,
   last: DragPoint,
@@ -95,14 +83,8 @@ export async function dispatchHtml5DragEvents<TOutcome extends { readonly kind: 
   return null;
 }
 
-/**
- * Runs a drag sequence over a CDP lease with Playwright-style `Input.setInterceptDrags` support.
- * When Chromium emits `Input.dragIntercepted` during pointer movement (real HTML5 `dragstart`),
- * switches to `dragEnter -> dragOver -> drop` with the intercepted sanitized DragData.
- * Chromium starts a drag only from moves that name the held button, so every move carries `button: "left"` and
- * `buttons: 1`. Otherwise preserves pointer drag (`mouseMoved -> mouseReleased`) untouched,
- * supplementing with `dispatchHtml5DragEvents` only when `html5Drag` was explicitly detected.
- */
+// Chromium starts a native drag only if each move reports the held left button.
+// Only dispatch HTML5 events for intercepted drags or known HTML5 sources.
 export async function executeDragSequence(input: {
   readonly lease: CdpLease;
   readonly waypoints: ReadonlyArray<DragPoint>;

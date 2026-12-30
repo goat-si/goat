@@ -1,5 +1,3 @@
-// Verification, condition checking (S2-05), target resolution, and fail-closed post-action verification (S2-19)
-// for ScreenRelay / ScreenTabOps.
 import type {
   ActionProbeResult,
   AgentTabRef,
@@ -106,91 +104,6 @@ export interface BrowserActionSnapshot {
 export const POST_ACTION_SETTLE_MS = 50;
 const POST_ACTION_DEADLINE_HEADROOM_MS = 5;
 
-/** Self-contained expression returning only non-reversible hashes & booleans for document.activeElement, omitting hashes/offsets on sensitive fields. */
-export const ACTIVE_ELEMENT_PROBE_EXPRESSION = `(function() {
-  var el = document.activeElement;
-  if (!el || el === document.body || el === document.documentElement) return null;
-  function hashText(str) {
-    var h1 = 0x811c9dc5;
-    var h2 = 0x811c9dc5;
-    for (var i = 0; i < str.length; i += 1) {
-      var c = str.charCodeAt(i);
-      h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0;
-      h2 = Math.imul(h2 ^ (c + i), 0x85ebca6b) >>> 0;
-    }
-    return h1.toString(16).padStart(8, "0") + h2.toString(16).padStart(8, "0");
-  }
-  function getAttr(name) {
-    return typeof el.getAttribute === "function" ? (el.getAttribute(name) || "") : "";
-  }
-  var tag = (el.tagName || "").toUpperCase();
-  var type = tag === "INPUT" ? String(el.type || getAttr("type") || "text").toLowerCase() : "";
-  var nonSensitiveTypes = { checkbox: true, radio: true, button: true, submit: true, reset: true, image: true, range: true, color: true, file: true };
-  var ac = getAttr("autocomplete").toLowerCase();
-  var style = typeof window !== "undefined" && typeof window.getComputedStyle === "function" ? window.getComputedStyle(el) : null;
-  var rawSec = style ? ((typeof style.getPropertyValue === "function" ? style.getPropertyValue("-webkit-text-security") : "") || style.webkitTextSecurity || "") : "";
-  var maskedByCss = String(rawSec).trim().toLowerCase() !== "" && String(rawSec).trim().toLowerCase() !== "none";
-  var hints = [el.name || "", el.id || "", getAttr("name"), getAttr("id"), getAttr("aria-label"), getAttr("placeholder"), getAttr("title")];
-  var labelledBy = getAttr("aria-labelledby").trim();
-  if (labelledBy && typeof document.getElementById === "function") {
-    var ids = labelledBy.split(/\\s+/);
-    for (var li = 0; li < ids.length; li += 1) {
-      var ref = document.getElementById(ids[li]);
-      if (ref && ref.textContent) hints.push(ref.textContent);
-    }
-  }
-  if (el.labels && el.labels.length > 0) {
-    for (var lj = 0; lj < el.labels.length; lj += 1) {
-      if (el.labels[lj] && el.labels[lj].textContent) hints.push(el.labels[lj].textContent);
-    }
-  }
-  var elId = getAttr("id") || el.id || "";
-  if (elId && typeof document.querySelector === "function") {
-    try {
-      var esc = typeof CSS !== "undefined" && typeof CSS.escape === "function" ? CSS.escape(elId) : elId.replace(/["\\\\]/g, "\\\\$&");
-      var fl = document.querySelector('label[for="' + esc + '"]');
-      if (fl && fl.textContent) hints.push(fl.textContent);
-    } catch (e) {}
-  }
-  if (typeof el.closest === "function") {
-    var pl = el.closest("label");
-    if (pl && pl.textContent) hints.push(pl.textContent);
-  }
-  var sensitiveHintRe = /(?:passw(?:or)?d|passwd|secret|token|otp|totp|2fa|mfa|verification[-_ ]?code|pin[-_ ]?code|cvv|cvc|card[-_ ]?num|credit[-_ ]?card|ssn|social[-_ ]?security|api[-_ ]?key|private[-_ ]?key|비밀\\s*번호|패스워드|암호|인증\\s*번호|보안\\s*문자|보안\\s*코드|주민\\s*(?:등록\\s*)?번호|카드\\s*번호|유효\\s*기간|간편\\s*비밀\\s*번호|결제\\s*비밀\\s*번호|계좌\\s*번호|생년\\s*월일)/i;
-  var sensitive = false;
-  if (!(tag === "INPUT" && nonSensitiveTypes[type])) {
-    sensitive =
-      type === "password" ||
-      maskedByCss ||
-      ac.indexOf("password") !== -1 ||
-      ac.indexOf("cc-") !== -1 ||
-      ac === "one-time-code" ||
-      sensitiveHintRe.test(hints.join(" "));
-  }
-  var out = { tagName: tag };
-  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") {
-    var val = typeof el.value === "string" ? el.value : "";
-    out.filled = val.length > 0;
-    if (typeof el.checked === "boolean" && (type === "checkbox" || type === "radio")) out.checked = el.checked;
-    if (!sensitive) {
-      out.valueHash = hashText(val);
-      if (typeof el.selectionStart === "number") out.selectionStart = el.selectionStart;
-      if (typeof el.selectionEnd === "number") out.selectionEnd = el.selectionEnd;
-    }
-  } else if (el.isContentEditable) {
-    var txt = el.textContent || "";
-    out.filled = txt.length > 0;
-    if (!sensitive) {
-      out.valueHash = hashText(txt);
-      out.textHash = hashText(txt);
-    }
-  } else if (!sensitive) {
-    var text = (el.textContent || "").trim();
-    out.textHash = hashText(text);
-  }
-  return out;
-})()`;
-
 export function parseActiveElementProbe(raw: unknown): BrowserActionActiveElementSnapshot | null {
   if (raw === null || raw === undefined) return null;
   if (typeof raw !== "object" || Array.isArray(raw)) return null;
@@ -226,7 +139,6 @@ export function parseActiveElementProbe(raw: unknown): BrowserActionActiveElemen
   return Object.keys(out).length > 0 ? out : null;
 }
 
-/** Bounded post-action settle wait; never sleeps past POST_ACTION_SETTLE_MS or the cell deadline. */
 export async function waitForPostActionSettle(options?: {
   readonly settleMs?: number;
   readonly deadline?: number;
@@ -387,7 +299,6 @@ export async function resolveTargetNode(
 
 export { recordScreenshotScale, toCssPoint, toLayoutCssPoint } from "./ScreenTabShotScale.ts";
 
-/** Linear-time wildcard matcher (`*` and `?`) with zero regex backtracking. */
 export function globMatches(pattern: string, value: string): boolean {
   let p = 0;
   let v = 0;
@@ -460,6 +371,10 @@ export function loadStateMet(navPhase: string, expected: ScreenTabLoadState): bo
   return navPhase === expected;
 }
 
+/** Out of the viewport, covered, or without any size: the page shows nothing of it. */
+const outOfSight = (el: ObservedElement): boolean =>
+  el.states?.includes("offscreen") === true || el.states?.includes("occluded") === true || (el.bounds !== undefined && el.bounds.width <= 0 && el.bounds.height <= 0);
+
 export async function checkCondition(
   port: AutomationPort,
   tabRef: AgentTabRef,
@@ -484,7 +399,7 @@ export async function checkCondition(
       const found = obs.elements.filter(
         (el) =>
           el.omitted === undefined &&
-          !(el.states?.includes("offscreen") || el.states?.includes("occluded")) &&
+          !outOfSight(el) &&
           ((el.text?.includes(needle) ?? false) || (el.name?.includes(needle) ?? false)),
       );
       // The page knows exactly which words are in view, also of a text the observation cut short or shows only in part. It
@@ -542,9 +457,9 @@ export async function checkCondition(
         }
         if (met && condition.state !== undefined) {
           if (condition.state === "visible") {
-            if (states.includes("offscreen") || states.includes("occluded")) met = false;
+            if (outOfSight(element)) met = false;
           } else if (condition.state === "hidden") {
-            if (!states.includes("offscreen") && !states.includes("occluded")) met = false;
+            if (!outOfSight(element)) met = false;
           } else if (condition.state === "detached") {
             met = false;
           } else if (condition.state !== "attached") {
@@ -577,10 +492,6 @@ function sameStringList(a: ReadonlyArray<string> | undefined, b: ReadonlyArray<s
   return true;
 }
 
-/**
- * Classifies post-action browser verification strictly from observable pre/post snapshots.
- * Returns "confirmed" ONLY when a concrete observable change occurred; never fabricates confirmation.
- */
 export function classifyBrowserActionOutcome(
   op: string,
   before: BrowserActionSnapshot | null,
@@ -752,10 +663,7 @@ type ExtendedActionProbe = (
   options?: Parameters<NonNullable<AutomationPort["actionProbe"]>>[1],
 ) => Promise<(ActionProbeResult & { readonly activeElement?: unknown }) | AutomationRefusal>;
 
-/**
- * Best-effort lightweight snapshot for S2-19 / BD-213 verification; never throws, never fails a dispatched action,
- * and NEVER calls port.observe() (avoids admitting page text into DeliverySession on every action).
- */
+// Avoid port.observe() here because it would admit page text to DeliverySession on every action.
 export async function captureActionSnapshot(
   port: AutomationPort,
   tabRef: AgentTabRef,
@@ -867,7 +775,6 @@ export async function captureActionSnapshot(
   }
 }
 
-/** Captures a post-action verification snapshot after the bounded 50ms settle grace window. */
 export function capturePostActionSnapshot(
   port: AutomationPort,
   tabRef: AgentTabRef,
@@ -897,14 +804,12 @@ export function attachVerification(outcome: ScreenTabOutcome, verification: Brow
   };
 }
 
-/** Returns true when the tab already had an open JS dialog before an input action runs. */
 export async function hasPendingDialogBefore(port: AutomationPort, tabRef: AgentTabRef): Promise<boolean> {
   if (typeof port.pendingDialog !== "function") return false;
   const dialogBefore = await port.pendingDialog(tabRef);
   return dialogBefore !== null && !isRefusal(dialogBefore);
 }
 
-/** Attaches a redacted pendingDialog onto a successful input outcome, confirming dialog_opened when newly opened. */
 export async function checkPendingDialogOutcome(
   port: AutomationPort,
   tabRef: AgentTabRef,
@@ -922,7 +827,6 @@ export async function checkPendingDialogOutcome(
   return hadDialogBefore ? withDialog : attachVerification(withDialog, { verdict: "confirmed", evidence: ["observed:dialog_opened"] });
 }
 
-/** Finalizes an input op outcome with pending-dialog detection or post-action verification. */
 export async function finalizeDialogGuardedInputOutcome(input: {
   readonly port: AutomationPort;
   readonly tabRef: AgentTabRef;

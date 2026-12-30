@@ -159,6 +159,12 @@ public struct SettingsMachinesPage: View {
         }
         .task { await model.load() }
         .onReceive(
+            NotificationCenter.default.publisher(for: .goatLiveWorkspaceDidChange)
+                .throttle(for: .milliseconds(250), scheduler: DispatchQueue.main, latest: true)
+        ) { _ in
+            Task { await model.refreshMachinesIfChanged() }
+        }
+        .onReceive(
             NotificationCenter.default.publisher(for: .goatMachineDeviceOverridesDidChange)
                 .receive(on: DispatchQueue.main)
         ) { _ in

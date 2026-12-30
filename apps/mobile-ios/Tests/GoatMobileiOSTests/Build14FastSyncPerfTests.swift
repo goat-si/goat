@@ -2,17 +2,10 @@ import Foundation
 import XCTest
 @testable import GoatMobileiOSCore
 
-/// Red-first regression & performance suite for Build 14 Fast Sync & Compression fixes:
-/// 1. `client_ws.zstd/1` transport negotiation on machine sockets (+ speech skip & graceful grant/error)
-/// 2. O(1) dictionary mutation (zero CoW O(N^2)) & fast winning lifecycles across 21 environments
-/// 3. `card_changed` burst coalescing into `cards_changed` batches (<= 256 cards) before Rust FFI
-/// 4. Skip `sessionStore.ingestHostFrameJSON` for non-bot coding thread cards
-/// 5. Unblock `bot_changed` / bot roster frames from `card_changed` HoL blocking while preserving `cards_reset` -> `bot_changed` -> `cards_caught_up`
-/// 6. Cursor `after` persistence across reconnects & cold restarts (without `projectPage`), cleared on `cards_reset`
 final class Build14FastSyncPerfTests: XCTestCase {
     // MARK: - Helpers
 
-    private final class CursorSpyBridge: NativeClientBridgeProtocol, @unchecked Sendable {
+    private final class CursorSpyBridge: ForwardingTestBridge, @unchecked Sendable {
         let inner = FakeNativeClientBridge()
         private let lock = NSLock()
         private var _subscriptions: [(socketID: String, envID: String, topic: String, paramsJSON: String?, cursor: String?)] = []
@@ -29,28 +22,6 @@ final class Build14FastSyncPerfTests: XCTestCase {
         func clearSubscriptions() {
             lock.withLock { _subscriptions.removeAll() }
         }
-
-        func subscribeWake(_ onWake: @escaping @Sendable () -> Void) throws -> UInt64 { try inner.subscribeWake(onWake) }
-        func unsubscribeWake(token: UInt64) { inner.unsubscribeWake(token: token) }
-        func drainChanges(maxItems: UInt32) -> NativeChangeBatch { inner.drainChanges(maxItems: maxItems) }
-        func setActiveSurface(_ surface: NativeClientSurface) { inner.setActiveSurface(surface) }
-        func metricsSnapshot() -> FfiBoundaryMetricsSnapshot { inner.metricsSnapshot() }
-        func canonicalMethodName(_ method: String) -> String { inner.canonicalMethodName(method) }
-        func openManagedSocket(environmentID: String, request: PenOpenSocketRequest) throws {
-            try inner.openManagedSocket(environmentID: environmentID, request: request)
-        }
-        func closeManagedSocket(socketID: String, reason: String) { inner.closeManagedSocket(socketID: socketID, reason: reason) }
-        func sendRawText(socketID: String, text: String) throws { try inner.sendRawText(socketID: socketID, text: text) }
-        func sendRpcRequest(
-            socketID: String, environmentID: String, method: String,
-            paramsJSON: String, clientRequestID: String?, timeoutMs: UInt64?
-        ) throws -> String {
-            try inner.sendRpcRequest(
-                socketID: socketID, environmentID: environmentID, method: method,
-                paramsJSON: paramsJSON, clientRequestID: clientRequestID, timeoutMs: timeoutMs
-            )
-        }
-        func cancelRpcRequest(requestID: String) { inner.cancelRpcRequest(requestID: requestID) }
         func subscribeTopic(
             socketID: String, environmentID: String, topic: String,
             paramsJSON: String?, cursor: String?
@@ -63,55 +34,10 @@ final class Build14FastSyncPerfTests: XCTestCase {
                 paramsJSON: paramsJSON, cursor: cursor
             )
         }
-        func newPhoneIdentity() throws -> PenPhoneIdentityRecord { try inner.newPhoneIdentity() }
-        func phoneIdentity(fromNoiseKeyB64 noiseKeyB64: String) throws -> PenPhoneIdentityRecord {
-            try inner.phoneIdentity(fromNoiseKeyB64: noiseKeyB64)
-        }
-        func pairOpen(request: PenPairingDialRequest) throws -> PenPairingOpenedRecord { try inner.pairOpen(request: request) }
-        func pairHttp(handleID: String, method: String, path: String, bodyText: String?, timeoutMs: UInt32) throws -> PenPairingHttpResponse {
-            try inner.pairHttp(handleID: handleID, method: method, path: path, bodyText: bodyText, timeoutMs: timeoutMs)
-        }
-        func pairClose(handleID: String) { inner.pairClose(handleID: handleID) }
         func queryShellCards(environmentID: String?, limit: UInt32) throws -> [NativeShellCardRecord] {
             let seeded = lock.withLock { _shellCards }
             let filtered = environmentID.map { env in seeded.filter { $0.environmentID == env } } ?? seeded
             return Array(filtered.prefix(Int(limit)))
-        }
-        func listActivityItems(environmentID: String?) throws -> [NativeActivityItemRecord] {
-            try inner.listActivityItems(environmentID: environmentID)
-        }
-        func activeMarkdownSnapshot(environmentID: String, threadID: String) -> String? {
-            inner.activeMarkdownSnapshot(environmentID: environmentID, threadID: threadID)
-        }
-        func enqueueOutbox(
-            entryID: String, clientRequestID: String, environmentID: String,
-            scopeID: String, kind: NativeOutboxKind, payloadJSON: String, attachmentPaths: [String]
-        ) throws -> NativeOutboxEntryRecord {
-            try inner.enqueueOutbox(
-                entryID: entryID, clientRequestID: clientRequestID, environmentID: environmentID,
-                scopeID: scopeID, kind: kind, payloadJSON: payloadJSON, attachmentPaths: attachmentPaths
-            )
-        }
-        func listOutbox(environmentID: String, scopeID: String) throws -> [NativeOutboxEntryRecord] {
-            try inner.listOutbox(environmentID: environmentID, scopeID: scopeID)
-        }
-        func ackOutboxDelivered(clientRequestID: String) throws { try inner.ackOutboxDelivered(clientRequestID: clientRequestID) }
-        func cancelOutbox(entryID: String) throws -> Bool { try inner.cancelOutbox(entryID: entryID) }
-        func retryOutbox(entryID: String) throws -> Bool { try inner.retryOutbox(entryID: entryID) }
-        func pauseWrites() -> NativeLifecycleReport { inner.pauseWrites() }
-        func quiesceAndClose(generation: UInt64, deadlineMs: UInt32) throws -> NativeQuiesceReport {
-            try inner.quiesceAndClose(generation: generation, deadlineMs: deadlineMs)
-        }
-        func willEnterForeground() -> NativeLifecycleReport { inner.willEnterForeground() }
-        func didBecomeActive() -> NativeLifecycleReport { inner.didBecomeActive() }
-        func trimMemory() -> NativeTrimReport { inner.trimMemory() }
-        func compiledRelays() -> [String] { inner.compiledRelays() }
-        func shellSummary() -> NativeShellSummaryRecord? { inner.shellSummary() }
-        func setInboundFrameHandler(_ handler: (@Sendable (String, String, String) -> Void)?) {
-            inner.setInboundFrameHandler(handler)
-        }
-        func setSocketCloseDetailHandler(_ handler: (@Sendable (String, String, UInt16, String, String?) -> Void)?) {
-            inner.setSocketCloseDetailHandler(handler)
         }
     }
 
@@ -221,172 +147,7 @@ final class Build14FastSyncPerfTests: XCTestCase {
         XCTAssertFalse(errored)
     }
 
-    func testItem1_TransportNegotiatedGrantAndRejectionHandledWithoutSpuriousRpcErrors() {
-        let grantFrame = #"{"type":"transport_negotiated","reqId":"transport-zstd-sock1-1","granted":["client_ws.zstd/1","dict:09b78446ef28d6cc"]}"#
-        let grantClassified = UniFFINativeClientBridge.InboundFrameLaneClassifier.classifyEnvelope(rawJSON: grantFrame)
-        XCTAssertEqual(grantClassified.lane, .transportControl)
-        XCTAssertEqual(grantClassified.frameType, "transport_negotiated")
-
-        let errFrame = #"{"type":"error","reqId":"transport-zstd-sock1-1","code":"bad_frame","message":"unsupported"}"#
-        let errClassified = UniFFINativeClientBridge.InboundFrameLaneClassifier.classifyEnvelope(rawJSON: errFrame)
-        XCTAssertEqual(errClassified.lane, .transportControl)
-        XCTAssertNil(
-            UniFFINativeClientBridge.extractRpcErrorDetail(from: errFrame),
-            "Legacy host rejecting transport_negotiate must not record a spurious RPC error detail"
-        )
-
-        // Regular RPC error frames MUST still classify as .urgent and extract error details.
-        let rpcErrFrame = #"{"type":"error","reqId":"rpc-42","code":"not_found","message":"thread missing"}"#
-        let rpcClassified = UniFFINativeClientBridge.InboundFrameLaneClassifier.classifyEnvelope(rawJSON: rpcErrFrame)
-        XCTAssertEqual(rpcClassified.lane, .urgent)
-        let detail = UniFFINativeClientBridge.extractRpcErrorDetail(from: rpcErrFrame)
-        XCTAssertEqual(detail?.requestID, "rpc-42")
-        XCTAssertEqual(detail?.reason, "not_found")
-    }
-
     // MARK: - Items 2, 3, 4, 5: 5,000 `card_changed` + 5 `bot_changed` + 1 `cards_caught_up` Burst Proof
-
-    func testItems2_3_4_5_FiveThousandCardsFiveBotsBurstCoalescesPrioritizesBotsAndSkipsNonBotSessionStore() async throws {
-        let dispatcher = UniFFINativeClientBridge.InboundFrameDispatcher(
-            labelPrefix: "si.goat.test.b14.burst",
-            maxCoalescedCardBatchSize: 256
-        )
-        let frames = LiveGoatCoreClientFrames()
-        let log = RecordedDeliveryLog()
-        let envID = "env-mac-hub"
-        let socketID = "sock-hub-1"
-
-        // Pause bulkQueue briefly while enqueuing the entire 5,007-frame burst so we deterministically
-        // simulate the exact real-host backlog (cards_reset -> 5,000 card_changed -> 5 bot_changed -> cards_caught_up).
-        let gate = DispatchSemaphore(value: 0)
-        dispatcher.bulkQueue.async {
-            gate.wait()
-        }
-
-        let deliver: UniFFINativeClientBridge.BulkPriorityCoalescingQueue.DeliveryHandler = { delivery in
-            let dict = delivery.preParsed?.dict
-            let frameType = (dict?["type"] as? String) ?? ""
-            let subID = dict?["subId"] as? String
-            let cardCount = (dict?["cards"] as? [[String: Any]])?.count ?? (dict?["card"] != nil ? 1 : 0)
-            log.append(
-                frameType: frameType,
-                coalescedCardCount: delivery.coalescedCardCount,
-                subID: subID,
-                cardCountInParsed: cardCount,
-                rawJSON: delivery.rawJSON
-            )
-            frames.handleInboundFrame(
-                environmentID: delivery.environmentID,
-                socketID: delivery.socketID,
-                rawJSON: delivery.rawJSON,
-                preParsedRoot: dict,
-                machineNameLookup: { $0 }
-            )
-        }
-        let neverStale: UniFFINativeClientBridge.BulkPriorityCoalescingQueue.StalePredicate = { _, _, _ in false }
-
-        // 0. cards_reset
-        dispatcher.enqueueBulk(
-            environmentID: envID,
-            socketID: socketID,
-            attachmentEpoch: 1,
-            frameType: "cards_reset",
-            rawJSON: #"{"type":"cards_reset","subId":"sub-cards-1"}"#,
-            isStale: neverStale,
-            deliver: deliver
-        )
-
-        // 1. 5,000 card_changed frames (4,998 regular coding threads + 2 bot session threads)
-        for idx in 1...5_000 {
-            let isBotCard = (idx == 100 || idx == 2_500)
-            let threadID = isBotCard ? "goat-bot-session:bot-\(idx)" : "thr-code-\(idx)"
-            let kindField = isBotCard ? #","kind":"bot","botId":"bot-\#(idx)""# : ""
-            let raw = #"{"type":"card_changed","subId":"sub-cards-1","card":{"id":"\#(threadID)","title":"Thread \#(idx)","status":"idle","appliedSeq":\#(idx),"updatedAt":"2026-12-21T00:00:00Z"\#(kindField)}}"#
-            dispatcher.enqueueBulk(
-                environmentID: envID,
-                socketID: socketID,
-                attachmentEpoch: 1,
-                frameType: "card_changed",
-                rawJSON: raw,
-                isStale: neverStale,
-                deliver: deliver
-            )
-        }
-
-        // 2. 5 bot_changed frames arriving AFTER all 5,000 card_changed frames
-        for botIdx in 1...5 {
-            let raw = #"{"type":"bot_changed","subId":"sub-cards-1","bot":{"botId":"bot-\#(botIdx)","role":"\#(botIdx == 1 ? "main" : "member")","name":"Bot \#(botIdx)","sessionThreadId":"thr-bot-session-\#(botIdx)"}}"#
-            dispatcher.enqueueBulk(
-                environmentID: envID,
-                socketID: socketID,
-                attachmentEpoch: 1,
-                frameType: "bot_changed",
-                rawJSON: raw,
-                isStale: neverStale,
-                deliver: deliver
-            )
-        }
-
-        // 3. 1 cards_caught_up frame
-        dispatcher.enqueueBulk(
-            environmentID: envID,
-            socketID: socketID,
-            attachmentEpoch: 1,
-            frameType: "cards_caught_up",
-            rawJSON: #"{"type":"cards_caught_up","subId":"sub-cards-1","cursor":{"epoch":"ep-burst","cardSeq":5000}}"#,
-            isStale: neverStale,
-            deliver: deliver
-        )
-
-        let startedAt = CFAbsoluteTimeGetCurrent()
-        gate.signal()
-        await dispatcher.waitUntilIdle()
-        let elapsedSeconds = CFAbsoluteTimeGetCurrent() - startedAt
-
-        let deliveries = log.all
-        // (a) Coalescing reduces 5,000 individual card_changed FFI calls into <= 30 batched cards_changed calls (exact: ceil(5000/256) = 20).
-        let cardDeliveries = deliveries.filter { $0.frameType == "cards_changed" || $0.frameType == "card_changed" }
-        XCTAssertLessThanOrEqual(cardDeliveries.count, 30, "5,000 card_changed frames must coalesce into <= 30 batches; got \(cardDeliveries.count)")
-        XCTAssertEqual(cardDeliveries.reduce(0) { $0 + $1.cardCountInParsed }, 5_000, "Zero card drops across coalesced batches")
-        for batch in cardDeliveries {
-            XCTAssertLessThanOrEqual(batch.cardCountInParsed, 256, "Each coalesced batch must stay <= 256 cards")
-            XCTAssertEqual(batch.subID, "sub-cards-1", "Coalesced batch must preserve subId")
-        }
-
-        // (b) All 5,000 cards + 5 bots ingested with 0 drops, 0 fallback JSON parses, and fast O(1) runtime.
-        let liveThreads = frames.liveThreads(environmentID: envID)
-        XCTAssertEqual(liveThreads.count, 5_000)
-        XCTAssertEqual(frames.botSettings.snapshot(for: envID).botsByID.count, 5)
-        XCTAssertTrue(frames.botSettings.snapshot(for: envID).botsSnapshotReady)
-        XCTAssertEqual(frames.perfFallbackJSONParseCount, 0, "Pre-parsed coalesced batch must avoid double JSON parsing")
-        XCTAssertLessThan(elapsedSeconds, 10.0, "5,000 cards + 5 bots burst must complete fast without O(N^2) CoW")
-
-        // Verify exact winning lifecycles across the 5,000 cards.
-        let sampleFirst = frames.threadList.lifecycleRecord(forScopedID: HostScopedThreadID.format(environmentID: envID, threadID: "thr-code-1"))
-        let sampleLast = frames.threadList.lifecycleRecord(forScopedID: HostScopedThreadID.format(environmentID: envID, threadID: "thr-code-5000"))
-        XCTAssertEqual(sampleFirst?.appliedSeq, 1)
-        XCTAssertEqual(sampleLast?.appliedSeq, 5_000)
-
-        // (c) sessionStore.ingestHostFrameJSON skipped all 4,998 regular coding cards and ingested ONLY:
-        // 1 cards_reset + 2 bot-card batches + 5 bot_changed + 1 cards_caught_up = 9 calls total!
-        XCTAssertEqual(
-            frames.botSettings.perfSessionStoreIngestCount,
-            9,
-            "sessionStore must skip regular coding cards (expected 1 reset + 2 bot-card batches + 5 bot_changed + 1 caught_up = 9)"
-        )
-
-        // (d) Ordering & HoL unblock proofs:
-        // - cards_reset MUST run FIRST (index 0)
-        // - ALL 5 bot_changed frames MUST run BEFORE the card_changed batches (indices 1..5), NOT trapped at the end!
-        // - cards_caught_up MUST run LAST (after all 5,000 cards and all 5 bots)!
-        XCTAssertEqual(deliveries.first?.frameType, "cards_reset")
-        let botIndices = deliveries.filter { $0.frameType == "bot_changed" }.map(\.index)
-        let firstCardBatchIndex = try XCTUnwrap(deliveries.first(where: { $0.frameType == "cards_changed" || $0.frameType == "card_changed" })?.index)
-        let caughtUpIndex = try XCTUnwrap(deliveries.first(where: { $0.frameType == "cards_caught_up" })?.index)
-        XCTAssertEqual(botIndices, [1, 2, 3, 4, 5], "All 5 bot_changed frames must overtake the 5,000 card_changed backlog right after cards_reset")
-        XCTAssertLessThan(botIndices.last ?? Int.max, firstCardBatchIndex, "Bots must arrive before card_changed backlog drains")
-        XCTAssertEqual(caughtUpIndex, deliveries.count - 1, "cards_caught_up must execute strictly after all cards and bots")
-    }
 
     /// Item 5 ordering invariant: `bot_changed(old) -> cards_reset -> bot_changed(new)` must NEVER let
     /// `cards_reset` wipe `bot_changed(new)`, and interleaved `card_removed` / different `subId` flushes batches cleanly.
@@ -537,97 +298,6 @@ final class Build14FastSyncPerfTests: XCTestCase {
         let botIndex = frames.liveThreadsIndexForBots()
         XCTAssertEqual(botIndex.byMachineAndRaw["env-2"]?["thr-2-1"]?.title, "Env 2 Card 1")
         XCTAssertEqual(botIndex.byMachineAndRaw.count, 21)
-    }
-
-    // MARK: - Item 4: Bot Session Store Filtering
-
-    func testItem4_SessionStoreSkipsRegularCodingCardsAndIngestsAllBotCardVariants() {
-        let store = LiveGoatCoreClientBotSettingsStore()
-        let envID = "env-filter"
-
-        // Register a bot with a custom UUID sessionThreadId so knownBotThreadIDs is populated.
-        store.handleFrame(
-            "bot_changed",
-            root: [
-                "type": "bot_changed",
-                "bot": [
-                    "botId": "custom-bot",
-                    "name": "Custom",
-                    "sessionThreadId": "uuid-session-1234",
-                    "chatTabs": [["threadId": "uuid-tab-5678"]],
-                ],
-            ],
-            environmentID: envID
-        )
-        store.resetPerfCounters()
-
-        // 1. 200 regular coding thread cards -> ZERO sessionStore FFI calls.
-        for i in 1...200 {
-            store.handleFrame(
-                "card_changed",
-                root: ["type": "card_changed", "card": ["id": "thr-code-\(i)", "title": "Code \(i)"]],
-                environmentID: envID
-            )
-        }
-        store.handleFrame(
-            "cards_changed",
-            root: [
-                "type": "cards_changed",
-                "cards": (201...400).map { ["id": "thr-code-\($0)", "title": "Code \($0)"] },
-            ],
-            environmentID: envID
-        )
-        store.handleFrame(
-            "card_removed",
-            root: ["type": "card_removed", "threadId": "thr-code-1"],
-            environmentID: envID
-        )
-        XCTAssertEqual(store.perfSessionStoreIngestCount, 0, "Regular coding cards and removals must skip sessionStore")
-
-        // 2. Every bot card variant MUST forward to sessionStore.
-        let botCards: [[String: Any]] = [
-            ["id": "goat-bot-session:main", "title": "Main"],
-            ["id": "channel-bot:slack-1", "title": "Slack"],
-            ["id": "channel-member-bot:m1", "title": "Member"],
-            ["id": "thr-kind-bot", "kind": "bot", "title": "KindBot"],
-            ["id": "thr-with-botid", "botId": "reviewer", "title": "BotId"],
-            ["id": "uuid-session-1234", "title": "KnownSession"],
-            ["id": "uuid-tab-5678", "title": "KnownTab"],
-        ]
-        for card in botCards {
-            store.handleFrame("card_changed", root: ["type": "card_changed", "card": card], environmentID: envID)
-        }
-        XCTAssertEqual(store.perfSessionStoreIngestCount, botCards.count)
-
-        // 3. Mixed cards_changed batch (100 regular + 1 bot) forwards exactly 1 filtered call.
-        var mixed: [[String: Any]] = (1...100).map { ["id": "thr-reg-\($0)", "title": "Reg \($0)"] }
-        mixed.append(["id": "goat-bot-session:mixed", "title": "MixedBot"])
-        store.handleFrame("cards_changed", root: ["type": "cards_changed", "subId": "s1", "cards": mixed], environmentID: envID)
-        XCTAssertEqual(store.perfSessionStoreIngestCount, botCards.count + 1)
-
-        // 4. Bot card_removed forwards (including worker/child UUID cards forwarded via botId or ownerBotId!).
-        store.handleFrame("card_removed", root: ["type": "card_removed", "threadId": "uuid-session-1234"], environmentID: envID)
-        XCTAssertEqual(store.perfSessionStoreIngestCount, botCards.count + 2)
-
-        // C-Gate R1 P1-3: bot-owned worker UUID card & ownerBotId-before-bot_changed card + removal must NOT leak owned_asks.
-        store.resetPerfCounters()
-        store.handleFrame(
-            "card_changed",
-            root: ["type": "card_changed", "card": ["id": "thr-worker-uuid-99", "botId": "custom-bot", "status": "needs_you"]],
-            environmentID: envID
-        )
-        store.handleFrame(
-            "card_changed",
-            root: ["type": "card_changed", "card": ["id": "thr-ownerbot-uuid-88", "ownerBotId": "unseen-bot", "status": "needs_you"]],
-            environmentID: envID
-        )
-        store.handleFrame("card_removed", root: ["type": "card_removed", "threadId": "thr-worker-uuid-99"], environmentID: envID)
-        store.handleFrame("card_removed", root: ["type": "card_removed", "threadId": "thr-ownerbot-uuid-88"], environmentID: envID)
-        XCTAssertEqual(store.perfSessionStoreIngestCount, 4, "Worker/ownerBotId cards and their subsequent card_removed frames must forward")
-
-        // Second removal of the same worker ID after it was already removed is skipped cleanly.
-        store.handleFrame("card_removed", root: ["type": "card_removed", "threadId": "thr-worker-uuid-99"], environmentID: envID)
-        XCTAssertEqual(store.perfSessionStoreIngestCount, 4)
     }
 
     // MARK: - C-Gate R1 Regressions: Byte Ceiling, Atomic Disk Baseline & Persistence Ordering

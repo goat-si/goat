@@ -1,6 +1,5 @@
 package si.goat.mobile.features.artifacts
 
-import android.content.Context
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -22,7 +21,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -42,19 +40,18 @@ import si.goat.mobile.core.media.HostCallResult
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.richcontent.LocalRichContentScope
+import si.goat.mobile.features.richcontent.RustWave2RichContentAdapter
+import si.goat.mobile.features.richcontent.Wave2LiveHtmlDocumentRequest
+import si.goat.mobile.features.richcontent.Wave2LiveHtmlRenderMode
 import si.goat.mobile.features.richcontent.chart.ChartJsonParseResult
 import si.goat.mobile.features.richcontent.chart.parseChartJson
 import si.goat.mobile.features.richcontent.livehtml.ARTIFACT_PREVIEW_MAX_BYTES
 import si.goat.mobile.features.richcontent.livehtml.GoatVizThemePayload
-import si.goat.mobile.features.richcontent.livehtml.buildLiveVisualBootstrapShell
 import si.goat.mobile.features.richcontent.livehtml.createGoatVizThemePayload
 import si.goat.mobile.features.richcontent.livehtml.exceedsLiveVisualLimit
 import si.goat.mobile.features.richcontent.livehtml.extractHtmlRenderVisualFragment
 import si.goat.mobile.features.richcontent.livehtml.isHtmlPage
-import si.goat.mobile.features.richcontent.livehtml.loadOfflineChartRuntimeAsset
 import si.goat.mobile.features.richcontent.livehtml.mobileHtmlRenderTheme
-import si.goat.mobile.features.richcontent.livehtml.needsChartRuntime
-import si.goat.mobile.features.richcontent.livehtml.rewriteExternalChartScripts
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.LocalGoatNavigator
 
@@ -74,13 +71,17 @@ internal object SavedVisuals {
 
     fun of(key: String): VisualSave = saves[key] ?: VisualSave()
 
-    fun save(key: String, host: ArtifactParityHost, environmentId: String, title: String, kind: String, threadId: String, build: suspend () -> String) {
+    fun save(key: String, host: ArtifactParityHost, environmentId: String, title: String, kind: String, threadId: String, build: suspend () -> String?) {
         val before = of(key)
         if (before.saving || before.artifactId != null) return
         if (saves.size >= MAX) saves.entries.filterNot { it.value.saving }.forEach { saves.remove(it.key) }
         saves[key] = VisualSave(saving = true, text = before.text)
         scope.launch {
             val text = before.text ?: build()
+            if (text == null) {
+                saves[key] = VisualSave(failed = true)
+                return@launch
+            }
             saves[key] = VisualSave(saving = true, text = text)
             // The answer of an earlier try can have been lost after the computer saved it.
             val earlier = if (before.text != null) findSaved(host, environmentId, title, kind, text) else null
@@ -142,7 +143,6 @@ private fun SaveVisualAction(
     threadId: String,
 ) {
     val colors = GoatTheme.colors
-    val context = LocalContext.current
     val navigator = LocalGoatNavigator.current
     val key = remember(environmentId, threadId, kind, source) { visualKey(environmentId, threadId, kind, source) }
     val state = SavedVisuals.of(key)
@@ -154,9 +154,8 @@ private fun SaveVisualAction(
 
     fun save() {
         val name = artifactTitleFor(title, untitled)
-        val app = context.applicationContext
         SavedVisuals.save(key, host, environmentId, name, kind.wireKind, threadId) {
-            if (kind == SavableVisualKind.HTML) withContext(Dispatchers.Default) { standaloneVisualHtml(app, source, name, theme) } else source
+            if (kind == SavableVisualKind.HTML) withContext(Dispatchers.Default) { standaloneVisualHtml(source, name, theme) } else source
         }
     }
 
@@ -218,20 +217,9 @@ internal fun artifactTitleFor(title: String?, untitled: String): String {
     return clean.substring(0, end).trim().ifEmpty { untitled }
 }
 
-internal fun standaloneVisualHtml(context: Context, fragment: String, title: String, theme: GoatVizThemePayload): String =
-    standaloneVisualHtml(fragment, title, theme) { loadOfflineChartRuntimeAsset(context) }
-
-/**
- * A live visual as a page of its own: the content policy, theme and styles the card uses, the chart library when the
- * visual needs it, and the visual itself.
- */
-internal fun standaloneVisualHtml(fragment: String, title: String, theme: GoatVizThemePayload, chartRuntime: () -> String): String {
-    val shellHead = buildLiveVisualBootstrapShell(bridgeSecret = "", initialTheme = theme).substringBefore("</head>")
-    val safeTitle = title.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-    val library = if (needsChartRuntime(fragment)) "<script id=\"goat-viz-chart-runtime\">${chartRuntime()}</script>" else ""
-    return shellHead.replaceFirst("<head>", "<head><title>$safeTitle</title>") + library +
-        "</head><body><div id=\"goat-viz-root\">" + rewriteExternalChartScripts(fragment) + "</div></body></html>"
-}
+/** A live visual as a page of its own: the document the Rust core builds for it, with the policy, theme, styles and libraries it needs. */
+internal fun standaloneVisualHtml(fragment: String, title: String, theme: GoatVizThemePayload): String? =
+    RustWave2RichContentAdapter.buildLiveHtmlDocument(fragment, Wave2LiveHtmlDocumentRequest(theme = theme, title = title)).htmlOrNull
 
 private val WEB_SAVED_VISUAL = Regex("""\(function\(\)\{var p=(\{.*?\});function go\(\)""", RegexOption.DOT_MATCHES_ALL)
 
@@ -248,9 +236,14 @@ internal fun artifactVisualHtml(kind: String, text: String): String {
 
 /** What the viewer shows for an html or svg artifact, or null when it is over [ARTIFACT_PREVIEW_MAX_BYTES]. */
 internal fun artifactPreview(kind: String, text: String): ArtifactFullBody.Page? {
-    // An SVG goes into the shell as it is. The page around it in [sandboxDocument] is dropped there.
+    // An SVG is a document without scripts. The core builds the page around it.
     val html = if (kind == "svg") text else artifactVisualHtml(kind, text)
     if (exceedsLiveVisualLimit(html, ARTIFACT_PREVIEW_MAX_BYTES)) return null
     // What GOAT had put a frame around was made for its styles, also when it is a whole page.
-    return ArtifactFullBody.Page(html, asWritten = kind == "html" && html == text && isHtmlPage(html))
+    val document = when {
+        kind == "svg" -> Wave2LiveHtmlRenderMode.SVG
+        kind == "html" && html == text && isHtmlPage(html) -> Wave2LiveHtmlRenderMode.LIVE_HTML
+        else -> null
+    }
+    return ArtifactFullBody.Page(html, document)
 }

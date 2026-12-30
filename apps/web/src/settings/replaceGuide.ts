@@ -12,10 +12,7 @@ export interface FleetView {
 }
 
 export interface SignOutRisk {
-  /**
-   * moving: the Hub is being set up or moved, and this computer may still be part of that. unconfirmed: the record names
-   * another computer, but the Hub does not answer there.
-   */
+  /** A Hub move may still need this computer. An unconfirmed Hub is listed elsewhere but does not answer there. */
   readonly hub: "here" | "moving" | "unconfirmed" | "elsewhere" | "none";
   /** last: no other computer is on to approve a new one. unknown: the fleet is not here, so GOAT cannot tell. */
   readonly approver: "other" | "last" | "unknown";
@@ -59,7 +56,6 @@ export const fleetNodeIds = (fleet: FleetSnapshot): ReadonlySet<string> => new S
 export interface ReplaceGuide {
   /** The other computers that are on. */
   readonly others: ReadonlyArray<FleetMachine>;
-  /** The one the person moves to. */
   readonly target: FleetMachine | null;
   /** Chosen by the person, or joined after the guide opened. Otherwise it is only the likely one. */
   readonly confirmed: boolean;

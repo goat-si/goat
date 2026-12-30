@@ -1,6 +1,3 @@
-// GOAT 2 Fleet Analysis tab: telemetry header (running, need you, hottest host, sample time), fluid summary strip,
-// Threads overview, and filterable/virtualized Hosts list with CPU sparklines, memory meters, load, relay bytes, and
-// overflow host actions.
 import { useState, type CSSProperties, type ReactNode } from "react";
 import type { EnvironmentId, HostStatusEntry } from "@goat2/contracts";
 import type { FleetHeatTier } from "@goat2/client/fleet-rows";

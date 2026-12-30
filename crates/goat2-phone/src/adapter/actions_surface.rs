@@ -1,13 +1,7 @@
-//! Fail-closed sidecar execution for `phone.openUrl` and `phone.clipboard` on
-//! [`Goat2PhoneAdapter`].
-//!
-//! Enforces strict parity with the local command engine:
-//! - Live unlocked (`locked == Some(false)`), uncurtained, non-secure foreground observation.
-//! - URL scheme validation + fail-closed handler app resolution against protected-app & policy
-//!   guards (including `PolicyDecision::RequireHuman`).
-//! - Clipboard capability scope intersection, password-field/`is_secure` refusal, taint fence on
-//!   both reads and writes, foreground-bound dispatch, post-read TOCTOU curtain/lock/surface
-//!   re-verification, and zero plaintext echoing in write receipts or errors.
+//! Sidecar URL and clipboard operations require a live, explicitly unlocked, uncurtained,
+//! non-secure surface. Validate schemes and refuse unknown, protected, denied or human-gated
+//! handlers. Bind clipboard reads and writes to the foreground, intersect scopes, reject taint and
+//! password fields, recheck after reads and never echo written plaintext in receipts or errors.
 
 use super::*;
 use crate::guards::{
@@ -26,7 +20,6 @@ pub(super) fn sidecar_refused(method: &'static str, code: &str) -> CommandReceip
     }
 }
 
-/// The app a `resolve_url_handler` answer names.
 fn handler_of(answer: Option<&Value>) -> Option<String> {
     let answer = answer?;
     answer
@@ -39,12 +32,8 @@ fn handler_of(answer: Option<&Value>) -> Option<String> {
 }
 
 impl Goat2PhoneAdapter {
-    /// Captures a lightweight live pre-capture screen context payload (`foregroundBundle`,
-    /// `orientation`, `activeWindow`, pixel dimensions) right before a screenshot capture when
-    /// backed by a local driver. Sidecar devices skip the extra pre-observe `probe_foreground`
-    /// UDS round-trip because the sidecar already returns authoritative pre/post capture
-    /// `ScreenContext` inside `observe` (while host fail-closed lock/curtain/mismatch withholding
-    /// remains enforced).
+    /// Capture local screen context before screenshots. Sidecar `observe` supplies both contexts,
+    /// so skip the extra probe but still withhold locked, curtained or mismatched frames.
     pub async fn probe_pre_capture_context(&self, device_id: &str) -> Option<Value> {
         if self.use_sidecar_for(device_id).await {
             return None;
@@ -87,20 +76,11 @@ impl Goat2PhoneAdapter {
         }
     }
 
-    /// Runs a LIVE background observation on the sidecar (never reading cached `last_observed`)
-    /// and verifies fail-closed that:
-    /// - `locked` is explicitly `false` (`None` or `true` fails closed with `device_locked`)
-    /// - `secureScreenDetected` is explicitly `false`
-    /// - `privacyCurtainActive` is explicitly `false`
-    /// - No sensitive surface leak is present
-    /// - When `forbid_password_fields` is true: `hasPasswordField` is not `true`/malformed,
-    ///   `maskedRegions` is empty, and `elements` is a valid array with zero `isSecure: true` items
-    /// - `foregroundBundle` is non-empty and allowed by protected-apps & policy guards.
-    ///
-    /// With `may_reread` a frame that was only not attested is read once more. The check after a
-    /// clipboard read must judge the first frame: whatever covered the app then counts.
-    ///
-    /// A lock remembered from an earlier read also has to be over (see [super::lock_gate]).
+    /// Require a live, leak-free frame with an allowed foreground bundle and explicit false lock,
+    /// secure-screen and curtain flags. A remembered lock must clear ([super::lock_gate]). When
+    /// forbidding password fields, reject true or malformed password flags, masked regions and
+    /// missing, malformed or secure element lists. Only `may_reread` permits retrying an unattested
+    /// frame once. After clipboard reads, judge the first frame to catch transient covers.
     async fn verify_sidecar_live_surface_clear(
         &self,
         target: &CommandTarget,
@@ -220,9 +200,8 @@ impl Goat2PhoneAdapter {
         Ok((fg, peer_id))
     }
 
-    /// The apps that may take one of GOAT's own links. The driver's word counts when it can name the
-    /// handler. The pinned sidecar has no such call: then the host lists every app that could
-    /// get this link. Empty when nobody can tell, or when an app that is not in `apps` could get the link.
+    /// Use the driver's GOAT handler or the host's complete candidate list. Return empty if unknown
+    /// or any candidate falls outside `apps`.
     async fn goat_link_handlers(
         &self,
         device_id: &str,
@@ -261,8 +240,7 @@ impl Goat2PhoneAdapter {
         }
     }
 
-    /// Executes sidecar `phone.openUrl` fail-closed with URL validation, live surface & lock
-    /// check, handler resolution against protected/policy apps, and pre-dispatch curtain check.
+    /// Validate URL, live surface, lock and handler policy. Recheck the curtain before dispatch.
     pub(super) async fn execute_sidecar_open_url(
         &self,
         target: &CommandTarget,
@@ -308,9 +286,8 @@ impl Goat2PhoneAdapter {
         {
             return refusal;
         }
-        // Resolve the URL handler and fail closed if resolution is unsupported, fails, or resolves to
-        // a protected / policy-denied / human-gated app (blocks Universal Link and Android App Link
-        // escapes). A GOAT link goes to a GOAT app or nowhere.
+        // Universal Links and Android App Links can open denied apps. Require a known, allowed
+        // handler and restrict GOAT links to GOAT apps.
         let goat_apps = goat_link_apps(&validated.scheme);
         let handlers = match goat_apps {
             Some(apps) => {
@@ -394,10 +371,7 @@ impl Goat2PhoneAdapter {
         }
     }
 
-    /// Executes sidecar `phone.clipboard` fail-closed with capability scoping, live unlocked /
-    /// non-secure / non-password-field / non-protected surface verification, taint fence on both
-    /// reads and writes, foreground-bound dispatch, post-read TOCTOU verification, and write
-    /// plaintext scrubbing.
+    /// Recheck the live surface before releasing clipboard data, even after a guarded read.
     pub(super) async fn execute_sidecar_clipboard(
         &self,
         target: &CommandTarget,
@@ -501,8 +475,7 @@ impl Goat2PhoneAdapter {
                     self.note_sidecar_pause_refusal(device_id, &r).await;
                     return r;
                 }
-                // Post-read TOCTOU fence: re-verify curtain epoch and live unlocked/non-sensitive
-                // surface before releasing any clipboard plaintext.
+                // Verify curtain epoch and live surface before releasing clipboard plaintext.
                 if r.verdict == CommandVerdict::Confirmed {
                     let curtain_after = self.privacy_curtain.snapshot(device_id);
                     if curtain_after.active || curtain_after != curtain_before {

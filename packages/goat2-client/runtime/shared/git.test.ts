@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { normalizeGitRemoteUrl } from "./git.ts";
+import { normalizeGitRemoteUrl } from "@goat2/client/forge-definitions";
 
 describe("normalizeGitRemoteUrl", () => {
   it("matches percent-encoded and literal Unicode repository segments", () => {

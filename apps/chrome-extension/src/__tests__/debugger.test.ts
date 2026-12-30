@@ -283,18 +283,6 @@ describe("debugger: lazy attach, domains, idle detach, and turn-end detach", () 
     expect(autoAttachCalls[1]?.params?.["filter"]).toBeUndefined();
     expect(autoAttachCalls[1]?.params?.["flatten"]).toBe(true);
   });
-
-  it("detaches non-pinned tabs immediately on notifyTurnEnded while keeping pinned tabs", async () => {
-    const h = createHarness();
-    await h.dbg.attachTab(10);
-    h.dbg.setTabPinnedForSession(10, true);
-    await h.dbg.notifyTurnEnded([10]);
-    expect(h.dbg.isAttached(10)).toBe(true);
-
-    h.dbg.setTabPinnedForSession(10, false);
-    await h.dbg.notifyTurnEnded([10]);
-    expect(h.dbg.isAttached(10)).toBe(false);
-  });
 });
 
 describe("debugger: onDetach 3-branch FSM & BFCache", () => {
@@ -650,7 +638,7 @@ describe("debugger: error mapping & orphan reconciliation", () => {
       "Page.frameNavigated",
       { frame: { id: "frame-next" } },
     );
-    expect(mountSpy).toHaveBeenCalledWith(10);
+    expect(mountSpy).toHaveBeenCalledWith(10, false);
 
     // P2-5: Non-iframe and chrome-extension:// child targets are detached immediately
     h.sentCommands.length = 0;

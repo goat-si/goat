@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="secondary_ux_collapse_view">Скрыть просмотр</string>
+    <string name="secondary_ux_take_control">Взять управление</string>
+    <string name="secondary_ux_browser_open_status">Браузер открыт (%1$d)</string>
+    <string name="secondary_ux_show_preview">Показать превью</string>
+    <string name="secondary_ux_pc_tab_explainer">Вкладка браузера на ПК — закройте её на компьютере</string>
+    <string name="secondary_ux_agent_tab_badge">Вкладка агента</string>
+    <string name="secondary_ux_unknown_tab_badge">Вкладка браузера</string>
+    <string name="secondary_ux_close_all_agent_tabs">Закрыть все вкладки агентов (%1$d)</string>
+    <string name="secondary_ux_close_all_agent_tabs_title">Закрыть вкладки агентов на компьютере (%1$d)?</string>
+    <string name="secondary_ux_close_all_agent_tabs_message">Все вкладки браузера, открытые агентами на %1$s, будут закрыты. Личные вкладки на компьютере останутся открытыми.</string>
+    <string name="secondary_ux_this_machine">этом компьютере</string>
+    <string name="secondary_ux_copied_url">URL скопирован</string>
+    <string name="secondary_ux_copy_page_url">Скопировать адрес страницы %1$s</string>
+    <string name="secondary_ux_open_in_browser">Открыть в браузере</string>
+    <string name="secondary_ux_reset_zoom">Сбросить масштаб до %1$d%%</string>
+    <string name="secondary_ux_controlling_short">Управление</string>
+    <string name="secondary_ux_release_short">Отпустить</string>
+    <string name="secondary_ux_side_chat_done">Готово</string>
+    <string name="secondary_ux_side_chat_finish_a11y">Завершить и архивировать боковой чат</string>
+    <string name="secondary_ux_side_chat_archive_action">Завершить и архивировать</string>
+    <string name="secondary_ux_side_chat_archive_swipe">В архив</string>
+    <string name="secondary_ux_side_chat_reopen">Открыть снова</string>
+    <string name="secondary_ux_side_chat_delete">Удалить</string>
+    <string name="secondary_ux_side_chat_delete_menu">Удалить боковой чат</string>
+    <string name="secondary_ux_side_chat_delete_title">Удалить боковой чат?</string>
+    <string name="secondary_ux_side_chat_delete_message">«%1$s» и вся переписка будут удалены.</string>
+    <string name="secondary_ux_side_chat_no_open">Нет открытых боковых чатов</string>
+    <string name="secondary_ux_side_chat_archived_disclosure">Боковые чаты в архиве (%1$d)</string>
+    <string name="secondary_ux_side_chat_more_actions">Другие действия</string>
+    <string name="secondary_ux_side_chat_update_failed">Не удалось обновить боковой чат.</string>
+    <string name="secondary_ux_side_chat_delete_failed">Не удалось удалить боковой чат.</string>
+</resources>

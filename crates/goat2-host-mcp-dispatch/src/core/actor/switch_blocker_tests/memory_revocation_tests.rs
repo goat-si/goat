@@ -1,3 +1,115 @@
+async fn open_memory_host(dir: &std::path::Path, fake: &Arc<FakeEngine>) -> Host {
+    let (store, _) = crate::store::LaneAStore::open(dir).unwrap();
+    let host = Host::open(
+        HostOptions::new(dir.to_path_buf(), 1, "t".into(), "/tmp".into()),
+        Arc::new(store),
+        fake.clone(),
+        crate::stall::StallRecorder::open(dir).unwrap(),
+    )
+    .unwrap();
+    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+    host.start(&[]).await.unwrap();
+    host
+}
+
+fn memory_thread_frame(
+    req_id: &str,
+    client_request_id: &str,
+    title: &str,
+    kind: ThreadKind,
+    bot_id: Option<goat2_contracts::BotId>,
+    parent: Option<ThreadId>,
+) -> ClientFrame {
+    ClientFrame::StartThread {
+        additional_workspace_roots: None,
+        context_records: None,
+        interaction_mode: None,
+        attachments: None,
+        machine: None,
+        req_id: req_id.into(),
+        client_request_id: client_request_id.into(),
+        kind,
+        title: Some(title.into()),
+        bot_id,
+        parent,
+        side_chat_of: None,
+        model_selection: Some(ModelSelection {
+            instance_id: ProviderInstanceId::new("codex"),
+            model: "gpt-5".into(),
+            options: None,
+        }),
+        runtime_mode: Some(RuntimeMode::FullAccess),
+        cwd: Some("/tmp".into()),
+        text: None,
+        mode: None,
+        workspace_strategy: None,
+        project_id: None,
+    }
+}
+
+async fn start_memory_thread(
+    dir: &std::path::Path,
+    fake: &Arc<FakeEngine>,
+    client_request_id: &str,
+    title: &str,
+) -> (Host, ThreadId) {
+    let host = open_memory_host(dir, fake).await;
+    host.secrets_state().memory().rebuild_index().await.unwrap();
+    let created = host
+        .command(memory_thread_frame(
+            "r",
+            client_request_id,
+            title,
+            ThreadKind::User,
+            None,
+            None,
+        ))
+        .await
+        .unwrap();
+    (host, created.thread_id.unwrap())
+}
+
+fn pause_memory(key: String) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+    let (entered_tx, entered_rx) = oneshot::channel();
+    let (release_tx, release_rx) = oneshot::channel();
+    super::super::commands::MEMORY_TEST_PAUSE
+        .lock()
+        .unwrap()
+        .insert(
+            key,
+            super::super::commands::MergeTestPause {
+                entered: entered_tx,
+                release: release_rx,
+            },
+        );
+    (entered_rx, release_tx)
+}
+
+fn memory_off(id: &str) -> ClientFrame {
+    serde_json::from_value(serde_json::json!({
+        "type": "update_settings",
+        "reqId": "r",
+        "clientRequestId": id,
+        "memoryEnabled": false
+    }))
+    .unwrap()
+}
+
+fn write_project_memory(dir: &std::path::Path, id: &str) {
+    let mem_root = dir.join("memory");
+    std::fs::create_dir_all(mem_root.join("projects")).unwrap();
+    std::fs::write(
+        mem_root.join("USER.md"),
+        "- Prefers Rust and strict gates.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        mem_root.join("projects/goat2.md"),
+        format!("---\nid: {id}\nkind: project\n---\n\n## Current\n<!-- fact:goat2.sync observed:2026-12-01 src:user -->\n- Pen 2 memory sync mounts exclusively on /mesh/memory with PeerCapability::MemorySync.\n"),
+    )
+    .unwrap();
+}
+
 #[tokio::test]
 async fn engine_start_injects_goat_scratch_into_launch_env() {
     let tmp = tempfile::tempdir().unwrap();
@@ -69,8 +181,7 @@ async fn engine_start_injects_goat_scratch_into_launch_env() {
             },
             follow_up_mode: goat2_contracts::FollowUpMode::Steer,
             bot_work_kind: None,
- google_workspace_connectors: None,
-
+            google_workspace_connectors: None,
         },
     )
     .unwrap();
@@ -93,7 +204,8 @@ async fn engine_start_injects_goat_scratch_into_launch_env() {
                 caller_run: None,
                 target_boundary: None,
                 model_override: None,
-                quoted_message: None, trigger: None,
+                quoted_message: None,
+                trigger: None,
             },
             tx,
         )
@@ -140,12 +252,6 @@ async fn engine_start_injects_goat_scratch_into_launch_env() {
 /// memory off, are taken out of the turn before it is sent.
 #[tokio::test]
 async fn a_bot_brief_drops_its_notes_when_memory_is_turned_off_before_the_send() {
-    use crate::api::WsHost;
-    use crate::core::HostOptions;
-    use crate::engine::fake::FakeEngine;
-    use goat2_contracts::{ClientFrame, InputMode};
-    use std::time::Duration;
-
     let dir = tempfile::tempdir().unwrap();
     let fake = Arc::new(FakeEngine::new(Default::default()));
     let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
@@ -167,48 +273,25 @@ async fn a_bot_brief_drops_its_notes_when_memory_is_turned_off_before_the_send()
     let legacy = crate::bot::notes::legacy_notes_path(dir.path(), main.bot_id.as_str());
     crate::bot::notes::append(&legacy, "NOTE_FENCED_BY_PAUSE", "2026-12-01", None, None).unwrap();
     let tid = main.session_thread_id.clone();
-    let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
-    let (release_tx, release_rx) = tokio::sync::oneshot::channel();
-    super::super::commands::MEMORY_TEST_PAUSE
-        .lock()
-        .unwrap()
-        .insert(
-            format!("recall-pause:{tid}"),
-            super::super::commands::MergeTestPause {
-                entered: entered_tx,
-                release: release_rx,
-            },
-        );
-    host.command(ClientFrame::SendInput {
-        machine: None,
-        context_records: None,
-        req_id: "r".into(),
-        client_request_id: "bot-notes-pause-1".into(),
-        thread_id: tid.clone(),
-        text: "deploy now please".into(),
-        mode: InputMode::Followup,
-        attachments: None,
-        workspace_strategy: None,
-        expected_pool_owner: None,
-        model_override: None,
-        quoted_message: None,
-    })
-    .await
-    .unwrap();
+    let (entered_rx, release_tx) = pause_memory(format!("recall-pause:{tid}"));
+    send_actor_input(
+        &host,
+        &tid,
+        "r",
+        "bot-notes-pause-1",
+        "deploy now please",
+        InputMode::Followup,
+    )
+    .await;
     tokio::time::timeout(Duration::from_secs(10), entered_rx)
         .await
         .expect("the turn was prepared")
         .unwrap();
     host.secrets_state().memory().update_settings(false, false);
     release_tx.send(()).unwrap();
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while fake.active_turn(&tid).is_none() {
-            // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("the turn started");
+    wait_for_actor(Duration::from_secs(10), || fake.active_turn(&tid).is_some())
+        .await
+        .expect("the turn started");
     let turn = fake.turn_texts(&tid)[0].clone();
     assert!(
         !turn.contains("NOTE_FENCED_BY_PAUSE"),
@@ -221,12 +304,6 @@ async fn a_bot_brief_drops_its_notes_when_memory_is_turned_off_before_the_send()
 
 #[tokio::test]
 async fn personal_memory_revocation_during_a_running_turn_withholds_shared_memory() {
-    use crate::api::WsHost;
-    use crate::core::HostOptions;
-    use crate::engine::fake::FakeEngine;
-    use goat2_contracts::{ClientFrame, InputMode};
-    use std::time::Duration;
-
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(dir.path().join("memory")).unwrap();
     std::fs::write(
@@ -235,48 +312,21 @@ async fn personal_memory_revocation_during_a_running_turn_withholds_shared_memor
     )
     .unwrap();
     let fake = Arc::new(FakeEngine::new(Default::default()));
-    let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
-    let host = Host::open(
-        HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
-        Arc::new(store),
-        fake.clone(),
-        crate::stall::StallRecorder::open(dir.path()).unwrap(),
-    )
-    .unwrap();
-    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
-    host.start(&[]).await.unwrap();
+    let host = open_memory_host(dir.path(), &fake).await;
     let main = host.bots_snapshot()[0].clone();
     let legacy = crate::bot::notes::legacy_notes_path(dir.path(), main.bot_id.as_str());
     crate::bot::notes::append(&legacy, "NOTE_CAPABILITY_FENCE", "2026-12-01", None, None).unwrap();
     let tid = main.session_thread_id.clone();
-    let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
-    let (release_tx, release_rx) = tokio::sync::oneshot::channel();
-    super::super::commands::MEMORY_TEST_PAUSE
-        .lock()
-        .unwrap()
-        .insert(
-            format!("recall-pause:{tid}"),
-            super::super::commands::MergeTestPause {
-                entered: entered_tx,
-                release: release_rx,
-            },
-        );
-    host.command(ClientFrame::SendInput {
-        machine: None,
-        context_records: None,
-        req_id: "r".into(),
-        client_request_id: "cap-fence-send".into(),
-        thread_id: tid.clone(),
-        text: "deploy now please".into(),
-        mode: InputMode::Followup,
-        attachments: None,
-        workspace_strategy: None,
-        expected_pool_owner: None,
-        model_override: None,
-        quoted_message: None,
-    })
-    .await
-    .unwrap();
+    let (entered_rx, release_tx) = pause_memory(format!("recall-pause:{tid}"));
+    send_actor_input(
+        &host,
+        &tid,
+        "r",
+        "cap-fence-send",
+        "deploy now please",
+        InputMode::Followup,
+    )
+    .await;
     tokio::time::timeout(Duration::from_secs(10), entered_rx)
         .await
         .expect("turn prepared")
@@ -323,16 +373,11 @@ async fn personal_memory_revocation_during_a_running_turn_withholds_shared_memor
             })
             .await
     });
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while host
-            .bot(&main.bot_id)
+    wait_for_actor(Duration::from_secs(10), || {
+        host.bot(&main.bot_id)
             .unwrap()
             .capabilities
-            .is_none_or(|caps| caps.personal_memory)
-        {
-            // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+            .is_some_and(|caps| !caps.personal_memory)
     })
     .await
     .unwrap();
@@ -346,22 +391,15 @@ async fn personal_memory_revocation_during_a_running_turn_withholds_shared_memor
     // thread it stays a queued follow-up and starts its own turn on the fresh session. Sent after
     // the resume, it could land while the replayed turn runs and be steered into it; a steer
     // racing that turn's end is held behind a resend request and never starts a fresh turn.
-    host.command(ClientFrame::SendInput {
-        machine: None,
-        context_records: None,
-        req_id: "after-cap".into(),
-        client_request_id: "after-cap".into(),
-        thread_id: tid.clone(),
-        text: "deploy after revocation".into(),
-        mode: InputMode::Followup,
-        attachments: None,
-        workspace_strategy: None,
-        expected_pool_owner: None,
-        model_override: None,
-        quoted_message: None,
-    })
-    .await
-    .unwrap();
+    send_actor_input(
+        &host,
+        &tid,
+        "after-cap",
+        "after-cap",
+        "deploy after revocation",
+        InputMode::Followup,
+    )
+    .await;
     host.command(ClientFrame::ResumeQueue {
         machine: None,
         req_id: "resume-after-cap".into(),
@@ -371,15 +409,10 @@ async fn personal_memory_revocation_during_a_running_turn_withholds_shared_memor
     })
     .await
     .unwrap();
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while !fake
-            .turn_texts(&tid)
+    wait_for_actor(Duration::from_secs(10), || {
+        fake.turn_texts(&tid)
             .iter()
             .any(|text| text.contains("deploy after revocation"))
-        {
-            // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
     })
     .await
     .expect("fresh turn started");
@@ -416,102 +449,27 @@ async fn personal_memory_revocation_during_a_running_turn_withholds_shared_memor
 /// `<goat_memory>` block. Holds at the test pause points after each gather.
 #[tokio::test]
 async fn memory_turned_off_before_the_send_is_not_sent() {
-    use crate::api::WsHost;
-    use crate::core::HostOptions;
-    use crate::engine::fake::FakeEngine;
-    use goat2_contracts::{
-        ClientFrame, InputMode, ModelSelection, ProviderInstanceId, RuntimeMode,
-    };
-    use std::time::Duration;
-
     for at_start in [false, true] {
         let dir = tempfile::tempdir().unwrap();
-        let mem_root = dir.path().join("memory");
-        std::fs::create_dir_all(mem_root.join("projects")).unwrap();
-        std::fs::write(
-            mem_root.join("USER.md"),
-            "- Prefers Rust and strict gates.\n",
-        )
-        .unwrap();
-        std::fs::write(
-                mem_root.join("projects/goat2.md"),
-                "---\nid: 01JE9ACTOR0000000000000002\nkind: project\n---\n\n## Current\n<!-- fact:goat2.sync observed:2026-12-01 src:user -->\n- Pen 2 memory sync mounts exclusively on /mesh/memory with PeerCapability::MemorySync.\n",
-            )
-            .unwrap();
+        write_project_memory(dir.path(), "01JE9ACTOR0000000000000002");
         let fake = Arc::new(FakeEngine::new(Default::default()));
-        let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
-        let host = Host::open(
-            HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
-            Arc::new(store),
-            fake.clone(),
-            crate::stall::StallRecorder::open(dir.path()).unwrap(),
-        )
-        .unwrap();
-        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
-        host.start(&[]).await.unwrap();
-        host.secrets_state().memory().rebuild_index().await.unwrap();
-        let created = host
-            .command(ClientFrame::StartThread {
-                additional_workspace_roots: None,
-                context_records: None,
-                interaction_mode: None,
-                attachments: None,
-                machine: None,
-                req_id: "r".into(),
-                client_request_id: "mem-off-create".into(),
-                kind: ThreadKind::User,
-                title: Some("Memory off".into()),
-                bot_id: None,
-                parent: None,
-                side_chat_of: None,
-                model_selection: Some(ModelSelection {
-                    instance_id: ProviderInstanceId::new("codex"),
-                    model: "gpt-5".into(),
-                    options: None,
-                }),
-                runtime_mode: Some(RuntimeMode::FullAccess),
-                cwd: Some("/tmp".into()),
-                text: None,
-                mode: None,
-                workspace_strategy: None,
-                project_id: None,
-            })
-            .await
-            .unwrap();
-        let tid = created.thread_id.unwrap();
+        let (host, tid) =
+            start_memory_thread(dir.path(), &fake, "mem-off-create", "Memory off").await;
         let key = if at_start {
             format!("start-memory-pause:{tid}")
         } else {
             format!("recall-pause:{tid}")
         };
-        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
-        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
-        super::super::commands::MEMORY_TEST_PAUSE
-            .lock()
-            .unwrap()
-            .insert(
-                key,
-                super::super::commands::MergeTestPause {
-                    entered: entered_tx,
-                    release: release_rx,
-                },
-            );
-        host.command(ClientFrame::SendInput {
-            machine: None,
-            context_records: None,
-            req_id: "r".into(),
-            client_request_id: "mem-off-in-1".into(),
-            thread_id: tid.clone(),
-            text: "Where does Pen 2 memory sync mount?".into(),
-            mode: InputMode::Followup,
-            attachments: None,
-            workspace_strategy: None,
-            expected_pool_owner: None,
-            model_override: None,
-            quoted_message: None,
-        })
-        .await
-        .unwrap();
+        let (entered_rx, release_tx) = pause_memory(key);
+        send_actor_input(
+            &host,
+            &tid,
+            "r",
+            "mem-off-in-1",
+            "Where does Pen 2 memory sync mount?",
+            InputMode::Followup,
+        )
+        .await;
         tokio::time::timeout(Duration::from_secs(10), entered_rx)
             .await
             .expect("the memory was gathered")
@@ -524,14 +482,9 @@ async fn memory_turned_off_before_the_send_is_not_sent() {
             generation
         );
         release_tx.send(()).unwrap();
-        tokio::time::timeout(Duration::from_secs(10), async {
-            while fake.active_turn(&tid).is_none() {
-                // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .expect("the turn started");
+        wait_for_actor(Duration::from_secs(10), || fake.active_turn(&tid).is_some())
+            .await
+            .expect("the turn started");
         let turn = fake.turn_texts(&tid)[0].clone();
         let instructions = fake.start_instructions()[0]
             .as_ref()
@@ -565,11 +518,6 @@ async fn memory_turned_off_before_the_send_is_not_sent() {
 /// refused and nothing moves (going on unfenced could let it deliver after "off").
 #[tokio::test]
 async fn memory_off_is_refused_while_an_admitted_memory_write_does_not_finish() {
-    use crate::api::WsHost;
-    use crate::core::HostOptions;
-    use crate::engine::fake::FakeEngine;
-    use goat2_contracts::ClientFrame;
-
     let dir = tempfile::tempdir().unwrap();
     let fake = Arc::new(FakeEngine::new(Default::default()));
     let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
@@ -581,15 +529,6 @@ async fn memory_off_is_refused_while_an_admitted_memory_write_does_not_finish() 
     )
     .unwrap();
     host.start(&[]).await.unwrap();
-    let memory_off = |id: &str| -> ClientFrame {
-        serde_json::from_value(serde_json::json!({
-            "type": "update_settings",
-            "reqId": "r",
-            "clientRequestId": id,
-            "memoryEnabled": false
-        }))
-        .unwrap()
-    };
     assert!(host.settings_store().get().memory_enabled);
     let generation = host.secrets_state().memory().policy_generation();
     let admitted = host.secrets_state().memory().send_fence_read().await;
@@ -619,133 +558,45 @@ async fn memory_off_is_refused_while_an_admitted_memory_write_does_not_finish() 
 /// the turn (starts the session) without that memory.
 #[tokio::test]
 async fn memory_turned_off_after_the_actor_check_is_not_written_by_the_engine() {
-    use crate::api::WsHost;
-    use crate::core::HostOptions;
-    use crate::engine::fake::FakeEngine;
-    use goat2_contracts::{
-        ClientFrame, InputMode, ModelSelection, ProviderInstanceId, RuntimeMode,
-    };
-    use std::time::Duration;
-
     for at_start in [false, true] {
         let dir = tempfile::tempdir().unwrap();
-        let mem_root = dir.path().join("memory");
-        std::fs::create_dir_all(mem_root.join("projects")).unwrap();
-        std::fs::write(
-            mem_root.join("USER.md"),
-            "- Prefers Rust and strict gates.
-",
-        )
-        .unwrap();
-        std::fs::write(
-            mem_root.join("projects/goat2.md"),
-            "---
-id: 01JE9ACTOR0000000000000003
-kind: project
----
-
-## Current
-<!-- fact:goat2.sync observed:2026-12-01 src:user -->
-- Pen 2 memory sync mounts exclusively on /mesh/memory with PeerCapability::MemorySync.
-",
-        )
-        .unwrap();
+        write_project_memory(dir.path(), "01JE9ACTOR0000000000000003");
         let fake = Arc::new(FakeEngine::new(Default::default()));
-        let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
-        let host = Host::open(
-            HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
-            Arc::new(store),
-            fake.clone(),
-            crate::stall::StallRecorder::open(dir.path()).unwrap(),
-        )
-        .unwrap();
-        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
-        host.start(&[]).await.unwrap();
-        host.secrets_state().memory().rebuild_index().await.unwrap();
-        let created = host
-            .command(ClientFrame::StartThread {
-                additional_workspace_roots: None,
-                context_records: None,
-                interaction_mode: None,
-                attachments: None,
-                machine: None,
-                req_id: "r".into(),
-                client_request_id: "gate-create".into(),
-                kind: ThreadKind::User,
-                title: Some("Memory gate".into()),
-                bot_id: None,
-                parent: None,
-                side_chat_of: None,
-                model_selection: Some(ModelSelection {
-                    instance_id: ProviderInstanceId::new("codex"),
-                    model: "gpt-5".into(),
-                    options: None,
-                }),
-                runtime_mode: Some(RuntimeMode::FullAccess),
-                cwd: Some("/tmp".into()),
-                text: None,
-                mode: None,
-                workspace_strategy: None,
-                project_id: None,
-            })
-            .await
-            .unwrap();
-        let tid = created.thread_id.unwrap();
+        let (host, tid) =
+            start_memory_thread(dir.path(), &fake, "gate-create", "Memory gate").await;
         // The engine holds the write: after the actor checked the policy, before it writes.
         let turn_hold = (!at_start).then(|| fake.hold_all_turn_starts());
         if at_start {
             fake.hold_starts(true);
         }
-        host.command(ClientFrame::SendInput {
-            machine: None,
-            context_records: None,
-            req_id: "r".into(),
-            client_request_id: "gate-in-1".into(),
-            thread_id: tid.clone(),
-            text: "Where does Pen 2 memory sync mount?".into(),
-            mode: InputMode::Followup,
-            attachments: None,
-            workspace_strategy: None,
-            expected_pool_owner: None,
-            model_override: None,
-            quoted_message: None,
-        })
-        .await
-        .unwrap();
-        tokio::time::timeout(Duration::from_secs(10), async {
-            while if at_start {
-                fake.starts_in_flight() == 0
+        send_actor_input(
+            &host,
+            &tid,
+            "r",
+            "gate-in-1",
+            "Where does Pen 2 memory sync mount?",
+            InputMode::Followup,
+        )
+        .await;
+        wait_for_actor(Duration::from_secs(10), || {
+            if at_start {
+                fake.starts_in_flight() != 0
             } else {
-                fake.turn_starts_held_by_all() == 0
-            } {
-                // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
-                tokio::time::sleep(Duration::from_millis(10)).await;
+                fake.turn_starts_held_by_all() != 0
             }
         })
         .await
         .expect("the engine holds the write");
         // The person turns memory off (Settings) while the engine holds the write.
-        let memory_off: ClientFrame = serde_json::from_value(serde_json::json!({
-            "type": "update_settings",
-            "reqId": "r",
-            "clientRequestId": "gate-memory-off",
-            "memoryEnabled": false
-        }))
-        .unwrap();
-        host.command(memory_off).await.unwrap();
+        host.command(memory_off("gate-memory-off")).await.unwrap();
         if let Some(hold) = turn_hold {
             hold.release();
         } else {
             fake.hold_starts(false);
         }
-        tokio::time::timeout(Duration::from_secs(10), async {
-            while fake.active_turn(&tid).is_none() {
-                // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .expect("the turn started");
+        wait_for_actor(Duration::from_secs(10), || fake.active_turn(&tid).is_some())
+            .await
+            .expect("the turn started");
         let turn = fake.turn_texts(&tid)[0].clone();
         assert!(
             !turn.contains("<recalled_memories") && !turn.contains("/mesh/memory"),

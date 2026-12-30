@@ -98,9 +98,8 @@ impl AppEngine for CuaAppEngine {
         if let Some(r) = resolve_ms {
             terminal.set_resolve_ms(Some(r));
         }
-        // Attempts and `Ok(Effect::Unknown)` stay privacy-clean without target identifiers;
-        // every other terminal record (including ALL refusals and errors) carries resolved target
-        // `bundle` and `window` (`DF-805`).
+        // Omit target IDs from attempts and `Ok(Effect::Unknown)`. Include bundle and window on
+        // all other terminal records, even refusals and errors.
         if !is_ok_unknown {
             let (post_bundle, post_window) = self.resolve_audit_target(&ctx, result.as_ref().ok());
             terminal.set_window(post_window.or(pre_window));
@@ -345,10 +344,9 @@ impl CuaAppEngine {
             .map(|(_, ready)| ready.clone())
     }
 
-    /// [AppEngine::readiness], waiting on the permission check as `wait` says. With
-    /// [ProbeWait::Peek](crate::cua::status::ProbeWait::Peek) a check that has not answered reads
-    /// as [PERMISSION_PENDING_CODE] and changes no engine state. Only a
-    /// [ProbeWait::Full](crate::cua::status::ProbeWait::Full) answer is cached for app calls.
+    /// A pending [Peek](crate::cua::status::ProbeWait::Peek) returns [PERMISSION_PENDING_CODE]
+    /// without state changes. Cache only [Full](crate::cua::status::ProbeWait::Full) results for
+    /// app calls.
     pub(super) async fn readiness_waiting(
         &self,
         wait: crate::cua::status::ProbeWait,
@@ -433,15 +431,11 @@ impl CuaAppEngine {
             #[cfg(not(target_os = "linux"))]
             return ready;
         }
-        // Always re-probe TCC grants once `READY_FOR` expires (never bypass indefinitely while a
-        // driver is running) so mid-session TCC revocation is caught promptly.
-        // A build without a computer-use driver says so first: no session can fix that, so a
-        // headless session must not be blamed for it. Resolving the launch may provision the
-        // driver (an opt-in download, a --version check) but starts no session probe; that waits
-        // for the gate below.
+        // Recheck TCC after `READY_FOR` even with a running driver to catch revocation. Resolve
+        // or provision the driver before blaming a headless session, but defer session probes
+        // until after the gate.
         let (probe, diagnostic) = self.resolve_probe().await;
         if probe.is_none() && self.boot_launch().is_none() {
-            // #4147: say why for this platform and install kind, with a next step that works.
             let cause = self.driver_missing_cause();
             if let Some(reason) = diagnostic
                 .as_deref()
@@ -460,9 +454,8 @@ impl CuaAppEngine {
                 next_step: cause.next_step(),
             };
         }
-        // Linux: a session that cannot run computer use (no display as in SSH or a headless
-        // service, no session bus, no usable XDG_RUNTIME_DIR) is refused here, before a probe
-        // driver starts and waits on a display or a portal prompt nobody can answer.
+        // Check Linux display, session bus and runtime directory before a probe can hang on an
+        // unattended portal prompt.
         #[cfg(target_os = "linux")]
         let display = match self.linux_display_probe().await {
             Ok(display) => display,
@@ -476,18 +469,15 @@ impl CuaAppEngine {
         #[cfg(not(target_os = "linux"))]
         let probed = check.await;
         if probed.check_pending {
-            // Nothing was read: no grant, no Input Monitoring answer and no cache entry. The
-            // check goes on in its slot: the next status answer takes its result, an app call
-            // joins it or checks again.
+            // Leave grants and cache untouched. The next status or app call can join the check.
             return AppReadiness::NotReady {
                 code: PERMISSION_PENDING_CODE,
                 next_step: PERMISSION_PENDING_NEXT_STEP,
             };
         }
         if has_helper {
-            // The helper's permission only: whether its Esc tap runs is for the running helper's
-            // overlay channel to say (NEW-P1-ESC). A newly granted permission arms the restart
-            // that makes the next helper start its tap.
+            // A new grant arms a restart. Only the running helper's overlay channel confirms a
+            // tap.
             if let Some(granted) = probed.input_monitoring {
                 self.note_helper_input_monitoring(granted);
             }
@@ -555,8 +545,8 @@ impl CuaAppEngine {
                 next_step: "Quit and reopen GOAT 2, then make a new request.",
             },
         };
-        // Only an answer read for this call is reused by app calls: a peek may have taken a
-        // result recorded after its caller left, older than the reuse window (PR-074 review).
+        // A peek may collect an abandoned result older than the reuse window. Cache only fresh
+        // full checks.
         if wait == crate::cua::status::ProbeWait::Full {
             #[cfg(target_os = "linux")]
             return self.record_linux_display(display, ready);

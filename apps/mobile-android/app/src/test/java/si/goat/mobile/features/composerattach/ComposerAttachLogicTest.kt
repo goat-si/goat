@@ -5,7 +5,6 @@ import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -17,27 +16,16 @@ import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.core.rpc.HOST_CALL_NOT_ATTACHED
 import si.goat.mobile.features.threads.PreviewComposerAttachHostCalls
 import si.goat.mobile.preview.PreviewGoatCoreClient
-import si.goat.mobile.features.threads.ThreadPersistenceState
 import si.goat.mobile.core.rpc.UnboundGoatCoreClient
 import si.goat.mobile.features.threads.detail.ThreadViewModel
-import si.goat.mobile.features.threads.attach.ALERT_TITLE_ATTACH_FILE
-import si.goat.mobile.features.threads.attach.ALERT_TITLE_ATTACH_MEDIA
 import si.goat.mobile.features.threads.attach.COMPOSER_MAX_ATTACHMENTS
 import si.goat.mobile.features.threads.attach.COMPOSER_MAX_FILE_BYTES
 import si.goat.mobile.features.threads.attach.COMPOSER_MAX_IMAGE_BYTES
 import si.goat.mobile.features.threads.attach.CandidateAttachmentInput
 import si.goat.mobile.features.threads.attach.ComposerAttachText
-import si.goat.mobile.features.threads.attach.ComposerAttachmentMenuActionId
-import si.goat.mobile.features.threads.attach.ComposerAttachmentMenuConfig
-import si.goat.mobile.features.threads.attach.ComposerCameraRefusal
-import si.goat.mobile.features.threads.attach.ComposerMediaPickerPlan
-import si.goat.mobile.features.threads.attach.attachmentFailureDialog
-import si.goat.mobile.features.threads.attach.buildComposerAttachmentMenuItems
-import si.goat.mobile.features.threads.attach.cameraRefusalDialog
 import si.goat.mobile.features.threads.attach.clampFileAttachmentUploadBytes
 import si.goat.mobile.features.threads.attach.fileAttachmentTooLargeMessage
 import si.goat.mobile.features.threads.attach.formatComposerAttachmentSize
-import si.goat.mobile.features.threads.attach.resolveComposerMediaPickerPlan
 import si.goat.mobile.features.threads.attach.validateCapturedPhotoCandidate
 import si.goat.mobile.features.threads.attach.validatePickedFileCandidates
 import si.goat.mobile.features.threads.attach.validatePickedMediaCandidates
@@ -61,137 +49,6 @@ internal fun ComposerAttachText.resolveEnglish(): String = when (this) {
 }
 
 class ComposerAttachLogicTest {
-
-    @Test
-    fun menuRowsMatchRnOrderAndCopyWhenAllCapabilitiesPresent() {
-        val items = buildComposerAttachmentMenuItems(
-            ComposerAttachmentMenuConfig(
-                supportsFiles = true,
-                isDraft = false,
-                canOpenMediaStudio = true,
-                persistence = ThreadPersistenceState(supported = true, enabled = true, disabled = false),
-            ),
-        )
-
-        assertEquals(
-            listOf(
-                ComposerAttachmentMenuActionId.PHOTOS,
-                ComposerAttachmentMenuActionId.CAMERA,
-                ComposerAttachmentMenuActionId.FILES,
-                ComposerAttachmentMenuActionId.MEDIA_STUDIO,
-                ComposerAttachmentMenuActionId.PERSISTENCE,
-            ),
-            items.map { it.id },
-        )
-        assertEquals("Photo Library", items[0].title.resolveEnglish())
-        assertEquals("Take Photo", items[1].title.resolveEnglish())
-        assertEquals("Choose Files", items[2].title.resolveEnglish())
-        assertEquals("Media Studio", items[3].title.resolveEnglish())
-        assertEquals("Persistence mode", items[4].title.resolveEnglish())
-        assertEquals(
-            "Keeps working on longer tasks in this thread. May use more time and tokens.",
-            items[4].subtitle?.resolveEnglish(),
-        )
-        assertEquals(true, items[4].checked)
-        assertTrue(items[4].enabled)
-    }
-
-    @Test
-    fun menuHidesMediaStudioInDraftOrWhenRouteUnregistered() {
-        val draftItems = buildComposerAttachmentMenuItems(
-            ComposerAttachmentMenuConfig(
-                supportsFiles = true,
-                isDraft = true,
-                canOpenMediaStudio = true,
-                persistence = null,
-            ),
-        )
-        assertEquals(
-            listOf(
-                ComposerAttachmentMenuActionId.PHOTOS,
-                ComposerAttachmentMenuActionId.CAMERA,
-                ComposerAttachmentMenuActionId.FILES,
-            ),
-            draftItems.map { it.id },
-        )
-
-        val unregisteredItems = buildComposerAttachmentMenuItems(
-            ComposerAttachmentMenuConfig(
-                supportsFiles = false,
-                isDraft = false,
-                canOpenMediaStudio = false,
-                persistence = null,
-            ),
-        )
-        assertEquals(
-            listOf(
-                ComposerAttachmentMenuActionId.PHOTOS,
-                ComposerAttachmentMenuActionId.CAMERA,
-            ),
-            unregisteredItems.map { it.id },
-        )
-    }
-
-    @Test
-    fun menuHidesChooseFilesAndPersistenceWhenUnsupportedOrUnattached() {
-        val items = buildComposerAttachmentMenuItems(
-            ComposerAttachmentMenuConfig(
-                supportsFiles = false,
-                isDraft = false,
-                canOpenMediaStudio = true,
-                persistence = ThreadPersistenceState(supported = false, enabled = false),
-            ),
-        )
-        assertEquals(
-            listOf(
-                ComposerAttachmentMenuActionId.PHOTOS,
-                ComposerAttachmentMenuActionId.CAMERA,
-                ComposerAttachmentMenuActionId.MEDIA_STUDIO,
-            ),
-            items.map { it.id },
-        )
-
-        val disabledPersistence = buildComposerAttachmentMenuItems(
-            ComposerAttachmentMenuConfig(
-                supportsFiles = true,
-                isDraft = false,
-                canOpenMediaStudio = true,
-                persistence = ThreadPersistenceState(supported = true, enabled = false, disabled = true),
-            ),
-        ).last()
-        assertEquals(ComposerAttachmentMenuActionId.PERSISTENCE, disabledPersistence.id)
-        assertEquals(false, disabledPersistence.checked)
-        assertFalse(disabledPersistence.enabled)
-    }
-
-    @Test
-    fun mediaPickerPlanMatchesRemainingSlotsAndVideoSupport() {
-        assertEquals(
-            ComposerMediaPickerPlan.LimitReached,
-            resolveComposerMediaPickerPlan(existingCount = COMPOSER_MAX_ATTACHMENTS, maxVideoBytes = 50_000_000L),
-        )
-        assertEquals(
-            ComposerMediaPickerPlan.Single(includeVideo = false),
-            resolveComposerMediaPickerPlan(existingCount = COMPOSER_MAX_ATTACHMENTS - 1, maxVideoBytes = null),
-        )
-        assertEquals(
-            ComposerMediaPickerPlan.Single(includeVideo = true),
-            resolveComposerMediaPickerPlan(existingCount = COMPOSER_MAX_ATTACHMENTS - 1, maxVideoBytes = 20_000_000L),
-        )
-        assertEquals(
-            ComposerMediaPickerPlan.Multiple(maxItems = 5, includeVideo = true),
-            resolveComposerMediaPickerPlan(existingCount = COMPOSER_MAX_ATTACHMENTS - 5, maxVideoBytes = 20_000_000L),
-        )
-        assertEquals(
-            ComposerMediaPickerPlan.Multiple(maxItems = 50, includeVideo = false),
-            resolveComposerMediaPickerPlan(
-                existingCount = 0,
-                maxVideoBytes = null,
-                platformMaxItems = 50,
-            ),
-        )
-    }
-
     @Test
     fun fileSizeFormattingAndClampingMatchRnClientRuntime() {
         assertEquals(COMPOSER_MAX_FILE_BYTES, clampFileAttachmentUploadBytes(COMPOSER_MAX_FILE_BYTES * 2))
@@ -349,42 +206,6 @@ class ComposerAttachLogicTest {
         )
         assertEquals(AttachmentKind.IMAGE, imageFilePromoted.accepted.single().kind)
         assertNull(imageFilePromoted.error)
-    }
-
-    @Test
-    fun cameraRefusalAndFailureDialogsMatchRnVerbatim() {
-        val denied = cameraRefusalDialog(ComposerCameraRefusal.PERMISSION_DENIED)
-        assertEquals("Camera access needed", denied.title.resolveEnglish())
-        assertEquals("Camera access was denied for this app. Open Settings to enable it.", denied.message.resolveEnglish())
-        assertEquals("Open Settings", denied.primaryActionLabel.resolveEnglish())
-        assertEquals("Cancel", denied.secondaryActionLabel?.resolveEnglish())
-        assertTrue(denied.opensAppSettings)
-
-        val dismissed = cameraRefusalDialog(ComposerCameraRefusal.PERMISSION_DISMISSED)
-        assertEquals("Camera access needed", dismissed.title.resolveEnglish())
-        assertEquals("Camera access is off. Tap Take Photo again to allow it.", dismissed.message.resolveEnglish())
-        assertEquals("OK", dismissed.primaryActionLabel.resolveEnglish())
-        assertFalse(dismissed.opensAppSettings)
-
-        val unavailable = cameraRefusalDialog(ComposerCameraRefusal.CAMERA_UNAVAILABLE)
-        assertEquals("Camera unavailable", unavailable.title.resolveEnglish())
-        assertEquals(
-            "This device has no camera to take a photo with. Choose one from your Photo Library instead.",
-            unavailable.message.resolveEnglish(),
-        )
-
-        val combined = attachmentFailureDialog(
-            title = ALERT_TITLE_ATTACH_MEDIA,
-            error = ComposerAttachText.Raw("'big.jpg' exceeds the 10 MB attachment limit."),
-            rejectedCount = 2,
-        )
-        assertNotNull(combined)
-        assertEquals("Could not attach photo or video", combined!!.title.resolveEnglish())
-        assertEquals(
-            "'big.jpg' exceeds the 10 MB attachment limit.\n\nYou can attach up to 100 attachments per message.",
-            combined.message.resolveEnglish(),
-        )
-        assertNull(attachmentFailureDialog(ALERT_TITLE_ATTACH_FILE, error = null, rejectedCount = 0))
     }
 
     @Test

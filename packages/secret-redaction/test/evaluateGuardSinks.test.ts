@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { checkBlockedEvaluateExpression } from "../src/index.ts";
-import cases from "./evaluateGuardSinks.json" with { type: "json" };
+import patterns from "./evaluateGuardPatterns.json" with { type: "json" };
+import sinks from "./evaluateGuardSinks.json" with { type: "json" };
 
-// The Rust guard runs the same file (crates/goat2-host-screen/src/screen/tabs/cookie_guard/sinks_tests.rs).
-describe("evaluate guard: enumeration, untracked hosts, script text and methods named eval", () => {
+// The Rust guard runs the same files (crates/goat2-host-screen/src/screen/tabs/cookie_guard/sinks_tests.rs).
+const cases = { blocked: [...sinks.blocked, ...patterns.blocked], allowed: [...sinks.allowed, ...patterns.allowed] };
+describe("evaluate guard: enumeration, untracked hosts, destructuring, containers, workers and script text", () => {
   it("refuses every indirect way to a guarded value or to unchecked code", () => {
     expect(cases.blocked.filter((expr) => !checkBlockedEvaluateExpression(expr).blocked)).toEqual([]);
   });
@@ -30,6 +32,9 @@ describe("evaluate guard: enumeration, untracked hosts, script text and methods 
       "x='<" + " on".repeat(20_000) + "'",
       "a.innerHTML='';".repeat(4_000),
       "a.eval('b');".repeat(4_000),
+      "({[k]:".repeat(8_000) + "x",
+      "const a=document;".repeat(8_000) + "(({[k]:s})=>s)(1)",
+      "[{[k]:s}]=".repeat(6_000) + "x",
     ];
     for (const expr of shapes) {
       const started = performance.now();

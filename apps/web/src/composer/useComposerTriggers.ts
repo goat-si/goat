@@ -1,6 +1,3 @@
-// Unified composer trigger orchestration hook (W5-S2):
-// Connects trigger detection, Escape-dismiss state, live/client-local sources, keyboard routing,
-// and inline chip / slash-command acceptance for GOAT 2's ThreadColumn composer.
 import { useEffect, useRef, useState } from "react";
 import { useRenderPhase } from "../lib/renderPhase.ts";
 import type { GlobalSkillEntry, ServerProviderEntry, ThreadCard } from "@goat2/contracts-rs";
@@ -86,13 +83,11 @@ export interface UseComposerTriggersInput {
   readonly onOpenComputerUseSettings?: ((settingsAction?: string) => void) | undefined;
   readonly onOpenStatusSheet?: ((snapshot: ComposerStatusSnapshot) => void) | undefined;
   readonly statusSnapshotOverride?: Partial<ComposerStatusSnapshot> | null | undefined;
-  /** Optional provider driver & skills/slash commands (Web-S2, forward-compatible before Lane C/E wires probe payloads). */
   readonly providerDriver?: string | null | undefined;
   readonly providerSkills?: ReadonlyArray<ServerProviderSkill> | null | undefined;
   readonly providerSlashCommands?: ReadonlyArray<ServerProviderSlashCommand> | null | undefined;
   readonly compactSlashCommandAvailable?: boolean | undefined;
   readonly deliveredBuiltInSkills?: ReadonlyArray<string> | null | undefined;
-  /** Optional pluggable ports / overrides for testing or future WS sources. */
   readonly pathSearchPort?: WorkspacePathSearchPort | undefined;
   readonly pullRequests?: ReadonlyArray<ComposerPullRequestSuggestion> | null | undefined;
   readonly pullRequestPort?: ComposerPullRequestPort | undefined;
@@ -116,7 +111,6 @@ export interface UseComposerTriggersResult {
   readonly emptyMessage: string;
   readonly errorText?: string | undefined;
   readonly onRetrySearch?: (() => void) | undefined;
-  /** The pinned skills this thread offers, for the composer footer. */
   readonly pinnedSkills: ReadonlyArray<PinnedSkill>;
   readonly onTriggerEvent: (event: ComposerTriggerEditorEvent) => void;
   readonly onEditorKeyDown: (event: KeyboardEvent) => boolean;
@@ -252,7 +246,6 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
             ? -1
             : 0;
 
-  // Reset trigger and ephemeral status sheet on thread switch or when composer becomes suspended.
   useEffect(() => {
     const clientSnap = client?.getSnapshot();
     const activeCard = threadId

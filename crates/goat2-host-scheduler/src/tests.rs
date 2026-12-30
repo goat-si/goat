@@ -2,8 +2,15 @@ use crate::runner::ServiceRunnerTestExt as _;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 
+use crate::api::WsHost;
+use crate::core::{Host, HostOptions};
+use crate::engine::fake::{FakeEngine, FakeScript};
+use crate::stall::StallRecorder;
+use crate::store::LaneAStore;
 use chrono::{FixedOffset, TimeZone, Utc};
-use goat2_contracts::{ModelSelection, ProviderInstanceId, RuntimeMode};
+use goat2_contracts::{
+    ClientFrame, LogEvent, ModelSelection, ProviderInstanceId, RuntimeMode, ThreadId, ThreadKind,
+};
 
 use super::time::{compute_next_fixed_time_in_tz, compute_next_run_ms, format_rfc3339_ms};
 use super::{
@@ -12,6 +19,119 @@ use super::{
     StoredSchedule, StoredWebhookFilter, StoredWebhookFilterOp, StoredWebhookSignature,
     UpdateTaskRequest, WEBHOOK_URL_UNAVAILABLE_REASON, parse_time_of_day,
 };
+
+pub(super) async fn gateway_host(dir: &std::path::Path) -> Host {
+    let (store, _) = LaneAStore::open(dir).unwrap();
+    let host = Host::open(
+        HostOptions::new(
+            dir.to_path_buf(),
+            1,
+            "test-token".into(),
+            dir.display().to_string(),
+        ),
+        Arc::new(store),
+        Arc::new(FakeEngine::new(FakeScript::default())),
+        StallRecorder::open(dir).unwrap(),
+    )
+    .unwrap();
+    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+    host.start(&[]).await.unwrap();
+    host
+}
+
+pub(super) async fn serve_gateway(host: &Host) -> (String, tokio::task::JoinHandle<()>) {
+    let (router, gateway) = crate::gateway::production(host, "test-token".into()).unwrap();
+    host.scheduled_tasks().start_webhook_consumer(host, gateway);
+    serve_router(router).await
+}
+
+pub(super) async fn serve_router(router: axum::Router) -> (String, tokio::task::JoinHandle<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await
+        .unwrap();
+    });
+    (format!("http://{addr}"), server)
+}
+
+pub(super) async fn open_test_host(auto_finish: bool) -> (tempfile::TempDir, Host, FakeEngine) {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = LaneAStore::open(dir.path()).unwrap();
+    let fake = FakeEngine::new(FakeScript {
+        auto_finish,
+        ..FakeScript::default()
+    });
+    let host = Host::open(
+        HostOptions::new(
+            dir.path().to_path_buf(),
+            1,
+            "tok".into(),
+            dir.path().display().to_string(),
+        )
+        .with_scheduler_runner(Arc::new(crate::SchedulerDispatch)),
+        Arc::new(store),
+        Arc::new(fake.clone()),
+        StallRecorder::open(dir.path()).unwrap(),
+    )
+    .unwrap();
+    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+    host.start(&[]).await.unwrap();
+    (dir, host, fake)
+}
+
+pub(super) async fn start_user_thread(host: &Host, key: &str) -> ThreadId {
+    start_target(
+        host,
+        key,
+        "Routine target".into(),
+        RuntimeMode::FullAccess,
+        "/tmp",
+    )
+    .await
+}
+
+pub(super) async fn start_target(
+    host: &Host,
+    key: &str,
+    title: String,
+    mode: RuntimeMode,
+    cwd: &str,
+) -> ThreadId {
+    host.command(ClientFrame::StartThread {
+        additional_workspace_roots: None,
+        context_records: None,
+        interaction_mode: None,
+        attachments: None,
+        machine: None,
+        req_id: format!("req-{key}"),
+        client_request_id: format!("cid-{key}"),
+        kind: ThreadKind::User,
+        title: Some(title),
+        bot_id: None,
+        parent: None,
+        side_chat_of: None,
+        model_selection: Some(ModelSelection {
+            instance_id: "codex".into(),
+            model: "gpt-6-astra".into(),
+            options: None,
+        }),
+        runtime_mode: Some(mode),
+        cwd: Some(cwd.to_owned()),
+        text: None,
+        mode: None,
+        workspace_strategy: None,
+        project_id: None,
+    })
+    .await
+    .unwrap()
+    .thread_id
+    .unwrap()
+}
 
 fn fixed_clock(initial_ms: i64) -> (Arc<AtomicI64>, ScheduleClock) {
     let now = Arc::new(AtomicI64::new(initial_ms));
@@ -94,41 +214,30 @@ fn interval_and_webhook_next_run_computation() {
 #[test]
 fn fixed_time_same_day_before_after_and_weekday_rollover() {
     // 2026-12-01 is a Tuesday (weekday = 2, where Sunday = 0).
-    let tuesday_0830_utc = Utc
+    let tue = Utc
         .with_ymd_and_hms(2026, 12, 1, 8, 30, 0)
         .unwrap()
         .timestamp_millis();
 
-    // Before target time (09:00) on same day -> fires today at 09:00 UTC.
-    let same_day = compute_next_fixed_time_in_tz(&Utc, 9, 0, None, tuesday_0830_utc).unwrap();
-    assert_eq!(format_rfc3339_ms(same_day), "2026-12-01T09:00:00.000Z");
-
-    // Exactly at target time (08:30) -> must be strictly after now_ms, so next day (Wednesday).
-    let exact_time = compute_next_fixed_time_in_tz(&Utc, 8, 30, None, tuesday_0830_utc).unwrap();
-    assert_eq!(format_rfc3339_ms(exact_time), "2026-12-02T08:30:00.000Z");
-
-    // Past target time (07:00) -> rolls over to next day (Wednesday 07:00 UTC).
-    let next_day = compute_next_fixed_time_in_tz(&Utc, 7, 0, None, tuesday_0830_utc).unwrap();
-    assert_eq!(format_rfc3339_ms(next_day), "2026-12-02T07:00:00.000Z");
-
-    // Weekday filter: Monday (1) and Friday (5). On Tuesday -> rolls forward to Friday 2026-12-04.
-    let next_friday =
-        compute_next_fixed_time_in_tz(&Utc, 9, 0, Some(&[1, 5]), tuesday_0830_utc).unwrap();
-    assert_eq!(format_rfc3339_ms(next_friday), "2026-12-04T09:00:00.000Z");
-
-    // On Friday 2026-12-04 at 10:00 UTC with weekdays [1, 5] at 09:00 -> rolls to Monday 2026-12-07.
-    let friday_1000_utc = Utc
+    let fri = Utc
         .with_ymd_and_hms(2026, 12, 4, 10, 0, 0)
         .unwrap()
         .timestamp_millis();
-    let next_monday =
-        compute_next_fixed_time_in_tz(&Utc, 9, 0, Some(&[1, 5]), friday_1000_utc).unwrap();
-    assert_eq!(format_rfc3339_ms(next_monday), "2026-12-07T09:00:00.000Z");
+    let next = |now, hour, minute, weekdays| {
+        format_rfc3339_ms(compute_next_fixed_time_in_tz(&Utc, hour, minute, weekdays, now).unwrap())
+    };
+    // A target exactly at the current time fires the next day.
+    assert_eq!(next(tue, 9, 0, None), "2026-12-01T09:00:00.000Z");
+    assert_eq!(next(tue, 8, 30, None), "2026-12-02T08:30:00.000Z");
+    assert_eq!(next(tue, 7, 0, None), "2026-12-02T07:00:00.000Z");
+    let mon_fri = Some([1, 5].as_slice());
+    assert_eq!(next(tue, 9, 0, mon_fri), "2026-12-04T09:00:00.000Z");
+    assert_eq!(next(fri, 9, 0, mon_fri), "2026-12-07T09:00:00.000Z");
 
     // Fixed timezone offset (+09:00): 2026-12-01T08:30Z is 17:30+09:00.
     // Target 18:00+09:00 is 09:00Z on the same day.
     let kst = FixedOffset::east_opt(9 * 3600).unwrap();
-    let same_day_kst = compute_next_fixed_time_in_tz(&kst, 18, 0, None, tuesday_0830_utc).unwrap();
+    let same_day_kst = compute_next_fixed_time_in_tz(&kst, 18, 0, None, tue).unwrap();
     assert_eq!(format_rfc3339_ms(same_day_kst), "2026-12-01T09:00:00.000Z");
 
     // Public compute_next_run_ms uses chrono::Local and returns a future timestamp.
@@ -137,10 +246,10 @@ fn fixed_time_same_day_before_after_and_weekday_rollover() {
             time_of_day: "12:00".to_owned(),
             weekdays: None,
         },
-        tuesday_0830_utc,
+        tue,
     )
     .unwrap();
-    assert!(local_next > tuesday_0830_utc);
+    assert!(local_next > tue);
 }
 
 #[test]
@@ -618,21 +727,18 @@ fn webhook_deliveries_ordered_newest_first_and_cascade_deleted() {
     ));
 }
 
-#[test]
-fn store_claim_due_tasks_advances_next_run_atomically_and_caps_recent_runs() {
-    let mut store = ScheduleStore::open_in_memory().unwrap();
-    let t0 = 1_796_153_400_000_i64;
-    let task = super::TaskRecord {
-        id: "sched_due_1".to_owned(),
+fn interval_task(id: &str, t0: i64, every_ms: u64, next_run_at_ms: i64) -> super::TaskRecord {
+    super::TaskRecord {
+        id: id.to_owned(),
         project_id: "proj_1".to_owned(),
-        title: "Heartbeat".to_owned(),
+        title: id.to_owned(),
         prompt: "Ping".to_owned(),
         enabled: true,
         bound_thread_id: None,
         fresh_session: false,
-        schedule: StoredSchedule::Interval { every_ms: 60_000 },
+        schedule: StoredSchedule::Interval { every_ms },
         notification_policy: StoredNotificationPolicy::AllRuns,
-        next_run_at_ms: Some(t0 + 60_000),
+        next_run_at_ms: Some(next_run_at_ms),
         last_run_status: LastRunStatus::Never,
         last_run: None,
         recent_runs: Vec::new(),
@@ -653,6 +759,16 @@ fn store_claim_due_tasks_advances_next_run_atomically_and_caps_recent_runs() {
         updated_at_ms: t0,
         starts_at_ms: None,
         expires_at_ms: None,
+    }
+}
+
+#[test]
+fn store_claim_due_tasks_advances_next_run_atomically_and_caps_recent_runs() {
+    let mut store = ScheduleStore::open_in_memory().unwrap();
+    let t0 = 1_796_153_400_000_i64;
+    let task = super::TaskRecord {
+        title: "Heartbeat".to_owned(),
+        ..interval_task("sched_due_1", t0, 60_000, t0 + 60_000)
     };
     store.insert_task(&task).unwrap();
 
@@ -809,36 +925,9 @@ fn reopen_settles_stale_running_tasks_to_failed() {
     let task_id = {
         let mut store = ScheduleStore::open(dir.path()).unwrap();
         let task = super::TaskRecord {
-            gate_script: None,
-            gate_timeout_ms: None,
-            id: "sched_stale_1".to_owned(),
-            project_id: "proj_1".to_owned(),
             title: "Interrupted job".to_owned(),
             prompt: "Run job".to_owned(),
-            enabled: true,
-            bound_thread_id: None,
-            fresh_session: false,
-            schedule: StoredSchedule::Interval { every_ms: 60_000 },
-            notification_policy: StoredNotificationPolicy::AllRuns,
-            next_run_at_ms: Some(t0 + 60_000),
-            last_run_status: LastRunStatus::Never,
-            last_run: None,
-            recent_runs: Vec::new(),
-            last_run_error: None,
-            run_count: 0,
-            last_run_at_ms: None,
-            webhook_token: None,
-            webhook_secret_digest: None,
-            webhook_signature_secret_ref: None,
-            creator_model_selection: None,
-            creator_runtime_mode: None,
-            creator_cwd: None,
-            creator_project_id: None,
-            timing: Default::default(),
-            created_at_ms: t0,
-            updated_at_ms: t0,
-            starts_at_ms: None,
-            expires_at_ms: None,
+            ..interval_task("sched_stale_1", t0, 60_000, t0 + 60_000)
         };
         store.insert_task(&task).unwrap();
         let rec = LastRunRecord {
@@ -902,36 +991,10 @@ fn scheduled_tasks_store_enables_incremental_auto_vacuum_and_checkpoints_wal() {
     let payload = "p".repeat(8192);
     for i in 0..32 {
         let task = super::TaskRecord {
-            gate_script: None,
-            gate_timeout_ms: None,
-            id: format!("task_hygiene_{i}"),
-            project_id: "proj_1".to_owned(),
             title: format!("Hygiene task {i}"),
             prompt: payload.clone(),
-            enabled: true,
-            bound_thread_id: None,
             fresh_session: true,
-            schedule: StoredSchedule::Interval { every_ms: 300_000 },
-            notification_policy: StoredNotificationPolicy::AllRuns,
-            next_run_at_ms: Some(t0 + 300_000),
-            last_run_status: LastRunStatus::Never,
-            last_run: None,
-            recent_runs: Vec::new(),
-            last_run_error: None,
-            run_count: 0,
-            last_run_at_ms: None,
-            webhook_token: None,
-            webhook_secret_digest: None,
-            webhook_signature_secret_ref: None,
-            creator_model_selection: None,
-            creator_runtime_mode: None,
-            creator_cwd: None,
-            creator_project_id: None,
-            timing: Default::default(),
-            created_at_ms: t0,
-            updated_at_ms: t0,
-            starts_at_ms: None,
-            expires_at_ms: None,
+            ..interval_task(&format!("task_hygiene_{i}"), t0, 300_000, t0 + 300_000)
         };
         store.insert_task(&task).unwrap();
     }
@@ -1045,48 +1108,15 @@ fn claim_due_tasks_enforces_half_period_catch_up_grace_window() {
     let t0 = 1_796_153_400_000_i64;
     let due_at = t0 + 60_000;
 
-    let make_task = |id: &str, every_ms: u64, next_run_at_ms: i64| super::TaskRecord {
-        id: id.to_owned(),
-        project_id: "proj_1".to_owned(),
-        title: id.to_owned(),
-        prompt: "Ping".to_owned(),
-        enabled: true,
-        bound_thread_id: None,
-        fresh_session: false,
-        schedule: StoredSchedule::Interval { every_ms },
-        notification_policy: StoredNotificationPolicy::AllRuns,
-        next_run_at_ms: Some(next_run_at_ms),
-        last_run_status: LastRunStatus::Never,
-        last_run: None,
-        recent_runs: Vec::new(),
-        last_run_error: None,
-        run_count: 0,
-        last_run_at_ms: None,
-        webhook_token: None,
-        webhook_secret_digest: None,
-        webhook_signature_secret_ref: None,
-        creator_model_selection: None,
-        creator_runtime_mode: None,
-        creator_cwd: None,
-        creator_project_id: None,
-        gate_script: None,
-        gate_timeout_ms: None,
-        timing: Default::default(),
-        created_at_ms: t0,
-        updated_at_ms: t0,
-        starts_at_ms: None,
-        expires_at_ms: None,
-    };
-
     // Task A: due at t0 + 60_000 with every_ms = 60_000 -> grace = 30_000.
     // Overdue by exactly 30_000 -> MUST fire.
     store
-        .insert_task(&make_task("sched_within", 60_000, due_at))
+        .insert_task(&interval_task("sched_within", t0, 60_000, due_at))
         .unwrap();
     // Task B: due at t0 + 60_000 with every_ms = 60_000 -> grace = 30_000.
     // Make it due 1 ms earlier so at due_at + 30_000 it is overdue by 30_001 -> MUST skip and advance.
     store
-        .insert_task(&make_task("sched_stale", 60_000, due_at - 1))
+        .insert_task(&interval_task("sched_stale", t0, 60_000, due_at - 1))
         .unwrap();
 
     let now = due_at + 30_000;
@@ -1223,69 +1253,71 @@ fn notification_policy_and_silent_sentinel_matrix() {
     ));
 }
 
+async fn bound_thread(
+    key: &str,
+    title: &str,
+    text: Option<&str>,
+) -> (tempfile::TempDir, Host, FakeEngine, ThreadId) {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = LaneAStore::open(dir.path()).unwrap();
+    let fake = FakeEngine::new(FakeScript {
+        auto_finish: false,
+        ..FakeScript::default()
+    });
+    let host = Host::open(
+        HostOptions::new(
+            dir.path().to_path_buf(),
+            1,
+            "tok".into(),
+            dir.path().display().to_string(),
+        ),
+        Arc::new(store),
+        Arc::new(fake.clone()),
+        StallRecorder::open(dir.path()).unwrap(),
+    )
+    .unwrap();
+    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+    host.start(&[]).await.unwrap();
+
+    let bound_tid = host
+        .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
+            context_records: None,
+            interaction_mode: None,
+            attachments: None,
+            machine: None,
+            req_id: key.into(),
+            client_request_id: key.into(),
+            kind: ThreadKind::User,
+            title: Some(title.into()),
+            bot_id: None,
+            parent: None,
+            side_chat_of: None,
+            model_selection: Some(ModelSelection {
+                instance_id: "codex".into(),
+                model: "gpt-6-astra".into(),
+                options: None,
+            }),
+            runtime_mode: Some(RuntimeMode::FullAccess),
+            cwd: Some("/tmp".into()),
+            text: text.map(str::to_owned),
+            mode: None,
+            workspace_strategy: None,
+            project_id: None,
+        })
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+    (dir, host, fake, bound_tid)
+}
+
 #[tokio::test]
 async fn notification_policy_emits_or_suppresses_user_notified_end_to_end() {
     use std::time::{Duration, Instant};
 
-    use crate::api::WsHost;
-    use crate::core::{Host, HostOptions};
-    use crate::engine::fake::{FakeEngine, FakeScript};
-    use crate::stall::StallRecorder;
-    use crate::store::LaneAStore;
-    use goat2_contracts::{ClientFrame, LogEvent, ThreadKind};
-
     let run_case = async |policy: StoredNotificationPolicy, reply: &str, fail: bool| {
-        let dir = tempfile::tempdir().unwrap();
-        let (store, _) = LaneAStore::open(dir.path()).unwrap();
-        let fake = FakeEngine::new(FakeScript {
-            auto_finish: false,
-            ..FakeScript::default()
-        });
-        let host = Host::open(
-            HostOptions::new(
-                dir.path().to_path_buf(),
-                1,
-                "tok".into(),
-                dir.path().display().to_string(),
-            ),
-            Arc::new(store),
-            Arc::new(fake.clone()),
-            StallRecorder::open(dir.path()).unwrap(),
-        )
-        .unwrap();
-        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
-        host.start(&[]).await.unwrap();
-
-        let bound_tid = host
-            .command(ClientFrame::StartThread {
-                additional_workspace_roots: None,
-                context_records: None,
-                interaction_mode: None,
-                attachments: None,
-                machine: None,
-                req_id: "start-np".into(),
-                client_request_id: "start-np".into(),
-                kind: ThreadKind::User,
-                title: Some("Notify target".into()),
-                bot_id: None,
-                parent: None,
-                side_chat_of: None,
-                model_selection: Some(ModelSelection {
-                    instance_id: "codex".into(),
-                    model: "gpt-6-astra".into(),
-                    options: None,
-                }),
-                runtime_mode: Some(RuntimeMode::FullAccess),
-                cwd: Some("/tmp".into()),
-                text: None,
-                mode: None,
-                workspace_strategy: None,
-                project_id: None,
-            })
-            .await
-            .unwrap()
-            .thread_id
-            .unwrap();
+        let (_dir, host, fake, bound_tid) = bound_thread("start-np", "Notify target", None).await;
 
         let mut req = base_interval_request("default", "Policy check");
         req.bound_thread_id = Some(bound_tid.as_str().to_owned());
@@ -1406,13 +1438,6 @@ async fn notification_policy_emits_or_suppresses_user_notified_end_to_end() {
 async fn unbound_task_picks_enabled_non_codex_provider_and_refuses_zero_providers() {
     use std::collections::BTreeMap;
 
-    use crate::api::WsHost;
-    use crate::core::{Host, HostOptions};
-    use crate::engine::fake::{FakeEngine, FakeScript};
-    use crate::stall::StallRecorder;
-    use crate::store::LaneAStore;
-    use goat2_contracts::ClientFrame;
-
     // 1. Host with ONLY a non-Codex enabled provider ("claudeAgent") and a live catalog.
     let dir1 = tempfile::tempdir().unwrap();
     let (store1, _) = LaneAStore::open(dir1.path()).unwrap();
@@ -1526,11 +1551,6 @@ async fn unbound_task_picks_enabled_non_codex_provider_and_refuses_zero_provider
 async fn fresh_headless_unbound_task_waits_for_providers_and_picks_ready_claude_over_missing_codex()
 {
     use std::collections::BTreeMap;
-
-    use crate::core::{Host, HostOptions};
-    use crate::engine::fake::{FakeEngine, FakeScript};
-    use crate::stall::StallRecorder;
-    use crate::store::LaneAStore;
 
     // 1. Fresh headless host: codex is missing/disabled, claudeAgent is installed & ready.
     //    No RefreshProviders command is ever sent before the scheduled task runs.
@@ -1649,65 +1669,9 @@ async fn fresh_headless_unbound_task_waits_for_providers_and_picks_ready_claude_
 async fn manual_run_now_coalesces_unstarted_firing_behind_busy_bound_thread() {
     use std::time::{Duration, Instant};
 
-    use crate::api::WsHost;
-    use crate::core::{Host, HostOptions};
-    use crate::engine::fake::{FakeEngine, FakeScript};
-    use crate::stall::StallRecorder;
-    use crate::store::LaneAStore;
-    use goat2_contracts::{ClientFrame, LogEvent, ThreadKind};
-
-    let dir = tempfile::tempdir().unwrap();
-    let (store, _) = LaneAStore::open(dir.path()).unwrap();
-    let fake = FakeEngine::new(FakeScript {
-        auto_finish: false,
-        ..FakeScript::default()
-    });
-    let host = Host::open(
-        HostOptions::new(
-            dir.path().to_path_buf(),
-            1,
-            "tok".into(),
-            dir.path().display().to_string(),
-        ),
-        Arc::new(store),
-        Arc::new(fake.clone()),
-        StallRecorder::open(dir.path()).unwrap(),
-    )
-    .unwrap();
-    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
-    host.start(&[]).await.unwrap();
-
     // Start a bound thread with an active initial turn so it is busy.
-    let bound_tid = host
-        .command(ClientFrame::StartThread {
-            additional_workspace_roots: None,
-            context_records: None,
-            interaction_mode: None,
-            attachments: None,
-            machine: None,
-            req_id: "start-busy".into(),
-            client_request_id: "start-busy".into(),
-            kind: ThreadKind::User,
-            title: Some("Coordinator inbox".into()),
-            bot_id: None,
-            parent: None,
-            side_chat_of: None,
-            model_selection: Some(ModelSelection {
-                instance_id: "codex".into(),
-                model: "gpt-6-astra".into(),
-                options: None,
-            }),
-            runtime_mode: Some(RuntimeMode::FullAccess),
-            cwd: Some("/tmp".into()),
-            text: Some("Initial busy turn".into()),
-            mode: None,
-            workspace_strategy: None,
-            project_id: None,
-        })
-        .await
-        .unwrap()
-        .thread_id
-        .unwrap();
+    let (_dir, host, fake, bound_tid) =
+        bound_thread("start-busy", "Coordinator inbox", Some("Initial busy turn")).await;
 
     let count_started_runs = || {
         host.store()
@@ -1890,64 +1854,8 @@ async fn manual_run_now_coalesces_unstarted_firing_behind_busy_bound_thread() {
 async fn concurrent_manual_run_now_burst_coalesces_on_busy_bound_thread() {
     use std::time::{Duration, Instant};
 
-    use crate::api::WsHost;
-    use crate::core::{Host, HostOptions};
-    use crate::engine::fake::{FakeEngine, FakeScript};
-    use crate::stall::StallRecorder;
-    use crate::store::LaneAStore;
-    use goat2_contracts::{ClientFrame, LogEvent, ThreadKind};
-
-    let dir = tempfile::tempdir().unwrap();
-    let (store, _) = LaneAStore::open(dir.path()).unwrap();
-    let fake = FakeEngine::new(FakeScript {
-        auto_finish: false,
-        ..FakeScript::default()
-    });
-    let host = Host::open(
-        HostOptions::new(
-            dir.path().to_path_buf(),
-            1,
-            "tok".into(),
-            dir.path().display().to_string(),
-        ),
-        Arc::new(store),
-        Arc::new(fake.clone()),
-        StallRecorder::open(dir.path()).unwrap(),
-    )
-    .unwrap();
-    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
-    host.start(&[]).await.unwrap();
-
-    let bound_tid = host
-        .command(ClientFrame::StartThread {
-            additional_workspace_roots: None,
-            context_records: None,
-            interaction_mode: None,
-            attachments: None,
-            machine: None,
-            req_id: "start-concurrent".into(),
-            client_request_id: "start-concurrent".into(),
-            kind: ThreadKind::User,
-            title: Some("Concurrent inbox".into()),
-            bot_id: None,
-            parent: None,
-            side_chat_of: None,
-            model_selection: Some(ModelSelection {
-                instance_id: "codex".into(),
-                model: "gpt-6-astra".into(),
-                options: None,
-            }),
-            runtime_mode: Some(RuntimeMode::FullAccess),
-            cwd: Some("/tmp".into()),
-            text: Some("Busy".into()),
-            mode: None,
-            workspace_strategy: None,
-            project_id: None,
-        })
-        .await
-        .unwrap()
-        .thread_id
-        .unwrap();
+    let (_dir, host, fake, bound_tid) =
+        bound_thread("start-concurrent", "Concurrent inbox", Some("Busy")).await;
 
     let deadline = Instant::now() + Duration::from_secs(10);
     while fake.active_turn(&bound_tid).is_none() {
@@ -2006,64 +1914,8 @@ async fn concurrent_manual_run_now_burst_coalesces_on_busy_bound_thread() {
 async fn manual_run_now_dispatches_fresh_after_cancel_or_edit_and_wakes_on_shutdown() {
     use std::time::{Duration, Instant};
 
-    use crate::api::WsHost;
-    use crate::core::{Host, HostOptions};
-    use crate::engine::fake::{FakeEngine, FakeScript};
-    use crate::stall::StallRecorder;
-    use crate::store::LaneAStore;
-    use goat2_contracts::{ClientFrame, ThreadKind};
-
-    let dir = tempfile::tempdir().unwrap();
-    let (store, _) = LaneAStore::open(dir.path()).unwrap();
-    let fake = FakeEngine::new(FakeScript {
-        auto_finish: false,
-        ..FakeScript::default()
-    });
-    let host = Host::open(
-        HostOptions::new(
-            dir.path().to_path_buf(),
-            1,
-            "tok".into(),
-            dir.path().display().to_string(),
-        ),
-        Arc::new(store),
-        Arc::new(fake.clone()),
-        StallRecorder::open(dir.path()).unwrap(),
-    )
-    .unwrap();
-    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
-    host.start(&[]).await.unwrap();
-
-    let bound_tid = host
-        .command(ClientFrame::StartThread {
-            additional_workspace_roots: None,
-            context_records: None,
-            interaction_mode: None,
-            attachments: None,
-            machine: None,
-            req_id: "start-edge".into(),
-            client_request_id: "start-edge".into(),
-            kind: ThreadKind::User,
-            title: Some("Edge cases".into()),
-            bot_id: None,
-            parent: None,
-            side_chat_of: None,
-            model_selection: Some(ModelSelection {
-                instance_id: "codex".into(),
-                model: "gpt-6-astra".into(),
-                options: None,
-            }),
-            runtime_mode: Some(RuntimeMode::FullAccess),
-            cwd: Some("/tmp".into()),
-            text: Some("Busy".into()),
-            mode: None,
-            workspace_strategy: None,
-            project_id: None,
-        })
-        .await
-        .unwrap()
-        .thread_id
-        .unwrap();
+    let (_dir, host, fake, bound_tid) =
+        bound_thread("start-edge", "Edge cases", Some("Busy")).await;
 
     let deadline = Instant::now() + Duration::from_secs(10);
     while fake.active_turn(&bound_tid).is_none() {

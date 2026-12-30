@@ -40,12 +40,7 @@ function workEntryToolDataInput(entry: WorkLogEntry): unknown {
   return record.input ?? record.arguments ?? record.rawInput;
 }
 
-/**
- * Stable tool identity used to detect when a failed tool retry is superseded by a later successful
- * call to the same tool within the same turn, and to coalesce consecutive identical unresolved
- * tool failures. Returns `null` for non-tool entries and ambiguous calls so unrelated failures
- * are never suppressed or merged.
- */
+/** Leave ambiguous calls and non-tool entries unkeyed so unrelated failures cannot hide or merge with one another. */
 function failedToolIdentityKey(entry: WorkLogEntry): string | null {
   if (
     entry.sourceActivityKind === "runtime.error" ||
@@ -135,12 +130,8 @@ function isFailedEntryForRetryOrCoalesce(entry: WorkLogEntry): boolean {
   );
 }
 
-/**
- * Returns entry IDs of failed tool calls that were superseded by a later successful call to the
- * same tool within the same `(turnSegment, runId, attemptId)`. Run this on unfiltered
- * `input.timelineEntries` so `toolCallVisibility: "hideSuccessful"` does not erase the later
- * success before superseded retries are identified.
- */
+/** Check for later success by the same tool within the same turn segment,
+ * run and attempt before visibility filters hide successful calls. */
 export function deriveSupersededFailedToolEntryIds(
   timelineEntries: ReadonlyArray<TimelineEntry>,
 ): ReadonlySet<string> {
@@ -213,11 +204,8 @@ function failedRowCoalesceKey(entry: WorkLogEntry): string | null {
   return toolKey === null ? null : `tool:${toolKey}`;
 }
 
-/**
- * Coalesces consecutive standalone unresolved failed `kind: "work"` rows that share the same
- * `(runId, attemptId, failedRowCoalesceKey)` into a single row anchored at the first row's `id`
- * with the latest entry's details and `repeatCount: N` (omitted when `N === 1`).
- */
+/** Merge only adjacent identical unresolved failures in one run and attempt.
+ * Keep the first row ID for stability and the latest details with the repeat count. */
 export function coalesceConsecutiveFailedWorkRows(
   rows: ReadonlyArray<MessagesTimelineRow>,
   timelineEntryById: ReadonlyMap<string, TimelineEntry>,

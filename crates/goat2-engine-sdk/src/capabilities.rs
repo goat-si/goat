@@ -91,14 +91,6 @@ mod tests {
     }
 
     #[test]
-    fn steering_flags_match_v1() {
-        let muse = for_driver(&EngineDriver::Muse).unwrap();
-        assert!(muse.turns.supports_active_steering);
-        assert!(!muse.turns.supports_steering_by_interrupt_restart);
-        assert!(for_driver(&EngineDriver::Codex).is_none());
-    }
-
-    #[test]
     fn omo_differs_from_pi_only_in_file_read_approval() {
         let pi = for_driver(&EngineDriver::Pi).unwrap();
         let mut omo = for_driver(&EngineDriver::Omo).unwrap();

@@ -3,6 +3,7 @@
 // apps/web/src/components/useSnoozePresetLabel.ts (@916b5ccc1b2, MIT; docs/PROVENANCE.md).
 // Host-backed (C5-32, goat2 c710ca5002b): the values are the host's HostSettings.snoozePresets /
 // snoozeLimitedThreads / autoResumeLimitedThreads, fed by connectSnoozeSettings (App.tsx) and saved with update_settings.
+import { subscribeToSet } from "./lib/subscribeToSet.ts";
 import { useSyncExternalStore } from "react";
 import { type SnapshotSource, useSelectedSnapshot } from "./lib/selectedSnapshot.ts";
 import { webT, type WebTranslationKey } from "./i18n/index.ts";
@@ -65,9 +66,7 @@ export const DEFAULT_GENERAL_SNOOZE_SETTINGS: GeneralSnoozeSettings = {
   snoozeLimitedThreads: false,
 };
 
-/** The host's presets narrowed to v1's closed day union for the lifted UI. A preset with a day this build does not know
- * (written by a newer host) is set aside: update_settings refuses unknown days, so it cannot be saved back; Settings says
- * so (unknownPresetCount) before an edit replaces the list. */
+// update_settings rejects unknown days. Warn before an edit replaces the host list and drops those presets.
 export function narrowHostSnoozePresets(presets: ReadonlyArray<HostSnoozePreset>): {
   readonly known: ReadonlyArray<SnoozePresetSetting>;
   readonly unknownCount: number;
@@ -117,7 +116,6 @@ function fromHost(settings: HostSettings): SnoozeStore {
   };
 }
 
-/** Feeds the store from the host's settings and saves through it; returns the disconnect. One caller (App.tsx). */
 export function connectSnoozeSettings(client: HostClient): () => void {
   writer = client;
   const stop = client.watchSettings((settings) => {
@@ -129,7 +127,8 @@ export function connectSnoozeSettings(client: HostClient): () => void {
     hostValue = fromHost(settings);
     setStore(hostValue);
   });
-  const stopConnection = client.subscribe(() => {
+  const subscribeConn = client.subscribeConnection ?? client.subscribe;
+  const stopConnection = subscribeConn(() => {
     if (client.getSnapshot().connection !== "open" && store.status === "live") setStore({ ...store, status: "unavailable" });
   });
   return () => {
@@ -147,16 +146,9 @@ export function getSnoozeSettingsStore(): SnoozeStore {
   return store;
 }
 
-export function subscribeSnoozeSettings(listener: () => void): () => void {
-  listeners.add(listener);
-  return () => {
-    listeners.delete(listener);
-  };
-}
+export const subscribeSnoozeSettings = subscribeToSet(listeners);
 
-/** Saves a change on the host (update_settings with only the changed fields). The new value shows at once; a refusal
- * puts the host's value back and calls onRefused with the host's message. Returns false when nothing was sent (invalid
- * presets, or the host's settings are not live). */
+/** Optimistic saves roll back on refusal and report the host's message. False means no request was sent. */
 export function updateSnoozeSettings(
   patch: Partial<GeneralSnoozeSettings>,
   onRefused?: (message: string) => void,

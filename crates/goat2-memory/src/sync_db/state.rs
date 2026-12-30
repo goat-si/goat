@@ -19,9 +19,12 @@ impl SyncDb {
         }
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "wal_autocheckpoint", SQLITE_WAL_AUTOCHECKPOINT_PAGES)?;
+        conn.pragma_update(None, "journal_size_limit", 64 * 1024 * 1024_i64)?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "secure_delete", "ON")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
+        conn.pragma_update(None, "temp_store", "MEMORY")?;
+        conn.pragma_update(None, "mmap_size", 0)?;
 
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS sync_meta (
@@ -168,20 +171,22 @@ impl SyncDb {
     }
 
     pub fn advance_version_vector(&self, origin: &str, seq: u64) -> Result<(), MemoryError> {
-        self.conn.execute(
-            "INSERT INTO sync_version_vector (origin, max_seq) VALUES (?1, ?2)
-             ON CONFLICT(origin) DO UPDATE SET max_seq = MAX(max_seq, excluded.max_seq)",
-            params![origin, seq as i64],
-        )?;
+        self.conn
+            .prepare_cached(
+                "INSERT INTO sync_version_vector (origin, max_seq) VALUES (?1, ?2)
+                 ON CONFLICT(origin) DO UPDATE SET max_seq = MAX(max_seq, excluded.max_seq)",
+            )?
+            .execute(params![origin, seq as i64])?;
         Ok(())
     }
 
     pub fn advance_floor_vector(&self, origin: &str, floor_seq: u64) -> Result<(), MemoryError> {
-        self.conn.execute(
-            "INSERT INTO sync_floor_vector (origin, floor_seq) VALUES (?1, ?2)
-             ON CONFLICT(origin) DO UPDATE SET floor_seq = MAX(floor_seq, excluded.floor_seq)",
-            params![origin, floor_seq as i64],
-        )?;
+        self.conn
+            .prepare_cached(
+                "INSERT INTO sync_floor_vector (origin, floor_seq) VALUES (?1, ?2)
+                 ON CONFLICT(origin) DO UPDATE SET floor_seq = MAX(floor_seq, excluded.floor_seq)",
+            )?
+            .execute(params![origin, floor_seq as i64])?;
         Ok(())
     }
 
@@ -222,52 +227,53 @@ impl SyncDb {
     pub fn get_lww(&self, path: &str) -> Result<Option<LwwRecord>, MemoryError> {
         let row = self
             .conn
-            .query_row(
+            .prepare_cached(
                 "SELECT path, hlc_ms, hlc_c, origin, content_sha256, deleted
                  FROM sync_lww WHERE path = ?1",
-                params![path],
-                |r| {
-                    Ok(LwwRecord {
-                        path: r.get(0)?,
-                        hlc: MemoryHlc {
-                            ms: r.get::<_, i64>(1)? as u64,
-                            c: r.get::<_, i64>(2)? as u32,
-                        },
-                        origin: r.get(3)?,
-                        content_sha256: r.get(4)?,
-                        deleted: r.get::<_, i64>(5)? != 0,
-                    })
-                },
-            )
+            )?
+            .query_row(params![path], |r| {
+                Ok(LwwRecord {
+                    path: r.get(0)?,
+                    hlc: MemoryHlc {
+                        ms: r.get::<_, i64>(1)? as u64,
+                        c: r.get::<_, i64>(2)? as u32,
+                    },
+                    origin: r.get(3)?,
+                    content_sha256: r.get(4)?,
+                    deleted: r.get::<_, i64>(5)? != 0,
+                })
+            })
             .optional()?;
         Ok(row)
     }
 
     pub fn set_lww(&self, record: &LwwRecord) -> Result<(), MemoryError> {
-        self.conn.execute(
-            "INSERT INTO sync_lww (path, hlc_ms, hlc_c, origin, content_sha256, deleted)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-             ON CONFLICT(path) DO UPDATE SET
-               hlc_ms = excluded.hlc_ms,
-               hlc_c = excluded.hlc_c,
-               origin = excluded.origin,
-               content_sha256 = excluded.content_sha256,
-               deleted = excluded.deleted",
-            params![
+        self.conn
+            .prepare_cached(
+                "INSERT INTO sync_lww (path, hlc_ms, hlc_c, origin, content_sha256, deleted)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT(path) DO UPDATE SET
+                   hlc_ms = excluded.hlc_ms,
+                   hlc_c = excluded.hlc_c,
+                   origin = excluded.origin,
+                   content_sha256 = excluded.content_sha256,
+                   deleted = excluded.deleted",
+            )?
+            .execute(params![
                 record.path,
                 record.hlc.ms as i64,
                 record.hlc.c as i64,
                 record.origin,
                 record.content_sha256,
                 if record.deleted { 1i64 } else { 0i64 },
-            ],
-        )?;
+            ])?;
         Ok(())
     }
 
     pub fn delete_lww(&self, path: &str) -> Result<(), MemoryError> {
         self.conn
-            .execute("DELETE FROM sync_lww WHERE path = ?1", params![path])?;
+            .prepare_cached("DELETE FROM sync_lww WHERE path = ?1")?
+            .execute(params![path])?;
         Ok(())
     }
 
@@ -351,11 +357,13 @@ impl SyncDb {
             .map(serde_json::to_string)
             .transpose()?;
         let byte_size = estimate_op_bytes(op) as i64;
-        self.conn.execute(
-            "INSERT OR IGNORE INTO sync_ops
-             (origin, seq, op_id, hlc_ms, hlc_c, path, kind, content_sha256, body, forget_target_json, base_hlc_ms, base_hlc_c, base_origin, byte_size, created_at_ms)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
-            params![
+        self.conn
+            .prepare_cached(
+                "INSERT OR IGNORE INTO sync_ops
+                 (origin, seq, op_id, hlc_ms, hlc_c, path, kind, content_sha256, body, forget_target_json, base_hlc_ms, base_hlc_c, base_origin, byte_size, created_at_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+            )?
+            .execute(params![
                 op.origin,
                 op.seq as i64,
                 op.op_id,

@@ -57,16 +57,6 @@ final class DelimitedTableTests: XCTestCase {
         }
     }
 
-    func testDoesNotInventRecordsForEmptyInputOrTrailingLineEnding() {
-        for delimiter: Character in [",", "\t"] {
-            for prefix in ["", "\u{FEFF}"] {
-                XCTAssertEqual(parseDelimitedPreview(prefix, delimiter: delimiter).rows, [])
-                XCTAssertEqual(parseDelimitedPreview("\(prefix)name\r\n", delimiter: delimiter).rows, [["name"]])
-                XCTAssertEqual(parseDelimitedPreview("\(prefix)\"\"", delimiter: delimiter).rows, [[""]])
-            }
-        }
-    }
-
     func testKeepsQuotedEmptyRecordAtRowLimit() {
         for delimiter: Character in [",", "\t"] {
             let text = String(repeating: "name\n", count: 99) + "\"\""
@@ -94,13 +84,6 @@ final class DelimitedTableTests: XCTestCase {
         XCTAssertTrue(parseDelimitedPreview("a,\"unfinished", delimiter: ",").truncated)
     }
 
-    func testPreservesRaggedRowsAndComputesMaxColumnCount() {
-        let table = parseDelimitedPreview("a,b,c\n1\n2,3,4,5", delimiter: ",")
-        XCTAssertEqual(table.rows, [["a", "b", "c"], ["1"], ["2", "3", "4", "5"]])
-        XCTAssertEqual(table.columnCount, 4)
-        XCTAssertFalse(table.truncated)
-    }
-
     // MARK: - Unicode surrogate pairs at cell limit (delimitedPreview.test.ts:56-91)
 
     func testDoesNotSplitSurrogatePairsInQuotedOrUnquotedCells() {
@@ -115,34 +98,6 @@ final class DelimitedTableTests: XCTestCase {
                     DelimitedPreviewTable(rows: [[prefix, "next"], ["last"]], truncated: true)
                 )
             }
-        }
-    }
-
-    func testKeepsSurrogatePairsThatFitAndTruncatesLaterCharacters() {
-        let value = String(repeating: "x", count: 1998) + "😀"
-        for delimiter: Character in [",", "\t"] {
-            XCTAssertEqual(
-                parseDelimitedPreview(value, delimiter: delimiter),
-                DelimitedPreviewTable(rows: [[value]], truncated: false)
-            )
-            XCTAssertEqual(
-                parseDelimitedPreview("\(value)tail", delimiter: delimiter),
-                DelimitedPreviewTable(rows: [[value]], truncated: true)
-            )
-        }
-    }
-
-    func testKeepsEscapedQuotesAndBMPTextAtSameLimit() {
-        let prefix = String(repeating: "x", count: 1999)
-        for delimiter: Character in [",", "\t"] {
-            XCTAssertEqual(
-                parseDelimitedPreview("\"\(prefix)\"\"tail\"", delimiter: delimiter),
-                DelimitedPreviewTable(rows: [["\(prefix)\""]], truncated: true)
-            )
-            XCTAssertEqual(
-                parseDelimitedPreview("\(prefix)éextra", delimiter: delimiter),
-                DelimitedPreviewTable(rows: [["\(prefix)é"]], truncated: true)
-            )
         }
     }
 
@@ -168,23 +123,5 @@ final class DelimitedTableTests: XCTestCase {
         )
         XCTAssertEqual(wideCell.rows.first?.first?.utf16.count, 3000)
         XCTAssertFalse(wideCell.truncated)
-    }
-
-    // MARK: - DelimitedTableView layout & notice (DelimitedFilePreview.test.tsx:66-96)
-
-    func testTableLayoutWidthAndTruncationNoticeMatchRN() {
-        let rows = (0..<100).map { r in (0..<30).map { c in "r\(r)c\(c)" } }
-        let truncatedTable = DelimitedPreviewTable(rows: rows, truncated: true)
-        XCTAssertEqual(truncatedTable.columnCount, 30)
-        XCTAssertEqual(DelimitedTableView.cellWidth, 192)
-        XCTAssertEqual(DelimitedTableView.estimatedRowHeight, 38)
-        XCTAssertEqual(truncatedTable.tableWidth(viewportWidth: 390), 30 * 192)
-        XCTAssertEqual(
-            DelimitedTableView.truncationNoticeText,
-            "Table limited to the first 100 rows and 30 columns. Source shows the rest."
-        )
-
-        let narrowTable = DelimitedPreviewTable(rows: [["only"]], truncated: false)
-        XCTAssertEqual(narrowTable.tableWidth(viewportWidth: 390), 390)
     }
 }

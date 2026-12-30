@@ -1,5 +1,3 @@
-// Add a machine onboarding dialog: top-anchored 3-zone scrollable L3-Overlay with 3-tab IA
-// (Pen 2 Desktop-to-Desktop | Tailscale 1-click & deduplicated fleet | SSH Advanced).
 // GOAT 1 parity @ 916b5ccc1b2: ConnectionEnvironmentsSection.tsx:1496-1751 (SSH fields, Connect),
 // HandoffReview.tsx:19-92 (trust review copy), SshPreflightChecklist / preflight.ts failure copy.
 import { useEffect, useId, useRef, useState } from "react";
@@ -82,7 +80,6 @@ export function AddMachineDialog({
   readonly initialTarget?: string;
   /** Called once a machine joined this fleet (before the person closes the dialog). */
   readonly onJoined?: (result?: SshConnectResult) => void;
-  /** Optional 1-click dispatch CTA after a machine joins or on a linked online peer. */
   readonly onDispatchMachine?: ((machine: MachineRef) => void) | undefined;
   /** This fleet's machines: a tailnet device already in it opens that machine instead of connecting again. */
   readonly fleet?: AddMachineFleet | undefined;
@@ -105,14 +102,13 @@ export function AddMachineDialog({
   const [tailnetScanning, setTailnetScanning] = useState(false);
   const [guidedPeer, setGuidedPeer] = useState<TailnetPeer | null>(null);
 
-  // SSH tab state (preserved across tab switches)
+  // Keep SSH and Pen inputs in the dialog so switching tabs preserves both.
   const [target, setTarget] = useState(initialTarget);
   const [user, setUser] = useState("");
   const [portText, setPortText] = useState("");
   const [sshPhase, setSshPhase] = useState<SshPhase>({ kind: "form" });
   const [listRound, setListRound] = useState(0);
 
-  // Pen 2 tab state (preserved across tab switches)
   const [invite, setInvite] = useState<MachineInvite | null>(null);
   const [inviteBusy, setInviteBusy] = useState(false);
   const [inviteError, setInviteError] = useState<string | null>(null);
@@ -372,12 +368,11 @@ export function AddMachineDialog({
   };
 
   const handleSelectUnlinkedPeer = (peer: TailnetPeer) => {
-    // 1. Anonymous solo machine + running GOAT peer: 1-click Pen 2 6-digit SAS code join.
     if (canCodeJoin && peer.goat) {
       void startCodeJoin(peer.address, peer.name);
       return;
     }
-    // 2. Running GOAT peer or Windows peer when this host can mint a Pen 2 invite: guided Pen 2 invite panel (zero Windows OpenSSH pain).
+    // Prefer an invite on Windows so the peer need not have OpenSSH configured.
     if (port.createInvite && (peer.goat || peer.os === "windows")) {
       setGuidedPeer(peer);
       if (!invite && !inviteBusy) {
@@ -385,7 +380,6 @@ export function AddMachineDialog({
       }
       return;
     }
-    // 3. Headless macOS/Linux peer (or legacy host without Pen invite): 1-click SSH connect (with Pen 2 fallback on failure).
     connectOverSshFromPeer(peer);
   };
 

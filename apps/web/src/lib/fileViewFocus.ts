@@ -1,7 +1,4 @@
-/**
- * Focus inside a file view: a file surface or its file tree. The tree's rows
- * live in a shadow root, so a key event targets the tree's host element here.
- */
+/** Key events from rows inside the shadow root target the file tree host. */
 export function isFileViewFocused(
   target: EventTarget | null = typeof document === "undefined" ? null : document.activeElement,
 ): boolean {

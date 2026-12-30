@@ -1,5 +1,5 @@
-//! Erasing a deleted account's push registrations (Go's `push_erase.go`): from memory at once, and from the store's files
-//! before the revocation is answered. When the files cannot be rewritten the background sweep retries.
+//! Erase from memory immediately and disk before answering revocation. Retry failed rewrites on sweep
+//! (`push_erase.go`).
 
 use std::io;
 use std::sync::atomic::Ordering;
@@ -13,9 +13,8 @@ use super::{PUSH_TOMBSTONE_TTL, Shared, bump, dur_ns, lock, unix_ms};
 pub(crate) struct EraseUnsaved;
 
 impl Shared {
-    /// `eraseAccount`: permanently deletes every push registration of `account`. The caller has already revoked the
-    /// account's entitlements; `erasures` then makes a register whose entitlement was checked before that check it again.
-    /// Each registration leaves the usual replay tombstone when there is room for one. Blocks on the disk.
+    /// Revoke first. The erase counter fences registrations checked before revocation. Leave replay tombstones
+    /// when space permits. Blocks on disk.
     pub(super) fn erase_account(&self, account: &str) -> Result<(), EraseUnsaved> {
         let mut journal = lock(&self.journal);
         self.erasures.fetch_add(1, Ordering::AcqRel);
@@ -55,15 +54,12 @@ impl Shared {
         if closed {
             return Err(EraseUnsaved);
         }
-        // With nothing written to the journal since the last rewrite the files hold exactly what memory did. Otherwise
-        // they may hold a token of this account that memory does not: an earlier unregister, prune or failed erase, or a
-        // register that was refused and could not be cut from the journal again (`broken`).
+        // A dirty journal can retain erased tokens even after a failed append rollback or earlier removal.
         let clean = journal.journaled == 0 && !journal.broken && !self.erase_pending();
         if dels.is_empty() && clean {
             return Ok(());
         }
-        // Covers a crash after the snapshot is replaced and before the journal is emptied. When it fails (it
-        // is counted) only that short window stays open: the rewrite below still removes the registrations.
+        // Guard against a crash between snapshot replacement and journal truncation. Still rewrite on failure.
         let _ = self.append_journal_all(&mut journal, &dels);
         self.compact_store(&mut journal).map_err(|_| {
             bump(&self.counters.save_failures);
@@ -84,8 +80,7 @@ impl Shared {
         }
     }
 
-    /// `removeStaleSnapshots`: deletes the temporary snapshots a crash left beside the store. They hold push tokens that no
-    /// later erase would reach.
+    /// Remove stale temporary snapshots because they may contain tokens unreachable by later erases.
     pub(super) fn remove_stale_snapshots(&self) -> io::Result<()> {
         let Some(paths) = &self.cfg.store else {
             return Ok(());

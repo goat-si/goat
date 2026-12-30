@@ -4,6 +4,8 @@ export {
   type ContextWindowSnapshot,
 } from "@goat2/client/runtime/state/contextWindow";
 
+// Live turn token counter ("0", "1.5k", "128k", "1m"); distinct from @goat2/client's
+// model-badge formatContextWindowTokens (uppercase K/M, binary 1024 rounding, null on <= 0).
 export function formatContextWindowTokens(value: number | null): string {
   if (value === null || !Number.isFinite(value)) {
     return "0";

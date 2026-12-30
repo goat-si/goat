@@ -18,7 +18,6 @@ export interface CrossThreadRowProps {
   /** The other machine the thread runs on, by name; null for this machine. */
   readonly machine: string | null;
   readonly preview: string | ReactElement;
-  /** Neutral text at the end of the row, such as "Needs you"; null shows nothing. */
   readonly status?: string | null;
   readonly expanded: boolean;
   readonly onToggle: () => void;

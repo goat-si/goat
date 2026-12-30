@@ -18,11 +18,6 @@ const MAC_PERMISSION_HELPER_CHANNEL = IPC_CHANNELS.MAC_PERMISSION_HELPER;
 export type MacPermission = "accessibility" | "screen-recording";
 const macPermissionTitle = (permission: MacPermission) => desktopText(permission === "accessibility" ? "permissionAccessibility" : "permissionScreenRecording");
 
-/**
- * Structured, secret-free telemetry entry emitted for every permission grant read.
- * Distinguishes an unanswered helper from an explicit missing grant without logging
- * command lines, tokens, or environment variables.
- */
 export interface GrantReadLogEntry {
   readonly permission: MacPermission;
   readonly targetName: string;
@@ -33,11 +28,7 @@ export interface GrantReadLogEntry {
 
 export type GrantReadLogger = (entry: GrantReadLogEntry) => void;
 
-/**
- * Default structured, secret-free grant-read logger backed by `formatGrantReadLog`.
- * Deduplicates identical steady-state polls so it only logs when readiness classification or
- * grant state changes, or when an unanswered/unreachable probe occurs, without leaking tokens or argv.
- */
+// Log changes and every unanswered probe so repeated failures remain visible.
 export function createDefaultGrantReadLogger(
   write: (line: string) => void = (line) => console.info(line),
 ): GrantReadLogger {

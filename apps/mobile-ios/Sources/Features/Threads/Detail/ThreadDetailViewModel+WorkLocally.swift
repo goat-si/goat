@@ -24,8 +24,7 @@ extension ThreadDetailViewModel {
         let attachments = parts.flatMap(\.attachments)
         guard !text.isEmpty || !attachments.isEmpty else { return nil }
         return WaitingMessages(
-            // One instruction block at the end, whatever the messages held, or the bubble shows them raw.
-            inputIDs: parts.map(\.id), text: ComposerContextSerializer.prepareForSend(text: text).text, attachments: attachments, title: detail.summary.title,
+            inputIDs: parts.map(\.id), text: text, attachments: attachments, title: detail.summary.title,
             projectID: detail.summary.projectID, projectRoot: detail.summary.projectWorkspaceRoot
         )
     }
@@ -59,7 +58,7 @@ extension ThreadDetailViewModel {
     /// Everything that can fail on the way, reading and sending the files, comes before the setup is cancelled.
     func workLocally(cancelling setup: ThreadWorktreeSetupController?, now: Date = Date(), openThread: (GoatThreadRef) -> Void) async {
         let state = workspaceActions, owner = ownerRef, journal = Self.workLocallyJournal
-        guard state.running == nil, messagesStillWait, !journal.hasMoved(owner), let waiting = waitingMessages else { return }
+        guard state.running == nil, messagesStillWait, !journal.hasMoved(owner), var waiting = waitingMessages else { return }
         state.running = .workLocally
         state.failure = nil
         defer { state.running = nil }
@@ -76,6 +75,8 @@ extension ThreadDetailViewModel {
             if let known = unanswered?.start {
                 start = known
             } else {
+                // One instruction block at the end, whatever the messages held, or the bubble shows them raw.
+                waiting.text = try ComposerContextWire.prepare(waiting.text).text
                 start = try await live.prepareLocalThread(waiting, from: threadID, machineID: machineID, owner: owner, configuration: composerConfig)
             }
             // Sending the files takes a while, and the setup may have been started again on the computer.
@@ -107,5 +108,34 @@ extension ThreadDetailViewModel {
     private var ownerRef: GoatThreadRef {
         let loaded = if case .loaded(let detail) = loadState { detail.summary.machineID } else { "" }
         return ThreadDetailView.resolvedSentAttachmentThreadRef(threadID: threadID, machineID: machineID, loadedMachineID: loaded)
+    }
+}
+
+extension ThreadDetailView {
+    nonisolated static func resolvedSentAttachmentThreadRef(
+        threadID: String,
+        machineID: String?,
+        loadedMachineID: String
+    ) -> GoatThreadRef {
+        let trimmedThreadID = threadID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let parsedScope = HostScopedThreadID.parse(trimmedThreadID)
+        let rawID = parsedScope?.threadID ?? trimmedThreadID
+        if rawID.hasPrefix("goat2-remote:") {
+            let rest = rawID.dropFirst("goat2-remote:".count)
+            if let colon = rest.firstIndex(of: ":") {
+                let rawNode = String(rest[..<colon])
+                let nodeID = (rawNode.removingPercentEncoding ?? rawNode).trimmingCharacters(in: .whitespacesAndNewlines)
+                let innerID = String(rest[rest.index(after: colon)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !nodeID.isEmpty, !innerID.isEmpty {
+                    return GoatThreadRef(environmentId: nodeID, threadId: innerID)
+                }
+            }
+        }
+        if let scopedEnv = parsedScope?.environmentID, !scopedEnv.isEmpty {
+            return GoatThreadRef(environmentId: scopedEnv, threadId: trimmedThreadID)
+        }
+        let explicitEnv = machineID?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedEnv = (explicitEnv?.isEmpty == false ? explicitEnv! : loadedMachineID.trimmingCharacters(in: .whitespacesAndNewlines))
+        return GoatThreadRef(environmentId: resolvedEnv, threadId: trimmedThreadID)
     }
 }

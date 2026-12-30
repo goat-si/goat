@@ -17,7 +17,6 @@ import si.goat.mobile.core.ffi.NativeClientChange
 import si.goat.mobile.core.rpc.LiveGoatCoreClientCardMetadata
 import si.goat.mobile.core.storage.ThreadsFilterStore
 import si.goat.mobile.core.transport.InMemoryFleetKeyValueStore
-import si.goat.mobile.features.threads.list.ProjectSectionsSource
 import si.goat.mobile.features.threads.list.ThreadsViewModel
 
 /**
@@ -231,9 +230,8 @@ internal class ZeroIdleHost(
         )
     }
 
-    fun list(
-        filters: ThreadsFilterStore = ThreadsFilterStore(InMemoryFleetKeyValueStore()), sections: ProjectSectionsSource? = null,
-    ) = ThreadsViewModel(computer.client, scope.backgroundScope, filterStore = filters, projectSections = sections).also(::follow)
+    fun list(filters: ThreadsFilterStore = ThreadsFilterStore(InMemoryFleetKeyValueStore())) =
+        ThreadsViewModel(computer.client, scope.backgroundScope, filterStore = filters).also(::follow)
 
     /** The screen shows the list. */
     fun follow(model: ThreadsViewModel) {

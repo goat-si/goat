@@ -1,52 +1,12 @@
 // The Pool's brain shared by the web, the desktop tray and the phone (W2-Pool Step 3, host_status.poolBrain).
 import { describe, expect, it } from "vitest";
-import type { FleetSnapshot, PoolBrainStatus } from "@goat2/contracts-rs";
+import type { PoolBrainStatus } from "@goat2/contracts-rs";
 import {
   MAX_DISMISSED_FAILOVERS,
   addDismissedFailover,
   parseDismissedFailovers,
-  poolMachineName,
-  poolMachinesFromFleet,
-  poolPrimaryChoices,
   visibleFailover,
 } from "./poolBrain.ts";
-
-const machine = (nodeId: string, name: string, state: string, enabled?: boolean) => ({ status: { machine: { nodeId, name }, state, ...(enabled === undefined ? {} : { enabled }) } });
-const fleet = (machines: unknown[]) => poolMachinesFromFleet({ machines } as unknown as FleetSnapshot);
-
-describe("poolMachinesFromFleet and poolMachineName", () => {
-  it("reads online from the fleet state, a machine switched off here is not online, and an unknown id shows itself", () => {
-    const machines = fleet([machine("m-a", "Home Mac", "online"), machine("m-b", "Off here", "online", false), machine("m-c", "Studio", "offline")]);
-    expect(machines).toEqual([
-      { nodeId: "m-a", name: "Home Mac", online: true },
-      { nodeId: "m-b", name: "Off here", online: false },
-      { nodeId: "m-c", name: "Studio", online: false },
-    ]);
-    expect(poolMachineName(machines, "m-c")).toBe("Studio");
-    expect(poolMachineName(machines, "m-zz")).toBe("m-zz");
-    expect(poolMachineName(null, "m-a")).toBe("m-a");
-    expect(poolMachinesFromFleet(null)).toEqual([]);
-  });
-});
-
-describe("poolPrimaryChoices", () => {
-  it("lists this machine and online desktops, keeps a sleeping primary, and leaves out off machines", () => {
-    const brain: PoolBrainStatus = { machine: "m-b", primarySet: "m-home", primary: "m-home" };
-    const choices = poolPrimaryChoices(brain, fleet([
-      machine("m-home", "Home Mac", "offline"),
-      machine("m-b", "Travel", "online"),
-      machine("m-c", "Studio", "online"),
-      machine("m-d", "Old", "offline"),
-      machine("m-e", "Off here", "online", false),
-    ]));
-    expect(choices.map((c) => [c.nodeId, c.name, c.online, c.local])).toEqual([
-      ["m-b", "Travel", true, true],
-      ["m-c", "Studio", true, false],
-      ["m-home", "Home Mac", false, false],
-    ]);
-    expect(poolPrimaryChoices({ machine: "m-b" }, null).map((c) => [c.nodeId, c.online, c.local])).toEqual([["m-b", true, true]]);
-  });
-});
 
 describe("failover dismissals", () => {
   it("parses only string lists, keeps the newest ids, and hides only the dismissed failover", () => {

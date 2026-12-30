@@ -1,13 +1,6 @@
-//! macOS Menubar AX shortcut decoding, per-window caching, and destructive shortcut guard matching.
-//!
-//! Uses public macOS `AXMenuItemCmdModifiers` bitmask semantics:
-//! - Bit 0 (1): `shift`
-//! - Bit 1 (2): `option`
-//! - Bit 2 (4): `ctrl`
-//! - Bit 3 (8): `kAXMenuItemModifierNoCommand` (INVERTED: Command is present whenever bit 3 is 0!)
-//!
-//! Cached per `BoundWindow` from the TCC-granted macOS helper so synchronous input guards
-//! (`guards::shortcuts`) never perform live AX IPC on the keystroke hot path.
+//! Cache helper AX shortcuts per window to avoid synchronous IPC on keystrokes. In
+//! `AXMenuItemCmdModifiers`, bits 0–2 mean Shift, Option and Control. Bit 3 is inverted
+//! (`kAXMenuItemModifierNoCommand`). Command applies when clear.
 
 use std::collections::{BTreeSet, HashMap};
 

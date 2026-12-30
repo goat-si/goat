@@ -12,7 +12,9 @@ import org.json.JSONObject
 import si.goat.mobile.core.ffi.DirectThreadGroupsUniFfi
 import si.goat.mobile.core.ffi.RustGroupCounts
 import si.goat.mobile.core.ffi.RustJobThreadPlace
+import si.goat.mobile.core.ffi.RustMainGroupKind
 import si.goat.mobile.core.ffi.RustMainGroups
+import si.goat.mobile.core.ffi.RustThreadGroup
 import si.goat.mobile.core.ffi.ThreadGroupsFfi
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.features.devtools.CoreValueResult
@@ -71,6 +73,8 @@ internal class LiveGroupsAndJobs(
 
     private val _groupCounts = MutableStateFlow<Map<String, CoordinatorCounts>>(emptyMap())
     val groupCounts: StateFlow<Map<String, CoordinatorCounts>> = _groupCounts
+    private val _unreadProjects = MutableStateFlow<List<CountedGroup>>(emptyList())
+    val unreadProjects: StateFlow<List<CountedGroup>> = _unreadProjects
     private val _jobs = MutableStateFlow(ExternalJobLists())
     val jobs: StateFlow<ExternalJobLists> = _jobs
     private val _changedJobs = MutableSharedFlow<ChangedJobs>(extraBufferCapacity = 64, onBufferOverflow = BufferOverflow.DROP_OLDEST)
@@ -140,6 +144,7 @@ internal class LiveGroupsAndJobs(
 
     private fun refreshGroups() {
         countCoordinators()
+        findUnreadProjects()
         onGroupsChanged()
     }
 
@@ -172,6 +177,20 @@ internal class LiveGroupsAndJobs(
                 .reduce { a, b -> RustGroupCounts(a.total + b.total, a.running + b.running, a.needsYou + b.needsYou, a.unread + b.unread) }
             CoordinatorCounts(sum, groups)
         }
+    }
+
+    /** The groups of top-level threads with unread ones, each machine's own report before the one of a computer it is linked to. */
+    private fun findUnreadProjects() = synchronized(_unreadProjects) {
+        val nodes = localNodeIds()
+        val found = hosts.entries.sortedBy { it.key }.filter { !it.value.isAway }.flatMap { (environmentId, host) ->
+            host.groups.mainGroups().flatMap machine@{ machine ->
+                val epoch = machine.epoch?.takeUnless { machine.isStale } ?: return@machine emptyList()
+                val machineId = LiveGoatCoreClientProjections.canonicalizeMachineNodeId(machine.nodeId, nodes) ?: environmentId
+                machine.groups.filter { (it.kind == RustMainGroupKind.PROJECT || it.kind == RustMainGroupKind.OTHER) && it.counts.unread > 0L }
+                    .map { CountedGroup(environmentId, machineId, RustThreadGroup(machine.nodeId, it.groupKey, "", null, it.counts, epoch, it.latestSeq, false)) }
+            }
+        }
+        _unreadProjects.value = found.sortedBy { it.group.nodeId != null }.distinctBy { it.machineId to it.group.groupKey }
     }
 
     fun groupsOf(ownerId: String): List<CountedGroup> = _groupCounts.value[ownerId]?.groups.orEmpty()

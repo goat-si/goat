@@ -1,11 +1,6 @@
 import type { BrowserWindow } from "electron";
 
-/**
- * The main window's will-navigate / will-redirect / window.open guards and trusted main-frame identity check:
- * only the app's own pages may load there, because the preload hands them the host token (v1 DesktopWindow
- * will-navigate guard; will-redirect added in GOAT 2, review r1-4). Kept out of the boot chunk via
- * mainSubsystems.ts because no BrowserWindow exists before installSubsystems() runs.
- */
+// Only app pages may load in the main frame because the preload supplies the host token.
 export interface WindowOpenFrameLike {
   readonly url: string;
   readonly parent?: unknown;
@@ -30,10 +25,7 @@ function isFiniteNumber(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value);
 }
 
-/**
- * True when `frame` is the live top-level main frame of `contents` and currently loaded at an app URL.
- * Accepts either the exact same WebFrameMain object or a distinct wrapper with matching top-level frame identity.
- */
+// Electron can wrap the same live top frame in distinct WebFrameMain objects.
 export function isTrustedMainFrame(
   contents: { readonly mainFrame?: WindowOpenFrameLike | null; getURL?: () => string },
   frame: WindowOpenFrameLike | null | undefined,
@@ -91,18 +83,8 @@ export const createSubframeNavigationGuard =
     deps.log("stopped subframe navigation");
   };
 
-// Subframe-only navigation allowlist for desktop BrowserWindows (main + thread popout), kept out of the boot chunk
-// via mainSubsystems.ts because no window exists before installSubsystems() runs.
-//
-// Top-level navigation (`isSameOriginRendererNavigation`) continues to block `/live-visual-shell.html`,
-// `/doc-viewer-shell.html`, `/artifact-shell.html`, and host HTTP routes so a privileged window with preload IPC
-// never loads untrusted HTML. Subframes (`will-frame-navigate` with `isMainFrame === false`) may load:
-// 1. Exact same-origin canonical sandbox shells (`/live-visual-shell.html`, `/doc-viewer-shell.html`,
-//    `/artifact-shell.html`), rejecting case, percent-encoded, double-slash, trailing-slash, dot-segment, backslash,
-//    and credential variants so dev-server middleware and desktop protocol CSP rules always apply.
-// 2. Capability-URL sandbox render routes (`/api/assets/...` for `html.render`, `/api/artifacts/render/...` for saved
-//    HTML artifacts) on the active loopback host HTTP origin only.
-// 3. Exact `about:srcdoc` for parent-owned inline `srcdoc` sandboxes (`FontViewer`, `McpAppFrame`, fallback frames).
+// Subframes only. Match raw shell paths exactly so dev middleware and the desktop protocol
+// apply the sandbox CSP. Render capabilities are valid only on the active loopback origin.
 const EXACT_SANDBOX_SHELL_PATHS = new Set([
   "/live-visual-shell.html",
   "/doc-viewer-shell.html",
@@ -139,10 +121,7 @@ export function loopbackHttpOriginFromWsUrl(wsUrl: string | null | undefined): s
   return null;
 }
 
-/**
- * True when a subframe (`will-frame-navigate` with `isMainFrame === false`) targets a trusted sandbox iframe route
- * excluded from `isSameOriginRendererNavigation`.
- */
+// These sandbox exceptions must never authorize a main-frame navigation.
 export function isAllowedSubframeNavigation(input: {
   readonly applicationUrl: string;
   readonly navigationUrl: string;
@@ -210,7 +189,6 @@ export function isAllowedSubframeNavigation(input: {
   }
 }
 
-/** Convenience entry point for main.ts / threadPopouts.ts so boot-chunk callers stay compact. */
 export function isAllowedDesktopSubframeUrl(
   applicationUrl: string,
   navigationUrl: string | undefined,

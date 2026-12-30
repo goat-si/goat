@@ -1,36 +1,8 @@
 import { describe, expect, it } from "vitest";
 
 import { classifyMarkdownImageSource } from "./markdownImages.ts";
-import { trimEndChars, trimStartChars } from "./linearText.ts";
-import { seededTextCases } from "./__tests__/seededTextCases.ts";
 
-const ORIGINAL_TRAILING_SEPARATORS = /[\\/]+$/;
-const ORIGINAL_LEADING_SEPARATORS = /^[\\/]+/;
-
-describe("linear Markdown image path trims", () => {
-  it("matches the original regexes on fixed and seeded inputs", () => {
-    const fixed = [
-      "",
-      "/",
-      "\\",
-      "////",
-      "/repo///",
-      "C:\\work\\",
-      "C:/work/\\",
-      "\\\\server\\share\\",
-      "이미지/🌐///",
-    ];
-    const random = seededTextCases(0x3456cdef, ["a", "/", "\\", ".", "é", "🌐"]);
-    for (const path of [...fixed, ...random]) {
-      expect(trimEndChars(path, "/\\"), JSON.stringify(path)).toBe(
-        path.replace(ORIGINAL_TRAILING_SEPARATORS, ""),
-      );
-      expect(trimStartChars(path, "/\\"), JSON.stringify(path)).toBe(
-        path.replace(ORIGINAL_LEADING_SEPARATORS, ""),
-      );
-    }
-  });
-
+describe("classifyMarkdownImageSource", () => {
   it("preserves workspace joins at separator edges", () => {
     expect(classifyMarkdownImageSource("images/a.png", "/repo///")).toEqual({
       _tag: "WorkspaceFile",
@@ -43,18 +15,6 @@ describe("linear Markdown image path trims", () => {
       relative: true,
     });
   });
-
-  it("bounds work on a 65,000-character hostile separator run", () => {
-    for (const hostile of ["/".repeat(65_000), "/".repeat(65_000) + "\u0001"]) {
-      const meter = { steps: 0 };
-      trimEndChars(hostile, "/\\", meter);
-      trimStartChars(hostile, "/\\", meter);
-      expect(meter.steps).toBeLessThanOrEqual(hostile.length * 2 + 2);
-    }
-  });
-});
-
-describe("classifyMarkdownImageSource", () => {
   it.each([
     ["images/result.png", "/workspace/project", "/workspace/project/images/result.png"],
     [

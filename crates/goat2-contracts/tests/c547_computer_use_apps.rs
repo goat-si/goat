@@ -64,3 +64,18 @@ fn audit_app_identity_round_trips_at_the_utf16_limit() {
     assert!(serde_json::from_value::<RequestOpened>(bad.clone()).is_err());
     assert!(!schema.is_valid(&bad));
 }
+
+#[test]
+fn command_result_limits_computer_use_to_256_apps() {
+    let schema =
+        jsonschema::validator_for(&goat2_contracts::codegen::schema_value::<HostFrame>()).unwrap();
+    for n in [256, 257] {
+        let apps = (0..n)
+            .map(|i| json!({"app":format!("App {i:03}")}))
+            .collect::<Vec<_>>();
+        let frame = json!({"type":"command_result","reqId":"r","ok":true,
+            "value":{"computerUseApps":{"threadId":"thread-1","apps":apps}}});
+        assert_eq!(schema.is_valid(&frame), n == 256);
+        assert_eq!(serde_json::from_value::<HostFrame>(frame).is_ok(), n == 256);
+    }
+}

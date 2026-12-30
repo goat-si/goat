@@ -1,7 +1,3 @@
-// Canonical OS & runtime platform contract (L2-kit pure leaf, zero app/L4 imports).
-// Sets a single deterministic `data-platform="darwin" | "win32" | "linux" | "web"` attribute on
-// document.documentElement and normalizes Electron, User-Agent Client Hints, and navigator.platform
-// values without scattered ad-hoc navigator.userAgent checks.
 
 export type HostOs = "darwin" | "win32" | "linux";
 export type DocumentPlatform = HostOs | "web";
@@ -44,10 +40,7 @@ function isHostOs(value: string | null | undefined): value is HostOs {
   return value === "darwin" || value === "win32" || value === "linux";
 }
 
-/**
- * Normalizes Node/Electron (`darwin`, `win32`, `linux`), User-Agent Client Hints (`macOS`, `Windows`, `Linux`),
- * and browser `navigator.platform` (`MacIntel`, `Win32`, `Linux x86_64`) strings into a canonical `HostOs`.
- */
+/** Accept Electron OS names, browser client hints and legacy navigator.platform strings. */
 export function normalizePlatform(raw: string | null | undefined): HostOs | null {
   if (typeof raw !== "string") return null;
   const value = raw.trim().toLowerCase();
@@ -79,11 +72,7 @@ function readLiveNavigatorPlatforms(): { readonly uaData: string | null; readonl
   };
 }
 
-/**
- * Resolves the underlying OS (`"darwin" | "win32" | "linux"`) for shortcut keycaps and OS-specific
- * formatting. Precedence: explicit `env.platform` -> live `data-platform` attribute (when desktop OS) ->
- * Electron desktop bridge -> `navigator.userAgentData.platform` -> `navigator.platform` -> `"linux"`.
- */
+/** Shortcut labels and formatting still need a concrete OS when data-platform is "web". */
 export function resolveHostOs(env?: PlatformEnv): HostOs {
   if (env?.platform && isHostOs(env.platform)) return env.platform;
   const forceWeb = env?.platform === "web";
@@ -129,10 +118,7 @@ function resolveDocumentPlatformInternal(env?: PlatformEnv): DocumentPlatform {
   return desktopOs ?? "web";
 }
 
-/**
- * Synchronizes `data-platform="darwin" | "win32" | "linux" | "web"` (and `data-desktop-client` on
- * Electron desktop platforms) on `document.documentElement`. Safe no-op in Node SSR.
- */
+/** Return the platform even during SSR, where there is no document to update. */
 export function syncDocumentPlatformAttribute(
   doc: Document | null = typeof document !== "undefined" ? document : null,
   env?: PlatformEnv,

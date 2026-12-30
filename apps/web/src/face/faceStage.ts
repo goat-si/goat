@@ -1,7 +1,5 @@
-// The page's stage for bot faces: which face moves now, and when it stops. It lives outside React, so a move, a scroll or
-// a change of owner renders nothing. Every mounted face that may ever move has a seat here. The canvas and touch
-// (liveFace.ts) and the worker with the engine load on demand, after the first paint, when a face first has to move.
-// Until it is there, and whenever it fails, the still SVG stays on screen.
+// Keep motion outside React so scrolling and changing the active face cause no renders.
+// Keep the still SVG visible while the worker loads on first use or if it fails.
 import type { GoatBotFaceState } from "@goat2/client/bot-face-head";
 import { createFaceMotionArbiter, FACE_MOTION_RANK, faceMotionEligible, faceMotionStatePriority } from "@goat2/client/bot-face-motion";
 import type { FaceMove, FaceRigId } from "@goat2/bot-face/engine/still";
@@ -11,7 +9,6 @@ import type { LiveFace } from "./liveFace.ts";
 import { behindDialog, watchDialogs } from "./openDialog.ts";
 import { HERO_MIN_PX } from "./StillFace.tsx";
 
-/** What a seat needs to know about its face. */
 export interface FaceSubject {
   readonly rig: FaceRigId;
   /** The shape's or the person's colour. null is GOAT in obsidian or porcelain. */
@@ -29,7 +26,6 @@ export interface FaceSubject {
 export type FaceRequest = (live: LiveFace) => void;
 
 const TOUCH_HOLD_MS = 3000;
-/** The head shake with the time it takes to settle. */
 const SHAKE_MS = 2500;
 const REQUEST_KEPT_MS = 1500;
 const RETRY_MS = 30_000;
@@ -80,10 +76,7 @@ function failPage(): void {
 }
 
 let settling = false;
-/**
- * Starts and stops faces once every claim of this turn is in. A list that comes on screen claims a hundred times, and only
- * the face that wins gets an engine. The face that loses the slot stops before the next one starts.
- */
+/** Batch claims for the turn so only the winner gets an engine, after the previous face stops. */
 function settle(): void {
   if (settling) return;
   settling = true;
@@ -127,7 +120,6 @@ export class FaceSeat {
   private touchedUntil = 0;
   private requests: { readonly run: FaceRequest; readonly until: number }[] = [];
 
-  /** The ref of the face's box. */
   readonly attach = (element: HTMLElement | null): (() => void) | undefined => {
     if (element === null) return;
     this.element = element;
@@ -178,12 +170,10 @@ export class FaceSeat {
     return performance.now() - Math.max(this.brokenAt, failedAt) > RETRY_MS && this.subject !== null && this.element !== null && this.onScreen && !still();
   }
 
-  /** The page is in use as far as this face is concerned (motionRest.ts). */
   get awake(): boolean {
     return pageVisible() && readMotionRest() === "awake";
   }
 
-  /** The canvas draws this face now. */
   get moving(): boolean {
     return this.face !== null;
   }
@@ -357,15 +347,12 @@ function heroSeat(root: Node): FaceSeat | null {
   return best;
 }
 
-/** Where the person looks or writes. */
 export type FaceTarget = Element | { readonly x: number; readonly y: number };
 
-/** Turns the hero face inside root toward something for a while. */
 export function lookFace(root: Node | null, target: FaceTarget, holdMs = 1400): void {
   if (root !== null) heroSeat(root)?.touch((face) => face.lookToward(target, holdMs));
 }
 
-/** Plays a move on the hero face inside root. */
 export function playFace(root: Node | null, move: FaceMove): void {
   if (root !== null) heroSeat(root)?.touch((face) => face.play(move));
 }

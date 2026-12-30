@@ -1,4 +1,3 @@
-// Lifted from GOAT v1 apps/desktop/src/preview/previewZoom.ts:1-31 @ 916b5ccc1b2 (verbatim).
 const ZOOM_LEVELS: ReadonlyArray<number> = [
   0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0, 5.0,
 ];

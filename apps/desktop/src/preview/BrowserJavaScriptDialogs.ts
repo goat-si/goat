@@ -1,13 +1,5 @@
-// Isolated JavaScript dialog handling for embedded <webview> guests (BD-209).
-// Intercepts Electron's `-run-dialog` / `-cancel-dialogs` / `will-prevent-unload` lifecycle directly:
-// Electron's default `-run-dialog` listener displays an app-modal OS sheet over the parent
-// BrowserWindow and stalls navigation/agent turns. Removing it and owning `-run-dialog` /
-// `-cancel-dialogs` / `will-prevent-unload` keeps background & agent tabs 100% non-blocking:
-// - `alert` is auto-accepted immediately while recorded for ObservedDialog / tab logs.
-// - `confirm` and `prompt` are held for `tab.dialog({ accept, promptText })`.
-// - A page's beforeunload reaches Electron only as `will-prevent-unload`, answered on the spot (calling
-//   `preventDefault()` leaves, anything else stays; no `-run-dialog` comes for it): agent/background tabs leave,
-//   a person-owned tab asks the person Leave or Cancel through `onBeforeUnload` (#5783).
+// Owns Electron's `-run-dialog`/`-cancel-dialogs`/`will-prevent-unload` to prevent app-modal OS sheets blocking
+// agent/background tabs: agent tabs auto-accept alert & beforeunload, person tabs prompt via UI.
 
 import { PREVIEW_SYNC_PROMPT_CHANNEL } from "./GuestProtocol.ts";
 import { resolveDialogFrameLocation, safeDialogOriginOf } from "./dialogLocation.ts";
@@ -103,26 +95,20 @@ export interface JavaScriptDialogPresentation {
   readonly answer: (reply: JavaScriptDialogAnswer) => boolean;
 }
 
-/** A person-owned tab's page asks to keep its unsaved work before it is left (#5783). */
 export interface BeforeUnloadRequest {
   readonly webContentsId: number;
   readonly tabId?: string;
   readonly origin: string;
 }
 
-/** Asks the person Leave or Cancel and answers right away: true leaves the page. */
 export type BeforeUnloadPrompt = (request: BeforeUnloadRequest) => boolean;
 
 export interface InstallJavaScriptDialogsOptions {
   readonly tabId?: string;
-  /** Returns true when this guest is an agent/background tab (default: true when omitted). */
   readonly isAgentOrBackground?: () => boolean;
-  /** Whether the agent drives this guest now, whatever has focus (default: isAgentOrBackground). Only such a tab
-   * leaves a page without asking; a person's tab asks even while GOAT's toolbar or a popup has focus (#5783). */
+  /** True only when an agent actively drives the guest; person tabs still prompt on beforeunload even when unfocused. */
   readonly isAgentDriven?: () => boolean;
-  /** Presenter callback invoked when a person-owned tab triggers a JS dialog. */
   readonly onPersonDialog?: (presentation: JavaScriptDialogPresentation) => void;
-  /** Leave/Cancel prompt for a person-owned tab's beforeunload; without one the page is kept. */
   readonly onBeforeUnload?: BeforeUnloadPrompt;
 }
 
@@ -140,7 +126,6 @@ export function createBrowserJavaScriptDialogs(deps?: {
   const openWaiters = new Map<number, Set<(record: JavaScriptDialogRecord) => void>>();
   const closeWaiters = new Map<number, Set<() => void>>();
   const recentAlerts = new Map<number, JavaScriptDialogRecord[]>();
-  /** What the browser itself refused on a page, listed with its recent alerts. */
   const notices = new Map<number, JavaScriptDialogRecord[]>();
   const dialogHistory = new Map<number, JavaScriptDialogRecord[]>();
   const installed = new Map<number, InstalledDialogHandler>();
@@ -153,12 +138,10 @@ export function createBrowserJavaScriptDialogs(deps?: {
       try {
         resolve(record);
       } catch {
-        // Waiter errors must never disrupt dialog handling.
       }
     }
   };
 
-  /** Wakes whoever waits for the guest's page to run again: no dialog is open, or its guest is gone. */
   const notifyCloseWaiters = (guestId: number): void => {
     const waiters = closeWaiters.get(guestId);
     if (!waiters) return;
@@ -189,12 +172,10 @@ export function createBrowserJavaScriptDialogs(deps?: {
     try {
       deps?.onDialogEvent?.(guestId, entry.dialog);
     } catch {
-      // Observer errors must never re-introduce blocking dialog behavior.
     }
     try {
       entry.present?.();
     } catch {
-      // Keep dialog held for manual/API settlement if UI callback throws.
     }
   };
 
@@ -206,7 +187,6 @@ export function createBrowserJavaScriptDialogs(deps?: {
     try {
       open.callback(accept, accept ? promptText : "");
     } catch {
-      // Guest may already be destroyed while settling its dialog callback.
     }
     if (promoteNext && !openDialogs.has(guestId)) {
       const queue = queuedDialogs.get(guestId);
@@ -231,7 +211,6 @@ export function createBrowserJavaScriptDialogs(deps?: {
       try {
         item.callback(acceptOnClose, "");
       } catch {
-        // Ignore callback errors on closing guests.
       }
     }
   };
@@ -281,8 +260,6 @@ export function createBrowserJavaScriptDialogs(deps?: {
       const origin = location.origin ?? "";
       const agentOrBackground = isAgentOrBackground();
       const presenter = presentPersonDialog();
-      // BR-DIALOG-01: Agent/background tabs auto-accept alert so automation never stalls.
-      // Person-owned tabs NEVER auto-accept confirm/prompt/beforeunload, and delegate to dialog UI when wired.
       const autoAccept = type === "alert" && (agentOrBackground || presenter === undefined);
       if (!autoAccept && openDialogs.has(guestId)) {
         const existingQueue = queuedDialogs.get(guestId);
@@ -290,7 +267,6 @@ export function createBrowserJavaScriptDialogs(deps?: {
           try {
             callback(false, "");
           } catch {
-            // Ignore callback errors on closing guests.
           }
           return;
         }
@@ -312,12 +288,10 @@ export function createBrowserJavaScriptDialogs(deps?: {
         try {
           deps?.onDialogEvent?.(guestId, record);
         } catch {
-          // Observer errors must never re-introduce blocking dialog behavior.
         }
         try {
           callback(true, "");
         } catch {
-          // Ignore callback errors on closing guests.
         }
         return;
       }
@@ -393,7 +367,6 @@ export function createBrowserJavaScriptDialogs(deps?: {
         try {
           event.returnValue = accepted ? userInput : null;
         } catch {
-          // Ignore returnValue assignment errors if the guest already tore down.
         }
       };
       runDialog(
@@ -413,7 +386,6 @@ export function createBrowserJavaScriptDialogs(deps?: {
       try {
         deps?.onDialogsCancelled?.(guestId);
       } catch {
-        // Observer errors must never break dialog cancellation cleanup.
       }
     };
 
@@ -422,10 +394,8 @@ export function createBrowserJavaScriptDialogs(deps?: {
     };
 
     const onWillPreventUnload = (event: Electron.Event): void => {
-      // BR-DIALOG-01: a tab the agent drives never blocks on beforeunload.
       if ((activeOptions?.isAgentDriven ?? isAgentOrBackground)()) {
         if (typeof event?.preventDefault === "function") event.preventDefault();
-        // The page's unsaved work was left without asking anyone: keep an entry of it.
         nextDialogSeq += 1;
         const origin = currentOrigin();
         const record: JavaScriptDialogRecord = {
@@ -435,12 +405,10 @@ export function createBrowserJavaScriptDialogs(deps?: {
         try {
           deps?.onDialogEvent?.(guestId, record);
         } catch {
-          // Observer errors must never re-introduce blocking dialog behavior.
         }
         return;
       }
-      // #5783: Electron shows nothing itself and wants the answer before this returns, so a person-owned tab asks
-      // now; Cancel, a prompt that fails and a tab with no prompt keep the page and its unsaved work.
+      // Electron requires a synchronous decision on will-prevent-unload; missing/failing prompt keeps the page.
       const ask = activeOptions?.onBeforeUnload ?? deps?.onBeforeUnload;
       if (!ask) return;
       let leave = false;
@@ -498,7 +466,6 @@ export function createBrowserJavaScriptDialogs(deps?: {
         guest.off("did-start-navigation", onDidStartNavigation);
         guest.off("destroyed", onDestroyed);
       } catch {
-        // Ignore listener removal errors on an already destroyed WebContents (DF-502).
       }
     };
 
@@ -536,14 +503,12 @@ export function createBrowserJavaScriptDialogs(deps?: {
     answer(webContentsId: number, answer: JavaScriptDialogAnswer): boolean {
       return settleOpen(webContentsId, answer.accept, answer.promptText ?? "");
     },
-    /** Shows the person the dialogs this page still waits on; the agent they were held for is gone. */
     giveToPerson(webContentsId: number): void {
       const open = openDialogs.get(webContentsId);
       for (const entry of [...(open ? [open] : []), ...(queuedDialogs.get(webContentsId) ?? [])]) entry.forPerson = true;
       try {
         open?.present?.();
       } catch {
-        // The dialog stays open and can still be answered by the page's own close.
       }
     },
     hasOpen(webContentsId: number): boolean {
@@ -581,10 +546,7 @@ export function createBrowserJavaScriptDialogs(deps?: {
         },
       };
     },
-    /**
-     * Resolves once no dialog holds the guest's page. window.prompt() is a synchronous IPC message here, so Chromium
-     * sends no Page.javascriptDialogClosed for it: this is the only signal that its answer went out.
-     */
+    /** Needed because window.prompt() uses sync IPC and emits no CDP Page.javascriptDialogClosed. */
     waitForClose(webContentsId: number): { readonly promise: Promise<void>; readonly cancel: () => void } {
       if (!openDialogs.has(webContentsId)) return { promise: Promise.resolve(), cancel: () => undefined };
       let resolveFn!: () => void;
@@ -600,10 +562,6 @@ export function createBrowserJavaScriptDialogs(deps?: {
         },
       };
     },
-    /**
-     * Shows the agent something the browser refused on its page (a popup over the limit), in recentAlerts beside the
-     * page's own alerts, which a navigation clears.
-     */
     recordNotice(webContentsId: number, message: string): void {
       if (!installed.has(webContentsId)) return;
       nextDialogSeq += 1;

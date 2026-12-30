@@ -754,6 +754,15 @@ pub fn is_mutating_settings_frame(frame: &ClientFrame) -> bool {
         )
         || matches!(
             frame,
+            ClientFrame::SecretProviders { request, .. }
+                if matches!(
+                    request,
+                    goat2_contracts::SecretProvidersRequest::Set { .. }
+                        | goat2_contracts::SecretProvidersRequest::Remove { .. }
+                )
+        )
+        || matches!(
+            frame,
             ClientFrame::ForgeGithubApp { action, .. }
                 if *action != goat2_contracts::ForgeGithubAppAction::Status
         )

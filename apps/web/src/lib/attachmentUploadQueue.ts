@@ -1,3 +1,4 @@
+import { subscribeToSet } from "./subscribeToSet.ts";
 import {
   AuthOrchestrationOperateScope,
   PROVIDER_SEND_TURN_SUPPORTED_IMAGE_MIME_TYPES,
@@ -72,12 +73,7 @@ const heldUploadsByImageId = new Map<string, UploadJob>();
 const readyListeners = new Set<(imageId: string, upload: ReadyAttachmentUpload) => void>();
 
 /** Composer draft persistence listens here so a restart does not mint a second upload for the same bytes. */
-export function subscribeAttachmentUploadReady(listener: (imageId: string, upload: ReadyAttachmentUpload) => void): () => void {
-  readyListeners.add(listener);
-  return () => {
-    readyListeners.delete(listener);
-  };
-}
+export const subscribeAttachmentUploadReady = subscribeToSet(readyListeners);
 
 function setUploadState(imageId: string, upload: AttachmentUploadState): void {
   useAttachmentUploadStore.setState((state) => ({

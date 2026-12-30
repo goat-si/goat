@@ -195,14 +195,9 @@ pub(super) fn verify_pattern_support(
     Ok(())
 }
 
-/// Strictly verifies a candidate fact against the ground-truth unprocessed turns.
-///
-/// A candidate passes only when:
-/// 1. Its text is non-empty and contains no secret patterns.
-/// 2. Its cited `(source_seq, source_turn_id)` exists in `ground_truth_turns` and is a `User` turn.
-/// 3. Every numeric literal and path/file identifier in the candidate appears in the cited turn.
-/// 4. Substantive token grounding meets or exceeds `min_grounding_ratio`.
-/// 5. Polarity/negation agrees with the best-matching sentence in the cited turn.
+/// Require a nonempty, secret-free fact citing a user turn by sequence and ID. Ground all
+/// numbers and file identifiers in that turn, meet `min_grounding_ratio` and match the polarity
+/// of its closest sentence.
 pub fn verify_candidate_against_turns(
     candidate: &CandidateFact,
     ground_truth_turns: &[&DreamTurn],

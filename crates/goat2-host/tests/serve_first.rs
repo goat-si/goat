@@ -2,27 +2,24 @@
 //! restart recovery (`ListenerReady`) and report where it is (`startup`); a recovery that fails
 //! leaves the listener serving reads while writes stay refused (`OperationalReady` never comes).
 
+#[path = "support/send_input.rs"]
+mod send_input;
+
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
 use goat2_host_testkit as _;
 
-use goat2_contracts::{ClientFrame, InputMode};
+use goat2_contracts::InputMode;
 use goat2_host::api::WsHost;
-use goat2_host::config::{EngineChoice, HostConfig};
+use goat2_host::config::HostConfig;
+
+#[path = "support/fake_config.rs"]
+mod fake_config;
+use fake_config::fake_config;
 
 fn cfg(dir: &std::path::Path) -> HostConfig {
     HostConfig {
-        data_dir: dir.to_path_buf(),
-        port: 0,
         ui_token: None,
-        engine: EngineChoice::Fake,
-        codex_bin: None,
-        claude_bin: None,
-        grok_bin: None,
-        fx_bin: None,
-        antigravity_bin: None,
-        exit_on_stdin_close: false,
-        owner: Default::default(),
-        owner_id: None,
+        ..fake_config(dir)
     }
 }
 
@@ -154,20 +151,13 @@ async fn a_failed_recovery_keeps_the_listener_serving_reads_and_refusing_writes(
         .clone();
     let refused = running
         .host
-        .command(ClientFrame::SendInput {
-            machine: None,
-            context_records: None,
-            req_id: "r-after-failed-recovery".into(),
-            client_request_id: "after-failed-recovery".into(),
-            thread_id: card.id.clone(),
-            text: "hello".into(),
-            mode: InputMode::Followup,
-            attachments: None,
-            workspace_strategy: None,
-            expected_pool_owner: None,
-            model_override: None,
-            quoted_message: None,
-        })
+        .command(send_input::send_input(
+            &card.id,
+            "r-after-failed-recovery",
+            "after-failed-recovery",
+            "hello",
+            InputMode::Followup,
+        ))
         .await
         .expect_err("a write is refused while recovery failed");
     assert_eq!(refused.message, error);

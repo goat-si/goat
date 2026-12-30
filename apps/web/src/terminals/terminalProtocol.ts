@@ -1,8 +1,5 @@
-// Lane T3's terminal protocol facts, read without depending on T3 having landed (owner sync 2026-12-14): the host adds
-// `terminal_status.programState` (OSC 7501: idle | working | done | blocked | error) and `terminal_resized.leads`
-// (whether this host's shared attach leads the PTY size), and apps/web/src/state/terminal.ts exposes them as
-// `terminalProtocolAtom(threadId, terminalId)`. Until that export exists every terminal reads as "no facts", so the
-// sidebar shows no program label and no Fit pill; once it lands both light up with no change here.
+// terminal_status.programState (OSC 7501) and terminal_resized.leads are optional.
+// Without the protocol atom the sidebar omits both the program label and Fit control.
 import { useSyncExternalStore } from "react";
 import type { Atom } from "effect/reactivity";
 import { appAtomRegistry } from "../rpc/atomRegistry.ts";
@@ -35,7 +32,6 @@ const PROGRAM_STATES: ReadonlySet<string> = new Set(["idle", "working", "done", 
 const BLOCKED_KINDS: ReadonlySet<string> = new Set(["permission", "question", "auth"]);
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;
 
-/** The module's `terminalProtocolAtom` when it has one (T3 landed), else null. */
 export function protocolAtomFactory(module: object): ProtocolAtomFactory | null {
   const candidate = (module as { readonly terminalProtocolAtom?: unknown }).terminalProtocolAtom;
   return typeof candidate === "function" ? (candidate as ProtocolAtomFactory) : null;
@@ -82,7 +78,6 @@ function snapshotOf(atom: Atom.Atom<unknown>, key: string): TerminalProtocolFact
   return facts;
 }
 
-/** One terminal's program state and size leadership (both absent until lane T3 lands). */
 export function useTerminalProtocol(threadId: string, terminalId: string): TerminalProtocolFacts {
   const atom = factory ? factory(threadId, terminalId) : null;
   const key = threadId + "\n" + terminalId;

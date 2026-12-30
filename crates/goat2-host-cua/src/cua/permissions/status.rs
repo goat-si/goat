@@ -62,13 +62,10 @@ pub enum ExecutableLookup {
 /// Whose TCC grants count for this host.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HostTcc {
-    /// macOS: the process macOS holds responsible for the host (TCC charges it), and the bundle
-    /// id + Developer ID Team ID the host itself read from that process's app bundle, accepted
-    /// only when the bundle's code signature verifies, its signing identifier is that bundle id,
-    /// and GOAT's Team-ID pin policy passes ([super::signed_bundle_info]; None for a bare binary, an
-    /// unreadable bundle or a broken / mismatched / untrusted signature). Grants count only when
-    /// this bundle is a GOAT app ([GOAT_APP_BUNDLE_IDS]) satisfying the Team-ID pin and the driver
-    /// reports this same responsible pid.
+    /// macOS TCC responsible PID and independently verified bundle and team IDs. Bare binaries and
+    /// unreadable, mismatched or untrusted signatures yield no bundle ID
+    /// ([super::signed_bundle_info]). Grants require an accepted GOAT identity and matching driver
+    /// attribution.
     Responsible {
         pid: u32,
         bundle_id: Option<String>,
@@ -352,10 +349,8 @@ pub enum Permission {
 }
 
 impl Permission {
-    /// The System Settings > Privacy & Security list the person opens on a specific macOS version:
-    /// - `< 27.0`: `"Accessibility"`
-    /// - `27.0–27.2`: `"Device Control and Data Access"`
-    /// - `27.3+`: `"System & App Protection Override"`
+    /// Accessibility before 27, Device Control and Data Access in 27.0–27.2 and System & App
+    /// Protection Override from 27.3.
     pub fn settings_pane_for_macos_version(self, version: Option<(u32, u32)>) -> &'static str {
         match self {
             Permission::Accessibility => {
@@ -600,25 +595,18 @@ impl PermissionStatus {
         missing
     }
 
-    /// True only when the grants are provably a GOAT app's: embedded mode, host attribution, the
-    /// driver's responsible process is exactly the host's own and not the driver itself, the
-    /// host itself read that process's bundle id as a GOAT app's, and the driver, when it names
-    /// the responsible bundle, names the same one. The driver says "host" in embedded mode
-    /// whatever launched it; a launcher that disclaims responsibility makes it its own
-    /// responsible process (real answer in the tests); a terminal or any other app as the
-    /// responsible process says nothing about GOAT.
+    /// Require a verified GOAT host and embedded host attribution. The driver's "host" label alone
+    /// proves nothing. Its responsible PID must match the host's responsible process and differ
+    /// from the driver's PID. Any reported bundle must agree.
     ///
-    /// Through the computer use helper the grants are the helper's: the host must still run in a
-    /// GOAT app, the helper must have said it is an accepted GOAT helper
-    /// ([crate::cua::driver::HELPER_BUNDLE_IDS], its signature checked when it was found), and the
-    /// driver's responsible process must be exactly that helper service (its launcher disclaims
-    /// responsibility, so the service is its own), naming the same bundle when it names one.
+    /// When an accepted signed helper disclaims launcher responsibility, its service owns the
+    /// grants. Match the service PID and helper bundle instead, still requiring a verified GOAT
+    /// host.
     pub fn host_attributed(&self, host: &HostTcc) -> bool {
         self.host_attributed_with_mode(host, BundleTrustMode::AllowAdHocDevOnly)
     }
 
-    /// Like [PermissionStatus::host_attributed], under an explicit [BundleTrustMode] (e.g.
-    /// [BundleTrustMode::StrictTeamPin] to require Developer ID `U9ATA49N28` even for `.dev`).
+    /// Like [PermissionStatus::host_attributed] with explicit bundle trust requirements.
     pub fn host_attributed_with_mode(&self, host: &HostTcc, mode: BundleTrustMode) -> bool {
         let HostTcc::Responsible {
             pid: host_pid,
@@ -806,11 +794,8 @@ pub struct ScreenRecordingGuideDetails {
     pub show_permission_guide: bool,
 }
 
-/// Per-session 1x Screen Recording permission guide gate (`DF-703`).
-///
-/// When `CGPreflightScreenCaptureAccess() == false`, callers evaluate this gate so the UI shows
-/// the permission guide card (naming the exact `CFBundleDisplayName` and single bundle path) at
-/// most once per session instead of triggering endless OS TCC prompt loops on every CUA action.
+/// When `CGPreflightScreenCaptureAccess()` fails, show the guide with the exact display name and
+/// bundle path at most once per session to prevent prompt loops.
 #[derive(Debug, Default)]
 pub struct ScreenRecordingGuideGate {
     shown_sessions: std::sync::Mutex<std::collections::HashSet<String>>,

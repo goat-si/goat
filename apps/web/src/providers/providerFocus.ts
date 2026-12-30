@@ -14,7 +14,6 @@ export function focusOpenedProvider(main: HTMLElement | null, instanceId: string
   (detail.querySelector<HTMLElement>("button[data-provider-primary]:not(:disabled)") ?? detail.querySelector<HTMLElement>("h1"))?.focus();
 }
 
-/** How long a deletion may take to show and still move the focus. */
 const DELETE_FOCUS_MS = 30_000;
 let deletion: { readonly port: HostProviderPort | null; readonly id: string; readonly near: ReadonlyArray<string>; readonly pressed: Element | null; readonly at: number; refused: boolean } | null = null;
 

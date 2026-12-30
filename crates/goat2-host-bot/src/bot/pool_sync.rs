@@ -28,9 +28,10 @@
 //! Off (`GOAT2_POOL=0`): nothing here runs, a push is refused (`pool_off`) and no file is
 //! written. On by default, it runs only on a machine whose join journal names the Pool's main.
 
+use goat2_host_kit::durable_fs::write_json_atomic;
+use goat2_host_kit::primitives::now_ms;
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -114,27 +115,9 @@ pub fn read_file(data_dir: &Path) -> std::io::Result<ReplicaFile> {
 /// Writes the file durably: a synced temporary file renamed over the old one, then the folder
 /// synced, so a crash leaves the old or the new file whole.
 fn write_file(data_dir: &Path, file: &ReplicaFile) -> std::io::Result<()> {
-    let path = replica_path(data_dir);
-    let dir = data_dir.join("pool");
-    std::fs::create_dir_all(&dir)?;
     let mut file = file.clone();
     file.v = FILE_VERSION;
-    let bytes = serde_json::to_vec(&file).map_err(std::io::Error::other)?;
-    let tmp = dir.join(format!("replica.{}.json.tmp", crate::util::new_id("w")));
-    let written = (|| {
-        let mut out = std::fs::File::create(&tmp)?;
-        out.write_all(&bytes)?;
-        out.sync_all()?;
-        std::fs::rename(&tmp, &path)
-    })();
-    if written.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    written?;
-    if let Ok(folder) = std::fs::File::open(dir) {
-        let _ = folder.sync_all();
-    }
-    Ok(())
+    write_json_atomic(&replica_path(data_dir), &file, false)
 }
 
 /// What [`admit`] decided.
@@ -513,12 +496,6 @@ fn mark_of(r: &PoolReplica) -> Mark {
 }
 
 // ------------------------------------------------------------------ Publish
-
-fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as u64)
-}
 
 /// The bot this machine answers with while it holds the brain; for a stand-in, the replica it
 /// continues and the notes revision it was seeded from (None when unknown: not seeded from that

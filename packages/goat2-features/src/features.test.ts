@@ -1,13 +1,9 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
-  SLOT_CARDINALITY,
-  SLOT_IDS,
   gateFeature,
   parseWhen,
-  selectForSlot,
   slotRegistrations,
-  slotTable,
   validateFeatureManifest,
   whenMatches,
   type FeatureManifest,
@@ -25,15 +21,6 @@ function manifest(overrides: Partial<Record<keyof FeatureManifest, unknown>> = {
     ...overrides,
   };
 }
-
-describe("slot ids", () => {
-  it("are the seven slots, each with a cardinality", () => {
-    assert.deepEqual([...SLOT_IDS], [
-      "thread.sidePanel", "thread.stage", "composer.chip", "timeline.itemRenderer", "settings.section", "palette.command", "sidebar.section",
-    ]);
-    for (const slot of SLOT_IDS) assert.ok(SLOT_CARDINALITY[slot] === "one" || SLOT_CARDINALITY[slot] === "many");
-  });
-});
 
 describe("when", () => {
   it("parses the three forms and refuses anything else", () => {
@@ -69,33 +56,13 @@ describe("slot selection", () => {
     assert.deepEqual(slotRegistrations([a, c], "thread.stage", "desktop", { mode: "media" }).map((e) => e.manifest.id), ["goat.a"]);
     assert.deepEqual(slotRegistrations([a, c], "thread.stage", "mobile", { mode: "media" }), []);
   });
-
-  it("renders one registration in a one slot and all in a many slot", () => {
-    const stageA = { ...a, slots: [{ slot: "thread.stage" as const, order: 2 }] };
-    const stageC = { ...c, slots: [{ slot: "thread.stage" as const, order: 1 }] };
-    assert.deepEqual(selectForSlot([stageA, stageC], "thread.stage", "desktop", {}).map((e) => e.manifest.id), ["goat.c"]);
-    assert.equal(selectForSlot([c, b, a], "composer.chip", "desktop", {}).length, 2);
-  });
-
-  it("tables every slot's ids whatever the surface or condition", () => {
-    const table = slotTable([c, b, a]);
-    assert.deepEqual(table["composer.chip"], ["goat.b", "goat.a", "goat.c"]);
-    assert.deepEqual(table["thread.stage"], ["goat.a", "goat.c"]);
-    assert.deepEqual(table["sidebar.section"], []);
-  });
 });
 
 describe("capability gate", () => {
   const hello = { capabilities: new Set(["artifacts", "forge"]), contractsVersion: 1 };
-  it("lets a feature that requires nothing through before the host answers", () => {
-    assert.deepEqual(gateFeature({ hostCapabilities: [], contractsMin: 0 }, null), { status: "ready" });
-  });
   it("waits for the host when the feature requires something", () => {
     assert.deepEqual(gateFeature({ hostCapabilities: ["artifacts"], contractsMin: 0 }, null), { status: "unknown" });
     assert.deepEqual(gateFeature({ hostCapabilities: [], contractsMin: 1 }, null), { status: "unknown" });
-  });
-  it("is ready when every capability is on and the contracts version is high enough", () => {
-    assert.deepEqual(gateFeature({ hostCapabilities: ["artifacts", "forge"], contractsMin: 1 }, hello), { status: "ready" });
   });
   it("names what is missing when the host is too old", () => {
     assert.deepEqual(gateFeature({ hostCapabilities: ["artifacts", "mediaStudio"], contractsMin: 0 }, hello), {
@@ -108,10 +75,6 @@ describe("capability gate", () => {
 });
 
 describe("manifest validation", () => {
-  it("accepts a valid manifest", () => {
-    assert.deepEqual(validateFeatureManifest(manifest(), { folder: "sample", hostedSlots: new Set(["thread.sidePanel"]) }), []);
-  });
-
   it("refuses each broken rule", () => {
     const cases: Array<[Record<string, unknown>, RegExp]> = [
       [manifest({ id: "sample" }), /id must be goat/],

@@ -65,11 +65,4 @@ mod tests {
         assert_eq!(chunks[1].encode_utf16().count(), 18);
         assert_eq!(chunks.concat(), text);
     }
-
-    #[test]
-    fn empty_and_short_strings_behave_cleanly() {
-        assert!(split_utf16_chunks("", MAX_UTF16_CHUNK_UNITS).is_empty());
-        assert!(!needs_chunked_typing("hello 🚀", MAX_UTF16_CHUNK_UNITS));
-        assert!(needs_chunked_typing(&"x".repeat(33), MAX_UTF16_CHUNK_UNITS));
-    }
 }

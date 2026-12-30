@@ -1,50 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
-import type { ClientFrame, HostFrame } from "@goat2/contracts-rs";
-import { HostClient } from "./client.ts";
-import { memoryStorage } from "./outbox.ts";
-import type { ConnectionState, Transport } from "./transport.ts";
+import { connectClient, ScriptedTransport } from "./__tests__/clientFixtures.ts";
+import type { HostFrame } from "./wire.ts";
 
-class ScriptedTransport implements Transport {
-  state: ConnectionState = "closed";
-  readonly sent: ClientFrame[] = [];
-  private frameCb: ((f: HostFrame) => void) | null = null;
-  private stateCb: ((s: ConnectionState) => void) | null = null;
-
-  send(frame: ClientFrame) {
-    this.sent.push(frame);
-  }
-  onFrame(cb: (f: HostFrame) => void) {
-    this.frameCb = cb;
-    return () => {
-      this.frameCb = null;
-    };
-  }
-  onState(cb: (s: ConnectionState) => void) {
-    this.stateCb = cb;
-    return () => {
-      this.stateCb = null;
-    };
-  }
-  open() {
-    this.state = "open";
-    this.stateCb?.("open");
-  }
-  close() {
-    this.state = "closed";
-    this.stateCb?.("closed");
-  }
-  emit(frame: HostFrame) {
-    this.frameCb?.(frame);
-  }
-}
+const connect = () => connectClient(new ScriptedTransport("closed", "single"));
 
 describe("HostClient read-only timeouts and DF3 pending retention", () => {
   it("classifies app lists as reads through both paths while revocation remains a write", async () => {
     vi.useFakeTimers();
     try {
-      const transport = new ScriptedTransport();
-      const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
-      transport.open();
+      const { client } = connect();
       const direct = client.command({ type: "list_computer_use_apps", threadId: "t-1" });
       const wrapped = client.listComputerUseApps("t-1");
       const revoke = client.revokeComputerUseApp("t-1", "Notes");
@@ -61,9 +25,7 @@ describe("HostClient read-only timeouts and DF3 pending retention", () => {
   it("retains gitStatus in pending while connected (like fork_thread) without discarding late replies or resending", async () => {
     vi.useFakeTimers();
     try {
-      const transport = new ScriptedTransport();
-      const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
-      transport.open();
+      const { transport, client } = connect();
 
       const statusPromise = client.gitStatus({ cwd: "/repo", includePr: true }, "git-status-key");
       const frame = transport.sent.find((f) => f.type === "git_status");
@@ -104,7 +66,7 @@ describe("HostClient read-only timeouts and DF3 pending retention", () => {
       const result = await statusPromise;
       expect(result.ok).toBe(true);
       expect(result.value?.gitStatus?.refName).toBe("goat2");
-      expect(transport.sent.filter((f) => f.type === "git_status")).toHaveLength(1);
+      expect(transport.sentFrames("git_status")).toHaveLength(1);
 
       // On disconnect, a retained read resolves with retryable unavailable/disconnected (never write unknown_outcome).
       const disconnectedPromise = client.gitStatus({ cwd: "/repo", includePr: false });
@@ -123,9 +85,7 @@ describe("HostClient read-only timeouts and DF3 pending retention", () => {
   it("uses 30s vcsTimeoutMs and retryable read timeout for bounded VCS reads while keeping 15s write unknown_outcome", async () => {
     vi.useFakeTimers();
     try {
-      const transport = new ScriptedTransport();
-      const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
-      transport.open();
+      const { client } = connect();
 
       // Git actions, worktree removal and thread deletion stay pending while connected (lateMutations.test.ts);
       // other writes keep the 15s bound.

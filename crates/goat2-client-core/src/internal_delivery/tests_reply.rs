@@ -139,6 +139,7 @@ fn internal_delivery_reply_sanitizer_keeps_prose_and_code() {
     let kept = [
         "<USER_REQUEST> is the element that wraps your input.\nHere is how it works.".to_owned(),
         "The closing tag is </remote_reports>".to_owned(),
+        "<USER_REQUEST>a</USER_REQUEST> <ADDITIONAL_METADATA> are the two tags.\nMore.".to_owned(),
         "Compare a < b\n\n\nand c.\r\nDone <".to_owned(),
         format!("Example:\n{fence}xml\n<USER_REQUEST>\nhello\n</USER_REQUEST>\n<USER_RE\n{fence}"),
         format!("Streaming example:\n{fence}xml\n<USER_RE"),
@@ -168,6 +169,10 @@ fn internal_delivery_reply_sanitizer_strips_leaks() {
             "Done.\nMore.",
         ),
         ("Done.\n</remote_reports>", "Done."),
+        (
+            "Done.\n<USER_REQUEST>a</USER_REQUEST> <ADDITIONAL_METADATA>\ntime: now\n</ADDITIONAL_METADATA>",
+            "Done.",
+        ),
         ("<USER_REQUEST>\n```\nlog\n</USER_REQUEST>\nMore.", "More."),
         (
             "Done.\nuser\n<USER_REQUEST>\nx\n</USER_REQUEST>\nuser\n<ADDIT",
@@ -346,4 +351,18 @@ fn new_silent_controls_have_control_meaning_only_in_bot_chat() {
         assert!(!is_suppressed_assistant_message(text, false), "{text}");
         assert!(clean_view(text, false).hidden, "{text}");
     }
+}
+
+#[test]
+fn citation_xml_tags_unwrap_while_preserving_code_blocks_and_inline_code() {
+    let korea = "필름 가운데에 선이 보여도 바로 떼지 마. <citation refs=\"z59M_JCArcmBhJuGgJBsV\">시간이 지나면 보통 옅어진다</citation>고 삼성이 안내하고 있어.";
+    assert_eq!(
+        sanitize_assistant_reply(korea, false),
+        "필름 가운데에 선이 보여도 바로 떼지 마. 시간이 지나면 보통 옅어진다고 삼성이 안내하고 있어."
+    );
+    let with_code = "```xml\n<citation refs=\"a\">keep</citation>\n```\ninline `<cite index=\"1\">keep</cite>` and <antml:cite index=\"2\">shown</antml:cite>";
+    assert_eq!(
+        sanitize_assistant_reply(with_code, false),
+        "```xml\n<citation refs=\"a\">keep</citation>\n```\ninline `<cite index=\"1\">keep</cite>` and shown"
+    );
 }

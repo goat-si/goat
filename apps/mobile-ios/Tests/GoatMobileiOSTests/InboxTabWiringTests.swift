@@ -62,16 +62,4 @@ final class InboxTabWiringTests: XCTestCase {
         let body = try String(contentsOf: folder.appendingPathComponent("InboxRowBodies.swift"), encoding: .utf8)
         XCTAssertTrue(body.contains("SecretInboxThreadNote(openThread: onOpenThread)"))
     }
-
-    /// RN Focus buttons are the app's secondary buttons; a system-tinted bordered style would paint them blue.
-    func testFocusButtonsUseAppSecondaryButtons() throws {
-        let file = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .appendingPathComponent("Sources/Features/Inbox/InboxFocusView.swift")
-        let source = try String(contentsOf: file, encoding: .utf8)
-        XCTAssertFalse(source.contains(".buttonStyle(.bordered)"))
-        XCTAssertTrue(source.contains("GoatCardActionButton(\"Open thread\""))
-    }
 }

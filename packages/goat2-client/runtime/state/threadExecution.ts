@@ -3,13 +3,11 @@ import {
   type OrchestrationV2NotificationSource,
   type OrchestrationV2PendingBackgroundTask,
   type OrchestrationV2ProviderGoal,
-  type OrchestrationV2ProviderSession,
   type OrchestrationV2ExecutionNode,
   type ThreadId,
 } from "@goat2/contracts";
 import { backgroundWorkHoldsCompletion } from "../shared/orchestrationV2PendingBackgroundWork.ts";
 import { formatDuration } from "@goat2/client/orchestration-timing";
-import * as DateTime from "effect/DateTime";
 import {
   threadRuntimeIsActive,
   type ThreadStructure,
@@ -18,87 +16,11 @@ import {
 import { commandDisplayText } from "@goat2/client/work-log";
 import { formatSubagentDisplayTitle } from "./subagentDisplay.ts";
 
-const ACTIVITY_RUN_STATUSES = new Set(["preparing", "starting", "running", "waiting"]);
-const INTERRUPTIBLE_RUN_STATUSES = new Set(["preparing", "starting", "running"]);
-
-const EMPTY_EXTENSION_STATUSES: NonNullable<OrchestrationV2ProviderSession["extensionStatuses"]> =
-  [];
-
-/** Only the selected provider's current session can supply transient extension status. */
-export function deriveProviderExtensionStatuses(
-  projection:
-    | (Pick<ThreadStructure, "thread"> & {
-        readonly providerThreads: ReadonlyArray<
-          Pick<
-            ThreadStructure["providerThreads"][number],
-            "id" | "providerSessionId" | "providerInstanceId"
-          >
-        >;
-        readonly providerSessions: ReadonlyArray<
-          Pick<
-            OrchestrationV2ProviderSession,
-            "id" | "providerInstanceId" | "status" | "extensionStatuses"
-          >
-        >;
-      })
-    | null,
-) {
-  if (projection === null) return EMPTY_EXTENSION_STATUSES;
-  const instanceId = projection.thread.modelSelection.instanceId;
-  const activeThread = projection.providerThreads.find(
-    (thread) => thread.id === projection.thread.activeProviderThreadId,
-  );
-  if (activeThread !== undefined && activeThread.providerInstanceId !== instanceId)
-    return EMPTY_EXTENSION_STATUSES;
-  const session = projection.providerSessions.findLast(
-    (session) =>
-      session.providerInstanceId === instanceId &&
-      (activeThread === undefined || session.id === activeThread.providerSessionId),
-  );
-  return session === undefined || session.status === "stopped"
-    ? EMPTY_EXTENSION_STATUSES
-    : (session.extensionStatuses ?? EMPTY_EXTENSION_STATUSES);
-}
-
-export function survivingRestartNotice(
-  run: { readonly activeAttemptId: string | null; readonly status: string },
-  turns: ReadonlyArray<{
-    readonly runAttemptId: string | null;
-    readonly ordinal: number;
-    readonly status: string;
-    readonly survivingRestart?: { readonly nativeStartedAt: unknown } | undefined;
-  }>,
-): string | null {
-  if (!ACTIVITY_RUN_STATUSES.has(run.status) || run.activeAttemptId === null) return null;
-  let turn: (typeof turns)[number] | undefined;
-  for (const candidate of turns) {
-    if (
-      candidate.runAttemptId === run.activeAttemptId &&
-      (!turn || candidate.ordinal > turn.ordinal)
-    ) {
-      turn = candidate;
-    }
-  }
-  return turn?.status === "running" && turn.survivingRestart !== undefined
-    ? "Running since before the server restarted. Progress shows when this turn finishes."
-    : null;
-}
-
 export interface ProviderSubagentStatus {
   readonly status: OrchestrationV2ExecutionNode["status"];
   readonly startedAt: string | null;
   readonly completedAt: string | null;
 }
-
-export const REASONING_EFFORT_OPTION_IDS: ReadonlyArray<string> = [
-  "reasoningEffort",
-  "effort",
-  "reasoning",
-  "variant",
-  "reasoning_effort",
-  "thinking_level",
-  "thought_level",
-];
 
 const SUBAGENT_STATUS_LABELS: Record<OrchestrationV2ExecutionNode["status"], string> = {
   idle: "Idle",
@@ -172,94 +94,6 @@ export interface RunStartHoldPresentation {
   readonly nativeTurnId: string | undefined;
   readonly title: string;
   readonly description: string;
-}
-
-/** The newest starting run that waits for another Codex turn on the thread, and why. */
-export function presentRunStartHold(
-  runs: ThreadStructure["runs"],
-): RunStartHoldPresentation | null {
-  let held: ThreadStructure["runs"][number] | null = null;
-  for (const run of runs)
-    if (
-      run.status === "starting" &&
-      run.startHold !== undefined &&
-      run.ordinal > (held?.ordinal ?? -1)
-    )
-      held = run;
-  const hold = held?.startHold;
-  if (held === null || hold === undefined) return null;
-  const turn = hold.nativeTurnId === undefined ? "a turn" : `turn ${hold.nativeTurnId}`;
-  return hold.reason === "restart_survivor"
-    ? {
-        runId: held.id,
-        reason: hold.reason,
-        nativeTurnId: hold.nativeTurnId,
-        title: "Waiting for an earlier Codex turn",
-        description: `Codex is still working on ${turn}, which an earlier run of this thread started. This message starts when it ends.`,
-      }
-    : {
-        runId: held.id,
-        reason: hold.reason,
-        nativeTurnId: hold.nativeTurnId,
-        title: "Waiting for another Codex turn",
-        description: `Codex is working on ${turn} that no message here started, such as a goal continuation. This message starts when it ends.`,
-      };
-}
-
-/**
- * A Stop the provider has not finished yet. It stays `stopping` while the agent winds down,
- * since some providers confirm the request before the turn actually ends. On a run that
- * already ended, only an unanswered Stop of its background work counts.
- */
-export function presentRunStop(
-  projection: Pick<ThreadStructure, "runs" | "turnItems" | "providerThreads"> &
-    Partial<Pick<ThreadStructure, "providerSessions">>,
-): RunStopPresentation | null {
-  let active: ThreadStructure["runs"][number] | null = null;
-  let latest: ThreadStructure["runs"][number] | null = null;
-  for (const candidate of projection.runs) {
-    // Queued follow-ups never ran, so they hold no Stop of their own.
-    if (candidate.status !== "queued" && candidate.ordinal > (latest?.ordinal ?? -1))
-      latest = candidate;
-    if (
-      INTERRUPTIBLE_RUN_STATUSES.has(candidate.status) &&
-      candidate.ordinal > (active?.ordinal ?? -1)
-    )
-      active = candidate;
-  }
-  const run = active ?? latest;
-  if (run === null) return null;
-  let request:
-    | Extract<ThreadStructure["turnItems"][number], { type: "run_interrupt_request" }>
-    | undefined;
-  for (const item of projection.turnItems) {
-    if (item.runId !== run.id) continue;
-    if (item.type === "run_interrupt_result") return null;
-    if (item.type === "run_interrupt_request") request = item;
-  }
-  if (request === undefined || (active === null && request.unresponsiveAt === undefined))
-    return null;
-  const providerThread = projection.providerThreads.find(
-    (thread) => thread.id === run.providerThreadId,
-  );
-  const cloud = providerThread?.cloudTask !== undefined;
-  const forceStopSupported =
-    !cloud &&
-    (providerThread?.driver !== "opencode" ||
-      projection.providerSessions?.some(
-        (session) =>
-          session.id === providerThread.providerSessionId &&
-          session.status !== "stopped" &&
-          session.capabilities.sessions.ownsProcess === true,
-      ) === true);
-  return {
-    state: request.unresponsiveAt === undefined ? "stopping" : "unresponsive",
-    runId: run.id,
-    requestedAt: DateTime.formatIso(request.startedAt ?? request.updatedAt),
-    background: active === null,
-    cloud,
-    forceStopSupported,
-  };
 }
 
 export interface PendingBackgroundWorkItem {

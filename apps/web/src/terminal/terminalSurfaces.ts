@@ -6,7 +6,6 @@ import type { PasteHazardReport } from "@goat2/client";
 import type { PasteChoice } from "./ghostty/surface";
 
 export interface TerminalSurfaceHandle {
-  /** The viewport element (focus and visibility checks). */
   readonly element: HTMLElement;
   isAtBottom(): boolean;
   scrollToBottom(): void;
@@ -19,19 +18,36 @@ export interface TerminalSurfaceHandle {
   setInputBlocked(blocked: boolean): void;
   /** The program enabled bracketed paste (DEC mode 2004). */
   isBracketedPaste(): boolean;
-  /** Asks the person about a hazardous paste, over this terminal. */
   confirmPaste(report: PasteHazardReport): Promise<PasteChoice>;
   focus(): void;
   /** Fires after new output is drawn; returns the unsubscribe. */
   onOutput(listener: () => void): () => void;
 }
 
+export const MAX_FOCUSED_AT_ENTRIES = 256;
 const surfaces = new Map<string, TerminalSurfaceHandle[]>();
 const focusedAt = new Map<string, number>();
 const listeners = new Set<() => void>();
 let version = 0;
 
 const keyOf = (threadId: string, terminalId: string) => threadId + "\n" + terminalId;
+
+function recordFocusedAt(key: string, at: number): void {
+  focusedAt.delete(key);
+  focusedAt.set(key, at);
+  while (focusedAt.size > MAX_FOCUSED_AT_ENTRIES) {
+    let victim: string | undefined;
+    for (const candidate of focusedAt.keys()) {
+      if (!surfaces.has(candidate)) {
+        victim = candidate;
+        break;
+      }
+    }
+    if (victim === undefined) victim = focusedAt.keys().next().value;
+    if (victim === undefined) break;
+    focusedAt.delete(victim);
+  }
+}
 
 function emit() {
   version += 1;
@@ -41,7 +57,7 @@ function emit() {
 export function registerTerminalSurface(threadId: string, terminalId: string, handle: TerminalSurfaceHandle): () => void {
   const key = keyOf(threadId, terminalId);
   surfaces.set(key, [...(surfaces.get(key) ?? []), handle]);
-  const onFocus = () => { focusedAt.set(key, Date.now()); };
+  const onFocus = () => { recordFocusedAt(key, Date.now()); };
   handle.element.addEventListener("focusin", onFocus);
   emit();
   return () => {
@@ -62,7 +78,6 @@ export function terminalLastFocusedAt(threadId: string, terminalId: string): num
   return focusedAt.get(keyOf(threadId, terminalId)) ?? 0;
 }
 
-/** The drawn terminal that holds focus now, or null. */
 export function focusedTerminalSurface(): { readonly threadId: string; readonly terminalId: string; readonly handle: TerminalSurfaceHandle } | null {
   if (typeof document === "undefined" || document.activeElement === null) return null;
   const active = document.activeElement;

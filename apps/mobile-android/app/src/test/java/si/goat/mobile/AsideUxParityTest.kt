@@ -195,7 +195,6 @@ class AsideUxParityTest {
         assertEquals(3, models.first().providerSources.size)
 
         for (dark in listOf(false, true)) {
-            val suffix = if (dark) "dark" else "light"
             val vm = SettingsSuiteViewModel(live.settingsSuite)
             val settings = Beta25TestScreen {
                 GoatNativeTheme(darkTheme = dark) {
@@ -214,7 +213,6 @@ class AsideUxParityTest {
                     renderedTexts.toString(),
                     renderedTexts.any { it.contains("Change this in GOAT desktop Settings.") },
                 )
-                settings.save("headless-android-aside-settings-$suffix")
             } finally {
                 settings.close()
             }
@@ -254,7 +252,6 @@ class AsideUxParityTest {
                 // Regression check: empty effort + default High aligns slider to index 2 ("High"), not far left (0).
                 assertEquals(2f, picker.progressOf("Effort"))
                 assertEquals("High", picker.stateDescriptionOf("Effort"))
-                picker.save("headless-android-aside-model-picker-$suffix")
                 // Committing the displayed fallback step still invokes onEffort (matching iOS isSliderOnFallback).
                 assertTrue(picker.setProgress("Effort", 2f))
                 assertEquals(listOf("High"), committedEfforts)

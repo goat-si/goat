@@ -423,6 +423,39 @@ fn a_purge_refuses_whatever_may_hold_more_than_goats_data() {
     assert!(!blocker("").is_empty(), "the home folder is never purged");
 }
 
+#[test]
+fn a_purge_accepts_the_shell_cache_and_only_its_exact_temporary_names() {
+    let a = Account::new();
+    let data = a.data("custom");
+    let request = a.request("custom", true);
+    let nonce = "0123456789abcdef0123456789abcdef";
+    std::fs::write(data.join("shell-env-cache.json"), "{}").unwrap();
+    std::fs::write(data.join(format!("shell-env-cache.json.tmp.{nonce}")), "").unwrap();
+    let mut report = Report::default();
+    data::apply(&request, &[], &mut report);
+    assert!(!data.exists(), "{report:?}");
+
+    for name in [
+        "shell-env-cache.json-wal".to_owned(),
+        format!("shell-env-cache.json.tmp.{}", &nonce[..31]),
+        format!("shell-env-cache.json.tmp.{nonce}0"),
+        format!("shell-env-cache.json.tmp.{}", nonce.to_ascii_uppercase()),
+        format!("shell-env-cache.json.tmp.{}g", &nonce[..31]),
+        format!("shell-env-cache.json.tmp.{nonce}-wal"),
+        format!("other-shell-env-cache.json.tmp.{nonce}"),
+    ] {
+        let file = a.data("custom").join(&name);
+        std::fs::write(&file, "mine").unwrap();
+        let found = plan(&request, &NoExtra);
+        assert!(
+            found.blockers.iter().any(|b| b.contains(&name)),
+            "{found:?}"
+        );
+        assert!(paths(&found.remove, Kind::Data).is_empty());
+        std::fs::remove_file(file).unwrap();
+    }
+}
+
 /// The lazy MCP cache key, secrets delivered as files and the appearance settings: each folder is there only once its
 /// feature was used, so a data folder from a short test run has none of them.
 #[test]

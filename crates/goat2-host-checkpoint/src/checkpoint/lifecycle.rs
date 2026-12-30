@@ -75,18 +75,13 @@ impl CheckpointService {
         let _ = self.host_alive.set(alive);
     }
 
-    /// Whether this service must not touch a work tree, ref or thread folder any more: its
-    /// shutdown stopped it, or its host's store is gone.
+    /// Stop all workspace, ref and thread writes after shutdown or loss of the host store.
     pub(super) fn fenced(&self) -> bool {
         *self.stopped.borrow() || self.host_alive.get().is_some_and(|alive| !alive())
     }
 
-    /// Host shutdown (GOAT 1 EffectWorkerDaemon interrupts its scoped effects on shutdown): no new
-    /// end-of-run seal or spawned pre-run checkpoint ([Self::spawn_before_run]) starts; the ones in
-    /// flight get [SEAL_SHUTDOWN_WAIT] to finish, then are
-    /// stopped (fenced before their next side effect and cancelled) and awaited. When this
-    /// returns no seal of this service runs any more, so the host may let its store go and the
-    /// next host owns the folders, refs and index files alone.
+    /// Reject new checkpoint tasks and drain existing ones for [SEAL_SHUTDOWN_WAIT].
+    /// Fence, cancel and await stragglers before the next host takes ownership.
     pub async fn shutdown(&self) {
         let wait = *self
             .seal_shutdown_wait
@@ -115,7 +110,6 @@ impl CheckpointService {
                     );
                     self.stopped.send_replace(true);
                 }
-                // Stopped: the task ends at its next await (its seal is cancelled and awaited).
                 if tokio::time::timeout(SEAL_STOP_WAIT, &mut task)
                     .await
                     .is_err()
@@ -235,8 +229,7 @@ impl CheckpointService {
         }
     }
 
-    /// Run `write` under the thread store's write gate; false when it refused (nothing ran).
-    /// Lock rule: `write` must not call the thread store for this thread.
+    /// A refused gate skips `write`. The callback must never reenter this thread's store.
     pub(super) fn gated(&self, thread: &ThreadId, write: impl FnOnce()) -> bool {
         if self.fenced() {
             return false;
@@ -278,9 +271,7 @@ impl CheckpointService {
         (entered_rx, release_tx)
     }
 
-    /// Waits with no timeout budget while a `revert_checkpoint` restore is mutating `cwd`, so
-    /// neither the same thread nor another thread in the same folder starts an engine concurrently
-    /// with `git restore` / `git clean -fd`.
+    /// Wait without a timeout so no engine can race restore or cleanup.
     pub async fn wait_while_restoring(&self, cwd: &str) {
         if cwd.trim().is_empty() {
             return;
@@ -295,8 +286,6 @@ impl CheckpointService {
         }
     }
 
-    /// A restore in progress over `key`, a folder inside it or one around it (GOAT 1 #3703: a run
-    /// starting in any of them waits, as v1 `reserveTurnStart`).
     pub(super) fn overlapping_restore(
         &self,
         key: Option<&Path>,
@@ -309,9 +298,7 @@ impl CheckpointService {
             .map(|(_, rx)| rx.clone())
     }
 
-    /// Waits out every overlapping restore, then marks a run start under way in `cwd` until the
-    /// guard drops; checked and marked under the `restoring` lock, so a restore either sees the mark
-    /// and waits for it, or was there first and this start waited for it.
+    /// Check for overlapping restores and mark the start atomically under `restoring` until drop.
     pub(super) async fn enter_start(&self, cwd: &str) -> Option<StartingGuard<'_>> {
         self.mark_pause_point().await;
         if cwd.trim().is_empty() {
@@ -390,9 +377,7 @@ impl CheckpointService {
         drop(lock.lock().await);
     }
 
-    /// One capture at a time per working folder (v1 `withWorkspaceLock`).
-    /// The key is worked out (bounded, off the workers) before the map's lock is taken; a folder
-    /// that does not answer is keyed by its path as written (its git work then times out).
+    /// Serialize captures by canonical folder. Resolve before locking, using the given path on timeout.
     pub(super) async fn lock_for(&self, cwd: &Path) -> Arc<tokio::sync::Mutex<()>> {
         let key = folder_key(cwd).await.unwrap_or_else(|| cwd.to_path_buf());
         lock_in(&self.locks, key)
@@ -403,8 +388,7 @@ impl CheckpointService {
     }
 }
 
-/// The lock of `key`. A new key first drops the locks nobody holds or waits for, so the table never grows
-/// past the ones in use: every handle is cloned here, under the table's own lock.
+/// Clone handles under the map lock so pruning removes only idle locks.
 pub(super) fn lock_in<K: Eq + std::hash::Hash, L: Default>(
     locks: &Mutex<HashMap<K, Arc<L>>>,
     key: K,

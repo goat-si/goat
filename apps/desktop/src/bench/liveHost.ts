@@ -1,6 +1,3 @@
-// Bench mode refuses a data folder a running host serves (bench/desktopBench.ts): it is someone's live GOAT, not a
-// harness scratch folder. Electron-free and tiny: bench/mainBench.ts reads it synchronously at main.ts's start, before
-// this app has started a host of its own.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 

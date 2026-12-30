@@ -5,17 +5,8 @@ import XCTest
 /// with columns and the page first beside the Settings list, Environments replaces it; otherwise go back.
 @MainActor
 final class AddEnvironmentLeaveTests: XCTestCase {
-    private func appWorkspace() -> WorkspaceViewModel {
-        let navigator = GoatNavigator(registry: GoatDestinationRegistry(), effects: .none, onUnregisteredRoute: { route in
-            XCTFail("Unregistered route \(route.name.rawValue)")
-        })
-        let workspace = WorkspaceViewModel(client: PreviewGoatCoreClient(), identity: .preview, navigator: navigator)
-        GoatAppDestinations.register(into: navigator.registry, workspace: workspace)
-        return workspace
-    }
-
     func testColumnsReplaceTheFinishedPageWithEnvironments() throws {
-        let workspace = appWorkspace()
+        let workspace = registeredAppWorkspace()
         let navigator = workspace.navigator
         navigator.usesColumns = true
         XCTAssertTrue(navigator.canOpen(.settingsEnvironments))
@@ -26,7 +17,7 @@ final class AddEnvironmentLeaveTests: XCTestCase {
     }
 
     func testPhoneAndDeeperStacksGoBack() throws {
-        let workspace = appWorkspace()
+        let workspace = registeredAppWorkspace()
         let navigator = workspace.navigator
         XCTAssertTrue(navigator.openSettings(try XCTUnwrap(GoatRoute.settingsPageRoute(.settingsEnvironmentNew))))
         navigator.leaveSettingsPage(fallback: .settingsEnvironments)

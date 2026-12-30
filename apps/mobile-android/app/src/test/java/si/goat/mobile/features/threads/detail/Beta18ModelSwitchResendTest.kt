@@ -1,5 +1,6 @@
 package si.goat.mobile.features.threads.detail
 
+import si.goat.mobile.testsupport.InMemorySecretStore
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import java.util.concurrent.ConcurrentHashMap
@@ -33,7 +34,6 @@ import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.core.rpc.LiveGoatCoreClientFeedParser
 import si.goat.mobile.core.storage.CutoverPairedMachineRecord
 import si.goat.mobile.core.storage.CutoverPairedMachineStore
-import si.goat.mobile.core.storage.SecureSecretStore
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.features.threads.ComposerModelOption
 import si.goat.mobile.features.threads.ComposerSelection
@@ -62,16 +62,6 @@ class Beta18ModelSwitchResendTest {
             .idleFor(java.time.Duration.ofMillis(16))
     }
 
-    private class InMemorySecretStore : SecureSecretStore {
-        private val data = LinkedHashMap<String, String>()
-        override fun contains(key: String) = key in data
-        override fun getString(key: String) = data[key]
-        override fun putString(key: String, value: String): Boolean {
-            data[key] = value
-            return true
-        }
-        override fun remove(key: String) = data.remove(key) != null
-    }
 
     private fun attachClient(
         bridge: FakeNativeClientBridge,
@@ -124,40 +114,33 @@ class Beta18ModelSwitchResendTest {
         return client to socketId
     }
 
+    private fun claudeAccount(id: String, name: String) = JSONObject()
+        .put("instanceId", id).put("driver", "claude").put("displayName", name)
+        .put("models", JSONArray().apply {
+            for ((slug, label) in listOf("claude-opus-4-6" to "Claude Opus 4.6", "claude-sonnet-4-6" to "Claude Sonnet 4.6")) {
+                put(JSONObject().put("slug", slug).put("name", label))
+            }
+        })
+
+    private fun reasoning(id: String, vararg options: Pair<String, String>) = JSONObject()
+        .put("id", id).put("role", "reasoning").put("type", "select")
+        .put("options", JSONArray(options.map { (value, label) -> JSONObject().put("id", value).put("label", label) }))
+
+    private fun model(slug: String, name: String, vararg descriptors: JSONObject) = JSONObject()
+        .put("slug", slug).put("name", name)
+        .put("capabilities", JSONObject().put("optionDescriptors", JSONArray(descriptors.toList())))
+
+    private fun probed(id: String, driver: String, name: String, vararg models: JSONObject) = JSONObject()
+        .put("instanceId", id).put("driver", driver).put("displayName", name)
+        .put("probe", JSONObject().put("models", JSONArray(models.toList())))
+
     @Test
     fun mode1_sameProviderSwitchWithMultiAccountCatalogAndMissingExplicitPreservesExactInstanceId() {
         val catalog = LiveGoatCoreClientUsageAndCatalog { 1_000L }
-        catalog.handleProvidersFrame(
-            HUB_ENV,
-            JSONObject().put(
-                "providers",
-                JSONArray()
-                    .put(
-                        JSONObject()
-                            .put("instanceId", "claude-work")
-                            .put("driver", "claude")
-                            .put("displayName", "Claude Work")
-                            .put(
-                                "models",
-                                JSONArray()
-                                    .put(JSONObject().put("slug", "claude-opus-4-6").put("name", "Claude Opus 4.6"))
-                                    .put(JSONObject().put("slug", "claude-sonnet-4-6").put("name", "Claude Sonnet 4.6")),
-                            ),
-                    )
-                    .put(
-                        JSONObject()
-                            .put("instanceId", "claude-personal")
-                            .put("driver", "claude")
-                            .put("displayName", "Claude Personal")
-                            .put(
-                                "models",
-                                JSONArray()
-                                    .put(JSONObject().put("slug", "claude-opus-4-6").put("name", "Claude Opus 4.6"))
-                                    .put(JSONObject().put("slug", "claude-sonnet-4-6").put("name", "Claude Sonnet 4.6")),
-                            ),
-                    ),
-            ),
-        )
+        val accounts = JSONArray()
+            .put(claudeAccount("claude-work", "Claude Work"))
+            .put(claudeAccount("claude-personal", "Claude Personal"))
+        catalog.handleProvidersFrame(HUB_ENV, JSONObject().put("providers", accounts))
         val current = ComposerSelection(
             modelId = "claude-opus-4-6",
             modelLabel = "Claude Opus 4.6",
@@ -191,93 +174,15 @@ class Beta18ModelSwitchResendTest {
     @Test
     fun mode2_optionSelectionsSanitizedAgainstTargetOptionDescriptorsAndClearedForNonReasoningModels() {
         val catalog = LiveGoatCoreClientUsageAndCatalog { 1_000L }
-        catalog.handleProvidersFrame(
-            HUB_ENV,
-            JSONObject().put(
-                "providers",
-                JSONArray()
-                    .put(
-                        JSONObject()
-                            .put("instanceId", "codex")
-                            .put("driver", "codex")
-                            .put("displayName", "Codex")
-                            .put(
-                                "probe",
-                                JSONObject().put(
-                                    "models",
-                                    JSONArray().put(
-                                        JSONObject()
-                                            .put("slug", "gpt-5.4")
-                                            .put("name", "GPT-5.4")
-                                            .put(
-                                                "capabilities",
-                                                JSONObject().put(
-                                                    "optionDescriptors",
-                                                    JSONArray().put(
-                                                        JSONObject()
-                                                            .put("id", "reasoningEffort")
-                                                            .put("role", "reasoning")
-                                                            .put("type", "select")
-                                                            .put(
-                                                                "options",
-                                                                JSONArray()
-                                                                    .put(JSONObject().put("id", "high").put("label", "High"))
-                                                                    .put(JSONObject().put("id", "xhigh").put("label", "Extra High")),
-                                                            ),
-                                                    ),
-                                                ),
-                                            ),
-                                    ),
-                                ),
-                            ),
-                    )
-                    .put(
-                        JSONObject()
-                            .put("instanceId", "antigravity")
-                            .put("driver", "antigravity")
-                            .put("displayName", "Antigravity")
-                            .put(
-                                "probe",
-                                JSONObject().put(
-                                    "models",
-                                    JSONArray()
-                                        .put(
-                                            JSONObject()
-                                                .put("slug", "gemini-4-neon")
-                                                .put("name", "Gemini 4 Neon")
-                                                .put(
-                                                    "capabilities",
-                                                    JSONObject().put(
-                                                        "optionDescriptors",
-                                                        JSONArray().put(
-                                                            JSONObject()
-                                                                .put("id", "thought_level")
-                                                                .put("role", "reasoning")
-                                                                .put("type", "select")
-                                                                .put(
-                                                                    "options",
-                                                                    JSONArray()
-                                                                        .put(JSONObject().put("id", "medium").put("label", "Medium"))
-                                                                        .put(JSONObject().put("id", "high").put("label", "High")),
-                                                                ),
-                                                        ),
-                                                    ),
-                                                ),
-                                        )
-                                        .put(
-                                            JSONObject()
-                                                .put("slug", "gemini-fast-no-reasoning")
-                                                .put("name", "Gemini Fast")
-                                                .put(
-                                                    "capabilities",
-                                                    JSONObject().put("optionDescriptors", JSONArray()),
-                                                ),
-                                        ),
-                                ),
-                            ),
-                    ),
-            ),
-        )
+        val providers = JSONArray()
+            .put(probed("codex", "codex", "Codex",
+                model("gpt-5.4", "GPT-5.4", reasoning("reasoningEffort", "high" to "High", "xhigh" to "Extra High")),
+            ))
+            .put(probed("antigravity", "antigravity", "Antigravity",
+                model("gemini-4-neon", "Gemini 4 Neon", reasoning("thought_level", "medium" to "Medium", "high" to "High")),
+                model("gemini-fast-no-reasoning", "Gemini Fast"),
+            ))
+        catalog.handleProvidersFrame(HUB_ENV, JSONObject().put("providers", providers))
 
         val currentCodex = ComposerSelection(
             modelId = "gpt-5.4",
@@ -883,55 +788,17 @@ class Beta18ModelSwitchResendTest {
     @Test
     fun cgateP1_providerEffortsMatchSanitizerAndMultiAccountNeverSilentlySwitchesAccounts() {
         val catalog = LiveGoatCoreClientUsageAndCatalog { 1_000L }
-        catalog.handleProvidersFrame(
-            HUB_ENV,
-            JSONObject().put(
-                "providers",
-                JSONArray()
-                    .put(
-                        JSONObject()
-                            .put("instanceId", "antigravity")
-                            .put("driver", "antigravity")
-                            .put("displayName", "Antigravity")
-                            .put(
-                                "models",
-                                JSONArray()
-                                    .put(
-                                        JSONObject()
-                                            .put("slug", "gemini-4-neon")
-                                            .put("name", "Gemini 4 Neon")
-                                            .put(
-                                                "options",
-                                                JSONArray().put(
-                                                    JSONObject()
-                                                        .put("id", "thought_level")
-                                                        .put("values", JSONArray().put("low").put("high").put("xhigh")),
-                                                ),
-                                            ),
-                                    )
-                                    .put(
-                                        JSONObject()
-                                            .put("slug", "gemini-no-desc")
-                                            .put("name", "Gemini No Desc")
-                                            .put("supportsReasoningEffort", true)
-                                            .put("capabilities", JSONObject().put("optionDescriptors", JSONArray())),
-                                    ),
-                            ),
-                    )
-                    .put(
-                        JSONObject()
-                            .put("instanceId", "claude-work")
-                            .put("driver", "claude")
-                            .put("models", JSONArray().put(JSONObject().put("slug", "claude-opus-4-6"))),
-                    )
-                    .put(
-                        JSONObject()
-                            .put("instanceId", "claude-personal")
-                            .put("driver", "claude")
-                            .put("models", JSONArray().put(JSONObject().put("slug", "claude-sonnet-4-6"))),
-                    ),
-            ),
-        )
+        val providers = JSONArray().put(JSONObject("""
+            {"instanceId":"antigravity","driver":"antigravity","displayName":"Antigravity","models":[
+                {"slug":"gemini-4-neon","name":"Gemini 4 Neon","options":[{"id":"thought_level","values":["low","high","xhigh"]}]},
+                {"slug":"gemini-no-desc","name":"Gemini No Desc","supportsReasoningEffort":true,"capabilities":{"optionDescriptors":[]}}
+            ]}
+        """))
+        for ((account, slug) in listOf("claude-work" to "claude-opus-4-6", "claude-personal" to "claude-sonnet-4-6")) {
+            providers.put(JSONObject().put("instanceId", account).put("driver", "claude")
+                .put("models", JSONArray().put(JSONObject().put("slug", slug))))
+        }
+        catalog.handleProvidersFrame(HUB_ENV, JSONObject().put("providers", providers))
 
         val models = catalog.availableModels(HUB_ENV).associateBy { it.id }
         assertEquals(listOf("Low", "High", "Xhigh"), models["gemini-4-neon"]?.efforts)
@@ -977,21 +844,7 @@ class Beta18ModelSwitchResendTest {
             socketId,
             JSONObject()
                 .put("type", "providers")
-                .put(
-                    "providers",
-                    JSONArray().put(
-                        JSONObject()
-                            .put("instanceId", "claude")
-                            .put("driver", "claude")
-                            .put("displayName", "Claude")
-                            .put(
-                                "models",
-                                JSONArray()
-                                    .put(JSONObject().put("slug", "claude-opus-4-6").put("name", "Claude Opus 4.6"))
-                                    .put(JSONObject().put("slug", "claude-sonnet-4-6").put("name", "Claude Sonnet 4.6")),
-                            ),
-                    ),
-                )
+                .put("providers", JSONArray().put(claudeAccount("claude", "Claude")))
                 .toString(),
         )
         val initialCard = JSONObject()
@@ -1194,19 +1047,10 @@ class Beta18ModelSwitchResendTest {
             socketId,
             JSONObject()
                 .put("type", "providers")
-                .put(
-                    "providers",
-                    JSONArray().put(
-                        JSONObject()
-                            .put("instanceId", "codex-hub")
-                            .put("driver", "codex")
-                            .put("displayName", "Codex Hub")
-                            .put(
-                                "models",
-                                JSONArray().put(JSONObject().put("slug", "claude-sonnet-4-6").put("name", "Hub Shadow")),
-                            ),
-                    ),
-                )
+                .put("providers", JSONArray().put(JSONObject("""
+                    {"instanceId":"codex-hub","driver":"codex","displayName":"Codex Hub",
+                     "models":[{"slug":"claude-sonnet-4-6","name":"Hub Shadow"}]}
+                """)))
                 .toString(),
         )
         bridge.emitInboundFrame(
@@ -1233,44 +1077,9 @@ class Beta18ModelSwitchResendTest {
             JSONObject()
                 .put("type", "providers")
                 .put("machine", JSONObject().put("nodeId", REMOTE_NODE).put("name", REMOTE_NAME))
-                .put(
-                    "providers",
-                    JSONArray().put(
-                        JSONObject()
-                            .put("instanceId", "claude-remote")
-                            .put("driver", "claude")
-                            .put("displayName", "Claude Remote")
-                            .put(
-                                "probe",
-                                JSONObject().put(
-                                    "models",
-                                    JSONArray().put(
-                                        JSONObject()
-                                            .put("slug", "claude-sonnet-4-6")
-                                            .put("name", "Claude Sonnet 4.6")
-                                            .put(
-                                                "capabilities",
-                                                JSONObject().put(
-                                                    "optionDescriptors",
-                                                    JSONArray().put(
-                                                        JSONObject()
-                                                            .put("id", "effort")
-                                                            .put("role", "reasoning")
-                                                            .put("type", "select")
-                                                            .put(
-                                                                "options",
-                                                                JSONArray().put(
-                                                                    JSONObject().put("id", "high").put("label", "High"),
-                                                                ),
-                                                            ),
-                                                    ),
-                                                ),
-                                            ),
-                                    ),
-                                ),
-                            ),
-                    ),
-                )
+                .put("providers", JSONArray().put(probed("claude-remote", "claude", "Claude Remote",
+                    model("claude-sonnet-4-6", "Claude Sonnet 4.6", reasoning("effort", "high" to "High")),
+                )))
                 .toString(),
         )
         runCurrent()

@@ -1,21 +1,14 @@
-//! Batched GitHub watch fingerprints shared by the pull request watch sweep and the linked pull
-//! request refresh (`linked_refresh.rs`). Each target's credential is resolved first, the same
-//! pull request under the same credential is asked once per call, and batches are split by forge
-//! host and credential identity, up to ten pull requests per request.
+//! Watch and linked refresh each deduplicate PRs and batch up to ten per host and credential.
+//! Each asks GitHub on its own schedule but may reuse the other's replies for [REUSE_FOR]. Cache
+//! only completed successes under still-current credentials. Rate limits skip that credential's
+//! remaining batches ([ScopedFingerprint::rate_limited]) while others continue.
 //!
-//! A fingerprint one path fetched is reused by the other path for [REUSE_FOR]: both paths keep
-//! their own due times, and a path's own due read always asks GitHub. Only answers GitHub gave
-//! under a credential that was still current after the request are kept; a rate limit, a refusal,
-//! a failed batch or a cancelled call stores nothing. The upstream version keeps successful fingerprints per
-//! credential for 15 s (`apps/server/src/pullRequest/PullRequestService.ts:141,3802-3823,4818-4832,
-//! 4972-4974` @ e4cf750abd) and batches their aliases per credential
+//! Upstream @ e4cf750abd caches successes for 15 s
+//! (`apps/server/src/pullRequest/PullRequestService.ts:141,3802-3823,4818-4832,4972-4974`),
+//! batches aliases per credential
 //! (`packages/source-control-github/src/server/gitHubGraphQlClient.ts:239-245`,
-//! `GitHubPullRequestApi.ts:1941-1946`).
-//!
-//! A rate limit stops only its own credential: that credential's remaining batches are not sent
-//! and its targets answer [ScopedFingerprint::rate_limited]; other forge hosts and credentials
-//! are still asked. The upstream version reads each host group on its own and pauses only that host
-//! (`apps/server/src/orchestration-v2/PullRequestSyncReactor.ts:821-850` @ e4cf750abd).
+//! `GitHubPullRequestApi.ts:1941-1946`) and pauses per host
+//! (`apps/server/src/orchestration-v2/PullRequestSyncReactor.ts:821-850`).
 use super::super::super::credentials::{CredentialIdentity, CredentialSnapshot, CredentialSource};
 use super::super::super::protocol::{PullRequestWatchFingerprint, WatchFingerprintRead};
 use super::super::{ForgeCredentialSweep, ForgeHost, ForgeHostError};
@@ -106,12 +99,8 @@ pub(crate) struct ResolvedCredential {
     pub(crate) identity: CredentialIdentity,
 }
 
-/// Which credential the host selects now for a forge host and repository, resolved again as a
-/// fresh request would ([ForgeHost::selected_identity]), once per forge host and repository for
-/// one step of a call. The host picks one of several stored credentials for an origin
-/// (`CredentialStore::find_for_origin`), so the selection can move to another credential while
-/// the one an answer was resolved under stays valid; comparing that credential's own source would
-/// miss it.
+/// Resolve [ForgeHost::selected_identity] once per host and repository per step. The store may
+/// select a different account while the original source remains valid.
 #[derive(Default)]
 pub(crate) struct Selection<'a> {
     seen: HashMap<(String, String), Option<CredentialIdentity>>,
@@ -158,9 +147,8 @@ fn plain(answers: Vec<ScopedFingerprint>) -> Result<Vec<WatchFingerprintRead>, F
 }
 
 impl ForgeHost {
-    /// The identity a fresh request for `host` and `repository` runs under now: the credential
-    /// selection resolved again and its snapshot (`pr_write_context` does the same). None when no
-    /// credential applies or it cannot be read.
+    /// Resolve and snapshot the current selection as for a fresh write. Missing or unreadable
+    /// credentials yield None.
     pub(crate) async fn selected_identity(
         &self,
         host: &str,
@@ -174,10 +162,9 @@ impl ForgeHost {
         Some(snapshot.identity().clone())
     }
 
-    /// Read bounded GitHub watch fingerprints under separately verified credential snapshots.
-    /// Other forges answer `NotOffered`; missing aliases, stale credentials and batch errors answer
-    /// `Missing` per PR. A rate limit fails the call once every other credential was asked, so the
-    /// caller pauses its sweep. Every target is asked (nothing is reused).
+    /// Query every GitHub target without reuse under verified snapshots. Other forges return
+    /// `NotOffered`. Absent aliases, stale credentials and batch errors return `Missing` per PR.
+    /// Report rate limits as a call failure after querying other credentials.
     pub async fn pull_request_watch_fingerprints(
         &self,
         targets: &[(PathBuf, goat2_contracts::PullRequestRef)],
@@ -197,9 +184,8 @@ impl ForgeHost {
         )
     }
 
-    /// [Self::pull_request_watch_sweep_fingerprints] as one step of a caller's sweep: each CLI
-    /// login is read once per forge host and account route for as long as `sweep` lives, so a login
-    /// switched in between is seen by the next sweep.
+    /// Like [Self::pull_request_watch_sweep_fingerprints], caching CLI logins per host and
+    /// account route until the next sweep.
     pub async fn pull_request_watch_sweep_fingerprints_with(
         &self,
         targets: &[(PathBuf, goat2_contracts::PullRequestRef)],
@@ -211,9 +197,8 @@ impl ForgeHost {
         )
     }
 
-    /// Each target's fingerprint read, the credential it was resolved under and whether that
-    /// credential hit a rate limit. `asker` reuses the other path's recent answers and records its
-    /// own; `None` neither reuses nor records.
+    /// Return fingerprints with credential and rate-limit status. Only a named asker records
+    /// results and reuses the other path's answers.
     pub(crate) async fn scoped_watch_fingerprints(
         &self,
         targets: &[(PathBuf, goat2_contracts::PullRequestRef)],

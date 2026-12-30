@@ -51,44 +51,7 @@ async fn open_test_host_with(plan_mode_enabled: bool) -> (Host, FakeEngine, temp
     (host, codex, dir)
 }
 
-#[tokio::test]
-async fn raw_peer_settings_redacts_mcp_servers_long_short_and_approval_secrets() {
-    let (host, _codex, dir) = open_test_host().await;
-    const LONG_SECRET: &str = "targetOnlyLongSecret887766";
-    const SHORT_SECRET: &str = "q9z2";
-    const APPROVAL_SECRET: &str = "liveApprovalCanary554433";
-
-    WsHost::command(
-        &host,
-        ClientFrame::SetProviderInstance {
-            req_id: "s1".into(),
-            client_request_id: "s1".into(),
-            create_only: false,
-            machine: None,
-            instance_id: ProviderInstanceId::new("codex-sec"),
-            driver: "codex".into(),
-            acp_agent_id: None,
-            enabled: true,
-            display_name: Some("Sec".into()),
-            config: Default::default(),
-            environment: vec![ProviderEnvironmentPatch {
-                name: "LONG_KEY".into(),
-                value: Some(LONG_SECRET.into()),
-                sensitive: Some(true),
-            }],
-        },
-    )
-    .await
-    .unwrap();
-    // Inject a legacy short secret directly into provider-secrets.json and reload.
-    host.shutdown().await;
-    drop(host);
-    let secrets_path = dir.path().join("provider-secrets.json");
-    let mut on_disk: Value =
-        serde_json::from_str(&std::fs::read_to_string(&secrets_path).unwrap()).unwrap();
-    on_disk["codex-sec"]["LEGACY_SHORT"] = json!(SHORT_SECRET);
-    std::fs::write(&secrets_path, serde_json::to_string(&on_disk).unwrap()).unwrap();
-
+async fn reopen_test_host(dir: &tempfile::TempDir) -> Host {
     let path = dir.path().to_path_buf();
     let opts = HostOptions {
         memory_sample: Duration::from_secs(3600),
@@ -104,6 +67,94 @@ async fn raw_peer_settings_redacts_mcp_servers_long_short_and_approval_secrets()
     )]);
     let host = Host::open_with_factories(opts, Arc::new(store), factories, stall).unwrap();
     host.start(&[]).await.unwrap();
+    host
+}
+
+async fn seed_provider(
+    host: &Host,
+    key: &str,
+    instance: &str,
+    enabled: bool,
+    display_name: &str,
+    environment: Vec<ProviderEnvironmentPatch>,
+) {
+    WsHost::command(
+        host,
+        ClientFrame::SetProviderInstance {
+            req_id: key.into(),
+            client_request_id: key.into(),
+            create_only: false,
+            machine: None,
+            instance_id: ProviderInstanceId::new(instance),
+            driver: "codex".into(),
+            acp_agent_id: None,
+            enabled,
+            display_name: Some(display_name.into()),
+            config: Default::default(),
+            environment,
+        },
+    )
+    .await
+    .unwrap();
+}
+
+async fn seed_sensitive_provider(host: &Host, secret: &str) {
+    seed_provider(
+        host,
+        "s1",
+        "codex-sec",
+        true,
+        "Sec",
+        vec![ProviderEnvironmentPatch {
+            name: "LONG_KEY".into(),
+            value: Some(secret.into()),
+            sensitive: Some(true),
+        }],
+    )
+    .await;
+}
+
+fn reenable_provider(
+    host: &Host,
+    instance: &str,
+    display_name: &str,
+    config: &ProviderConfigPatch,
+) {
+    host.provider_registry()
+        .set_instance(
+            host,
+            crate::providers::ProviderInstance {
+                instance_id: instance.into(),
+                driver: "codex".into(),
+                acp_agent_id: None,
+                enabled: true,
+                display_name: Some(display_name.into()),
+                ..Default::default()
+            },
+            config,
+            &[],
+        )
+        .unwrap();
+}
+
+#[tokio::test]
+async fn raw_peer_settings_redacts_mcp_servers_long_short_and_approval_secrets() {
+    let (host, _codex, dir) = open_test_host().await;
+    const LONG_SECRET: &str = "targetOnlyLongSecret887766";
+    const SHORT_SECRET: &str = "q9z2";
+    const APPROVAL_SECRET: &str = "liveApprovalCanary554433";
+
+    seed_sensitive_provider(&host, LONG_SECRET).await;
+    // Inject a legacy short secret directly into provider-secrets.json and reload.
+    host.shutdown().await;
+    drop(host);
+    let secrets_path = dir.path().join("provider-secrets.json");
+    let mut on_disk: Value =
+        serde_json::from_str(&std::fs::read_to_string(&secrets_path).unwrap()).unwrap();
+    on_disk["codex-sec"]["LEGACY_SHORT"] = json!(SHORT_SECRET);
+    std::fs::write(&secrets_path, serde_json::to_string(&on_disk).unwrap()).unwrap();
+
+    let host = reopen_test_host(&dir).await;
 
     let _approval_guard = host.register_approval_value(APPROVAL_SECRET).unwrap();
 
@@ -199,24 +250,7 @@ async fn peer_patch_provider_atomic_interleaving_preserves_concurrent_rename_ena
  {
     let (host, _codex, _dir) = open_test_host().await;
 
-    WsHost::command(
-        &host,
-        ClientFrame::SetProviderInstance {
-            req_id: "seed-1".into(),
-            client_request_id: "seed-1".into(),
-            create_only: false,
-            machine: None,
-            instance_id: ProviderInstanceId::new("codex-race"),
-            driver: "codex".into(),
-            acp_agent_id: None,
-            enabled: false,
-            display_name: Some("Original".into()),
-            config: Default::default(),
-            environment: Vec::new(),
-        },
-    )
-    .await
-    .unwrap();
+    seed_provider(&host, "seed-1", "codex-race", false, "Original", Vec::new()).await;
 
     // 1. Concurrent rename + enable while command_lock is held.
     let lock = host.command_lock_for_test().lock("test-interleave").await;
@@ -234,21 +268,12 @@ async fn peer_patch_provider_atomic_interleaving_preserves_concurrent_rename_ena
     for _ in 0..8 {
         tokio::task::yield_now().await;
     }
-    host.provider_registry()
-        .set_instance(
-            &host,
-            crate::providers::ProviderInstance {
-                instance_id: "codex-race".into(),
-                driver: "codex".into(),
-                acp_agent_id: None,
-                enabled: true,
-                display_name: Some("Renamed By Person".into()),
-                ..Default::default()
-            },
-            &ProviderConfigPatch::default(),
-            &[],
-        )
-        .unwrap();
+    reenable_provider(
+        &host,
+        "codex-race",
+        "Renamed By Person",
+        &ProviderConfigPatch::default(),
+    );
     drop(lock);
     let patch_res = patch_task.await.unwrap().expect("patch must succeed");
     assert_eq!(
@@ -270,40 +295,24 @@ async fn peer_patch_provider_atomic_interleaving_preserves_concurrent_rename_ena
 
     // 2. Idempotent replay does NOT overwrite a person's subsequent edit, and mismatched
     // args with the same client_request_id fail with idempotency_conflict.
-    let first_disable = execute_peer_patch_provider_instance(
-        &host,
-        "patch-idem-1".into(),
-        ProviderInstanceId::new("codex-race"),
-        Some(false),
-        None,
-    )
-    .await
-    .unwrap();
-    assert_eq!(first_disable["enabled"], false);
-    host.provider_registry()
-        .set_instance(
+    let patch_enabled = |enabled| {
+        execute_peer_patch_provider_instance(
             &host,
-            crate::providers::ProviderInstance {
-                instance_id: "codex-race".into(),
-                driver: "codex".into(),
-                acp_agent_id: None,
-                enabled: true,
-                display_name: Some("Renamed By Person".into()),
-                ..Default::default()
-            },
-            &ProviderConfigPatch::default(),
-            &[],
+            "patch-idem-1".into(),
+            ProviderInstanceId::new("codex-race"),
+            Some(enabled),
+            None,
         )
-        .unwrap();
-    let replay = execute_peer_patch_provider_instance(
+    };
+    let first_disable = patch_enabled(false).await.unwrap();
+    assert_eq!(first_disable["enabled"], false);
+    reenable_provider(
         &host,
-        "patch-idem-1".into(),
-        ProviderInstanceId::new("codex-race"),
-        Some(false),
-        None,
-    )
-    .await
-    .unwrap();
+        "codex-race",
+        "Renamed By Person",
+        &ProviderConfigPatch::default(),
+    );
+    let replay = patch_enabled(false).await.unwrap();
     assert_eq!(replay["enabled"], false);
     assert!(
         host.provider_registry()
@@ -312,15 +321,9 @@ async fn peer_patch_provider_atomic_interleaving_preserves_concurrent_rename_ena
             .enabled,
         "replayed client_request_id must not re-apply old disable over person's later enable"
     );
-    let conflict = execute_peer_patch_provider_instance(
-        &host,
-        "patch-idem-1".into(),
-        ProviderInstanceId::new("codex-race"),
-        Some(true),
-        None,
-    )
-    .await
-    .expect_err("reusing clientRequestId with different args must fail");
+    let conflict = patch_enabled(true)
+        .await
+        .expect_err("reusing clientRequestId with different args must fail");
     assert_eq!(conflict.reason, "idempotency_conflict", "{conflict:?}");
 
     // 3. Concurrent delete while command_lock is held -> MUST return provider_not_found and
@@ -362,70 +365,42 @@ async fn peer_patch_provider_atomic_interleaving_preserves_concurrent_rename_ena
 async fn peer_patch_provider_durable_idempotency_survives_restart_lru_eviction_and_crash_pending() {
     let (host, _codex, dir) = open_test_host().await;
 
-    WsHost::command(
-        &host,
-        ClientFrame::SetProviderInstance {
-            req_id: "seed-dur".into(),
-            client_request_id: "seed-dur".into(),
-            create_only: false,
-            machine: None,
-            instance_id: ProviderInstanceId::new("codex-dur"),
-            driver: "codex".into(),
-            acp_agent_id: None,
-            enabled: true,
-            display_name: Some("Durable".into()),
-            config: Default::default(),
-            environment: Vec::new(),
-        },
-    )
-    .await
-    .unwrap();
+    seed_provider(&host, "seed-dur", "codex-dur", true, "Durable", Vec::new()).await;
 
     // 1. Apply patch disabling codex-dur and setting codeMode=off.
-    let first = execute_peer_patch_provider_instance(
-        &host,
-        "dur-key-1".into(),
-        ProviderInstanceId::new("codex-dur"),
-        Some(false),
-        Some(ProviderCodeMode::Off),
-    )
-    .await
-    .unwrap();
+    async fn patch_durable(
+        host: &Host,
+        key: &str,
+        enabled: bool,
+        mode: Option<ProviderCodeMode>,
+    ) -> Result<Value, CommandError> {
+        execute_peer_patch_provider_instance(
+            host,
+            key.into(),
+            ProviderInstanceId::new("codex-dur"),
+            Some(enabled),
+            mode,
+        )
+        .await
+    }
+    let first = patch_durable(&host, "dur-key-1", false, Some(ProviderCodeMode::Off))
+        .await
+        .unwrap();
     assert_eq!(first["enabled"], false);
     assert_eq!(first["codeMode"], "off");
 
     // Person re-enables codex-dur and changes codeMode back to auto.
     let mut auto_cfg = ProviderConfigPatch::default();
     auto_cfg.0.insert("codeMode".into(), Some("auto".into()));
-    host.provider_registry()
-        .set_instance(
-            &host,
-            crate::providers::ProviderInstance {
-                instance_id: "codex-dur".into(),
-                driver: "codex".into(),
-                acp_agent_id: None,
-                enabled: true,
-                display_name: Some("Durable".into()),
-                ..Default::default()
-            },
-            &auto_cfg,
-            &[],
-        )
-        .unwrap();
+    reenable_provider(&host, "codex-dur", "Durable", &auto_cfg);
 
     // 2. Evict in-memory dedupe (simulating LRU eviction) WITHOUT restarting.
     {
         host.clear_dedupe_for_test();
     }
-    let after_evict = execute_peer_patch_provider_instance(
-        &host,
-        "dur-key-1".into(),
-        ProviderInstanceId::new("codex-dur"),
-        Some(false),
-        Some(ProviderCodeMode::Off),
-    )
-    .await
-    .unwrap();
+    let after_evict = patch_durable(&host, "dur-key-1", false, Some(ProviderCodeMode::Off))
+        .await
+        .unwrap();
     assert_eq!(
         after_evict["enabled"], false,
         "LRU-evicted replay must return original enabled=false"
@@ -447,15 +422,9 @@ async fn peer_patch_provider_durable_idempotency_survives_restart_lru_eviction_a
     {
         host.clear_dedupe_for_test();
     }
-    let conflict_evict = execute_peer_patch_provider_instance(
-        &host,
-        "dur-key-1".into(),
-        ProviderInstanceId::new("codex-dur"),
-        Some(true),
-        Some(ProviderCodeMode::Off),
-    )
-    .await
-    .expect_err("different args on evicted durable key must fail with idempotency_conflict");
+    let conflict_evict = patch_durable(&host, "dur-key-1", true, Some(ProviderCodeMode::Off))
+        .await
+        .expect_err("different args on evicted durable key must fail with idempotency_conflict");
     assert_eq!(
         conflict_evict.reason, "idempotency_conflict",
         "{conflict_evict:?}"
@@ -464,31 +433,11 @@ async fn peer_patch_provider_durable_idempotency_survives_restart_lru_eviction_a
     // 3. Restart the target host completely (fresh process state, same data_dir).
     host.shutdown().await;
     drop(host);
-    let path = dir.path().to_path_buf();
-    let opts = HostOptions {
-        memory_sample: Duration::from_secs(3600),
-        grant_wait: Duration::ZERO,
-        ..HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
-    };
-    let (store, _) = LaneAStore::open(&path).unwrap();
-    let stall = StallRecorder::open(&path).unwrap();
-    let codex2 = FakeEngine::new(FakeScript::default());
-    let factories: BTreeMap<String, Arc<dyn EngineFactory>> = BTreeMap::from([(
-        "codex".to_owned(),
-        Arc::new(codex2) as Arc<dyn EngineFactory>,
-    )]);
-    let host2 = Host::open_with_factories(opts, Arc::new(store), factories, stall).unwrap();
-    host2.start(&[]).await.unwrap();
+    let host2 = reopen_test_host(&dir).await;
 
-    let after_restart = execute_peer_patch_provider_instance(
-        &host2,
-        "dur-key-1".into(),
-        ProviderInstanceId::new("codex-dur"),
-        Some(false),
-        Some(ProviderCodeMode::Off),
-    )
-    .await
-    .unwrap();
+    let after_restart = patch_durable(&host2, "dur-key-1", false, Some(ProviderCodeMode::Off))
+        .await
+        .unwrap();
     assert_eq!(
         after_restart["enabled"], false,
         "post-restart replay must return original enabled=false"
@@ -508,15 +457,9 @@ async fn peer_patch_provider_durable_idempotency_survives_restart_lru_eviction_a
         "post-restart replay must NOT undo person's later codeMode=auto"
     );
 
-    let conflict_restart = execute_peer_patch_provider_instance(
-        &host2,
-        "dur-key-1".into(),
-        ProviderInstanceId::new("codex-dur"),
-        Some(false),
-        None,
-    )
-    .await
-    .expect_err("different args after restart must fail with idempotency_conflict");
+    let conflict_restart = patch_durable(&host2, "dur-key-1", false, None)
+        .await
+        .expect_err("different args after restart must fail with idempotency_conflict");
     assert_eq!(
         conflict_restart.reason, "idempotency_conflict",
         "{conflict_restart:?}"
@@ -540,15 +483,9 @@ async fn peer_patch_provider_durable_idempotency_survives_restart_lru_eviction_a
     .await
     .unwrap();
     assert!(reserved.is_none());
-    let pending_err = execute_peer_patch_provider_instance(
-        &host2,
-        "crash-pending-key".into(),
-        ProviderInstanceId::new("codex-dur"),
-        Some(false),
-        None,
-    )
-    .await
-    .expect_err("retry against pending unfinalized receipt must return unknown_outcome");
+    let pending_err = patch_durable(&host2, "crash-pending-key", false, None)
+        .await
+        .expect_err("retry against pending unfinalized receipt must return unknown_outcome");
     assert_eq!(pending_err.reason, "unknown_outcome", "{pending_err:?}");
     assert!(
         host2
@@ -612,28 +549,7 @@ fn provider_step_keys_are_scoped_per_sending_machine_and_keyed_by_this_hosts_sal
 async fn peer_mcp_patch_keeps_hidden_keys_sends_no_text_and_replays_by_request_key() {
     let (host, _codex, _dir) = open_test_host().await;
     const LONG_SECRET: &str = "targetOnlyLongSecret887766";
-    WsHost::command(
-        &host,
-        ClientFrame::SetProviderInstance {
-            req_id: "s1".into(),
-            client_request_id: "s1".into(),
-            create_only: false,
-            machine: None,
-            instance_id: ProviderInstanceId::new("codex-sec"),
-            driver: "codex".into(),
-            acp_agent_id: None,
-            enabled: true,
-            display_name: Some("Sec".into()),
-            config: Default::default(),
-            environment: vec![ProviderEnvironmentPatch {
-                name: "LONG_KEY".into(),
-                value: Some(LONG_SECRET.into()),
-                sensitive: Some(true),
-            }],
-        },
-    )
-    .await
-    .unwrap();
+    seed_sensitive_provider(&host, LONG_SECRET).await;
     let secret = |value: &str| McpSecretInput::Value {
         value: value.into(),
     };
@@ -755,28 +671,7 @@ async fn peer_mcp_upsert_keeps_what_the_sender_saw_redacted_and_echoes_no_secret
     let (host, _codex, _dir) = open_test_host().await;
     const LONG_SECRET: &str = "targetOnlyLongSecret887766";
     const TYPED_SECRET: &str = "typedAtHomeSecret44556677";
-    WsHost::command(
-        &host,
-        ClientFrame::SetProviderInstance {
-            req_id: "s1".into(),
-            client_request_id: "s1".into(),
-            create_only: false,
-            machine: None,
-            instance_id: ProviderInstanceId::new("codex-sec"),
-            driver: "codex".into(),
-            acp_agent_id: None,
-            enabled: true,
-            display_name: Some("Sec".into()),
-            config: Default::default(),
-            environment: vec![ProviderEnvironmentPatch {
-                name: "LONG_KEY".into(),
-                value: Some(LONG_SECRET.into()),
-                sensitive: Some(true),
-            }],
-        },
-    )
-    .await
-    .unwrap();
+    seed_sensitive_provider(&host, LONG_SECRET).await;
     WsHost::command(
         &host,
         ClientFrame::UpsertMcpServer {
@@ -894,28 +789,7 @@ async fn peer_storage_cleanup_snapshot_filters_target_secrets_and_fails_closed_o
     let (host, _codex, _dir) = open_test_host().await;
     const LONG_SECRET: &str = "targetOnlyCleanupSecret445566";
     const APPROVAL_SECRET: &str = "liveCleanupApproval998877";
-    WsHost::command(
-        &host,
-        ClientFrame::SetProviderInstance {
-            req_id: "s1".into(),
-            client_request_id: "s1".into(),
-            create_only: false,
-            machine: None,
-            instance_id: ProviderInstanceId::new("codex-sec"),
-            driver: "codex".into(),
-            acp_agent_id: None,
-            enabled: true,
-            display_name: Some("Sec".into()),
-            config: Default::default(),
-            environment: vec![ProviderEnvironmentPatch {
-                name: "LONG_KEY".into(),
-                value: Some(LONG_SECRET.into()),
-                sensitive: Some(true),
-            }],
-        },
-    )
-    .await
-    .unwrap();
+    seed_sensitive_provider(&host, LONG_SECRET).await;
     let _approval = host.register_approval_value(APPROVAL_SECRET).unwrap();
     let run = |id: &str,
                number: u64,
@@ -955,16 +829,17 @@ async fn peer_storage_cleanup_snapshot_filters_target_secrets_and_fails_closed_o
         .storage_cleanup()
         .publish(report("run-1"));
 
-    let snapshot = execute_peer_settings_frame(
-        &host,
-        Box::new(ClientFrame::SubscribeStorageCleanup {
-            sub_id: "s".into(),
-            machine: None,
-        }),
-        "node-a",
-    )
-    .await
-    .unwrap();
+    let read_snapshot = || {
+        execute_peer_settings_frame(
+            &host,
+            Box::new(ClientFrame::SubscribeStorageCleanup {
+                sub_id: "s".into(),
+                machine: None,
+            }),
+            "node-a",
+        )
+    };
+    let snapshot = read_snapshot().await.unwrap();
     let text = snapshot.to_string();
     assert!(!text.contains(LONG_SECRET), "{text}");
     assert!(!text.contains(APPROVAL_SECRET), "{text}");
@@ -990,16 +865,7 @@ async fn peer_storage_cleanup_snapshot_filters_target_secrets_and_fails_closed_o
         host.forge_state()
             .storage_cleanup()
             .publish_run(serde_json::from_value(odd).unwrap());
-        let refused = execute_peer_settings_frame(
-            &host,
-            Box::new(ClientFrame::SubscribeStorageCleanup {
-                sub_id: "s".into(),
-                machine: None,
-            }),
-            "node-a",
-        )
-        .await
-        .unwrap_err();
+        let refused = read_snapshot().await.unwrap_err();
         assert_eq!(refused.reason, "internal", "{refused:?}");
         assert!(!refused.message.contains(LONG_SECRET));
         host.forge_state()
@@ -1124,28 +990,7 @@ async fn peer_providers_redact_plan_mode_reason_plan_tier_and_catalog_time() {
     }))
     .unwrap();
     codex.set_probe(Ok(probe));
-    WsHost::command(
-        &host,
-        ClientFrame::SetProviderInstance {
-            req_id: "s1".into(),
-            client_request_id: "s1".into(),
-            create_only: false,
-            machine: None,
-            instance_id: ProviderInstanceId::new("codex-sec"),
-            driver: "codex".into(),
-            acp_agent_id: None,
-            enabled: true,
-            display_name: Some("Sec".into()),
-            config: Default::default(),
-            environment: vec![ProviderEnvironmentPatch {
-                name: "LONG_KEY".into(),
-                value: Some(SECRET.into()),
-                sensitive: Some(true),
-            }],
-        },
-    )
-    .await
-    .unwrap();
+    seed_sensitive_provider(&host, SECRET).await;
     let refresh: ClientFrame = serde_json::from_value(
         json!({"type": "refresh_providers", "reqId": "r1", "clientRequestId": "rp-sec"}),
     )

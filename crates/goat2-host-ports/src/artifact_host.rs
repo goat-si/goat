@@ -17,6 +17,7 @@ use goat2_host_assets::artifact_render::ArtifactRenderService;
 use goat2_host_assets::artifact_snapshot::SnapshotError;
 use goat2_host_engines::providers::Providers;
 use goat2_host_gateway::gateway::artifact_shares::{ArtifactShares, ShareAddress, ShareRefusal};
+use goat2_host_kit::primitives::now_ms;
 use goat2_host_kit::settings::SettingsStore;
 use goat2_host_secrets::approval_values::ApprovalValues;
 use goat2_host_secrets::store::SecretStore;
@@ -26,12 +27,6 @@ use serde_json::Value;
 use crate::api::{ErrorCode, SurfaceResult};
 use crate::core::git_text_context::text_generation_route;
 use crate::core::instructions::extract_reasoning_effort;
-
-fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
-}
 
 /// Opens the store when the switch is on. A store that cannot open (another process owns it, a
 /// newer schema, an I/O error) leaves the host running without it.

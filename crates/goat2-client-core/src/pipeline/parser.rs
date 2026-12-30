@@ -160,7 +160,7 @@ fn parse_thread_card_obj(obj: &Map<String, Value>) -> Option<ParsedShellCard> {
     let subtitle = if silent {
         String::new()
     } else {
-        subtitle.to_owned()
+        crate::internal_delivery::strip_citation_tags(subtitle).into_owned()
     };
     let project_id = non_empty_str(obj.get("projectId")).unwrap_or_default();
     let is_archived = non_empty_str(obj.get("archivedAt")).is_some()

@@ -57,7 +57,7 @@ public enum NewTaskComposerTriggerLogic {
                 title: GoatL10n.sourceText("Computer"),
                 subtitle: computerUnavailableReason ?? GoatL10n.sourceText("See and use apps on this computer for this turn"),
                 symbol: "surface:computer",
-                aliases: ["computer", "computer-use", "computer use", "desktop", "cua", "screen", "apps"],
+                aliases: ["computer", "computer-use", "computer use", "desktop", "cua", "screen", "apps", "컴퓨터"],
                 action: .insert("[Computer](goat-context://v1/capability/capability_computer-use)"),
                 isInactive: computerUnavailable,
                 isInert: computerUnavailable
@@ -68,7 +68,7 @@ public enum NewTaskComposerTriggerLogic {
                 title: GoatL10n.sourceText("Browser"),
                 subtitle: GoatL10n.sourceText("Use the built-in browser for this turn"),
                 symbol: "surface:browser",
-                aliases: ["browser", "web", "preview"],
+                aliases: ["browser", "web", "preview", "브라우저"],
                 action: .insert("[Browser](goat-context://v1/capability/capability_browser)")
             ),
             ComposerTriggerCandidate(
@@ -77,7 +77,7 @@ public enum NewTaskComposerTriggerLogic {
                 title: GoatL10n.sourceText("Phone"),
                 subtitle: GoatL10n.sourceText("See and operate a connected device or simulator for this turn"),
                 symbol: "surface:phone",
-                aliases: ["phone", "phone-use", "device", "ios", "android", "simulator", "emulator", "mobile"],
+                aliases: ["phone", "phone-use", "device", "ios", "android", "simulator", "emulator", "mobile", "폰", "휴대폰"],
                 action: .insert("[Phone](goat-context://v1/capability/capability_phone)")
             ),
         ]
@@ -94,14 +94,10 @@ public enum NewTaskComposerTriggerLogic {
     }
 
     public static func appCandidates(_ apps: [NewTaskMentionApp]) -> [ComposerTriggerCandidate] {
-        let allowed = CharacterSet.urlPathAllowed.subtracting(CharacterSet(charactersIn: "()"))
         return apps.flatMap { app -> [ComposerTriggerCandidate] in
             let bundle = app.bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !bundle.isEmpty else { return [] }
             let label = app.name.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty ?? bundle
-            let safeLabel = label.replacingOccurrences(of: "[", with: "(").replacingOccurrences(of: "]", with: ")")
-                .replacingOccurrences(of: "`", with: "'")
-            let encoded = bundle.addingPercentEncoding(withAllowedCharacters: allowed) ?? bundle
+            guard let link = composerSerializeAppLink(name: ComposerMentionSource.linkLabel(label), appId: bundle) else { return [] }
             var aliases = [bundle]
             for alias in app.aliases {
                 let trimmed = alias.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -116,7 +112,7 @@ public enum NewTaskComposerTriggerLogic {
                 subtitle: bundle == label ? nil : bundle,
                 symbol: "desktopcomputer",
                 aliases: aliases,
-                action: .insert("[\(safeLabel)](goat-context://v1/app/\(encoded))")
+                action: .insert(link)
             )] + ComposerMentionSource.windowCandidates(appName: label, bundleID: bundle, windows: app.windows)
         }
     }

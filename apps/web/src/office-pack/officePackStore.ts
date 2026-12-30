@@ -1,6 +1,3 @@
-// Downloads, checks and keeps the files of an Office viewer pack. Runs in officePack.worker.ts. Storage and network come from
-// the caller, so every failure here has a test without a browser.
-//
 // A file is trusted only for its SHA-256, which the signed app pins (office-packs.lock.json). It is checked after the download
 // and again each time an engine reads it (officePackFiles.ts), so what is on disk is never trusted for being there.
 
@@ -31,7 +28,6 @@ export class OfficePackError extends Error {
 
 export interface OfficePackStorage {
   names(): Promise<readonly string[]>;
-  /** The stored file, or undefined when there is none. */
   read(name: string): Promise<Blob | undefined>;
   /** Replaces the file's content from `offset` on. Rejects when the disk is full. */
   write(name: string, offset: number, bytes: Uint8Array): Promise<void>;
@@ -68,7 +64,6 @@ async function sha256Hex(bytes: Uint8Array<ArrayBuffer>): Promise<string> {
   return Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
-/** The file's bytes when they are exactly the pinned ones. */
 export async function verifiedPackBytes(file: OfficePackFileSpec, blob: Blob): Promise<Uint8Array<ArrayBuffer> | undefined> {
   if (blob.size !== file.bytes) return undefined;
   const bytes = new Uint8Array(await blob.arrayBuffer());
@@ -268,10 +263,7 @@ export async function officePackProgress(
   return { receivedBytes, totalBytes };
 }
 
-/**
- * Answers every file of a pack, downloading the ones that are missing. `keep` holds the content hashes of all packs of this app
- * version: once the pack is complete, anything else in the folder belongs to an older version and is removed.
- */
+// Only after the entire pack is available can we prune files outside this app version's set of hashes.
 export async function ensureOfficePack(
   files: readonly OfficePackFileSpec[],
   keep: ReadonlySet<string>,

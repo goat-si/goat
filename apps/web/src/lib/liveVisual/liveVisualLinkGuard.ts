@@ -74,11 +74,8 @@ export function formatFollowUpConfirmMessage(
   return `${header}\n\n${prompt.trim()}`;
 }
 
-/**
- * Requires an explicit host-side user confirmation before opening an external link requested
- * from an untrusted sandboxed visual iframe (defeats borrowed user activation where frame
- * scripts piggyback on transient `navigator.userActivation.isActive`). Fails closed.
- */
+/** Sandboxed frames can borrow transient user activation. Require explicit host confirmation
+ * before opening external links and fail closed if confirmation is unavailable. */
 export async function confirmLiveVisualExternalLink(
   safeHref: string,
   promptTitle: string,
@@ -101,11 +98,8 @@ type LiveVisualThemedConfirmRequester = (
   options?: ConfirmDialogOptions,
 ) => Promise<boolean> | undefined;
 
-/**
- * Requires an explicit themed host-side user confirmation showing the exact follow-up prompt
- * before sending a `goat/follow-up` message from an untrusted live-html iframe. Never falls back
- * to `window.confirm`; fails closed when no themed ConfirmDialogHost is mounted.
- */
+/** Show the exact follow-up prompt in the host's themed dialog before sending.
+ * Without ConfirmDialogHost, refuse the request even if window.confirm is available. */
 export async function confirmLiveVisualFollowUp(
   prompt: string,
   promptTitle: string,

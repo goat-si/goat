@@ -19,9 +19,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use goat2_contracts::{
-    ContentStreamKind, EngineItemLocator, InputId, ItemId, ProviderFailureClass, ProviderGoal,
-    ProviderInstanceId, RequestKind, ThreadId, ThreadTokenUsageSnapshot, TurnItem, TurnItemBody,
-    TurnItemStatus,
+    ContentStreamKind, EngineItemLocator, InputId, ItemId, ProviderGoal, ProviderInstanceId,
+    RequestKind, ThreadId, ThreadTokenUsageSnapshot, TurnItem, TurnItemStatus,
 };
 use goat2_engine_api::{EngineEvent, SteerStatus, TurnOutcome};
 use goat2_engine_sdk::event_redaction::{EngineEventRedactor, EngineRedaction};
@@ -218,7 +217,10 @@ impl EventSink {
         }
         for scrubbed in state.redactor.apply(event) {
             Self::observe(&mut state, &scrubbed);
-            let limited = usage_limited(&scrubbed);
+            let limited = goat2_engine_sdk::usage_limited_event(
+                &scrubbed,
+                crate::common::failures::parse_explicit_reset_at,
+            );
             let _ = self.tx.send(scrubbed);
             if let Some(limited) = limited {
                 let _ = self.tx.send(limited);
@@ -313,29 +315,6 @@ impl EventSink {
                 }
             },
         }
-    }
-}
-
-/// The usage-limit event an Error item of class usage-limit implies (translator.rs).
-fn usage_limited(event: &EngineEvent) -> Option<EngineEvent> {
-    let EngineEvent::ItemCompleted { turn_id, item, .. } = event else {
-        return None;
-    };
-    match &item.body {
-        TurnItemBody::Error { failure, .. }
-            if failure.class == ProviderFailureClass::UsageLimit =>
-        {
-            Some(EngineEvent::UsageLimited {
-                turn_id: Some(turn_id.clone()),
-                message: failure.message.clone(),
-                reset_at: failure
-                    .reset_at
-                    .as_ref()
-                    .and_then(Option::as_deref)
-                    .and_then(crate::common::failures::parse_explicit_reset_at),
-            })
-        }
-        _ => None,
     }
 }
 

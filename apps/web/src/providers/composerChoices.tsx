@@ -1,6 +1,3 @@
-// Shared pieces of composer controls v23 (Wave 5E): the choice list used by the speed and options sub-cards and the
-// picker footer dropdowns (one row per choice: optional glyph, 13px title, 12px description, a check on the chosen one),
-// the footer dropdown itself, the circular Persistent (∞) button and the short effort labels the vertical fader shows.
 import { useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { useWebT } from "../i18n/index.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
@@ -33,7 +30,6 @@ export function ChoiceList({ label, choices, index, disabled = false, heading, o
   readonly choices: ReadonlyArray<ChoiceRow>;
   readonly index: number;
   readonly disabled?: boolean;
-  /** A small muted heading above the rows (the options sub-card names each option). */
   readonly heading?: string | undefined;
   /** Called with a choice other than the chosen one. */
   readonly onPick: (key: string) => void;
@@ -58,15 +54,9 @@ export function ChoiceList({ label, choices, index, disabled = false, heading, o
   );
 }
 
-/**
- * A footer dropdown in the model picker's 36px footer: the chosen value and a caret; the choice list floats above it.
- * Escape and a pick close it and return focus to the button; focus leaving it closes it too.
- */
 export function FooterDropdown({ id, label, value, glyph, choices, index, align, on, onPick, kind }: {
   readonly id: string;
-  /** The option's name (the menu's accessible name). */
   readonly label: string;
-  /** The shown value ("Fast", "1M"). */
   readonly value: string;
   readonly glyph?: ReactNode;
   readonly choices: ReadonlyArray<ChoiceRow>;
@@ -119,7 +109,6 @@ export function PersistentButton({ choice, size }: { choice: PersistenceChoice; 
   );
 }
 
-/** The fader's compact level label: the long step names shorten, everything else is the translated step name. */
 export function shortEffortLabel(step: EffortStep | undefined, t: ReturnType<typeof useWebT>): string {
   if (!step) return "";
   switch (step.id === ULTRACODE_STEP ? "ultracode" : step.id.toLowerCase()) {

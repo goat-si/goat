@@ -208,6 +208,18 @@ public struct SettingsMachineDetailPage: View {
                 if model.showsCloudAgents { await cloudAgents?.load() }
             }
         }
+        .onReceive(
+            NotificationCenter.default.publisher(for: .goatLiveWorkspaceDidChange)
+                .throttle(for: .milliseconds(250), scheduler: DispatchQueue.main, latest: true)
+        ) { _ in
+            Task { await model.refreshHostStateIfChanged() }
+        }
+        .onReceive(
+            NotificationCenter.default.publisher(for: .goatMachineDeviceOverridesDidChange)
+                .receive(on: DispatchQueue.main)
+        ) { _ in
+            model.syncOverridesFromStore()
+        }
         .task(id: model.providerConnected) {
             await model.load()
             // After a reconnect the open page shows what the computer says now.

@@ -1,0 +1,14 @@
+[
+  {"name": "a stack repeats a child id", "code": "duplicate_node_id", "root": {"type": "stack", "id": "s", "children": [{"type": "divider", "id": "a"}, {"type": "divider", "id": "b"}, {"type": "divider", "id": "a"}]}},
+  {"name": "a grid repeats a child id", "code": "duplicate_node_id", "root": {"type": "grid", "id": "g", "columns": 2, "children": [{"type": "divider", "id": "a"}, {"type": "divider", "id": "a"}]}},
+  {"name": "a section repeats a child id", "code": "duplicate_node_id", "root": {"type": "section", "id": "s", "title": "S", "children": [{"type": "divider", "id": "a"}, {"type": "divider", "id": "a"}]}},
+  {"name": "one tab repeats a child id", "code": "duplicate_node_id", "root": {"type": "tabs", "id": "t", "tabs": [{"id": "one", "label": "T", "children": [{"type": "divider", "id": "a"}, {"type": "divider", "id": "a"}]}]}},
+  {"name": "tabs repeat a tab id", "code": "duplicate_tab_id", "root": {"type": "tabs", "id": "t", "tabs": [{"id": "one", "label": "T", "children": []}, {"id": "one", "label": "T", "children": []}]}},
+  {"name": "a table repeats a column key", "code": "duplicate_column_key", "root": {"type": "table", "id": "t", "columns": [{"key": "k", "label": "A"}, {"key": "k", "label": "B"}], "rows": []}},
+  {"name": "a blocked table caption is refused before a repeated column key", "code": "egress_or_script_blocked", "root": {"type": "table", "id": "t", "caption": "https://evil.example", "columns": [{"key": "k", "label": "A"}, {"key": "k", "label": "B"}], "rows": []}},
+  {"name": "a select repeats an option value", "code": "duplicate_option_value", "root": {"type": "select", "id": "s", "label": "S", "stateKey": "k", "options": [{"value": "v", "label": "L"}, {"value": "v", "label": "L"}]}},
+  {"name": "a radio group repeats an option value", "code": "duplicate_option_value", "root": {"type": "radio_group", "id": "r", "label": "R", "stateKey": "k", "options": [{"value": "v", "label": "L"}, {"value": "v", "label": "L"}]}},
+  {"name": "two tabs hold the same child id", "code": null, "root": {"type": "tabs", "id": "t", "tabs": [{"id": "one", "label": "T", "children": [{"type": "divider", "id": "a"}]}, {"id": "two", "label": "T", "children": [{"type": "divider", "id": "a"}]}]}},
+  {"name": "a child has the id of its parent", "code": null, "root": {"type": "stack", "id": "a", "children": [{"type": "divider", "id": "a"}]}},
+  {"name": "values that differ in case or spaces", "code": null, "root": {"type": "select", "id": "s", "label": "S", "stateKey": "k", "options": [{"value": "v", "label": "L"}, {"value": "V", "label": "L"}, {"value": "v ", "label": "L"}]}}
+]

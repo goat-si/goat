@@ -4,10 +4,7 @@ export interface TrayActionRenderer<A> {
   readonly send: (channel: string, action: A) => void;
 }
 
-/**
- * Holds the latest tray action until a renderer that listens for it is known. A renderer counts
- * once it publishes a menu, which it does only after subscribing.
- */
+// Publishing a menu proves that the renderer has already subscribed to tray actions.
 export function createTrayPicks<A, R extends TrayActionRenderer<A>>(channel: string, onGone: (fallback: R | null) => void = () => {}) {
   let renderer: R | null = null;
   const publishers = new Set<R>();
@@ -22,7 +19,6 @@ export function createTrayPicks<A, R extends TrayActionRenderer<A>>(channel: str
       pending = action;
       deliver();
     },
-    /** Delivers now to the listening renderer; returns false when no live renderer is listening. */
     send: (action: A): boolean => {
       if (renderer === null || renderer.isDestroyed()) return false;
       renderer.send(channel, action);
@@ -34,7 +30,6 @@ export function createTrayPicks<A, R extends TrayActionRenderer<A>>(channel: str
       renderer = next;
       deliver();
     },
-    /** Returns whether `gone` was the listening renderer. */
     gone: (gone: R) => {
       publishers.delete(gone);
       if (renderer !== gone) return false;
@@ -51,22 +46,11 @@ export interface TrayActionDispatcher<A> {
   readonly send: (action: A) => boolean;
 }
 
-/**
- * Whether a tray action navigates/focuses the desktop window.
- * Passive/background actions like `stop-all-computer-use` must never steal window focus or
- * queue for stale replay after a window later opens.
- */
+// An emergency stop must neither steal focus nor replay when a window opens later.
 export function trayActionActivatesWindow<A extends { readonly kind: string }>(action: A): boolean {
   return action.kind !== 'stop-all-computer-use';
 }
 
-/**
- * Routes a tray action through `picks`: navigational actions reveal/create the window and queue
- * via `pick`, while passive actions like `stop-all-computer-use` deliver immediately via `send`
- * without activating or stealing focus from other apps. When no live renderer is listening
- * (e.g. main window closed/destroyed), `onUndeliveredPassive` runs directly in the main process
- * so emergency stops are never silently dropped.
- */
 export function dispatchTrayAction<A extends { readonly kind: string }>(
   action: A,
   picks: TrayActionDispatcher<A>,

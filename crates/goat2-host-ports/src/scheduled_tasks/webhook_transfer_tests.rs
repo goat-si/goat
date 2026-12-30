@@ -121,20 +121,24 @@ fn snapshot_round_trip_import_activation_and_source_retire() {
     );
 }
 
+fn snapshot_for(task: TaskRecord) -> WebhookTaskSnapshot {
+    WebhookTaskSnapshot {
+        task,
+        admissions: vec![],
+        deliveries: vec![],
+        capture_armed_at_ms: None,
+        routing: None,
+        applied_secret_rotation: None,
+    }
+}
+
 #[test]
 fn import_refuses_collision_and_gate_scripts_without_writing() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path().join("target");
     let mut target = store(&dir);
     target.insert_task(&task("hook", 999)).unwrap();
-    let snapshot = WebhookTaskSnapshot {
-        task: task("hook", 100),
-        admissions: vec![],
-        deliveries: vec![],
-        capture_armed_at_ms: None,
-        routing: None,
-        applied_secret_rotation: None,
-    };
+    let snapshot = snapshot_for(task("hook", 100));
     assert!(matches!(
         import_webhook_task(&dir, &snapshot, "transfer-1"),
         Err(ScheduleError::Conflict(_))
@@ -150,14 +154,7 @@ fn import_refuses_collision_and_gate_scripts_without_writing() {
 
     let mut gated = task("gated", 100);
     gated.gate_script = Some("exit 0".into());
-    let snapshot = WebhookTaskSnapshot {
-        task: gated,
-        admissions: vec![],
-        deliveries: vec![],
-        capture_armed_at_ms: None,
-        routing: None,
-        applied_secret_rotation: None,
-    };
+    let snapshot = snapshot_for(gated);
     assert!(matches!(
         import_webhook_task(&dir, &snapshot, "transfer-1"),
         Err(ScheduleError::PermissionDenied(_))
@@ -170,14 +167,7 @@ fn rollback_deletes_only_the_imported_generation() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path().join("target");
     let _target = store(&dir);
-    let snapshot = WebhookTaskSnapshot {
-        task: task("hook", 100),
-        admissions: vec![],
-        deliveries: vec![],
-        capture_armed_at_ms: None,
-        routing: None,
-        applied_secret_rotation: None,
-    };
+    let snapshot = snapshot_for(task("hook", 100));
     import_webhook_task(&dir, &snapshot, "transfer-1").unwrap();
     rollback_imported_webhook_task(&dir, "hook", 999, "transfer-1").unwrap();
     assert!(snapshot_webhook_task(&dir, "hook").unwrap().is_some());
@@ -324,14 +314,7 @@ fn an_import_is_held_until_activation_hands_it_to_the_owner() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path().join("target");
     let mut tasks = store(&dir);
-    let snapshot = WebhookTaskSnapshot {
-        task: task("hook", 100),
-        admissions: vec![],
-        deliveries: vec![],
-        capture_armed_at_ms: None,
-        routing: None,
-        applied_secret_rotation: None,
-    };
+    let snapshot = snapshot_for(task("hook", 100));
     import_webhook_task(&dir, &snapshot, "transfer-1").unwrap();
     assert_eq!(
         webhook_task_transfer_lock(&dir, "hook").unwrap(),
@@ -370,14 +353,8 @@ fn a_stale_rollback_never_deletes_a_newer_import() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path().join("target");
     let _target = store(&dir);
-    let snapshot = WebhookTaskSnapshot {
-        task: task("hook", 100),
-        admissions: vec![],
-        deliveries: vec![delivery("delivery-1", "hook")],
-        capture_armed_at_ms: None,
-        routing: None,
-        applied_secret_rotation: None,
-    };
+    let mut snapshot = snapshot_for(task("hook", 100));
+    snapshot.deliveries.push(delivery("delivery-1", "hook"));
     import_webhook_task(&dir, &snapshot, "transfer-1").unwrap();
     rollback_imported_webhook_task(&dir, "hook", 100, "transfer-1").unwrap();
     import_webhook_task(&dir, &snapshot, "transfer-2").unwrap();
@@ -499,14 +476,8 @@ fn an_invalid_webhook_routing_is_never_imported() {
         (unbound, post_with_semantic_filter()),
         (task("hook", 100), StoredWebhookRouting::default()),
     ] {
-        let snapshot = WebhookTaskSnapshot {
-            task,
-            admissions: vec![],
-            deliveries: vec![],
-            capture_armed_at_ms: None,
-            routing: Some(routing),
-            applied_secret_rotation: None,
-        };
+        let mut snapshot = snapshot_for(task);
+        snapshot.routing = Some(routing);
         assert!(snapshot.validate().is_err());
         assert!(import_webhook_task(&dir, &snapshot, "transfer-1").is_err());
         assert!(snapshot_webhook_task(&dir, "hook").unwrap().is_none());

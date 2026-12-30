@@ -1,7 +1,5 @@
-// GOAT Artifacts P1-D: a live visual as a standalone HTML document for "Save as artifact". The fragment is put into the
-// same live-visual shell the chat draws it in (kit CSS, theme tokens, the bootstrap that runs its scripts), applied once
-// as a final patch when the page loads, with the chart runtime when the fragment uses it. The artifact render route
-// serves it under the Visualize sandbox CSP, as the chat's frame does.
+// Saved artifacts reuse the chat shell and Visualize sandbox CSP. Apply the fragment once
+// as a final patch on load, including the chart runtime only when needed.
 import type { HtmlRenderTheme } from "@goat2/client/html-render";
 import { buildLiveVisualShellHtml } from "~/lib/liveVisual/liveVisualShellDocument";
 

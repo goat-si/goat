@@ -1,8 +1,4 @@
-//! `relay ls`: each relay with its uplink state from the running node (and the source of a relay recovery added),
-//! or the configured relays with `daemon not running`.
-//!
-//! Owner: lane P2-C (links). Ports `pen/internal/cli/relaycmd.go:159-187` (`runRelayLs`). Go falls back to
-//! config.json on any error of its call; goat2-pen-rust refuses a Go daemon instead (exit 1), as its `ls` does.
+//! List uplinks or fall back to config.json offline. Refuse a Go daemon even if config exists.
 
 use super::super::common::{Dialed, answer_error, dial_checked};
 use super::Io;

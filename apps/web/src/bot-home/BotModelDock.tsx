@@ -1,11 +1,6 @@
 import { botCanSend, botSendTarget } from "./poolMainBot.ts";
-// S5c-C2 (Clean-Slate Bot PRD v3 §2.4 B1-B3): the inline dock above a bot's composer when its model cannot run or its
-// machine is away, and the caption under a reply saying what it ran on. Wire facts come from S5c-C1b only
-// (run.finished.modelUnavailable with its resend hold, CommandError.details on a refused send, run.accepted.actualExecution,
-// host_status.botModelPolicy); a host without the policy sends none of them and nothing shows. The dock names one cause
-// with one action, never sends the draft by itself (B2: checking and an offline machine hold it in the box), and a
-// one-reply model goes out as send_input.modelOverride with a new clientRequestId: the bot's profile and its thread's
-// model are never changed here.
+// Hosts without botModelPolicy show no dock. Keep drafts pending until explicit send and use a fresh
+// clientRequestId for a one-reply modelOverride so the bot and thread defaults stay intact.
 import { useState, type ReactNode } from "react";
 import {
   botApprovedFallbacks,
@@ -60,7 +55,6 @@ const providerName = (entries: ReadonlyArray<ServerProviderEntry> | null, instan
 const modelName = (entries: ReadonlyArray<ServerProviderEntry> | null, s: ModelSelection): string =>
   entries?.find((e) => e.instanceId === s.instanceId)?.probe.models.find((m) => m.slug === s.model)?.name?.trim() || s.model;
 
-/** A refusal and where it came from: a refused send still in the outbox, or a run held behind its resend request. */
 type RefusalSource =
   | { readonly kind: "outbox"; readonly entry: OutboxEntry; readonly unavailable: PolicyModelUnavailable }
   | {
@@ -77,7 +71,6 @@ export interface BotModelDockArgs {
   /** This bot's outbox entries (BotChat's filtered list). */
   readonly outbox: ReadonlyArray<OutboxEntry>;
   readonly locale: WebLocale;
-  /** The send mode a new message to this bot takes now. */
   readonly mode: InputModeKnown;
   readonly onOpenModelPicker: () => void;
   readonly onOpenBotSettings?: (() => void) | undefined;
@@ -85,7 +78,6 @@ export interface BotModelDockArgs {
 }
 
 export interface BotModelDockState {
-  /** The dock above the composer, or null when nothing is wrong. */
   readonly element: ReactNode;
   /** True while the composer must keep its draft (checking, or the bot's machine is offline). */
   readonly holdsDraft: boolean;

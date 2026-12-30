@@ -12,7 +12,6 @@ import {
   type PreviewFrameEvent,
   type PreviewFrameSurface,
 } from "@goat2/contracts-rs";
-import type { PreviewSessionFrameEvent } from "@goat2/contracts";
 import type { HostClient } from "../host/client.ts";
 import { hostAuthToken, hostHttpBase } from "../host/hostHttpBase.ts";
 import { createControlMediaStreamClient } from "./controlMediaStream.ts";
@@ -101,11 +100,6 @@ export function useHostConnectionEpoch(client: HostClient | null): string {
   );
 }
 
-/** Subscribes to live frames only while the session card is visible. */
-export interface LivePictureSource {
-  subscribe(environmentId: string, sessionId: string, onEvent: (event: PreviewSessionFrameEvent) => void): () => void;
-}
-
 /** Whether the document is visible; a backgrounded or minimized window streams nothing (v1 PreviewSessionThumbnail.tsx:28-36). */
 export { useDocumentVisible } from "../hooks/useDocumentVisible.ts";
 
@@ -120,12 +114,8 @@ export interface LivePreviewTarget {
   readonly target?: string | undefined;
 }
 
-/**
- * Streams live desktop frames for one visible card over `HostClient.subscribePreviewFrames`,
- * at v1's cadence (480px max width, 500ms minimum interval). Unsubscribes immediately when
- * hidden, stopped, or unmounted so capture stops on the host, and resets the live event
- * whenever the subscription target or watching state changes.
- */
+// Stop host capture as soon as the card hides, stops or unmounts. Reset the frame when
+// the target or watching state changes to avoid showing a previous subscription's pixels.
 const EMPTY_FRAME_STATE: {
   readonly client: HostClient | null;
   readonly subKey: string | null;
@@ -295,10 +285,7 @@ export function useLiveDesktopFrame(
 
 export type LiveDesktopFrame = Extract<PreviewFrameEvent, { type: "frame" }>;
 
-/**
- * Extracts a numeric desktop window id from a cursor `targetId` (e.g. `"window:42"`, `"win:42"`, or `"42"`).
- * Returns `null` when the target id does not encode a numeric window identifier.
- */
+/** Accept bare window ids and the window or win prefixes used by cursor targets. */
 export function extractWindowIdFromTargetId(targetId: string | null | undefined): number | null {
   if (typeof targetId !== "string") return null;
   const trimmed = targetId.trim();
@@ -309,28 +296,17 @@ export function extractWindowIdFromTargetId(targetId: string | null | undefined)
   return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
 }
 
-/**
- * Minor negative client-vs-host clock skew tolerance (in ms) when comparing browser-observed
- * cursor timestamps against host `frame.capturedAt`.
- */
+/** Browser observation time can trail the host's frame timestamp. */
 export const CURSOR_CLOCK_SKEW_TOLERANCE_MS = 250;
 
-/** Whether a cursor phase represents an active (visible) cursor rather than hidden/yielded. */
 export function isActiveCursorPhase(
   phase: AgentCursorSnapshot["phase"] | null | undefined,
 ): boolean {
   return phase !== undefined && phase !== null && phase !== "hidden" && phase !== "yielded";
 }
 
-/**
- * Freshness gate for pairing an unpaired fallback cursor with a captured frame:
- * - Rejects `hidden` / `yielded` phases explicitly.
- * - Keeps stationary active cursors visible across consecutive frames while phase is active
- *   (not `hidden`/`yielded`), instead of dropping them when `frame.capturedAt` advances.
- * - When evaluating raw client-vs-host timestamps without an active phase, tolerates minor
- *   negative client-vs-host clock skew (`CURSOR_CLOCK_SKEW_TOLERANCE_MS`, 250ms) rather than
- *   enforcing a strict `cursorAt >= capturedAt` browser-vs-host wall-clock check.
- */
+// Active cursors can stay still across many frames. Reject hidden or yielded cursors and
+// allow for client/host clock skew when only timestamps are available.
 export function isCursorFreshForFrame(
   cursorAt: number | null | undefined,
   capturedAt: number | null | undefined,
@@ -362,13 +338,8 @@ export function isCursorFreshForFrame(
   return true;
 }
 
-/**
- * Pairs a live desktop preview frame with its authoritative agent cursor snapshot:
- * 1. Prefer host-paired `frame.cursorState` (or synthesized legacy `frame.cursor`) captured at `capturedAt`.
- * 2. Otherwise fall back to the live cursor stream while active (tolerating minor negative
- *    client-vs-host skew and keeping stationary active cursors visible across consecutive frames)
- *    and matching `frame.windowId` (enabling accurate multi-card desktop live frames without a single-card cap).
- */
+// Prefer the cursor captured with the frame, including legacy frame.cursor. Check window ids
+// before using a live cursor so it cannot jump between cards with different window ids.
 export function pairLiveFrameCursor(input: {
   readonly frame: LiveDesktopFrame | null;
   readonly fallbackCursor: AgentCursorSnapshot | null;
@@ -430,11 +401,7 @@ export function pairLiveFrameCursor(input: {
   return allowUnscopedFallback ? fallbackCursor : null;
 }
 
-/**
- * Tracks when the latest live cursor snapshot reference was first observed (via effect, zero render-time mutation).
- * Paired with `isCursorFreshForFrame`, minor negative client-vs-host clock skew is tolerated and
- * stationary active cursors remain visible across consecutive frames until hidden or yielded.
- */
+/** Record first observation after commit so render stays pure. */
 export function useObservedCursorTimestamp(snapshot: AgentCursorSnapshot | null): number | null {
   const [tracked, setTracked] = useState<{
     readonly snapshot: AgentCursorSnapshot | null;
@@ -494,7 +461,9 @@ function getLiveViewBucket(client: HostClient): LiveViewControlBucket {
             created.states.set(controlKey, control);
             notifyLiveViewBucket(created);
           });
-          created.offConn = client.subscribe(() => {
+          const subscribeConn =
+            typeof client.subscribeConnection === "function" ? client.subscribeConnection : client.subscribe;
+          created.offConn = subscribeConn(() => {
             const epoch = typeof client.getPreviewDisconnectEpoch === "function" ? client.getPreviewDisconnectEpoch() : 0;
             const open = client.getSnapshot().connection === "open";
             if (!open || epoch !== created.lastEpoch) {
@@ -527,11 +496,7 @@ function notifyLiveViewBucket(bucket: LiveViewControlBucket): void {
   for (const listener of bucket.listeners) listener();
 }
 
-/**
- * Drops cached `live_view_control_changed` state for one `(threadId, surface, tabId)` target
- * (for example when a remote preview stream unmounts on tab switch or `live_view_input` receives
- * `not_in_control`) so stale `"Controlling"` banners recover immediately.
- */
+/** Clear stale control banners on tab switches and not_in_control replies. */
 export function clearLiveViewControl(
   client: HostClient | null,
   target: LiveViewControlTarget | null,
@@ -555,10 +520,7 @@ export function clearLiveViewControl(
   if (removed) notifyLiveViewBucket(bucket);
 }
 
-/**
- * External-store subscription to authoritative `live_view_control_changed` updates for one
- * `(threadId, surface, tabId)` target (0 useEffect hooks; resets cleanly on WS disconnect).
- */
+/** Track host control for one thread, surface and tab until WebSocket disconnect. */
 export function useLiveViewControl(
   client: HostClient | null,
   target: LiveViewControlTarget | null,
@@ -821,11 +783,7 @@ function createDeviceFrameSubscriber(
   return (listener) => subscribeDeviceFrame(key, snapshotTarget, listener);
 }
 
-/**
- * Streams live portrait device screenshots for a visible local device preview card via
- * `useSyncExternalStore` (0 useEffect hooks; pure render/snapshot reads without mutating
- * module state before commit; aborts and revokes blob URLs on unmount/hide).
- */
+// Keep snapshot reads pure until commit. Hiding or unmounting the card aborts capture and revokes blob URLs.
 export function useLiveDeviceFrame(
   target: LiveDevicePreviewTarget | null,
   watching: boolean,
@@ -857,7 +815,6 @@ export function useLiveDeviceFrame(
   );
 }
 
-/** Reset module-level live device preview buckets between unit tests. */
 export function resetLiveDeviceFramesForTests(): void {
   for (const bucket of deviceFrameBuckets.values()) {
     stopDeviceBucket(bucket);
@@ -865,7 +822,6 @@ export function resetLiveDeviceFramesForTests(): void {
   deviceFrameBuckets.clear();
 }
 
-/** Read-only count of active module-level device frame buckets for unit tests. */
 export function getLiveDeviceFrameBucketCountForTests(): number {
   return deviceFrameBuckets.size;
 }

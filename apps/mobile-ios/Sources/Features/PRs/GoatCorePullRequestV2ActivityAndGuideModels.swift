@@ -216,8 +216,7 @@ public struct PullRequestGuideAttention: Sendable, Equatable, Hashable, Codable 
     }
 }
 
-public struct PullRequestGuideExcerpt: Identifiable, Sendable, Equatable, Hashable, Codable {
-    public var id: String { "\(path):\(side):\(start)-\(end)" }
+public struct PullRequestGuideExcerpt: Sendable, Equatable, Hashable, Codable {
     public let path: String
     public let side: String
     public let start: Int
@@ -248,8 +247,7 @@ public struct PullRequestGuideNote: Identifiable, Sendable, Equatable, Hashable,
     }
 }
 
-public struct PullRequestGuideFileRef: Identifiable, Sendable, Equatable, Hashable, Codable {
-    public var id: String { path }
+public struct PullRequestGuideFileRef: Sendable, Equatable, Hashable, Codable {
     public let path: String
     public let note: String?
 

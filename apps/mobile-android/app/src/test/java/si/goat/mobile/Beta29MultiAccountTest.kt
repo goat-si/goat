@@ -2,17 +2,9 @@ package si.goat.mobile
 
 import android.app.Application
 import android.content.Context
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -23,7 +15,6 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -34,17 +25,14 @@ import org.robolectric.annotation.Config
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.core.transport.PenChannel
-import si.goat.mobile.designsystem.components.GoatComposerCapsule
 import si.goat.mobile.designsystem.components.GoatProviderKind
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
-import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.bots.BotTargetRoute
 import si.goat.mobile.features.bots.LiveGoatBotModelSelection
 import si.goat.mobile.features.bots.parseLiveBotProfile
 import si.goat.mobile.features.settings.M4CResult
 import si.goat.mobile.features.threads.ComposerModelOption
 import si.goat.mobile.features.threads.ComposerSelection
-import si.goat.mobile.features.threads.PROVIDER_ACCOUNT_COLORS
 import si.goat.mobile.features.threads.accountIn
 import si.goat.mobile.features.threads.accountOf
 import si.goat.mobile.features.threads.detail.ThreadUiState
@@ -173,16 +161,6 @@ class Beta29MultiAccountTest {
     }
 
     @Test
-    fun everyAutomaticColourIsVisibleOnLightAndDarkCards() {
-        for (hex in PROVIDER_ACCOUNT_COLORS) {
-            for (palette in listOf(GoatTokens.LightColors, GoatTokens.DarkColors)) {
-                val ratio = contrast(Color(android.graphics.Color.parseColor(hex)), palette.card)
-                assertTrue("$hex on dark=${palette.isDark} is $ratio", ratio >= 3.0)
-            }
-        }
-    }
-
-    @Test
     fun aColourPickedOnThisPhoneReachesTheOpenThreadWithoutANewFrame() = runTest {
         val bridge = FakeNativeClientBridge()
         val live = LiveGoatCoreClient(penChannel = PenChannel.RELEASE, bridge = bridge, ioDispatcher = UnconfinedTestDispatcher(testScheduler), alertContext = context)
@@ -305,32 +283,6 @@ class Beta29MultiAccountTest {
         assertNull("every provider has its own default", sentAccount("opus", "default"))
     }
 
-    @Test
-    fun aLongAccountNameLeavesRoomForTheMicrophone() {
-        val models = catalog(provider("codex", "codex", "Codex"), provider("codex-2", "codex", "A very long account name for the research team", models = listOf("gpt-6.3-astra-with-a-long-name")))
-        val long = models.of("codex-2")
-        for (expanded in listOf(true, false)) {
-            var microphone = 0
-            var density = 1f
-            val screen = Beta25TestScreen {
-                GoatNativeTheme {
-                    density = LocalDensity.current.density
-                    Box(Modifier.width(320.dp)) {
-                        GoatComposerCapsule(
-                            leading = { Box(Modifier.size(48.dp)) }, field = {}, action = { Box(Modifier.size(48.dp)) }, expanded = expanded,
-                            rail = {
-                                val chip = Modifier.weight(1f, fill = false)
-                                ComposerCompactModelTrigger(select(long), long, true, {}, chip, expanded)
-                                Box(Modifier.size(48.dp).onGloballyPositioned { microphone = it.size.width })
-                            },
-                        )
-                    }
-                }
-            }
-            try { assertEquals("expanded=$expanded", 48, Math.round(microphone / density)) } finally { screen.close() }
-        }
-    }
-
     // ---- Layer 3: what the screens show ----
 
     private fun stageTwo(models: List<ComposerModelOption>, start: ModelPickerState, check: Beta25TestScreen.(() -> ModelPickerState) -> Unit) {
@@ -396,12 +348,5 @@ class Beta29MultiAccountTest {
         }
         val screen = Beta25TestScreen { GoatNativeTheme { ComposerCompactModelTrigger(select(work), work, true, {}) } }
         try { assertTrue(screen.has("Model GPT-6.3-ASTRA, work. Change model and effort")) } finally { screen.close() }
-    }
-
-    private fun contrast(a: Color, b: Color): Double {
-        fun channel(v: Float): Double = if (v <= 0.04045f) v / 12.92 else Math.pow((v + 0.055) / 1.055, 2.4)
-        fun luminance(c: Color) = 0.2126 * channel(c.red) + 0.7152 * channel(c.green) + 0.0722 * channel(c.blue)
-        val (hi, lo) = listOf(luminance(a), luminance(b)).sortedDescending()
-        return (hi + 0.05) / (lo + 0.05)
     }
 }

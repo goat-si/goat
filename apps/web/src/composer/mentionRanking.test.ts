@@ -8,6 +8,8 @@ import {
   scoreFzfScattered,
   type RankingCandidate,
 } from "./mentionRanking.ts";
+import { buildMentionSections, cuAppToCandidate, skillEntryToCandidate } from "./mentionSections.ts";
+import type { ComposerSkillEntry, CuApp } from "@goat2/client";
 
 function rankMentionsV1Legacy<T>(
   candidates: ReadonlyArray<RankingCandidate<T>>,
@@ -25,33 +27,67 @@ it("preserves surrogate code units and handles long choseong input", () => {
   expect(extractHangulChoseong("가😀\ud800나\udc00")).toBe("ㄱ😀\ud800ㄴ\udc00");
   expect(extractHangulChoseong("가".repeat(100_000))).toBe("ㄱ".repeat(100_000));
 });
-import {
-  buildMentionSections,
-  cuAppToCandidate,
-  skillEntryToCandidate,
-} from "./mentionSections.ts";
-import type { ComposerSkillEntry, CuApp } from "@goat2/client";
 
 const FIXED_NOW = Date.parse("2026-12-01T12:00:00Z");
 const MS_PER_DAY = 86_400_000;
 
+function editors(extra: Partial<CuApp> = {}): CuApp[] {
+  return [
+    { bundleId: "com.vscodium", name: "VSCodium", running: false },
+    { bundleId: "com.microsoft.VSCode", name: "Visual Studio Code", running: true, ...extra },
+  ];
+}
+
+function chrome(windows?: CuApp["windows"]): CuApp {
+  return {
+    bundleId: "com.google.Chrome",
+    name: "Google Chrome",
+    aliases: ["Chrome"],
+    running: true,
+    ...(windows ? { windows } : {}),
+  };
+}
+
+function browsers(): CuApp[] {
+  return [{ bundleId: "org.chromium.Chromium", name: "Chromium", running: false }, chrome()];
+}
+
+function notes(): CuApp {
+  return { bundleId: "com.apple.Notes", name: "Notes", localizedName: "메모", aliases: ["Notes"], running: false };
+}
+
+function picked(itemId: string, query: string, u: number, ...timestamps: [number, ...number[]]) {
+  const lastUsedAt = timestamps.at(-1)!;
+  return (id: string) => id === itemId
+    ? { pickTimestamps: [...timestamps], lastUsedAt, latches: { [query]: { u, updatedAt: lastUsedAt } } }
+    : undefined;
+}
+
+function loopSkill(description: string): ComposerSkillEntry {
+  return {
+    name: "cxc-loop",
+    displayName: "cxc-loop",
+    description,
+    source: "antigravity",
+    path: "/home/.antigravity/skills/cxc-loop/SKILL.md",
+  };
+}
+
+function disciplineSkill(description: string): ComposerSkillEntry {
+  return {
+    name: "goat-discipline",
+    displayName: "Development discipline",
+    description,
+    source: "builtIn",
+    path: "goat:builtin/goat-discipline",
+  };
+}
+
 describe("mentionRanking — GOAT 2 superior ranking formula (9 golden tests)", () => {
   it("Golden #1: $cxc ranks cxc-loop (Antigravity) first", () => {
     const skills: ComposerSkillEntry[] = [
-      {
-        name: "goat-discipline",
-        displayName: "Development discipline",
-        description: "Core verification and coding discipline",
-        source: "builtIn",
-        path: "goat:builtin/goat-discipline",
-      },
-      {
-        name: "cxc-loop",
-        displayName: "cxc-loop",
-        description: "Scoped HOTL completion loops & PABCD discipline",
-        source: "antigravity",
-        path: "/home/.antigravity/skills/cxc-loop/SKILL.md",
-      },
+      disciplineSkill("Core verification and coding discipline"),
+      loopSkill("Scoped HOTL completion loops & PABCD discipline"),
       {
         name: "code-review-checklist",
         displayName: "Code Review Checklist",
@@ -74,21 +110,10 @@ describe("mentionRanking — GOAT 2 superior ranking formula (9 golden tests)", 
   });
 
   it("Golden #2: @vsc (VS Code running, VSCodium installed) ranks Visual Studio Code above VSCodium", () => {
-    const apps: CuApp[] = [
-      {
-        bundleId: "com.vscodium",
-        name: "VSCodium",
-        running: false,
-      },
-      {
-        bundleId: "com.microsoft.VSCode",
-        name: "Visual Studio Code",
-        running: true,
-        frontmostBeforeGoat: true,
-        windows: [{ windowId: "w1", title: "goat2", onScreen: true }],
-      },
-    ];
-
+    const apps = editors({
+      frontmostBeforeGoat: true,
+      windows: [{ windowId: "w1", title: "goat2", onScreen: true }],
+    });
     const ranked = rankMentions(apps.map(cuAppToCandidate), "vsc", { now: FIXED_NOW });
     expect(ranked.map((r) => r.candidate.data?.name)).toEqual([
       "Visual Studio Code",
@@ -98,21 +123,7 @@ describe("mentionRanking — GOAT 2 superior ranking formula (9 golden tests)", 
   });
 
   it("Golden #3: @chr (Chrome running, Chromium installed) ranks Chrome above Chromium", () => {
-    const apps: CuApp[] = [
-      {
-        bundleId: "org.chromium.Chromium",
-        name: "Chromium",
-        running: false,
-      },
-      {
-        bundleId: "com.google.Chrome",
-        name: "Google Chrome",
-        aliases: ["Chrome"],
-        running: true,
-      },
-    ];
-
-    const ranked = rankMentions(apps.map(cuAppToCandidate), "chr", { now: FIXED_NOW });
+    const ranked = rankMentions(browsers().map(cuAppToCandidate), "chr", { now: FIXED_NOW });
     expect(ranked.map((r) => r.candidate.data?.name)).toEqual([
       "Google Chrome",
       "Chromium",
@@ -124,13 +135,7 @@ describe("mentionRanking — GOAT 2 superior ranking formula (9 golden tests)", 
     expect(extractHangulChoseong("카카오톡")).toBe("ㅋㅋㅇㅌ");
 
     const apps: CuApp[] = [
-      {
-        bundleId: "com.apple.Notes",
-        name: "Notes",
-        localizedName: "메모",
-        aliases: ["Notes"],
-        running: false,
-      },
+      notes(),
       {
         bundleId: "com.kakao.KakaoTalkMac",
         name: "KakaoTalk",
@@ -176,14 +181,7 @@ describe("mentionRanking — GOAT 2 superior ranking formula (9 golden tests)", 
     // After 1 pick of `goat-discipline` for query "gd": latch + frecency promotes `goat-discipline` to #1
     const afterOnePick = rankMentions(candidates, "gd", {
       now: FIXED_NOW,
-      getUsage: (id) =>
-        id === "skill:builtIn:goat-discipline"
-          ? {
-              pickTimestamps: [FIXED_NOW - 1000],
-              lastUsedAt: FIXED_NOW - 1000,
-              latches: { gd: { u: 1, updatedAt: FIXED_NOW - 1000 } },
-            }
-          : undefined,
+      getUsage: picked("skill:builtIn:goat-discipline", "gd", 1, FIXED_NOW - 1000),
     });
     expect(afterOnePick.map((r) => r.candidate.id)).toEqual([
       "skill:builtIn:goat-discipline",
@@ -198,14 +196,7 @@ describe("mentionRanking — GOAT 2 superior ranking formula (9 golden tests)", 
     ];
     // 3 picks: u1=1, u2=1.9, u3=2.71
     const u3 = 0.9 * (0.9 * 1 + 1) + 1;
-    const getUsage = (id: string) =>
-      id === "app:com.apple.iCal"
-        ? {
-            pickTimestamps: [FIXED_NOW - 3000, FIXED_NOW - 2000, FIXED_NOW - 1000],
-            lastUsedAt: FIXED_NOW - 1000,
-            latches: { c: { u: u3, updatedAt: FIXED_NOW - 1000 } },
-          }
-        : undefined;
+    const getUsage = picked("app:com.apple.iCal", "c", u3, FIXED_NOW - 3000, FIXED_NOW - 2000, FIXED_NOW - 1000);
 
     const atC = rankMentions(apps.map(cuAppToCandidate), "c", { now: FIXED_NOW, getUsage });
     expect(atC[0]?.candidate.data?.name).toBe("Calendar");
@@ -217,16 +208,10 @@ describe("mentionRanking — GOAT 2 superior ranking formula (9 golden tests)", 
 
   it("Golden #7: @pr 123 matches Chrome window 'PR #123 ...' and nests it under Chrome", () => {
     const apps: CuApp[] = [
-      {
-        bundleId: "com.google.Chrome",
-        name: "Google Chrome",
-        aliases: ["Chrome"],
-        running: true,
-        windows: [
-          { windowId: "w-123", title: "PR #123: Unified composer mentions", onScreen: true },
-          { windowId: "w-home", title: "New Tab", onScreen: true },
-        ],
-      },
+      chrome([
+        { windowId: "w-123", title: "PR #123: Unified composer mentions", onScreen: true },
+        { windowId: "w-home", title: "New Tab", onScreen: true },
+      ]),
       {
         bundleId: "com.apple.Terminal",
         name: "Terminal",
@@ -298,44 +283,21 @@ describe("mentionRanking — GOAT 2 superior ranking formula (9 golden tests)", 
 
   it("Golden #9: Explicit regression comparison proving GOAT 2 beats GOAT 1 legacy alphabetical prefix filter on cases 2, 3, 4, 5, 6, 7", () => {
     // Case 2: @vsc -> GOAT 1 drops "Visual Studio Code" (doesn't start with "vsc") and returns only VSCodium!
-    const vscApps: RankingCandidate[] = [
-      cuAppToCandidate({ bundleId: "com.vscodium", name: "VSCodium", running: false }),
-      cuAppToCandidate({
-        bundleId: "com.microsoft.VSCode",
-        name: "Visual Studio Code",
-        running: true,
-      }),
-    ];
+    const vscApps = editors().map(cuAppToCandidate);
     expect(rankMentionsV1Legacy(vscApps, "vsc")[0]?.primary).toBe("VSCodium");
     expect(rankMentions(vscApps, "vsc", { now: FIXED_NOW })[0]?.candidate.primary).toBe(
       "Visual Studio Code",
     );
 
     // Case 3: @chr -> GOAT 1 misses "Google Chrome" (starts with "google"), returns only Chromium!
-    const chrApps: RankingCandidate[] = [
-      cuAppToCandidate({ bundleId: "org.chromium.Chromium", name: "Chromium", running: false }),
-      cuAppToCandidate({
-        bundleId: "com.google.Chrome",
-        name: "Google Chrome",
-        aliases: ["Chrome"],
-        running: true,
-      }),
-    ];
+    const chrApps = browsers().map(cuAppToCandidate);
     expect(rankMentionsV1Legacy(chrApps, "chr")[0]?.primary).toBe("Chromium");
     expect(rankMentions(chrApps, "chr", { now: FIXED_NOW })[0]?.candidate.primary).toBe(
       "Google Chrome",
     );
 
     // Case 4: @ㅁㅁ -> GOAT 1 returns zero hits!
-    const notesApps: RankingCandidate[] = [
-      cuAppToCandidate({
-        bundleId: "com.apple.Notes",
-        name: "Notes",
-        localizedName: "메모",
-        aliases: ["Notes"],
-        running: false,
-      }),
-    ];
+    const notesApps = [notes()].map(cuAppToCandidate);
     expect(rankMentionsV1Legacy(notesApps, "ㅁㅁ")).toEqual([]);
     expect(rankMentions(notesApps, "ㅁㅁ", { now: FIXED_NOW })[0]?.candidate.primary).toBe("메모");
 
@@ -347,14 +309,7 @@ describe("mentionRanking — GOAT 2 superior ranking formula (9 golden tests)", 
     expect(rankMentionsV1Legacy(gdItems, "gd").map((c) => c.id)).toEqual(["file:gd.rs"]);
     const gdGoat2 = rankMentions(gdItems, "gd", {
       now: FIXED_NOW,
-      getUsage: (id) =>
-        id === "skill:goat-discipline"
-          ? {
-              pickTimestamps: [FIXED_NOW],
-              lastUsedAt: FIXED_NOW,
-              latches: { gd: { u: 1, updatedAt: FIXED_NOW } },
-            }
-          : undefined,
+      getUsage: picked("skill:goat-discipline", "gd", 1, FIXED_NOW),
     });
     expect(gdGoat2[0]?.candidate.id).toBe("skill:goat-discipline");
 
@@ -366,14 +321,7 @@ describe("mentionRanking — GOAT 2 superior ranking formula (9 golden tests)", 
     expect(rankMentionsV1Legacy(cApps, "c")[0]?.primary).toBe("Calculator");
     const cGoat2 = rankMentions(cApps, "c", {
       now: FIXED_NOW,
-      getUsage: (id) =>
-        id === "app:com.apple.iCal"
-          ? {
-              pickTimestamps: [FIXED_NOW, FIXED_NOW, FIXED_NOW],
-              lastUsedAt: FIXED_NOW,
-              latches: { c: { u: 2.71, updatedAt: FIXED_NOW } },
-            }
-          : undefined,
+      getUsage: picked("app:com.apple.iCal", "c", 2.71, FIXED_NOW, FIXED_NOW, FIXED_NOW),
     });
     expect(cGoat2[0]?.candidate.primary).toBe("Calendar");
 
@@ -418,39 +366,17 @@ describe("mentionRanking — GOAT 2 superior ranking formula (9 golden tests)", 
     expect(fzf!.score).toBeLessThan(0.5);
 
     // Latch decays by 0.975^days and caps at 25
-    const freshL = computeLatchBonus(
-      "gd",
-      0.8,
-      "acronym",
-      { latches: { gd: { u: 2, updatedAt: FIXED_NOW } } },
-      FIXED_NOW,
-    );
-    const decayedL = computeLatchBonus(
-      "gd",
-      0.8,
-      "acronym",
-      { latches: { gd: { u: 2, updatedAt: FIXED_NOW - 10 * MS_PER_DAY } } },
-      FIXED_NOW,
-    );
+    const latchAt = (updatedAt: number) =>
+      computeLatchBonus("gd", 0.8, "acronym", { latches: { gd: { u: 2, updatedAt } } }, FIXED_NOW);
+    const freshL = latchAt(FIXED_NOW);
+    const decayedL = latchAt(FIXED_NOW - 10 * MS_PER_DAY);
     expect(freshL).toBeCloseTo(10, 5);
     expect(decayedL).toBeCloseTo(10 * Math.pow(0.975, 10), 4);
   });
 
   it("scores segment-fuzzy (0.62) above midword-substring (0.55), blocks scattered/midword on descriptions, and rejects sprawling fzf spans", () => {
-    const cxcLoop = skillEntryToCandidate({
-      name: "cxc-loop",
-      displayName: "cxc-loop",
-      description: "Scoped HOTL completion loops",
-      source: "antigravity",
-      path: "/home/.antigravity/skills/cxc-loop/SKILL.md",
-    });
-    const devDiscipline = skillEntryToCandidate({
-      name: "goat-discipline",
-      displayName: "Development discipline",
-      description: "Core verification and safety discipline",
-      source: "builtIn",
-      path: "goat:builtin/goat-discipline",
-    });
+    const cxcLoop = skillEntryToCandidate(loopSkill("Scoped HOTL completion loops"));
+    const devDiscipline = skillEntryToCandidate(disciplineSkill("Core verification and safety discipline"));
     const descMidwordOnly = skillEntryToCandidate({
       name: "dev-workflow",
       displayName: "dev-workflow",

@@ -1,5 +1,4 @@
-// The app-scheme side of the Office pack relay. ElectronProtocol.ts loads it with the first Office or Hangul document, so none of it
-// is part of the startup code (bootBundle.test.ts).
+// Load on demand to keep Office support out of the boot bundle.
 import * as Electron from "electron";
 import { officePackBaseUrl, serveOfficePackAsset } from "./officePackRelay.ts";
 

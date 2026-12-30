@@ -1,23 +1,15 @@
-//! Paired-person exclusive live-view takeover leases and window-scoped input dispatch for admitted
-//! desktop computer-use apps (S3 + S4-CUA).
+//! Exclusive takeover for paired UI, phone and authorized peer `/mesh/panel_stream` via
+//! `LiveFramesHub`. MCP, `screen_run` and agent tools cannot enter this path.
 //!
-//! Security & privacy invariants:
-//! - Structurally unreachable from MCP / `screen_run` / agent tools; invoked only by paired human
-//!   UI / phone / authorized peer `/mesh/panel_stream` handlers via `LiveFramesHub`.
-//! - Rule 1 & Rule 2: every takeover and every input re-checks computer-use enabled, not emergency
-//!   stopped, not screen-locked, not paused, not plan mode, and app admission excluding GOAT,
-//!   the driver and denied/revoked apps. Secure input and private titles do not block the owner.
-//!   Input targets ONLY the exact bound `(pid, window_id)` with `coordinate_space: "window_points"`.
-//!   The underlying driver can still refuse input. Its session is shared with the agent.
-//! - Rule 3: agents calling `CuaAppEngine` are blocked with `user_in_control` while a paired person
-//!   holds a live-view control lease on that thread or app process.
-//! - Rule 4: local desktop keyboard/pointer input (`ScreenPause`) ALWAYS wins and synchronously
-//!   revokes every active live-view lease, pushing `LiveViewControlChanged`; disconnect, phone
-//!   revocation, `Unsubscribe`, emergency stop, lock, app revocation, or driver drop also
-//!   synchronously drop leases.
-//! - Lock order is strictly acyclic: `CuaAppEngine::inner` -> `DesktopLiveControlState::leases`
-//!   (sync, never held across `.await`) -> `LiveStateSignal::bump()` (atomic); `on_revoked`
-//!   callbacks are ALWAYS invoked outside `leases`.
+//! Recheck enablement, emergency stop, lock, pause, Plan and app admission on every takeover and
+//! input. Exclude GOAT, driver and denied or revoked apps. Secure input and private titles do not
+//! block the owner. Send only to the bound `(pid, window_id)` in `window_points`. The shared
+//! driver can refuse. Agents on the thread or app process receive `user_in_control`.
+//!
+//! Local input synchronously revokes all leases and emits `LiveViewControlChanged`. Disconnect,
+//! phone revocation, unsubscribe, stop, lock, app revocation and driver loss also revoke
+//! synchronously. Lock `CuaAppEngine::inner` before `DesktopLiveControlState::leases`, then bump
+//! the atomic signal. Never await or invoke `on_revoked` while holding `leases`.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -599,8 +591,9 @@ impl DesktopLiveControl {
                     "Take control before interacting with this app.",
                 ));
             }
-            lease.target.window_bounds = live_target.window_bounds;
-            plan_desktop_live_input(&live_target, &event, &mut lease.pending_press)?
+            // The viewer counts points in the size it got with control, whatever the window is now.
+            lease.target.window_bounds = lease.target.window_bounds.or(live_target.window_bounds);
+            plan_desktop_live_input(&lease.target, &event, &mut lease.pending_press)?
         };
 
         let Some(call) = planned else {

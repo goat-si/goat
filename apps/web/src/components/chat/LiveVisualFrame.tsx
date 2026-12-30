@@ -1,11 +1,8 @@
 import { useWindowFileDragActive } from "../../hooks/useWindowFileDragActive";
 import { useLatestRef } from "../../lib/useLatest.ts";
 import { useWebT } from "../../i18n/index.ts";
-// Part 12 Visualize: 1-time opaque-origin streaming widget frame (shell loaded by URL) for Web / Desktop.
-// Streams incremental HTML fragments over a prototype-hardened MessageChannel at 120ms throttle,
-// reveals on goat/ready (>=32px), grows monotonically in 72px steps (250ms debounce) with final
-// exact snap on isFinal, enforces MAX_ACTIVE_WEB_WIDGETS=4 via widgetViewportLru, passes file drags
-// through via pointerEvents="none", and isolates runtime errors behind a 1-click "Fix visual" bar.
+// Stream patches over a hardened MessageChannel to one opaque-origin shell.
+// Debounce growth in steps during streaming, then snap to the exact final height.
 import type { ScopedThreadRef } from "@goat2/contracts";
 import { ARTIFACT_IFRAME_PERMISSIONS_POLICY } from "@goat2/client";
 import {
@@ -413,14 +410,12 @@ export const LiveVisualFrame = memo(function LiveVisualFrame(props: LiveVisualFr
     }
   }, [isActive, props.html, props.isFinal]);
 
-  // Live theme sync over MessageChannel whenever appearance, palette, high-contrast, or motion changes.
   // oxlint-disable-next-line goat/react-effect-budget -- Pushes live goat/theme updates into active iframe port.
   useEffect(() => {
     if (!isActive || portRef.current === null) return;
     portRef.current.postMessage(goatVizThemeMessage(theme));
   }, [isActive, theme]);
 
-  // Clean up MessagePort and timers on dehydration or unmount.
   // oxlint-disable-next-line goat/react-effect-budget -- Releases MessagePort and debounce timers on dehydration/unmount.
   useEffect(() => {
     if (isActive) return;

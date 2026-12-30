@@ -1,6 +1,4 @@
-//! Namespaced durable & volatile key-value store and `0xdead10cc`-safe sibling DB engine (`M1-C`).
-//!
-//! Disjoint lane ownership: `M1-C` owns `crates/goat2-client-cache/src/kv.rs` and `kv/**`.
+//! Namespaced key-value storage with a suspension-aware SQLite engine.
 
 pub mod engine;
 pub(crate) mod external;
@@ -19,23 +17,19 @@ pub use ops::{
     set_batch, stats,
 };
 
-/// Maximum single KV value size in UTF-8 bytes (4 MiB).
 pub const MAX_KV_VALUE_BYTES: usize = 4 * 1024 * 1024;
 /// Maximum operations in a single atomic KV batch write or batch get.
 pub const MAX_KV_BATCH_OPS: usize = 512;
-/// Maximum aggregate UTF-8 bytes across all entries in a single `set_batch` call (8 MiB).
 pub const MAX_KV_BATCH_TOTAL_BYTES: usize = 8 * 1024 * 1024;
-/// Maximum valid lifecycle generation accepted by the sibling engine (`i64::MAX`).
 pub const MAX_SIBLING_GENERATION: u64 = i64::MAX as u64;
 /// Default limit for `prefix_scan` when caller passes `None`.
 pub const DEFAULT_KV_PREFIX_LIMIT: u32 = 100;
-/// Hard ceiling for `prefix_scan` rows per call.
 pub const MAX_KV_PREFIX_LIMIT: u32 = 1_000;
 
 /// Reserved namespace owned exclusively by the cutover migration state machine (blocked from generic KV mutations).
 pub const RESERVED_CUTOVER_NAMESPACE: &str = "cutover";
 
-/// Namespaces that are always durable and NEVER cleared by `clear_volatile()` (OPT-20-B parity).
+/// These namespaces survive `clear_volatile()`.
 pub const PROTECTED_DURABLE_NAMESPACES: &[&str] = &[
     "cutover",
     "catalog",
@@ -49,7 +43,7 @@ pub const PROTECTED_DURABLE_NAMESPACES: &[&str] = &[
     "app_group",
 ];
 
-/// Exact keys that are always durable regardless of namespace (OPT-20-B parity).
+/// These exact keys are durable in every namespace.
 pub const PROTECTED_DURABLE_KEYS: &[&str] = &[
     "goat.catalog.metadata.v2",
     "goat.migration.cutover.phase",
@@ -59,7 +53,7 @@ pub const PROTECTED_DURABLE_KEYS: &[&str] = &[
     "goat2:legacy-hot-shell-migrated:v1",
 ];
 
-/// Key prefixes that are always durable regardless of namespace (OPT-20-B parity).
+/// These prefixes are durable in every namespace.
 pub const PROTECTED_DURABLE_KEY_PREFIXES: &[&str] = &["resume-retired:"];
 
 /// Returns `true` if `(namespace, key)` must always be preserved across `clear_volatile()`.
@@ -71,9 +65,7 @@ pub fn is_protected_durable(namespace: &str, key: &str) -> bool {
             .any(|prefix| key.starts_with(prefix))
 }
 
-/// Promotes any pre-existing `durable = 0` rows matching [`PROTECTED_DURABLE_KEY_PREFIXES`]
-/// (e.g. `resume-retired:*` written by older builds) to `durable = 1` inside the caller's active
-/// write transaction so `clear_volatile()` never deletes them.
+/// In the caller's transaction, protect older volatile rows with newly durable key prefixes.
 pub fn promote_protected_durable_prefixes(
     conn: &rusqlite::Connection,
 ) -> Result<u64, crate::error::CacheError> {
@@ -100,9 +92,7 @@ pub fn promote_protected_durable_prefixes(
     Ok(promoted)
 }
 
-/// One namespaced KV entry persisted in `kv_entries (namespace, key, value, updated_at_ms)`.
-///
-/// Field layout is frozen by `M1-0` (`sibling_store_seam.rs`).
+/// Namespaced entry with fixed field layout (`sibling_store_seam.rs`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct KvEntry {
@@ -112,7 +102,6 @@ pub struct KvEntry {
     pub updated_at_ms: i64,
 }
 
-/// Durability class of a KV entry.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum KvDurability {
@@ -123,7 +112,6 @@ pub enum KvDurability {
     Durable,
 }
 
-/// Write descriptor for setting a single KV entry with durability and optional TTL.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct KvWrite {
@@ -161,7 +149,6 @@ pub struct KvStats {
     pub volatile_bytes: u64,
 }
 
-/// DDL for the `kv_entries` table inside `shell-store.sqlite`.
 pub fn kv_schema_sql() -> &'static str {
     "CREATE TABLE IF NOT EXISTS kv_entries (
         namespace TEXT NOT NULL,

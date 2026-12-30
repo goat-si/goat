@@ -15,7 +15,6 @@ import type { BotManagementTrigger } from "./BotManagementMenu.tsx";
 
 export const SHELF_FACE = 52;
 const ROW_FACE = 40;
-/** Two faces of a shared conversation, placed corner to corner in the space of one. */
 const ROOM_FACE = 26;
 
 type Hot = HTMLAttributes<HTMLElement>;
@@ -24,7 +23,6 @@ export function PinGlyph({ off }: { readonly off: boolean }) {
   return <PinChromeIcon off={off} size={12} />;
 }
 
-/** Marks the main bot on the shelf. */
 function MainMark() {
   return (
     <svg className="bh-main-mark" width={10} height={10} viewBox="0 0 12 12" fill="currentColor" aria-hidden="true" focusable="false" data-bot-main-mark="">

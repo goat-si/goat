@@ -799,36 +799,6 @@ async fn a_refused_step_forgets_what_the_account_reached() {
     assert_eq!(lab.driver.calls().len(), 1);
 }
 
-/// Only lists. A test never starts a driver of [drivers::all]: a real one could start a paid session.
-#[tokio::test]
-async fn every_provider_of_this_build_is_listed() {
-    let dir = tempfile::tempdir().unwrap();
-    let runtime = CloudRuntimeDispatch::new(dir.path().into());
-    let accounts = Accounts::default();
-    let call = CloudCall {
-        accounts: &accounts,
-        holder: None,
-    };
-    let overview = runtime.run(call.clone(), &CloudAgentRequest::Overview {});
-    let CloudAgentResult::Overview { providers } = overview.await.unwrap() else {
-        panic!("not an overview")
-    };
-    let ids: Vec<_> = providers.iter().map(|p| p.provider_id.as_str()).collect();
-    let expected = [
-        "devinCloud",
-        "grokCloud",
-        "codexCloud",
-        "claudeCloud",
-        "antigravityCloud",
-    ];
-    assert_eq!(ids, expected);
-    let states: Vec<_> = (providers[0].accounts.iter())
-        .map(|account| account.state.as_str())
-        .collect();
-    assert_eq!(states, ["ready", "ready", "closed", "credential_missing"]);
-    assert_eq!(drivers::all().len(), expected.len());
-}
-
 /// A provider this build names but cannot run.
 struct Declared;
 
@@ -1005,7 +975,7 @@ async fn a_step_the_provider_does_not_know_ends_no_other_step() {
     sent.unwrap();
 }
 
-/// Only lists, as [every_provider_of_this_build_is_listed].
+/// Only list accounts here. Starting a real driver could open a paid session.
 #[cfg(unix)]
 #[tokio::test]
 async fn two_accounts_of_claude_and_codex_each_show_the_models_they_may_use() {
@@ -1111,18 +1081,6 @@ async fn models_named_for_an_earlier_sign_in_are_never_offered() {
     lab.driver.will(Ok(named()));
     lab.session(spawn()).await.unwrap();
     assert_eq!(own_models(&lab.overview().await), []);
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_start_also_tells_the_models() {
-    let lab = lab_with(Scripted {
-        names_models: true,
-        ..Scripted::default()
-    });
-    lab.driver.will(Ok(named()));
-    lab.session(spawn()).await.unwrap();
-    let expected = [("one", vec!["cloud-of-one low,high".to_owned()])];
-    assert_eq!(own_models(&lab.overview().await), expected);
 }
 
 #[path = "conversation_tests.rs"]

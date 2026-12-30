@@ -15,212 +15,80 @@ import { ForwardCompatibleArray } from "./baseSchemas.ts";
 
 const decodeRecord = Schema.decodeUnknownOption(ComposerContextRecord);
 const decodeContext = Schema.decodeUnknownSync(OrchestrationMessageContext);
+const encodeContext = Schema.encodeUnknownSync(Schema.toCodecJson(OrchestrationMessageContext));
 
 const base = { version: 1, contextId: "ctx_1" } as const;
-
-const knownRecords: Record<(typeof COMPOSER_CONTEXT_KINDS)[number], Record<string, unknown>> = {
-  image: {
-    ...base,
-    kind: "image",
-    label: "checkout-error.png",
-    attachmentId: "att_1",
-    name: "checkout-error.png",
-    mimeType: "image/png",
-    sizeBytes: 1234,
-  },
-  file: {
-    ...base,
-    kind: "file",
-    label: "notes.txt",
-    attachmentId: "att_2",
-    name: "notes.txt",
-    mimeType: "text/plain",
-    sizeBytes: 12,
-  },
-  terminal: {
-    ...base,
-    kind: "terminal",
-    label: "Terminal 1 lines 509-514",
-    terminalId: "term-1",
-    terminalLabel: "Terminal 1",
-    lineStart: 509,
-    lineEnd: 514,
-    text: "error: boom\n  at main.ts:1",
-  },
-  element: {
-    ...base,
-    kind: "element",
-    label: "<Button>",
-    pageUrl: "http://localhost:3000/checkout",
-    pageTitle: "Checkout",
-    tagName: "button",
-    selector: "#pay",
-    htmlPreview: '<button id="pay">Pay</button>',
-    componentName: "Button",
-    source: { functionName: "Button", fileName: "Button.tsx", lineNumber: 12, columnNumber: 3 },
-    styles: "color: red;",
-  },
-  "preview-annotation": {
-    ...base,
-    kind: "preview-annotation",
-    label: "Checkout",
-    annotationId: "ann_1",
-    pageUrl: "http://localhost:3000/checkout",
-    pageTitle: "Checkout",
-    comment: "Make this bigger",
-    targetSummary: "1 selected element",
-    styleChanges: ["font-size: 20px"],
-    elements: [
-      {
-        pageUrl: "http://localhost:3000/checkout",
-        pageTitle: "Checkout",
-        tagName: "button",
-        selector: "#pay",
-        htmlPreview: "<button>Pay</button>",
-        componentName: "Button",
-        source: null,
-        styles: "",
-      },
-    ],
-    screenshotContextId: "ctx_2",
-  },
-  "preview-tab": {
-    ...base,
-    kind: "preview-tab",
-    label: "Docs",
-    environmentId: "env-one",
-    browserInstanceId: "browser-one",
-    tabId: "tab-one",
-    title: "Docs",
-    url: "https://example.test/docs",
-  },
-  "review-comment": {
-    ...base,
-    kind: "review-comment",
-    label: "ChatComposer.tsx L4118",
-    sectionId: "diff-1",
-    sectionTitle: "Changes",
-    filePath: "apps/web/src/ChatComposer.tsx",
-    startIndex: 4118,
-    endIndex: 4118,
-    rangeLabel: "L4118",
-    text: "Why is this here?",
-    diff: "+ const x = 1;",
-    fenceLanguage: "diff",
-    pullRequest: {
-      number: 42,
-      title: "Improve context chips",
-      url: "https://github.com/goat-si/goat/pull/42",
-      headBranch: "feat/context-chips",
-      baseBranch: "main",
-      state: "open",
-      isDraft: false,
-    },
-  },
-  mention: { ...base, kind: "mention", label: "@src/index.ts", path: "src/index.ts" },
-  skill: { ...base, kind: "skill", label: "$pinchtab", name: "pinchtab" },
-  thread: {
-    ...base,
-    kind: "thread",
-    label: "Fix login flow",
+const skillRecord = { ...base, kind: "skill", label: "$pinchtab", name: "pinchtab" } as const;
+const terminalRecord = {
+  ...base,
+  kind: "terminal",
+  label: "Terminal 1",
+  terminalId: "term-1",
+  terminalLabel: "Terminal 1",
+  lineStart: 1,
+  lineEnd: 2,
+  text: "error: boom",
+} as const;
+const threadRecord = {
+  ...base,
+  kind: "thread",
+  label: "Fix login flow",
+  environmentId: "environment-1",
+  threadId: "thread-1",
+  title: "Fix login flow",
+} as const;
+const previewAnnotation = {
+  ...base,
+  kind: "preview-annotation",
+  label: "Checkout",
+  annotationId: "ann_1",
+  pageUrl: "http://localhost:3000/checkout",
+  pageTitle: "Checkout",
+  comment: "Make this bigger",
+  targetSummary: "1 selected element",
+  styleChanges: ["font-size: 20px"],
+  elements: [],
+  screenshotContextId: "ctx_2",
+};
+const responseRecord = {
+  ...base,
+  kind: "response",
+  label: "Reviewer finished",
+  citation: {
+    version: 1,
     environmentId: "environment-1",
     threadId: "thread-1",
-    title: "Fix login flow",
+    messageId: "message-1",
+    text: "Reviewer finished and returned blocked on one finding.",
+    start: 0,
+    end: 54,
+    prefix: "",
+    suffix: "",
   },
-  capability: { ...base, kind: "capability", label: "Computer", capability: "computer-use" },
-  response: {
-    ...base,
-    kind: "response",
-    label: "Reviewer (search) finished",
-    citation: {
-      version: 1,
-      environmentId: "environment-1",
-      threadId: "thread-1",
-      messageId: "message-1",
-      text: "Reviewer (search) finished and returned blocked on one finding.",
-      start: 0,
-      end: 63,
-      prefix: "",
-      suffix: " I read its report",
-    },
-    itemId: "turn-item-1",
-    subagents: [
-      { threadId: "thread-2", title: "review pr 412 (search)" },
-      { threadId: "thread-3", title: "review pr 413", environmentId: "environment-2" },
-    ],
-  },
+  itemId: "turn-item-1",
+  subagents: [{ threadId: "thread-2", title: "child" }],
 };
 
-describe("ComposerContextRecord", () => {
-  it("keeps the SSH host of a thread from another environment", () => {
-    const remote = { ...knownRecords.thread, host: "juns-macbook-pro" };
-    const [decoded] = decodeContext({ version: 1, records: [remote] }).records;
-    expect(decoded).toEqual(remote);
-  });
-
-  it("keeps unknown kinds with their payload", () => {
-    const decoded = decodeRecord({
-      ...base,
-      kind: "future-thing",
-      label: "Future",
-      payload: { anything: [1, 2, 3] },
-    });
-    expect(Option.getOrThrow(decoded)).toEqual({
-      version: 1,
-      contextId: "ctx_1",
-      kind: "future-thing",
-      label: "Future",
-      payload: { anything: [1, 2, 3] },
-    });
-  });
-
-  it("does not let a malformed known kind slide through as unknown", () => {
+describe("ComposerContextRecord bounds, whitespace, and wire compatibility", () => {
+  it("bounds unknown payloads, blocks malformed known kinds, and preserves whitespace in paths", () => {
     expect(Option.isNone(decodeRecord({ ...base, kind: "image", label: "x" }))).toBe(true);
-  });
-
-  it("bounds the serialized payload of future context kinds", () => {
+    expect(Option.isNone(decodeRecord({ ...responseRecord, itemId: undefined, payload: {} }))).toBe(
+      true,
+    );
     const unknown = { ...base, kind: "future-thing", label: "Future" };
     expect(Option.isSome(decodeRecord({ ...unknown, payload: "x".repeat(63_998) }))).toBe(true);
     expect(Option.isNone(decodeRecord({ ...unknown, payload: "x".repeat(63_999) }))).toBe(true);
     expect(Option.isNone(decodeRecord({ ...unknown, payload: '"'.repeat(32_000) }))).toBe(true);
-    expect(
-      decodeContext({
-        version: 1,
-        records: [
-          { ...unknown, payload: "x".repeat(64_000) },
-          { ...knownRecords.skill, contextId: "ctx_skill" },
-        ],
-      }).records,
-    ).toEqual([{ ...knownRecords.skill, contextId: "ctx_skill" }]);
+
+    const mention = { ...base, kind: "mention", label: "@trailing.txt ", path: "trailing.txt " };
+    const decoded = decodeContext({ version: 1, records: [mention] });
+    expect(decodeContext(encodeContext(decoded)).records).toEqual([mention]);
+    expect(Option.isNone(decodeRecord({ ...mention, path: "" }))).toBe(true);
   });
 
-  it("preserves leading and trailing whitespace in review comment and mention paths", () => {
-    const encodeContext = Schema.encodeUnknownSync(Schema.toCodecJson(OrchestrationMessageContext));
-    const records = [
-      {
-        ...knownRecords["review-comment"],
-        contextId: "ctx_1",
-        sectionId: "file:trailing.txt ",
-        filePath: " leading.txt",
-      },
-      { ...knownRecords.mention, contextId: "ctx_2", path: "trailing.txt " },
-    ];
-
-    const decoded = decodeContext({ version: 1, records });
-
-    expect(decoded.records).toEqual(records);
-    expect(decodeContext(encodeContext(decoded)).records).toEqual(records);
-    expect(Option.isNone(decodeRecord({ ...knownRecords["review-comment"], filePath: "" }))).toBe(
-      true,
-    );
-    expect(Option.isNone(decodeRecord({ ...knownRecords.mention, path: "" }))).toBe(true);
-  });
-});
-
-describe("OrchestrationMessageContext", () => {
-  it("rejects aggregate context size even when each record is valid", () => {
+  it("rejects aggregate context overflow, >200 records, and duplicate normalized contextIds", () => {
     const record = {
-      ...knownRecords["preview-annotation"],
+      ...previewAnnotation,
       styleChangeDetails: Array.from({ length: 200 }, () => ({
         targetId: "target",
         selector: null,
@@ -229,136 +97,55 @@ describe("OrchestrationMessageContext", () => {
         value: "y".repeat(8_000),
       })),
     };
-    expect(Option.isSome(decodeRecord(record))).toBe(true);
-    expect(() => decodeContext({ version: 1, records: [record] })).not.toThrow();
     expect(() =>
       decodeContext({
         version: 1,
-        records: Array.from({ length: 6 }, (_, index) => ({
-          ...record,
-          contextId: `ctx_${index}`,
-        })),
+        records: Array.from({ length: 6 }, (_, index) => ({ ...record, contextId: `ctx_${index}` })),
+      }),
+    ).toThrow();
+    expect(() =>
+      decodeContext({ version: 1, records: Array.from({ length: 201 }, () => ({})) }),
+    ).toThrow();
+    expect(() =>
+      decodeContext({
+        version: 1,
+        records: [skillRecord, { ...terminalRecord, contextId: " ctx_1 " }],
       }),
     ).toThrow();
   });
 
-  it("sends a message without the records the wire cannot carry", () => {
-    const encodeOrchestrationMessageContext = Schema.encodeUnknownSync(
-      Schema.toCodecJson(OrchestrationMessageContext),
-    );
-
-    const wire = encodeOrchestrationMessageContext({
+  it("drops unencodable wire records and lets pre-response readers drop response while keeping siblings", () => {
+    const wire = encodeContext({
       version: 1,
       records: [
-        decodeContext({ version: 1, records: [knownRecords.terminal] }).records[0],
-        {
-          ...base,
-          contextId: "ctx_2",
-          kind: "future-kind",
-          label: "x",
-          payload: { count: Number.NaN },
-        },
-        { ...knownRecords["review-comment"], contextId: "ctx_3", fenceLanguage: undefined },
+        decodeContext({ version: 1, records: [terminalRecord] }).records[0],
+        { ...base, contextId: "ctx_2", kind: "future-kind", label: "x", payload: { count: Number.NaN } },
         { ...base, contextId: "ctx_4", kind: "future-kind", label: "y", payload: { n: 1n } },
       ],
     });
     expect(decodeContext(wire).records.map((record) => record.contextId)).toEqual(["ctx_1"]);
-  });
 
-  it("rejects oversized arrays before dropping malformed records", () => {
-    expect(() =>
-      decodeContext({ version: 1, records: Array.from({ length: 201 }, () => ({})) }),
-    ).toThrow();
-  });
-
-  it("drops undecodable records and keeps valid siblings", () => {
-    const context = decodeContext({
-      version: 1,
-      records: [
-        knownRecords.skill,
-        { version: 1, kind: "image" },
-        { ...knownRecords.terminal, contextId: "ctx_2" },
-      ],
-    });
-    expect(context.records.map((record) => record.kind)).toEqual(["skill", "terminal"]);
-  });
-
-  it("rejects duplicate normalized context identities", () => {
-    expect(() =>
-      decodeContext({
-        version: 1,
-        records: [knownRecords.skill, { ...knownRecords.terminal, contextId: " ctx_1 " }],
+    const olderKinds = COMPOSER_CONTEXT_KINDS.filter((kind) => kind !== "response");
+    const OlderRecord = Schema.Union([
+      ...KnownComposerContextRecord.members.filter((member) => member !== ResponseContextRecord),
+      Schema.Struct({
+        ...UnknownContextRecord.fields,
+        kind: ComposerContextKind.check(
+          Schema.isPattern(new RegExp(`^(?!(?:${olderKinds.join("|")})$)`)),
+        ),
       }),
-    ).toThrow();
-  });
-});
-
-// The union and unknown-kind rule every server and client had before replies existed.
-const olderKinds = COMPOSER_CONTEXT_KINDS.filter((kind) => kind !== "response");
-const OlderRecord = Schema.Union([
-  ...KnownComposerContextRecord.members.filter((member) => member !== ResponseContextRecord),
-  Schema.Struct({
-    ...UnknownContextRecord.fields,
-    kind: ComposerContextKind.check(
-      Schema.isPattern(new RegExp(`^(?!(?:${olderKinds.join("|")})$)`)),
-    ),
-  }),
-]);
-const decodeOlder = Schema.decodeUnknownSync(
-  Schema.Struct({
-    version: Schema.Literal(1),
-    records: Schema.Array(Schema.Unknown).pipe(
-      Schema.decodeTo(ForwardCompatibleArray(OlderRecord)),
-    ),
-  }),
-);
-const encodeContext = Schema.encodeUnknownSync(Schema.toCodecJson(OrchestrationMessageContext));
-
-describe("ResponseContextRecord", () => {
-  const reply = (contextId: string, overrides: Record<string, unknown> = {}) => ({
-    ...knownRecords.response,
-    contextId,
-    ...overrides,
-  });
-  const thread = { ...knownRecords.thread, contextId: "ctx_thread" };
-  const citation = knownRecords.response.citation as Record<string, unknown>;
-
-  it("drops a malformed reply and keeps the records beside it", () => {
-    const opening = "x".repeat(301);
-    const context = decodeContext({
-      version: 1,
-      records: [
-        reply("ctx_ok"),
-        reply("ctx_many", {
-          subagents: Array.from({ length: 21 }, (_, index) => ({
-            threadId: `thread-${index}`,
-            title: "child",
-          })),
-        }),
-        reply("ctx_no_item", { itemId: undefined }),
-        reply("ctx_long", {
-          citation: { ...citation, text: opening, end: opening.length },
-        }),
-        reply("ctx_bad_citation", { citation: { ...citation, end: 0 } }),
-        thread,
-      ],
-    });
-    expect(context.records.map((record) => record.contextId)).toEqual(["ctx_ok", "ctx_thread"]);
-  });
-
-  it("never passes a malformed reply as an unknown kind", () => {
-    const decoded = decodeRecord({ ...reply("ctx_1", { itemId: undefined }), payload: {} });
-    expect(Option.isNone(decoded)).toBe(true);
-  });
-
-  it("is dropped by a reader from before the response kind, which keeps the rest of the message", () => {
-    const wire = encodeContext(
-      decodeContext({ version: 1, records: [reply("ctx_reply"), thread] }),
-    );
-    expect(decodeContext(wire).records.map((record) => record.kind)).toEqual([
-      "response",
-      "thread",
     ]);
-    expect(decodeOlder(wire).records).toEqual([thread]);
+    const decodeOlder = Schema.decodeUnknownSync(
+      Schema.Struct({
+        version: Schema.Literal(1),
+        records: Schema.Array(Schema.Unknown).pipe(
+          Schema.decodeTo(ForwardCompatibleArray(OlderRecord)),
+        ),
+      }),
+    );
+    const reply = { ...responseRecord, contextId: "ctx_reply" };
+    const thread = { ...threadRecord, contextId: "ctx_thread" };
+    const responseWire = encodeContext(decodeContext({ version: 1, records: [reply, thread] }));
+    expect(decodeOlder(responseWire).records).toEqual([thread]);
   });
 });

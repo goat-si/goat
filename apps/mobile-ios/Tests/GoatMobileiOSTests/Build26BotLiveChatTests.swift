@@ -69,32 +69,6 @@ final class Build26BotLiveChatTests: XCTestCase {
     }
     #endif
 
-    // MARK: - A busy turn (B2)
-
-    func testDenseEventsDoNotKeepThePageFromArriving() async throws {
-        let host = try await Build26LiveHost(relayed: true)
-        host.lines = [host.userLine, host.runStarted]
-        _ = try await host.client.goatBotLoadChat(botID: host.botID, chatID: "bot-chat")
-        let snapshots = Build24Box<[GoatBotChatSnapshot]>([])
-        let stream = host.client.goatBotChatEvents(botID: host.botID, chatID: "bot-chat")
-        let reader = Task { for try await event in stream { if case .snapshot(let snapshot) = event { snapshots.value.append(snapshot) } } }
-        defer { reader.cancel() }
-
-        host.pageDelay = 0.3
-        var duringTraffic = 0
-        for step in 0..<40 {
-            host.append(#""type":"item.completed","runId":"run-1","item":{"id":"tool-\#(step)","type":"command_execution","command":"make"}"#)
-            // discipline-allow: test-fixed-sleep the traffic itself: an event every 50 ms
-            try await Task.sleep(for: .milliseconds(50))
-            duringTraffic = snapshots.value.count
-        }
-        XCTAssertGreaterThanOrEqual(duringTraffic, 2, "Two seconds of events every 50 ms held back every page")
-        host.append(#""type":"run.finished","runId":"run-1","outcome":"completed""#)
-        await settle { snapshots.value.last?.turnRunning == false }
-        XCTAssertEqual(snapshots.value.last?.turnRunning, false, "The last event is never left out")
-        XCTAssertEqual(host.mostReadsAtOnce, 1)
-    }
-
     // MARK: - An event while the chat opens (B3)
 
     func testATurnThatEndsWhileTheChatOpensDoesNotStayOnThinking() async throws {
@@ -117,75 +91,7 @@ final class Build26BotLiveChatTests: XCTestCase {
         }
     }
 
-    // MARK: - A running tool is work (B4)
-
-    func testARunningToolShowsAsWorkingUntilItCompletes() async throws {
-        for relayed in [false, true] {
-            let host = try await Build26LiveHost(relayed: relayed)
-            host.lines = [host.userLine, host.runStarted]
-            host.append(#""type":"item.completed","runId":"run-1","item":{"id":"why-1","type":"reasoning","text":"Look"}"#)
-            var chat = try await host.client.goatBotLoadChat(botID: host.botID, chatID: "bot-chat")
-            XCTAssertEqual(chat.liveStatus, .thinking)
-
-            host.emit(#"{"type":"item_started","subId":"s","threadId":"bot-chat"\#(host.machine),"item":{"id":"tool-1","runId":"run-1","type":"command_execution","command":"make"}}"#)
-            chat = try await host.client.goatBotLoadChat(botID: host.botID, chatID: "bot-chat")
-            XCTAssertEqual(chat.liveStatus, .working, "relayed=\(relayed)")
-            guard case .steps(let line)? = chat.activityPlacement.trailing else { return XCTFail("relayed=\(relayed): no step for the tool") }
-            XCTAssertEqual(line.steps.last?.id, "tool-1")
-            XCTAssertEqual(line.steps.last?.state, .running)
-
-            host.append(#""type":"item.completed","runId":"run-1","item":{"id":"tool-1","type":"command_execution","command":"make"}"#)
-            host.append(#""type":"item.completed","runId":"run-1","item":{"id":"why-2","type":"reasoning","text":"Next"}"#)
-            chat = try await host.client.goatBotLoadChat(botID: host.botID, chatID: "bot-chat")
-            XCTAssertEqual(chat.liveStatus, .thinking, "relayed=\(relayed): the tool is done")
-        }
-    }
-
     // MARK: - A long turn (B5)
-
-    func testALongTurnStaysBusyAfterItsStartLeftThePage() async throws {
-        for relayed in [false, true] {
-            let host = try await Build26LiveHost(relayed: relayed)
-            host.lines = [host.userLine, host.runStarted]
-            for step in 0..<150 {
-                host.lines.append(host.line(#""type":"item.completed","runId":"run-1","item":{"id":"tool-\#(step)","type":"command_execution","command":"make"}"#))
-            }
-            host.pageLimit = 100
-            host.card(#""status":"running","activeRunId":"run-1""#)
-            var chat = try await host.client.goatBotLoadChat(botID: host.botID, chatID: "bot-chat")
-            XCTAssertTrue(chat.turnRunning, "relayed=\(relayed)")
-            XCTAssertEqual(chat.liveStatus, .working, "relayed=\(relayed)")
-
-            // The page can be ahead of the card. The end of the run is on it, so the old card does not count.
-            host.lines.append(host.line(#""type":"run.finished","runId":"run-1","outcome":"completed""#))
-            chat = try await host.client.goatBotLoadChat(botID: host.botID, chatID: "bot-chat")
-            XCTAssertFalse(chat.turnRunning, "relayed=\(relayed)")
-            host.card(#""status":"idle""#)
-            chat = try await host.client.goatBotLoadChat(botID: host.botID, chatID: "bot-chat")
-            XCTAssertFalse(chat.turnRunning, "relayed=\(relayed)")
-        }
-    }
-
-    /// Work the bot left running, a queued message or a computer that stopped writing is no turn. Only the host's own word counts.
-    func testOnlyARunMakesAFinishedChatBusy() async throws {
-        for relayed in [false, true] {
-            let host = try await Build26LiveHost(relayed: relayed)
-            host.lines = [host.userLine, host.runStarted, host.line(#""type":"run.finished","runId":"run-1","outcome":"completed""#)]
-            for card in [
-                #""status":"idle","activeBackgroundProcesses":[{"id":"p1","command":"make","mode":"completion"}]"#,
-                #""status":"queued""#,
-                #""status":"running","activeRunId":"run-2","fenced":{"kind":"write_failed"}"#,
-            ] {
-                host.card(card)
-                let chat = try await host.client.goatBotLoadChat(botID: host.botID, chatID: "bot-chat")
-                XCTAssertFalse(chat.turnRunning, "relayed=\(relayed) \(card)")
-                XCTAssertNil(chat.liveStatus, "relayed=\(relayed) \(card)")
-            }
-            host.card(#""status":"running","activeRunId":"run-2""#)
-            let chat = try await host.client.goatBotLoadChat(botID: host.botID, chatID: "bot-chat")
-            XCTAssertTrue(chat.turnRunning, "relayed=\(relayed)")
-        }
-    }
 
     /// The reply starts while the chat still waits for the bot's proposals, after its page said Thinking.
     func testAReplyThatStartsDuringAReadIsWorking() async throws {

@@ -1,17 +1,6 @@
-//! Policy: who may use the relay. Ed25519 entitlement JWTs (verification, scopes, revocation by jti, account and
-//! node) and their in-band renewal, revocation and owner-lineage JWTs (HS256 and EdDSA), the revocation store with
-//! its push and resumable stream endpoints, the one-slot owner lineage registry and its endpoints, single-use browser
-//! WS tickets (`POST /v2/ws-ticket`, the `pen-v2` and `pen-ticket.` subprotocols), multitenancy (sockets per
-//! owner account, kicks on revocation), and which proxy headers name a request's source. Its errors keep Go's
-//! messages (`relayserver: ...`). The core (P3-A) asks it at each upgrade and in-band renewal; it never holds the
-//! core's locks.
-//!
-//! Ports: `pen/internal/relayserver/entitlement.go`, `authrefresh.go`, `revocation.go`, `ownerslot.go`,
-//! `ws_ticket.go`, and the trusted-proxy rules of `relayserver.go` (`isTrustedProxy`, `clientSourceKey`'s
-//! header walk).
-//!
-//! Owner: lane P3-C (with `accounting/`).
-//! Scaffolded by P3-0; the scope and gate are in `docs/design/devlog/2026-12-18-pen-host-rust-migration-phase0.md` ("Phase 3").
+//! Relay admission, renewal, revocation, owner slots, browser tickets and trusted proxies. Policy preserves Go's
+//! errors and takes no core locks. Ports of `pen/internal/relayserver/entitlement.go`, `authrefresh.go`,
+//! `revocation.go`, `ownerslot.go`, `ws_ticket.go` and `relayserver.go`.
 
 pub mod admission;
 pub mod core;
@@ -43,8 +32,7 @@ use zeroize::Zeroizing;
 
 use crate::contract::or_default;
 
-/// The header that carries revocation and owner-lineage bearer tokens, apart from the entitlement's
-/// `Authorization` (`RevocationAuthorizationHeader`).
+/// Revocation and owner-lineage bearer header, separate from entitlement `Authorization`.
 pub const REVOCATION_AUTHORIZATION_HEADER: &str = "X-GOAT-Revocation-Authorization";
 /// `DefaultWSTicketTTL`.
 pub const DEFAULT_WS_TICKET_TTL: Duration = Duration::from_secs(30);
@@ -102,12 +90,10 @@ impl fmt::Debug for Token {
 pub struct PolicyConfig {
     /// Refuse uplinks, clients and tunnels without a verified relay-allowed entitlement (`RequireEntitlement`).
     pub require_entitlement: bool,
-    /// Require a valid `rt-*` `X-GOAT-Route-Token` preimage on every `/v1/node/<nodeId>` uplink upgrade
-    /// (`RequireRouteToken`). False (default) preserves rollout compatibility while still protecting any
-    /// live publisher that registered with a route token or entitlement `routeTokenHash`.
+    /// Require `X-GOAT-Route-Token` on all node uplinks. The default still protects publishers bound by token or
+    /// entitlement `routeTokenHash`.
     pub require_route_token: bool,
-    /// Neither advertise nor take the in-band entitlement renewal, as a relay from before contract v1.21
-    /// (`NoAuthRefresh`).
+    /// Disable both offering and accepting renewal for pre-v1.21 compatibility.
     pub no_auth_refresh: bool,
     /// CORS origins of `POST /v2/ws-ticket`; empty means [`DEFAULT_WS_TICKET_ALLOWED_ORIGINS`].
     pub ws_ticket_allowed_origins: Vec<String>,
@@ -128,8 +114,7 @@ pub struct PolicyConfig {
     pub max_revocations: usize,
     pub revocation_ttl: Duration,
     pub max_owner_slots: usize,
-    /// Proxies whose `X-Forwarded-For` (and, with [`PolicyConfig::trust_cf_connecting_ip`],
-    /// `CF-Connecting-IP`) name a request's source; empty ignores every proxy header (`TrustProxyCIDRs`).
+    /// Trust forwarded headers only from these proxies. Empty ignores all. CF also needs explicit opt-in.
     pub trust_proxy_cidrs: Vec<ipnet::IpNet>,
     pub trust_cf_connecting_ip: bool,
 }

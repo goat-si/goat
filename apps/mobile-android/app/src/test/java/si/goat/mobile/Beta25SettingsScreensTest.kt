@@ -1,7 +1,6 @@
 package si.goat.mobile
 
-import android.graphics.Bitmap
-import android.graphics.Canvas
+import si.goat.mobile.testsupport.rootViews
 import android.os.Handler
 import android.os.Looper
 import android.view.View
@@ -27,7 +26,6 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
-import java.io.File
 import java.time.Duration
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -94,7 +92,6 @@ class Beta25SettingsScreensTest {
         }
         activity.setContentView(view)
         idle()
-        save(name + if (dark) "-dark" else "-light")
     }
 
     private fun idle() = repeat(20) {
@@ -148,20 +145,6 @@ class Beta25SettingsScreensTest {
         idle()
     }
 
-    private fun save(name: String) {
-        val dir = System.getenv("AND_B25_RENDER_DIR") ?: return
-        val decor = activity.window.decorView
-        val bitmap = Bitmap.createBitmap(decor.width, decor.height, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bitmap)
-        for (view in windows().filter { it.width > 0 }) {
-            canvas.save()
-            canvas.translate((decor.width - view.width) / 2f, if (view.height < decor.height) decor.height / 6f else 0f)
-            view.draw(canvas)
-            canvas.restore()
-        }
-        File(dir).mkdirs()
-        File(dir, "$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
-    }
 
     // ---- memory ----
 
@@ -214,7 +197,6 @@ class Beta25SettingsScreensTest {
         field.config[SemanticsActions.SetText].action?.invoke(AnnotatedString("Road map"))
         idle()
         assertShown("projects/Road-map.md")
-        save("memory-new-page-light")
         click("Create")
         idle()
         assertEquals(listOf(Triple("projects/Road-map.md", "", false)), service.writes)
@@ -243,7 +225,6 @@ class Beta25SettingsScreensTest {
             idle()
             leave()
             assertTrue("$name asks: ${allWords()}", question in allWords())
-            if (name == "Cancel") save("memory-discard-asked")
             click("Keep editing")
             assertHidden(question)
             assertEquals(name, "my words", editor()?.content)
@@ -266,7 +247,6 @@ class Beta25SettingsScreensTest {
         viewModel.saveMemoryV2Draft()
         idle()
         assertShown("Save a much shorter file?")
-        save("memory-shrink-dark")
         service.next = { MemoryWriteOutcome.Conflict(MemoryConflict("what somebody else wrote", "r5"), "mismatch") }
         click("Save anyway")
         idle()
@@ -274,7 +254,6 @@ class Beta25SettingsScreensTest {
         assertShown("Load theirs")
         click("Show the other version")
         idle()
-        save("memory-conflict-dark")
         assertShown("what somebody else wrote")
         service.next = { MemoryWriteOutcome.Saved(viewModel.uiState.value.visibleSnapshot!!, it) }
         click("Keep mine")
@@ -363,7 +342,6 @@ class Beta25SettingsScreensTest {
         val viewModel = editor(routine(ScheduledTaskSchedule.Webhook(signature = WebhookSignatureConfig("X-Sig", "hex", ""))))
         show("routine-webhook") { SettingsScheduledTaskEditorContent("Edit task", true, viewModel, actions) }
         assertShown("Rotate signing secret")
-        save("routine-webhook-light")
         assertHidden("Save the task to get its webhook URL.")
         click("Rotate signing secret")
         idle()
@@ -375,7 +353,6 @@ class Beta25SettingsScreensTest {
         val viewModel = editor(routine(ScheduledTaskSchedule.FixedTime("09:00")))
         show("routine-editor", dark = true) { SettingsScheduledTaskEditorContent("Edit task", true, viewModel, actions) }
         assertShown("Runs go to")
-        save("routine-destination-dark")
         click("Runs go to")
         idle()
         assertShown("One thread, fresh session")

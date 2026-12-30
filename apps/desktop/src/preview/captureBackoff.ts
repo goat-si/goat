@@ -12,17 +12,12 @@ const defaultSleep = (ms: number): Promise<void> =>
     setTimeout(resolve, ms);
   });
 
-/** Computes exponential backoff delay: `min(maxDelayMs, baseDelayMs * 2^(attempt - 1))`. */
 export function exponentialBackoffDelayMs(attempt: number, baseDelayMs: number, maxDelayMs = 2_000): number {
   const safeAttempt = Math.max(1, Math.floor(attempt));
   const raw = baseDelayMs * 2 ** (safeAttempt - 1);
   return Math.min(maxDelayMs, Math.max(0, Math.round(raw)));
 }
 
-/**
- * Runs a Viz / Electron `capturePage` operation with bounded exponential backoff retry on transient
- * capture failures (e.g. `UnknownVizError`, empty compositor frame, surface resize race).
- */
 export async function captureWithExponentialBackoff<T>(
   operation: (attempt: number) => Promise<T>,
   options: CaptureBackoffOptions,

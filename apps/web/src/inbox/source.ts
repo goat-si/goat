@@ -1,8 +1,5 @@
-// GOAT 2 seam (lane F, gap G6; structure/71): what v1's decision inbox reads from the GOAT 2 host. The workspace's
-// InboxBridge (apps/web/src/inbox) publishes the host's thread cards, whether it is connected, and the open requests of
-// every thread that waits on the person (loaded with watchThread); answers go back through the installed port as
-// resolve_request (the same frames the composer dock sends). The source is an external store read by a readable atom,
-// so any atom registry (atom-react's default one, or v1's appAtomRegistry that useDecisionInbox reads) sees it.
+// An external store lets both atom registries see the same inbox.
+// Replies use the same resolve_request frames as the composer dock.
 import { Atom } from "effect/reactivity";
 import type { DecisionItem as HostDecisionItem, InboxUnreadable } from "@goat2/contracts-rs";
 import type { ThreadCard, TurnItem } from "../host/wire.ts";
@@ -33,7 +30,6 @@ export interface Goat2InboxSource {
   readonly outdated?: ReadonlyArray<string>;
   readonly cards: Readonly<Record<string, ThreadCard>>;
   readonly threads: Readonly<Record<string, Goat2InboxThread>>;
-  /** Canonical host SubscribeInbox feed when loaded (B-F09). */
   readonly inbox?: Goat2InboxHostFeed | null;
   /** This machine's own node id (the fleet's local machine), null while the fleet is not known. With it (null too) a
    * remote launcher never resolves to a same-id local thread; absent, an unknown machine id may (threadIdentity). */

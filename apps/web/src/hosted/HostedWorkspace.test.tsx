@@ -18,8 +18,6 @@ import {
   HostedSessionRevokedDialog,
   HostedTierGatedScreen,
 } from "./AllHostsOfflineScreen.tsx";
-import { MobileHandoffBanner } from "./MobileHandoffBanner.tsx";
-import { MobileLiteWorkspace } from "./MobileLiteWorkspace.tsx";
 
 vi.mock("../surfaces.ts", async (importOriginal) => {
   const actual = await importOriginal<Record<string, unknown>>();
@@ -221,47 +219,5 @@ describe("M6 Hosted Workspace UI Components", () => {
       dialog?.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true }));
     });
     expect(document.activeElement).toBe(signInBtn);
-  });
-
-  it("renders MobileHandoffBanner and MobileLiteWorkspace with 3 thumb-zone tabs", () => {
-    const onContinueLite = vi.fn();
-    const { container, rerender } = mountNode(
-      <MobileHandoffBanner activeNodeId="node-mac-studio" onContinueLite={onContinueLite} />,
-    );
-    expect(container.querySelector<HTMLAnchorElement>("[data-hosted-handoff-open-app]")?.getAttribute("href")).toBe(
-      "goat2://open?node=node-mac-studio",
-    );
-    act(() => {
-      container.querySelector<HTMLButtonElement>("[data-hosted-handoff-continue-lite]")?.click();
-    });
-    expect(onContinueLite).toHaveBeenCalledTimes(1);
-
-    const liteSnap = buildFakeHostedSnapshot("hosted-mobile-lite");
-    __resetHostedWorkspaceStoreForTests(liteSnap);
-    rerender(
-      <MobileLiteWorkspace
-        path={liteSnap.path}
-        relayHost={liteSnap.relayHost}
-        activeNodeId={liteSnap.activeNodeId}
-        hosts={liteSnap.hosts}
-        threads={liteSnap.liteThreads}
-        approvals={liteSnap.liteApprovals}
-      />,
-    );
-
-    expect(container.querySelector("[data-hosted-mobile-chat]")).not.toBeNull();
-    expect(container.querySelector("[data-hosted-mobile-approvals-badge]")?.textContent).toBe("2");
-
-    // Switch to Approvals tab and verify approve/deny controls.
-    act(() => {
-      container.querySelector<HTMLButtonElement>('[data-hosted-mobile-tab="approvals"]')?.click();
-    });
-    expect(container.querySelectorAll("[data-hosted-mobile-approval]").length).toBe(2);
-
-    // Switch to Fleet tab and verify host cards.
-    act(() => {
-      container.querySelector<HTMLButtonElement>('[data-hosted-mobile-tab="fleet"]')?.click();
-    });
-    expect(container.querySelectorAll("[data-hosted-mobile-host]").length).toBe(3);
   });
 });

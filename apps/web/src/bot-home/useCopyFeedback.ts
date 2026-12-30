@@ -1,4 +1,3 @@
-// Copy feedback for the bot chat's copy buttons: "Copied" (or "Copy failed") for a moment after the write settles.
 import { useRef, useState } from "react";
 import { useDeadlinePassed } from "../hooks/useDeadline.ts";
 import { deadlineAfter } from "../lib/clock.ts";

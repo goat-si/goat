@@ -10,8 +10,9 @@ use goat2_contracts::{
     CONNECTOR_INSTRUCTIONS_MAX_CHARS, ConnectorAccountRef, ConnectorHealthStatus,
     ConnectorManifestRecord, ConnectorOnboardingState, is_valid_connector_id,
 };
+use goat2_host_kit::durable_fs::write_json_atomic_private;
+use goat2_host_kit::primitives::sha256_hex;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 /// Declared tool surface summary used to compute a deterministic `surface_hash`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -35,8 +36,7 @@ pub fn compute_surface_hash(tools: &[ToolSurfaceDescriptor], allowed_hosts: &[St
         "allowedHosts": sorted_hosts,
     });
     let bytes = serde_json::to_vec(&payload).unwrap_or_default();
-    let digest = Sha256::digest(&bytes);
-    digest.iter().map(|b| format!("{b:02x}")).collect()
+    sha256_hex(&bytes)
 }
 
 /// Errors produced by `ConnectorRegistry`.
@@ -358,20 +358,6 @@ impl ConnectorRegistry {
 
     fn write_record(&self, record: &ConnectorManifestRecord) -> Result<(), RegistryError> {
         let path = self.record_path(&record.id);
-        let tmp = self
-            .dir
-            .join(format!(".{}.{}.tmp", record.id, uuid::Uuid::new_v4()));
-        let bytes =
-            serde_json::to_vec_pretty(record).map_err(|e| RegistryError::Io(e.to_string()))?;
-        fs::write(&tmp, &bytes).map_err(|e| RegistryError::Io(e.to_string()))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
-        }
-        fs::rename(&tmp, &path).map_err(|e| {
-            let _ = fs::remove_file(&tmp);
-            RegistryError::Io(e.to_string())
-        })
+        write_json_atomic_private(&path, record, true).map_err(|e| RegistryError::Io(e.to_string()))
     }
 }

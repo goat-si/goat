@@ -1,6 +1,3 @@
-// DPR-aware HD frameCap negotiation and live-frame capture action for AutomationActions.
-// Preserves backward-compatible 960px ceiling when caller omits `frameCap`, while allowing
-// additive DPR-aware HD negotiation up to 1920px strictly bounded by byte & FPS budgets.
 import {
   deadlineClock,
   refusal,
@@ -131,11 +128,8 @@ function negotiateLiveFrameParams(
   return { maxWidth, quality, maxBytes, dpr };
 }
 
-/**
- * The paired person's own live frame (`live_frame`, host-only: a screen cell cannot name it). It shows the page as
- * the person would see it, so it skips the agent screenshot's CaptureRedaction and secret fence: a sign-in page, a
- * page an agent filled, a busy portal or a tab with DevTools open is drawn, never turned "private".
- */
+// The paired viewer sees the page directly, bypassing agent capture redaction and the secret fence.
+// Keep live_frame restricted to the host.
 export function createCaptureLiveFrameAction(ctx: ActionContext) {
   return async (
     ref: AgentTabRef,
@@ -154,7 +148,6 @@ export function createCaptureLiveFrameAction(ctx: ActionContext) {
     }
     const captureLiveJpeg = ctx.tabs.captureLiveJpeg;
     if (!captureLiveJpeg) return refusal("unavailable", "Live frame capture is not wired on this desktop build.");
-    // The deadline also bounds the wait behind another capture of this tab and every step after it.
     const captured = await captureLiveJpeg(ref.tabId, {
       maxWidth,
       quality,

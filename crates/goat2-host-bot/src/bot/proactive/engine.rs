@@ -37,7 +37,7 @@ pub(crate) fn scheduled_retry_backoff(attempt: u32) -> Duration {
 }
 
 pub fn now_ms() -> i64 {
-    chrono::Utc::now().timestamp_millis()
+    goat2_host_kit::primitives::now_ms_i64()
 }
 
 /// Resolve once per operation so the ID used for claims and the thread we fence agree.

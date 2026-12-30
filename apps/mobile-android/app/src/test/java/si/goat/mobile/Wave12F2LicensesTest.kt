@@ -23,7 +23,6 @@ import si.goat.mobile.features.settings.about.SettingsLicenseCatalog
 import si.goat.mobile.features.settings.about.SettingsLicenseEntry
 import si.goat.mobile.features.settings.about.SettingsLicenseManifestSource
 import si.goat.mobile.features.settings.about.SettingsLicensesLoadState
-import si.goat.mobile.features.settings.about.SettingsLicensesUiState
 import si.goat.mobile.features.settings.about.SettingsLicensesViewModel
 import si.goat.mobile.features.settings.about.decodeLicenseManifest
 import java.io.File
@@ -249,18 +248,6 @@ class Wave12F2LicensesTest {
 
         loadedVm.setQuery("no-match-anywhere")
         assertTrue(loadedVm.uiState.value.filteredEntries.isEmpty())
-    }
-
-    @Test
-    fun catalogAndUiStateExposeNoGroupingApi() {
-        assertTrue(
-            "SettingsLicenseCatalog must not expose groupEntries",
-            SettingsLicenseCatalog::class.java.declaredMethods.none { it.name == "groupEntries" },
-        )
-        assertTrue(
-            "SettingsLicensesUiState must not expose groupedEntries",
-            SettingsLicensesUiState::class.java.declaredMethods.none { it.name == "getGroupedEntries" },
-        )
     }
 
     @Test

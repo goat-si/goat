@@ -57,13 +57,9 @@ impl<'de> Deserialize<'de> for Subject {
 }
 
 impl Subject {
-    /// `json.Unmarshal(body, &subject)`: Go first checks that `body` is one JSON value with only whitespace around it,
-    /// then `Subject.UnmarshalJSON` (bound.go:20-28) runs `strictjson.Unmarshal`
-    /// (pen/internal/strictjson/strictjson.go:15-28): one object, exact member names, each once, string or null
-    /// values.
-    ///
-    /// Go replaces invalid UTF-8 and lone surrogate escapes with U+FFFD and decodes; serde_json refuses them. Such a
-    /// subject can never be [`Subject::valid`] (keys are base64url, names ASCII), so both refuse the invite.
+    /// `Subject.UnmarshalJSON` (bound.go:20-28) requires one object with unique, exact names and
+    /// string or null values (pen/internal/strictjson/strictjson.go:15-28). Serde rejects invalid UTF-8
+    /// and lone surrogates. Go substitutes U+FFFD, which fails [`Subject::valid`]'s ASCII checks.
     pub fn from_go_json(body: &[u8]) -> Result<Self, serde_json::Error> {
         serde_json::from_slice(body)
     }

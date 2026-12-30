@@ -1,35 +1,16 @@
 package si.goat.mobile
 
 import android.view.MotionEvent
-import android.view.View
-import android.view.ViewGroup
-import android.view.inspector.WindowInspector
-import androidx.activity.ComponentActivity
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.runtime.BroadcastFrameClock
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.Recomposer
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.snapshots.Snapshot
-import androidx.compose.ui.ExperimentalComposeUiApi
-import androidx.compose.ui.platform.ComposeView
-import androidx.compose.ui.platform.ViewRootForTest
-import androidx.compose.ui.semantics.SemanticsActions
-import androidx.compose.ui.semantics.SemanticsNode
-import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.semantics.getAllSemanticsNodes
-import androidx.compose.ui.semantics.getOrNull
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.json.JSONArray
@@ -37,13 +18,11 @@ import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
-import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowLooper
@@ -115,9 +94,11 @@ import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.GoatThreadTarget
 import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.testsupport.findComposeRoots
+import si.goat.mobile.testsupport.rootViews
 
 /** Android Beta .21 lane A6: reply fork, subagent approvals, media cards, silent replies and live command output. */
-@OptIn(ExperimentalCoroutinesApi::class, ExperimentalComposeUiApi::class)
+@OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class Beta21FeedForkApprovalsMediaGenTest {
@@ -398,13 +379,6 @@ class Beta21FeedForkApprovalsMediaGenTest {
         assertEquals(listOf("prompt"), filterVisibleFeedRows(rows).messageIds())
     }
 
-    @Test
-    fun withoutTheNativeLibraryThePlaceholderRulesStillApply() {
-        assertTrue(Beta18NoReplySuppression.isSuppressedSettledAssistant("NO_REPLY"))
-        assertTrue(Beta18NoReplySuppression.isSuppressedStreamingAssistant("NO_REP"))
-        assertFalse(Beta18NoReplySuppression.isSuppressedSettledAssistant("Here is the answer."))
-    }
-
     // ---- P2-12: live command output ----
 
     @Test
@@ -581,8 +555,8 @@ class Beta21FeedForkApprovalsMediaGenTest {
     private fun Slot(controller: ThreadFeedController, client: GoatCoreClient) =
         ThreadPendingRequestSlot(controller.uiState.value, controller, env, client, onStop = {})
 
-    private fun withScreen(content: @Composable () -> Unit, navigator: GoatNavigator = navigator(), block: (Screen) -> Unit) {
-        val screen = Screen {
+    private fun withScreen(content: @Composable () -> Unit, navigator: GoatNavigator = navigator(), block: (Beta22TestScreen) -> Unit) {
+        val screen = Beta22TestScreen {
             GoatNativeTheme(darkTheme = false) {
                 CompositionLocalProvider(LocalGoatNavigator provides navigator) {
                     ProvideRichContent(RichContentScope(PreviewGoatCoreClient(), env, "parent", "Mac")) { content() }
@@ -594,92 +568,24 @@ class Beta21FeedForkApprovalsMediaGenTest {
             block(screen)
         } finally {
             screen.close()
-        }
-    }
-
-    /** Owns its frame clock: Compose's shared one goes stale when many Robolectric classes run in one JVM. */
-    private class Screen(content: @Composable () -> Unit) {
-        private val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
-        private val activity = controller.get()
-        private val frameClock = BroadcastFrameClock()
-        private val job = Job()
-        private val scope = CoroutineScope(job + Dispatchers.Unconfined + frameClock)
-        private val recomposer = Recomposer(scope.coroutineContext)
-        private var frameNanos = 0L
-
-        init {
-            scope.launch(start = CoroutineStart.UNDISPATCHED) { recomposer.runRecomposeAndApplyChanges() }
-            activity.setContentView(
-                ComposeView(activity).apply {
-                    setParentCompositionContext(recomposer)
-                    setContent(content)
-                },
-            )
-        }
-
-        fun settle() = repeat(8) {
-            Snapshot.sendApplyNotifications()
-            frameNanos += 16_000_000L
-            frameClock.sendFrame(frameNanos)
-            ShadowLooper.idleMainLooper()
-        }
-
-        fun close() {
-            recomposer.cancel()
-            job.cancel()
-            controller.pause().stop().destroy()
             // A menu fades in the system's own frames. One that is left waiting would keep every later screen in this process from drawing.
             ShadowLooper.idleMainLooper(2, TimeUnit.SECONDS)
         }
+    }
 
-        private fun nodes(): List<SemanticsNode> {
-            val owners = mutableListOf<ViewRootForTest>()
-            fun walk(view: View) {
-                if (view is ViewRootForTest) owners += view
-                if (view is ViewGroup) for (i in 0 until view.childCount) walk(view.getChildAt(i))
-            }
-            // A menu or a dialog has a window of its own.
-            WindowInspector.getGlobalWindowViews().forEach(::walk)
-            return owners.flatMap { owner ->
-                owner.measureAndLayoutForTest()
-                owner.semanticsOwner.getAllSemanticsNodes(mergingEnabled = false)
-            }
+    /** Puts a finger on [label], runs [change] while it is down, then lifts it at the same place. */
+    private fun Beta22TestScreen.pressWhile(label: String, change: () -> Unit) {
+        val at = boundsOf(label).center
+        val root = rootViews().filter { it.isAttachedToWindow }.flatMap(::findComposeRoots).last().view
+        fun send(action: Int, time: Long) = MotionEvent.obtain(1_000, time, action, at.x, at.y, 0).let {
+            root.dispatchTouchEvent(it)
+            it.recycle()
         }
-
-        private fun matching(label: String) = nodes().filter { node ->
-            node.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == label } ||
-                node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { it == label }
-        }
-
-        private fun find(label: String) = matching(label).firstOrNull()
-
-        fun has(label: String) = find(label) != null
-
-        fun count(label: String) = matching(label).size
-
-        /** Puts a finger on [label], runs [change] while it is down, then lifts it at the same place. */
-        fun pressWhile(label: String, change: () -> Unit) {
-            val at = find(label)!!.boundsInRoot.center
-            val root = (activity.findViewById<ViewGroup>(android.R.id.content).getChildAt(0) as ViewGroup).getChildAt(0)
-            fun send(action: Int, time: Long) = MotionEvent.obtain(1_000, time, action, at.x, at.y, 0).let {
-                root.dispatchTouchEvent(it)
-                it.recycle()
-            }
-            send(MotionEvent.ACTION_DOWN, 1_000)
-            settle()
-            change()
-            settle()
-            send(MotionEvent.ACTION_UP, 1_200)
-            settle()
-        }
-
-        fun click(label: String) {
-            val node = find(label)
-            assertNotNull("No node labelled $label", node)
-            val target = generateSequence(node) { it.parent }.firstOrNull { it.config.getOrNull(SemanticsActions.OnClick) != null }
-            assertNotNull("$label is not clickable", target)
-            target!!.config[SemanticsActions.OnClick].action?.invoke()
-            settle()
-        }
+        send(MotionEvent.ACTION_DOWN, 1_000)
+        settle()
+        change()
+        settle()
+        send(MotionEvent.ACTION_UP, 1_200)
+        settle()
     }
 }

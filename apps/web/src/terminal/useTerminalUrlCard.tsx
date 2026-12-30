@@ -1,4 +1,3 @@
-// The URL card of one terminal (TerminalUrlHoverCard.tsx, its own chunk): shown while a URL is hovered in a visible terminal.
 import { useState, type ReactNode } from "react";
 import { deferredSurface } from "../deferredSurface.ts";
 import { useStableCallback } from "../lib/useLatest.ts";

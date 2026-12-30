@@ -19,6 +19,7 @@ use crate::uplink::AcceptQueue;
 mod session;
 use bytes::Bytes;
 use futures_util::future::BoxFuture;
+use goat2_pen_proto::wire::{DIRECT_KEEPALIVE_ADAPTIVE, DIRECT_KEEPALIVE_HEADER};
 use http_body_util::Full;
 use hyper::body::Incoming;
 use hyper::{Request, Response, StatusCode, header};
@@ -522,6 +523,10 @@ impl DirectServer {
                 return r;
             }
         };
+        let adaptive = req
+            .headers()
+            .get(DIRECT_KEEPALIVE_HEADER)
+            .is_some_and(|v| v == DIRECT_KEEPALIVE_ADAPTIVE);
         let on_upgrade = hyper::upgrade::on(&mut req);
         let me = self.clone();
         tokio::spawn(async move {
@@ -533,7 +538,7 @@ impl DirectServer {
                         .max_message_size(Some(MAX_MESSAGE))
                         .max_frame_size(Some(MAX_MESSAGE));
                     let ws = WebSocketStream::from_raw_socket(io, Role::Server, Some(cfg)).await;
-                    session::upgraded(me.clone(), ws, key, abort_rst).await;
+                    session::upgraded(me.clone(), ws, key, abort_rst, adaptive).await;
                 }
                 _ => me.lock().unpend(&key),
             }
@@ -552,6 +557,12 @@ impl DirectServer {
         );
         if let Ok(v) = header::HeaderValue::from_str(&accept_key) {
             h.insert(header::SEC_WEBSOCKET_ACCEPT, v);
+        }
+        if adaptive {
+            h.insert(
+                DIRECT_KEEPALIVE_HEADER,
+                header::HeaderValue::from_static(DIRECT_KEEPALIVE_ADAPTIVE),
+            );
         }
         r
     }

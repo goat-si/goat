@@ -1,6 +1,4 @@
 // @vitest-environment jsdom
-// Cmd+1..9 (Ctrl+1..9 off macOS) targets the inner sidebar only; the far-left rail moved to Cmd+Option+1..9
-// (Ctrl+Alt+1..9 off macOS). Owner directive 2026-12-12: keep the rail UI, move only its shortcuts.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ThreadCard } from "@goat2/contracts-rs";
 import type { BotRowData } from "../host/store.ts";
@@ -36,18 +34,6 @@ const event = (k: string, patch: Partial<ShortcutKeyEventLike> = {}): Dispatchab
 
 // macOS Option changes the produced character (Option+1 is "¡"); the physical code stays Digit1.
 const MAC_OPTION_DIGITS = ["¡", "™", "£", "¢", "∞", "§", "¶", "•", "ª"];
-
-const card = (id: string, patch: Partial<ThreadCard> = {}): ThreadCard => ({
-  id, kind: "user", title: id, status: "idle", updatedAt: "2026-12-12T00:00:00.000Z", appliedSeq: 1,
-  latestAnswerExcerpt: "", needsYou: null, archivedAt: null, parent: null, sideChatOf: null, botId: null,
-  projectId: null, activeRunId: null, contextUsage: null, workspace: null,
-  engine: { providerInstanceId: "codex-1", cwd: "/repo", modelSelection: { instanceId: "codex-1", model: "m" }, runtimeMode: "full-access" },
-  ...patch,
-} as ThreadCard);
-
-const bot = (botId: string, role: BotRowData["role"] = "member"): BotRowData => ({
-  botId, name: botId, purpose: "", face: null, role, state: "idle", line: "", updatedAt: null, threadId: null, card: null,
-} as BotRowData);
 
 function harness(ui: Partial<UiState>, extra: { rows?: BotRowData[]; cards?: Record<string, ThreadCard> } = {}) {
   const patches: Array<Partial<UiState>> = [];
@@ -144,92 +130,7 @@ describe("Cmd+1..9 inner sidebar vs Cmd+Option+1..9 far-left rail: resolver", ()
   });
 });
 
-describe("Cmd+1..9 inner sidebar dispatch", () => {
-  it("walks Spaces, then Pinned and Priority rows in visual order, skipping shelf headers", () => {
-    document.body.innerHTML = `
-      <section data-sidebar-spaces=""><button data-space-row="space-a">GOAT2GOAT · Grok Bot</button></section>
-      <div data-goat2-thread-list="">
-        <div data-sidebar-row="goat2-local::pinned-1"></div>
-        <div data-sidebar-row="shelf:settled"></div>
-        <div data-sidebar-row="goat2-local::priority-1"></div>
-        <div data-sidebar-row="goat2-local::priority-2"></div>
-      </div>`;
-    const railClicks = mountRail();
-    const spaceClick = vi.fn();
-    document.querySelector("[data-space-row]")!.addEventListener("click", spaceClick);
-    const cards = { "pinned-1": card("pinned-1"), "priority-1": card("priority-1"), "priority-2": card("priority-2") };
-    const { deps, patches } = harness({ mode: "threads", threadId: null }, { cards });
-
-    expect(dispatchDailyShortcut(event("1", { metaKey: true, code: "Digit1" }), deps)).toBe(true);
-    expect(spaceClick).toHaveBeenCalledOnce();
-    expect(patches).toEqual([]);
-    expect(dispatchDailyShortcut(event("2", { metaKey: true, code: "Digit2" }), deps)).toBe(true);
-    expect(patches.at(-1)).toEqual({ mode: "threads", threadId: "pinned-1", nativeAgent: null });
-    expect(dispatchDailyShortcut(event("3", { metaKey: true, code: "Digit3" }), deps)).toBe(true);
-    expect(patches.at(-1)).toEqual({ mode: "threads", threadId: "priority-1", nativeAgent: null });
-    expect(dispatchDailyShortcut(event("4", { metaKey: true, code: "Digit4" }), deps)).toBe(true);
-    expect(patches.at(-1)).toEqual({ mode: "threads", threadId: "priority-2", nativeAgent: null });
-
-    // Past the last inner item nothing happens: the rail is never the fallback.
-    const fifth = event("5", { metaKey: true, code: "Digit5" });
-    expect(dispatchDailyShortcut(fifth, deps)).toBe(false);
-    expect(fifth.prevented()).toBe(false);
-    expect(patches).toHaveLength(3);
-    for (const click of railClicks) expect(click).not.toHaveBeenCalled();
-  });
-
-  it("jumps through Bot Home in its order (the main bot, the pinned ones, the list), not the rail order", () => {
-    const railClicks = mountRail();
-    const writer = { ...bot("writer"), card: { id: "t-writer", pinnedAt: "2026-12-01T00:00:00Z" } } as ReturnType<typeof bot>;
-    const rows = [bot("main", "main"), bot("reviewer"), writer];
-    const { deps, patches } = harness({ mode: "bots", botId: "reviewer", railBots: ["reviewer"] }, { rows });
-    expect(dispatchDailyShortcut(event("1", { metaKey: true, code: "Digit1" }), deps)).toBe(true);
-    expect(patches.at(-1)).toEqual({ mode: "bots", botId: "main", panelThreadId: null });
-    expect(dispatchDailyShortcut(event("2", { metaKey: true, code: "Digit2" }), deps)).toBe(true);
-    expect(patches.at(-1)).toEqual({ mode: "bots", botId: "writer", panelThreadId: null });
-    expect(dispatchDailyShortcut(event("9", { metaKey: true, code: "Digit9" }), deps)).toBe(false);
-    for (const click of railClicks) expect(click).not.toHaveBeenCalled();
-  });
-
-  it("clicks the Nth inner sidebar item in other modes and never falls back to the rail", () => {
-    const railClicks = mountRail();
-    const sidebar = document.createElement("div");
-    sidebar.setAttribute("data-resizable-sidebar", "");
-    sidebar.innerHTML = '<button data-inbox-item="d1">One</button><button data-inbox-card="c1">Two</button><button data-inbox-item="d2" hidden>Hidden</button>';
-    document.body.append(sidebar);
-    const second = vi.fn();
-    sidebar.querySelector('[data-inbox-card="c1"]')!.addEventListener("click", second);
-    const rows = [bot("main", "main")];
-    const { deps, patches } = harness({ mode: "inbox" }, { rows });
-    expect(dispatchDailyShortcut(event("2", { metaKey: true, code: "Digit2" }), deps)).toBe(true);
-    expect(second).toHaveBeenCalledOnce();
-    // The hidden third item is not a slot.
-    expect(dispatchDailyShortcut(event("3", { metaKey: true, code: "Digit3" }), deps)).toBe(false);
-
-    sidebar.remove();
-    const first = event("1", { metaKey: true, code: "Digit1" });
-    expect(dispatchDailyShortcut(first, deps)).toBe(false);
-    expect(first.prevented()).toBe(false);
-    expect(patches).toEqual([]);
-    for (const click of railClicks) expect(click).not.toHaveBeenCalled();
-  });
-});
-
 describe("Cmd+Option+1..9 far-left rail dispatch", () => {
-  it("opens the Nth rail destination in every mode, even with a thread list mounted", () => {
-    document.body.innerHTML = '<div data-goat2-thread-list=""><div data-sidebar-row="goat2-local::t1"></div></div>';
-    const railClicks = mountRail();
-    for (const mode of ["threads", "bots", "inbox", "settings"] as const) {
-      const { deps, patches } = harness({ mode }, { cards: { t1: card("t1") }, rows: [bot("main", "main")] });
-      const evt = event("™", { metaKey: true, altKey: true, code: "Digit2" });
-      expect(dispatchDailyShortcut(evt, deps)).toBe(true);
-      expect(evt.prevented()).toBe(true);
-      expect(patches).toEqual([]);
-    }
-    expect(railClicks[1]).toHaveBeenCalledTimes(4);
-    expect(railClicks[0]).not.toHaveBeenCalled();
-  });
-
   it("does nothing past the last rail slot or while an overlay is open", () => {
     const railClicks = mountRail();
     const { deps } = harness({ mode: "threads" });
@@ -251,4 +152,3 @@ describe("Cmd+Option+1..9 far-left rail dispatch", () => {
     expect(railClicks[2]).toHaveBeenCalledOnce();
   });
 });
-

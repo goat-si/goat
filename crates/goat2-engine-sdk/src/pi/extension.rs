@@ -3,6 +3,7 @@
 //! The adjacent TypeScript file is the evaluated `PI_GOAT_MCP_EXTENSION_SOURCE`,
 //! including the registry-derived read targets and all interpolated instructions.
 
+use goat2_engine_api::private_fs::{create_private_dir_all, create_private_file};
 use goat2_engine_api::{ExternalMcpTransport, ResolvedExternalMcpServer};
 use serde_json::{Value, json};
 use std::fs::{self, OpenOptions};
@@ -59,6 +60,36 @@ impl Drop for StagingFile {
     }
 }
 
+/// Writes `content` to a new `<cache_dir>/gates/<prefix>-<pid>-<serial><suffix>`. The folder and the file are
+/// this user's alone on every platform before the first byte is in it
+/// ([goat2_engine_api::private_fs]), and a file that could not be written whole is removed.
+fn write_session_file(
+    cache_dir: &Path,
+    prefix: &str,
+    suffix: &str,
+    content: &[u8],
+) -> io::Result<PathBuf> {
+    let dir = cache_dir.join("gates");
+    create_private_dir_all(&dir)?;
+    loop {
+        let serial = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
+        let path = dir.join(format!("{prefix}-{}-{serial}{suffix}", std::process::id()));
+        let mut file = match create_private_file(&path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        };
+        return match file.write_all(content) {
+            Ok(()) => Ok(path),
+            Err(error) => {
+                drop(file);
+                let _ = fs::remove_file(&path);
+                Err(error)
+            }
+        };
+    }
+}
+
 /// The per-session file the extension rereads at the start of every turn to decide whether Pi
 /// may start native subagents (`GOAT_SUBAGENT_GATE`, v1 `turnGates.ts` `subagentsPath`): `on`
 /// opens them, anything else (or an unreadable file) closes them. Writes `off` when the session's
@@ -68,30 +99,12 @@ pub(crate) struct SubagentGate(PathBuf);
 
 impl SubagentGate {
     pub(crate) fn create(cache_dir: &Path, allow_native_subagents: bool) -> io::Result<Self> {
-        let dir = cache_dir.join("gates");
-        fs::create_dir_all(&dir)?;
         let content: &[u8] = if allow_native_subagents {
             b"on"
         } else {
             b"off"
         };
-        loop {
-            let serial = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
-            let path = dir.join(format!("subagents-{}-{serial}", std::process::id()));
-            let mut options = OpenOptions::new();
-            options.write(true).create_new(true);
-            #[cfg(unix)]
-            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-            match options.open(&path) {
-                Ok(mut file) => {
-                    let gate = Self(path);
-                    file.write_all(content)?;
-                    return Ok(gate);
-                }
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
-                Err(error) => return Err(error),
-            }
-        }
+        write_session_file(cache_dir, "subagents", "", content).map(Self)
     }
 
     pub(crate) fn path(&self) -> &Path {
@@ -114,7 +127,7 @@ const MHC_MCP_CONFIG_PREFIX: &str = "mhc-mcp";
 /// young is never removed; a later re-attach of an older session there can still miss it.
 const ORPHANED_MHC_CONFIG_MIN_AGE: Duration = Duration::from_secs(10 * 60);
 
-/// Per-session private (`0600`) JSON file carrying MCP servers to the engine, keeping secrets out
+/// Per-session private JSON file ([write_session_file]) carrying MCP servers to the engine, keeping secrets out
 /// of argv and env: host-resolved external servers for Pi's injected extension
 /// (`GOAT_EXTERNAL_MCP_SERVERS_FILE`), or mhc's `--mcp-config` file. Removed automatically when
 /// the session drops.
@@ -162,30 +175,10 @@ impl ExternalMcpConfigFile {
         Self::write(cache_dir, MHC_MCP_CONFIG_PREFIX, config)
     }
 
-    /// Create `<cache_dir>/gates/<prefix>-<pid>-<serial>.json` with mode `0600` from the start
-    /// (never widened then narrowed) and write `payload` to it.
     fn write(cache_dir: &Path, prefix: &str, payload: &impl serde::Serialize) -> io::Result<Self> {
-        let dir = cache_dir.join("gates");
-        fs::create_dir_all(&dir)?;
         let bytes = serde_json::to_vec(payload)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-        loop {
-            let serial = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
-            let path = dir.join(format!("{prefix}-{}-{serial}.json", std::process::id()));
-            let mut options = OpenOptions::new();
-            options.write(true).create_new(true);
-            #[cfg(unix)]
-            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-            match options.open(&path) {
-                Ok(mut file) => {
-                    let config = Self(path);
-                    file.write_all(&bytes)?;
-                    return Ok(config);
-                }
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
-                Err(error) => return Err(error),
-            }
-        }
+        write_session_file(cache_dir, prefix, ".json", &bytes).map(Self)
     }
 
     pub(crate) fn path(&self) -> &Path {
@@ -387,5 +380,29 @@ mod tests {
             "a future-dated file of a gone pid was removed"
         );
         assert!(old_live.exists(), "an old file of a live host was removed");
+    }
+
+    /// The MCP file holds bearer tokens: it and its folder are this user's alone, also when an
+    /// older GOAT made the folder open to others.
+    #[test]
+    fn session_files_and_their_folder_are_private() {
+        use goat2_engine_api::private_fs::is_private;
+        let cache = std::env::temp_dir().join(format!("goat2-gates-{}", uuid::Uuid::new_v4()));
+        let gates = cache.join("gates");
+        fs::create_dir_all(&gates).unwrap();
+        let config = ExternalMcpConfigFile::write(&cache, "external-mcp", &json!([1])).unwrap();
+        let gate = SubagentGate::create(&cache, false).unwrap();
+        let private = [&gates, &config.0, &gate.0].map(|path| is_private(path).unwrap());
+        let content = (
+            fs::read(config.path()).unwrap(),
+            fs::read(gate.path()).unwrap(),
+        );
+        let paths = [config.0.clone(), gate.0.clone()];
+        drop((config, gate));
+        let left = paths.iter().any(|path| path.exists());
+        fs::remove_dir_all(&cache).unwrap();
+        assert_eq!(private, [true; 3]);
+        assert_eq!(content, (b"[1]".to_vec(), b"off".to_vec()));
+        assert!(!left, "a dropped session left its file");
     }
 }

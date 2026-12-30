@@ -1,5 +1,17 @@
 import SwiftUI
 
+/// Guards the Changed files auxiliary pane on wide viewports (>= 820pt, matching `WorkspaceInspectorLayout`)
+/// so iPad Mini Portrait (744pt) never crushes the diff pane beside a 280pt sidebar + 280pt file list.
+public enum ThreadReviewAuxiliaryPolicy {
+    public static func supportsAuxiliaryPane(
+        isSplitView: Bool,
+        horizontalRegular: Bool,
+        viewportWidth: CGFloat
+    ) -> Bool {
+        isSplitView && horizontalRegular && viewportWidth >= WorkspaceInspectorLayout.minViewportWidth
+    }
+}
+
 /// Native iOS port of RN `ReviewSheet` (`apps/mobile/src/features/review/ReviewSheet.tsx`).
 /// Pushed screen (no Done button, U5-01) with section menu, hide-test-files filter, split-view
 /// Changed files auxiliary pane, Git controls menu, pull-to-refresh, and tap/long-press selection.
@@ -13,6 +25,7 @@ public struct ThreadReviewScreen: View {
 
     @State private var viewModel: ThreadReviewViewModel
     @State private var isStandaloneCommentSheetPresented = false
+    @State private var windowMetrics: ThreadWindowMetrics?
 
     public init(
         thread: GoatThreadRef,
@@ -36,10 +49,16 @@ public struct ThreadReviewScreen: View {
         threadHeaderLayout?.usesSplitView ?? (navigator?.usesColumns == true)
     }
 
-    /// Matches RN `lib/layout.ts:330,380-381`: auxiliary Changed files pane only exists in split-view
-    /// wide layouts (never compact iPhone or iPhone Plus/Max landscape).
+    /// Matches RN `lib/layout.ts:330,380-381` and `WorkspaceInspectorLayout.minViewportWidth` (820pt):
+    /// auxiliary Changed files pane only exists in wide split-view layouts so iPad Mini Portrait (744pt)
+    /// never crushes the diff column to < 200pt.
     private var supportsAuxiliaryPane: Bool {
-        isSplitView && horizontalSizeClass == .regular
+        let viewportWidth = windowMetrics?.width ?? ThreadWindowMetrics.launchUsableWidth
+        return ThreadReviewAuxiliaryPolicy.supportsAuxiliaryPane(
+            isSplitView: isSplitView,
+            horizontalRegular: horizontalSizeClass == .regular,
+            viewportWidth: viewportWidth
+        )
     }
 
     public var body: some View {
@@ -69,6 +88,9 @@ public struct ThreadReviewScreen: View {
         .navigationBarTitleDisplayMode(.inline)
         #endif
         .navigationBarBackButtonHidden(isSplitView)
+        #if os(iOS)
+        .background { ThreadWindowMetricsReader(metrics: $windowMetrics) }
+        #endif
         .toolbar {
             toolbarContent
         }

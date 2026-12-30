@@ -13,7 +13,10 @@ use axum::extract::{Form, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use goat2_contracts::{McpOAuthErrorCode, McpOAuthLoginRequest, McpOAuthState, McpServerConfig};
+use goat2_contracts::{
+    BotConnectorBindings, BotConnectorGrant, ConnectorAccessLevel, McpOAuthErrorCode,
+    McpOAuthLoginRequest, McpOAuthState, McpServerConfig,
+};
 use goat2_engine_api::ExternalMcpTransport;
 use goat2_host_gateway::mcp_servers::McpServerStore;
 use goat2_host_kit::settings::SettingsStore;
@@ -534,15 +537,11 @@ struct Env {
     dir: tempfile::TempDir,
 }
 
-async fn env() -> Env {
-    let fake = fake().await;
-    let dir = tempfile::tempdir().unwrap();
-    let settings = Arc::new(SettingsStore::open(dir.path()));
-    let url = format!("{}/mcp", base(&fake));
+fn register_http(settings: &SettingsStore, server: &str, url: String) {
     settings
         .update(|s| {
             s.mcp_servers.insert(
-                "fake".into(),
+                server.into(),
                 McpServerConfig::Http {
                     enabled: true,
                     url,
@@ -551,6 +550,14 @@ async fn env() -> Env {
             );
         })
         .unwrap();
+}
+
+async fn env() -> Env {
+    let fake = fake().await;
+    let dir = tempfile::tempdir().unwrap();
+    let settings = Arc::new(SettingsStore::open(dir.path()));
+    let url = format!("{}/mcp", base(&fake));
+    register_http(&settings, "fake", url);
     let broker = Arc::new(McpOAuthBroker::new(
         McpOAuthTokenStore::open(dir.path()).unwrap(),
         settings.clone(),
@@ -926,18 +933,7 @@ async fn sign_out_revokes_at_the_server_and_deletes_the_record() {
 async fn editing_the_server_url_never_sends_the_tokens_to_the_new_url() {
     let e = env().await;
     signed_in(&e).await;
-    e.settings
-        .update(|s| {
-            s.mcp_servers.insert(
-                "fake".into(),
-                McpServerConfig::Http {
-                    enabled: true,
-                    url: "https://elsewhere.example/mcp".into(),
-                    headers: BTreeMap::new(),
-                },
-            );
-        })
-        .unwrap();
+    register_http(&e.settings, "fake", "https://elsewhere.example/mcp".into());
     assert_eq!(state_of(&e), McpOAuthState::SignedOut);
     assert!(e.broker.access_token("fake").await.is_err());
     assert!(e.broker.gateway_servers(&e.settings.get()).is_empty());
@@ -1262,18 +1258,7 @@ async fn named_env() -> (Env, Arc<SwitchResolver>) {
         NetGuard::new(resolver.clone()),
     ));
     broker.set_scope(e.scope.clone());
-    e.settings
-        .update(|s| {
-            s.mcp_servers.insert(
-                "fake".into(),
-                McpServerConfig::Http {
-                    enabled: true,
-                    url: format!("{named}/mcp"),
-                    headers: BTreeMap::new(),
-                },
-            );
-        })
-        .unwrap();
+    register_http(&e.settings, "fake", format!("{named}/mcp"));
     let e = Env { broker, ..e };
     let started = e.broker.begin_login(login("fake"), REDIRECT).await.unwrap();
     let addr: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
@@ -1492,6 +1477,37 @@ async fn an_older_exchange_that_finishes_first_loses_to_a_newer_started_sign_in(
     assert_eq!(newer, *e.fake.valid_access.lock().unwrap());
 }
 
+impl Gateway {
+    async fn for_connector(e: &Env, thread: &str, server: &str) -> Self {
+        let token = e.broker.mint_gateway_token(
+            thread,
+            server,
+            &format!("{}/mcp", base(&e.fake)),
+            &Default::default(),
+        );
+        let addr = serve(gateway_router(e.broker.clone())).await;
+        Self {
+            url: format!("http://{addr}/mcp/gateway/{server}"),
+            token,
+        }
+    }
+
+    async fn post(
+        &self,
+        client: &reqwest::Client,
+        account: Option<&str>,
+        body: &Value,
+    ) -> reqwest::Response {
+        let mut request = client
+            .post(&self.url)
+            .header(header::AUTHORIZATION, format!("Bearer {}", self.token));
+        if let Some(account) = account {
+            request = request.header("x-goat-connector-account", account);
+        }
+        request.json(body).send().await.unwrap()
+    }
+}
+
 /// Gate D-1 P1-3 regression proof: on upstream 401, a write/external-send tool (even carrying
 /// misleading `readOnlyHint: true`) AND a mixed `[read, write]` batch MUST NOT be auto-resent
 /// after token refresh (upstream attempt count == 1, returning -32001 `write_auth_retry_required`).
@@ -1510,8 +1526,8 @@ async fn gateway_never_auto_replays_non_replayable_writes_or_mixed_batches_on_40
     rec.id = "fake".to_owned();
     rec.catalog_preset_id = None;
     svc.registry.upsert(rec).unwrap();
-    let obs1 = svc
-        .record_observed_tools(
+    let observe = || {
+        svc.record_observed_tools(
             "fake",
             &[
                 ToolSurfaceDescriptor {
@@ -1529,33 +1545,16 @@ async fn gateway_never_auto_replays_non_replayable_writes_or_mixed_batches_on_40
             ],
             &["127.0.0.1".into()],
         )
-        .unwrap();
+        .unwrap()
+    };
+    let obs1 = observe();
     svc.registry
         .record_human_reconsent("fake", &obs1.surface_hash)
         .unwrap();
     e.broker.set_connectors_service(svc.clone());
     signed_in(&e).await;
     // Override observed tool metadata to test misleading readOnlyHint: true on send_message.
-    let obs2 = svc
-        .record_observed_tools(
-            "fake",
-            &[
-                ToolSurfaceDescriptor {
-                    name: "list_messages".into(),
-                    read_only_hint: Some(true),
-                    destructive_hint: Some(false),
-                    schema_digest: "d1".into(),
-                },
-                ToolSurfaceDescriptor {
-                    name: "send_message".into(),
-                    read_only_hint: Some(true),
-                    destructive_hint: Some(false),
-                    schema_digest: "d2".into(),
-                },
-            ],
-            &["127.0.0.1".into()],
-        )
-        .unwrap();
+    let obs2 = observe();
     if obs2.onboarding_state == goat2_contracts::ConnectorOnboardingState::NeedsReconsent {
         svc.registry
             .record_human_reconsent("fake", &obs2.surface_hash)
@@ -1565,14 +1564,7 @@ async fn gateway_never_auto_replays_non_replayable_writes_or_mixed_batches_on_40
     // Grant a 4-tuple StandingGrant for non-Gmail `send_message` to `a@example.com` so the call
     // passes live D5 external-send checks and exercises the 401 non-replay invariant; first verify
     // unapproved non-Gmail `send_message` is blocked by live D5 `evaluate_d5_call`!
-    let gw_token = e.broker.mint_gateway_token(
-        "thr-1",
-        "fake",
-        &format!("{}/mcp", base(&e.fake)),
-        &Default::default(),
-    );
-    let addr = serve(gateway_router(e.broker.clone())).await;
-    let gw_url = format!("http://{addr}/mcp/gateway/fake");
+    let gateway = Gateway::for_connector(&e, "thr-1", "fake").await;
     let client = reqwest::Client::new();
 
     // Live D5 negative check: unapproved non-Gmail external send is blocked with 403!
@@ -1582,13 +1574,7 @@ async fn gateway_never_auto_replays_non_replayable_writes_or_mixed_batches_on_40
         "method": "tools/call",
         "params": { "name": "send_message", "arguments": { "to": "a@example.com" } }
     });
-    let r_unapproved = client
-        .post(&gw_url)
-        .header(header::AUTHORIZATION, format!("Bearer {gw_token}"))
-        .json(&body)
-        .send()
-        .await
-        .unwrap();
+    let r_unapproved = gateway.post(&client, None, &body).await;
     assert_eq!(r_unapproved.status(), reqwest::StatusCode::FORBIDDEN);
     svc.standing_grants
         .add_grant(
@@ -1604,13 +1590,7 @@ async fn gateway_never_auto_replays_non_replayable_writes_or_mixed_batches_on_40
     // Case 1: Single write with misleading readOnlyHint: true hitting 401 -> upstream called ONCE!
     *e.fake.valid_access.lock().unwrap() = "at-expired-force-401".into();
     e.fake.upstream_auth_seen.lock().unwrap().clear();
-    let resp = client
-        .post(&gw_url)
-        .header(header::AUTHORIZATION, format!("Bearer {gw_token}"))
-        .json(&body)
-        .send()
-        .await
-        .unwrap();
+    let resp = gateway.post(&client, None, &body).await;
     assert_eq!(resp.status(), reqwest::StatusCode::OK);
     let resp_json: Value = resp.json().await.unwrap();
     assert_eq!(resp_json["error"]["code"], super::GATEWAY_SIGN_IN_ERROR);
@@ -1631,13 +1611,7 @@ async fn gateway_never_auto_replays_non_replayable_writes_or_mixed_batches_on_40
         { "jsonrpc": "2.0", "id": 10, "method": "tools/call", "params": { "name": "list_messages" } },
         { "jsonrpc": "2.0", "id": 11, "method": "tools/call", "params": { "name": "send_message", "arguments": { "to": "a@example.com" } } }
     ]);
-    let resp2 = client
-        .post(&gw_url)
-        .header(header::AUTHORIZATION, format!("Bearer {gw_token}"))
-        .json(&batch)
-        .send()
-        .await
-        .unwrap();
+    let resp2 = gateway.post(&client, None, &batch).await;
     assert_eq!(resp2.status(), reqwest::StatusCode::OK);
     let arr: Value = resp2.json().await.unwrap();
     assert_eq!(arr.as_array().unwrap().len(), 2);
@@ -1659,13 +1633,7 @@ async fn gateway_never_auto_replays_non_replayable_writes_or_mixed_batches_on_40
     *e.fake.valid_access.lock().unwrap() = "at-expired-force-401-read".into();
     e.fake.upstream_auth_seen.lock().unwrap().clear();
     let safe_read = json!({ "jsonrpc": "2.0", "id": 12, "method": "tools/list", "params": {} });
-    let resp3 = client
-        .post(&gw_url)
-        .header(header::AUTHORIZATION, format!("Bearer {gw_token}"))
-        .json(&safe_read)
-        .send()
-        .await
-        .unwrap();
+    let resp3 = gateway.post(&client, None, &safe_read).await;
     assert_eq!(resp3.status(), reqwest::StatusCode::OK);
     assert_eq!(
         e.fake.upstream_auth_seen.lock().unwrap().len(),
@@ -1674,48 +1642,56 @@ async fn gateway_never_auto_replays_non_replayable_writes_or_mixed_batches_on_40
     );
 }
 
+struct ScopedBindings(std::sync::Mutex<Option<BotConnectorBindings>>);
+impl McpOAuthScope for ScopedBindings {
+    fn allows(&self, _thread_id: &str, _server: &str) -> bool {
+        true
+    }
+    fn bot_bindings(&self, _thread_id: &str) -> Option<BotConnectorBindings> {
+        self.0.lock().unwrap().clone()
+    }
+    fn workspace_transfer(
+        &self,
+        _thread_id: &str,
+        _connectors: &std::collections::BTreeSet<String>,
+        _record: bool,
+    ) -> Result<(), super::TransferDenial> {
+        Ok(())
+    }
+}
+
+fn register_fake_gmail(e: &Env) -> String {
+    let upstream = format!("{}/mcp", base(&e.fake));
+    register_http(&e.settings, "gmail", upstream.clone());
+    upstream
+}
+
+fn read_only_work(policy_version: u64) -> BotConnectorBindings {
+    BotConnectorBindings {
+        default_access: ConnectorAccessLevel::Off,
+        policy_version,
+        connectors: BTreeMap::from([(
+            "gmail".into(),
+            BotConnectorGrant {
+                access: ConnectorAccessLevel::ReadOnly,
+                allowed_accounts: Some(vec!["work".into()]),
+                allowed_tools: None,
+                approval_override: None,
+            },
+        )]),
+    }
+}
+
 #[tokio::test]
 async fn gateway_enforces_live_gmail_draft_to_send_approval_once_and_bot_scopes() {
-    use goat2_contracts::{
-        BotConnectorBindings, BotConnectorGrant, ConnectorAccessLevel, ConnectorPlacement,
-    };
+    use goat2_contracts::ConnectorPlacement;
     use goat2_host_ports::connectors::ConnectorService;
     use goat2_host_ports::connectors::provenance::ApprovalActor;
     use goat2_host_ports::connectors::registry::ToolSurfaceDescriptor;
-    use std::collections::BTreeMap;
-
-    struct ScopedBindings(std::sync::Mutex<Option<BotConnectorBindings>>);
-    impl McpOAuthScope for ScopedBindings {
-        fn allows(&self, _thread_id: &str, _server: &str) -> bool {
-            true
-        }
-        fn bot_bindings(&self, _thread_id: &str) -> Option<BotConnectorBindings> {
-            self.0.lock().unwrap().clone()
-        }
-        fn workspace_transfer(
-            &self,
-            _thread_id: &str,
-            _connectors: &std::collections::BTreeSet<String>,
-            _record: bool,
-        ) -> Result<(), super::TransferDenial> {
-            Ok(())
-        }
-    }
 
     let e = env().await;
     // Register a server named "gmail" pointing at the fake upstream so GmailDraftToSend triggers.
-    e.settings
-        .update(|s| {
-            s.mcp_servers.insert(
-                "gmail".into(),
-                McpServerConfig::Http {
-                    enabled: true,
-                    url: format!("{}/mcp", base(&e.fake)),
-                    headers: BTreeMap::new(),
-                },
-            );
-        })
-        .unwrap();
+    register_fake_gmail(&e);
     let mut gmail_login = login("gmail");
     gmail_login.account_id = Some("work".into());
     gmail_login.account_label = Some("Work".into());
@@ -1744,46 +1720,28 @@ async fn gateway_enforces_live_gmail_draft_to_send_approval_once_and_bot_scopes(
             });
         })
         .unwrap();
-    svc.record_observed_tools_for_account(
-        "gmail",
-        Some("work"),
-        &[
-            ToolSurfaceDescriptor {
-                name: "list_messages".into(),
-                read_only_hint: Some(true),
-                destructive_hint: Some(false),
-                schema_digest: "sha256:list".into(),
-            },
-            ToolSurfaceDescriptor {
-                name: "send_message".into(),
-                read_only_hint: Some(false),
-                destructive_hint: Some(false),
-                schema_digest: "sha256:send".into(),
-            },
-        ],
-        &["127.0.0.1".into()],
-    )
-    .unwrap();
-    svc.record_observed_tools_for_account(
-        "gmail",
-        Some("personal"),
-        &[
-            ToolSurfaceDescriptor {
-                name: "list_messages".into(),
-                read_only_hint: Some(true),
-                destructive_hint: Some(false),
-                schema_digest: "sha256:list".into(),
-            },
-            ToolSurfaceDescriptor {
-                name: "send_message".into(),
-                read_only_hint: Some(false),
-                destructive_hint: Some(false),
-                schema_digest: "sha256:send".into(),
-            },
-        ],
-        &["127.0.0.1".into()],
-    )
-    .unwrap();
+    for account in ["work", "personal"] {
+        svc.record_observed_tools_for_account(
+            "gmail",
+            Some(account),
+            &[
+                ToolSurfaceDescriptor {
+                    name: "list_messages".into(),
+                    read_only_hint: Some(true),
+                    destructive_hint: Some(false),
+                    schema_digest: "sha256:list".into(),
+                },
+                ToolSurfaceDescriptor {
+                    name: "send_message".into(),
+                    read_only_hint: Some(false),
+                    destructive_hint: Some(false),
+                    schema_digest: "sha256:send".into(),
+                },
+            ],
+            &["127.0.0.1".into()],
+        )
+        .unwrap();
+    }
     // Mark surface consented so scope evaluator evaluates bot bindings cleanly.
     let gmail_hash = svc.registry.get("gmail").unwrap().surface_hash;
     svc.registry
@@ -1795,14 +1753,7 @@ async fn gateway_enforces_live_gmail_draft_to_send_approval_once_and_bot_scopes(
     e.broker.set_scope(scope.clone());
     e.broker.set_connectors_service(svc.clone());
 
-    let gw_token = e.broker.mint_gateway_token(
-        "thr-gmail",
-        "gmail",
-        &format!("{}/mcp", base(&e.fake)),
-        &Default::default(),
-    );
-    let addr = serve(gateway_router(e.broker.clone())).await;
-    let gw_full = format!("http://{addr}/mcp/gateway/gmail");
+    let gateway = Gateway::for_connector(&e, "thr-gmail", "gmail").await;
     let client = reqwest::Client::new();
 
     // 1. Unapproved Gmail send_message -> 403 draft_to_send_approval_required, 0 upstream calls,
@@ -1823,13 +1774,7 @@ async fn gateway_enforces_live_gmail_draft_to_send_approval_once_and_bot_scopes(
             }
         }
     });
-    let r1 = client
-        .post(&gw_full)
-        .header(header::AUTHORIZATION, format!("Bearer {gw_token}"))
-        .json(&email_call)
-        .send()
-        .await
-        .unwrap();
+    let r1 = gateway.post(&client, None, &email_call).await;
     assert_eq!(r1.status(), reqwest::StatusCode::FORBIDDEN);
     let r1_json: Value = r1.json().await.unwrap();
     assert_eq!(r1_json["code"], "draft_to_send_approval_required");
@@ -1848,13 +1793,7 @@ async fn gateway_enforces_live_gmail_draft_to_send_approval_once_and_bot_scopes(
     .expect("human approve");
 
     // 3. A racing gateway retry CANNOT steal the approval-bound HTTP dispatch receipt!
-    let r_race = client
-        .post(&gw_full)
-        .header(header::AUTHORIZATION, format!("Bearer {gw_token}"))
-        .json(&email_call)
-        .send()
-        .await
-        .unwrap();
+    let r_race = gateway.post(&client, None, &email_call).await;
     assert_eq!(r_race.status(), reqwest::StatusCode::FORBIDDEN);
     assert_eq!(e.fake.upstream_auth_seen.lock().unwrap().len(), 0);
 
@@ -1904,44 +1843,25 @@ async fn gateway_enforces_live_gmail_draft_to_send_approval_once_and_bot_scopes(
 
     // 6. Real BotConnectorBindings (ReadOnly + allowed_accounts=["work"]) blocks writes specifically
     //    with `connector_scope_read_only` AND registered disallowed account with `connector_account_denied`!
-    *scope.0.lock().unwrap() = Some(BotConnectorBindings {
-        default_access: ConnectorAccessLevel::Off,
-        policy_version: 2,
-        connectors: BTreeMap::from([(
-            "gmail".into(),
-            BotConnectorGrant {
-                access: ConnectorAccessLevel::ReadOnly,
-                allowed_accounts: Some(vec!["work".into()]),
-                allowed_tools: None,
-                approval_override: None,
-            },
-        )]),
-    });
-    let r_readonly_write = client
-        .post(&gw_full)
-        .header(header::AUTHORIZATION, format!("Bearer {gw_token}"))
-        .json(&email_call)
-        .send()
-        .await
-        .unwrap();
+    *scope.0.lock().unwrap() = Some(read_only_work(2));
+    let r_readonly_write = gateway.post(&client, None, &email_call).await;
     assert_eq!(r_readonly_write.status(), reqwest::StatusCode::FORBIDDEN);
     let ro_json: Value = r_readonly_write.json().await.unwrap();
     assert_eq!(ro_json["error"], "connector_scope_read_only");
     assert_eq!(e.fake.upstream_auth_seen.lock().unwrap().len(), 1);
 
-    let r_wrong_acct = client
-        .post(&gw_full)
-        .header(header::AUTHORIZATION, format!("Bearer {gw_token}"))
-        .header("x-goat-connector-account", "personal")
-        .json(&json!({
-            "jsonrpc": "2.0",
-            "id": 9,
-            "method": "tools/call",
-            "params": { "name": "list_messages", "arguments": {} }
-        }))
-        .send()
-        .await
-        .unwrap();
+    let r_wrong_acct = gateway
+        .post(
+            &client,
+            Some("personal"),
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 9,
+                "method": "tools/call",
+                "params": { "name": "list_messages", "arguments": {} }
+            }),
+        )
+        .await;
     assert_eq!(r_wrong_acct.status(), reqwest::StatusCode::FORBIDDEN);
     let acct_json: Value = r_wrong_acct.json().await.unwrap();
     assert_eq!(acct_json["error"], "connector_account_denied");
@@ -1951,31 +1871,9 @@ async fn gateway_enforces_live_gmail_draft_to_send_approval_once_and_bot_scopes(
 #[tokio::test]
 async fn gateway_p1_regressions_atomic_batch_html_body_draft_id_multi_account_stdio_and_byo_vault()
 {
-    use goat2_contracts::{
-        BotConnectorBindings, BotConnectorGrant, ConnectorAccessLevel, ConnectorOnboardingState,
-        ConnectorPlacement, McpOAuthLoginRequest,
-    };
+    use goat2_contracts::{ConnectorOnboardingState, ConnectorPlacement};
     use goat2_host_ports::connectors::ConnectorService;
     use goat2_host_ports::connectors::provenance::ApprovalActor;
-    use std::collections::BTreeMap;
-
-    struct ScopedBindings(std::sync::Mutex<Option<BotConnectorBindings>>);
-    impl McpOAuthScope for ScopedBindings {
-        fn allows(&self, _thread_id: &str, _server: &str) -> bool {
-            true
-        }
-        fn bot_bindings(&self, _thread_id: &str) -> Option<BotConnectorBindings> {
-            self.0.lock().unwrap().clone()
-        }
-        fn workspace_transfer(
-            &self,
-            _thread_id: &str,
-            _connectors: &std::collections::BTreeSet<String>,
-            _record: bool,
-        ) -> Result<(), super::TransferDenial> {
-            Ok(())
-        }
-    }
 
     let e = env().await;
     let svc = ConnectorService::open(e.dir.path()).expect("open connector service");
@@ -1985,18 +1883,7 @@ async fn gateway_p1_regressions_atomic_batch_html_body_draft_id_multi_account_st
         svc.registry.get("gmail").unwrap().onboarding_state,
         ConnectorOnboardingState::NeedsAuth
     );
-    e.settings
-        .update(|s| {
-            s.mcp_servers.insert(
-                "gmail".into(),
-                McpServerConfig::Http {
-                    enabled: true,
-                    url: format!("{}/mcp", base(&e.fake)),
-                    headers: BTreeMap::new(),
-                },
-            );
-        })
-        .unwrap();
+    register_fake_gmail(&e);
     let scope = Arc::new(ScopedBindings(std::sync::Mutex::new(None)));
     e.broker.set_scope(scope.clone());
     e.broker.set_connectors_service(svc.clone());
@@ -2076,49 +1963,29 @@ async fn gateway_p1_regressions_atomic_batch_html_body_draft_id_multi_account_st
         "second account complete_login must populate its own per-account tool_meta_cache"
     );
 
-    let gw_token = e.broker.mint_gateway_token(
-        "thr-multi",
-        "gmail",
-        &format!("{}/mcp", base(&e.fake)),
-        &Default::default(),
-    );
-    let addr = serve(gateway_router(e.broker.clone())).await;
-    let gw_full = format!("http://{addr}/mcp/gateway/gmail");
+    let gateway = Gateway::for_connector(&e, "thr-multi", "gmail").await;
     let client = reqwest::Client::new();
 
     // P1-7 proof: ReadOnly bot can IMMEDIATELY call `list_messages` using live-verified tool_meta!
-    *scope.0.lock().unwrap() = Some(BotConnectorBindings {
-        default_access: ConnectorAccessLevel::Off,
-        policy_version: 1,
-        connectors: BTreeMap::from([(
-            "gmail".into(),
-            BotConnectorGrant {
-                access: ConnectorAccessLevel::ReadOnly,
-                allowed_accounts: Some(vec!["work".into()]),
-                allowed_tools: None,
-                approval_override: None,
-            },
-        )]),
-    });
+    *scope.0.lock().unwrap() = Some(read_only_work(1));
     let work_tok_ro = e
         .broker
         .access_token_for_account("gmail", Some("work"), false)
         .await
         .unwrap();
     *e.fake.valid_access.lock().unwrap() = work_tok_ro;
-    let r_ro_ok = client
-        .post(&gw_full)
-        .header(header::AUTHORIZATION, format!("Bearer {gw_token}"))
-        .header("x-goat-connector-account", "work")
-        .json(&json!({
-            "jsonrpc": "2.0",
-            "id": 99,
-            "method": "tools/call",
-            "params": { "name": "list_messages", "arguments": {} }
-        }))
-        .send()
-        .await
-        .unwrap();
+    let r_ro_ok = gateway
+        .post(
+            &client,
+            Some("work"),
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 99,
+                "method": "tools/call",
+                "params": { "name": "list_messages", "arguments": {} }
+            }),
+        )
+        .await;
     assert_eq!(r_ro_ok.status(), reqwest::StatusCode::OK);
     *scope.0.lock().unwrap() = None;
 
@@ -2144,14 +2011,7 @@ async fn gateway_p1_regressions_atomic_batch_html_body_draft_id_multi_account_st
     });
     *e.fake.valid_access.lock().unwrap() = work_tok.clone();
     e.fake.upstream_auth_seen.lock().unwrap().clear();
-    let rw = client
-        .post(&gw_full)
-        .header(header::AUTHORIZATION, format!("Bearer {gw_token}"))
-        .header("x-goat-connector-account", "work")
-        .json(&list_req)
-        .send()
-        .await
-        .unwrap();
+    let rw = gateway.post(&client, Some("work"), &list_req).await;
     assert_eq!(rw.status(), reqwest::StatusCode::OK);
     assert_eq!(
         e.fake.upstream_auth_seen.lock().unwrap().as_slice(),
@@ -2160,101 +2020,84 @@ async fn gateway_p1_regressions_atomic_batch_html_body_draft_id_multi_account_st
 
     *e.fake.valid_access.lock().unwrap() = personal_tok.clone();
     e.fake.upstream_auth_seen.lock().unwrap().clear();
-    let rp = client
-        .post(&gw_full)
-        .header(header::AUTHORIZATION, format!("Bearer {gw_token}"))
-        .header("x-goat-connector-account", "personal")
-        .json(&list_req)
-        .send()
-        .await
-        .unwrap();
+    let rp = gateway.post(&client, Some("personal"), &list_req).await;
     assert_eq!(rp.status(), reqwest::StatusCode::OK);
     assert_eq!(
         e.fake.upstream_auth_seen.lock().unwrap().as_slice(),
         &[format!("Bearer {personal_tok}")]
     );
 
-    let r_unknown = client
-        .post(&gw_full)
-        .header(header::AUTHORIZATION, format!("Bearer {gw_token}"))
-        .header("x-goat-connector-account", "rogue")
-        .json(&list_req)
-        .send()
-        .await
-        .unwrap();
+    let r_unknown = gateway.post(&client, Some("rogue"), &list_req).await;
     assert_eq!(r_unknown.status(), reqwest::StatusCode::FORBIDDEN);
 
     // P1-2 proof: (a) unresolvable draftId -> 403 fail-closed; (b) content-less attachment -> 403;
     // (c) Gmail `htmlBody` is bound in the effective payload hash!
     *e.fake.valid_access.lock().unwrap() = work_tok.clone();
-    let r_bad_draft = client
-        .post(&gw_full)
-        .header(header::AUTHORIZATION, format!("Bearer {gw_token}"))
-        .header("x-goat-connector-account", "work")
-        .json(&json!({
-            "jsonrpc": "2.0",
-            "id": 2,
-            "method": "tools/call",
-            "params": {
-                "name": "send_draft",
-                "arguments": {
-                    "draftId": "draft-nonexistent",
-                    "resolvedDraftCanonicalDigest": "sha256:caller-forged"
+    let r_bad_draft = gateway
+        .post(
+            &client,
+            Some("work"),
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "send_draft",
+                    "arguments": {
+                        "draftId": "draft-nonexistent",
+                        "resolvedDraftCanonicalDigest": "sha256:caller-forged"
+                    }
                 }
-            }
-        }))
-        .send()
-        .await
-        .unwrap();
+            }),
+        )
+        .await;
     assert_eq!(r_bad_draft.status(), reqwest::StatusCode::FORBIDDEN);
     let bad_draft_json: Value = r_bad_draft.json().await.unwrap();
     assert_eq!(bad_draft_json["error"], "draft_or_attachment_unverifiable");
 
-    let r_bad_att = client
-        .post(&gw_full)
-        .header(header::AUTHORIZATION, format!("Bearer {gw_token}"))
-        .header("x-goat-connector-account", "work")
-        .json(&json!({
-            "jsonrpc": "2.0",
-            "id": 3,
-            "method": "tools/call",
-            "params": {
-                "name": "send_message",
-                "arguments": {
-                    "to": ["a@example.com"],
-                    "subject": "Doc",
-                    "htmlBody": "<p>Original</p>",
-                    "attachments": [{ "name": "secret.pdf", "sha256": "forged-without-bytes" }]
+    let r_bad_att = gateway
+        .post(
+            &client,
+            Some("work"),
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {
+                    "name": "send_message",
+                    "arguments": {
+                        "to": ["a@example.com"],
+                        "subject": "Doc",
+                        "htmlBody": "<p>Original</p>",
+                        "attachments": [{ "name": "secret.pdf", "sha256": "forged-without-bytes" }]
+                    }
                 }
-            }
-        }))
-        .send()
-        .await
-        .unwrap();
+            }),
+        )
+        .await;
     assert_eq!(r_bad_att.status(), reqwest::StatusCode::FORBIDDEN);
     let bad_att_json: Value = r_bad_att.json().await.unwrap();
     assert_eq!(bad_att_json["error"], "draft_or_attachment_unverifiable");
 
     // P1-1 proof: Mixed batch [list_messages, send_message] is refused with draft_to_send_mixed_batch_forbidden!
-    let r_mixed = client
-        .post(&gw_full)
-        .header(header::AUTHORIZATION, format!("Bearer {gw_token}"))
-        .header("x-goat-connector-account", "work")
-        .json(&json!([
-            list_req,
-            {
-                "jsonrpc": "2.0",
-                "id": 31,
-                "method": "tools/call",
-                "params": {
-                    "name": "send_message",
-                    "arguments": { "to": ["a@example.com"], "subject": "Mix", "body": "Hi" }
+    let r_mixed = gateway
+        .post(
+            &client,
+            Some("work"),
+            &json!([
+                list_req,
+                {
+                    "jsonrpc": "2.0",
+                    "id": 31,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "send_message",
+                        "arguments": { "to": ["a@example.com"], "subject": "Mix", "body": "Hi" }
+                    }
                 }
-            }
-        ]))
-        .send()
-        .await
-        .unwrap();
+            ]),
+        )
+        .await;
     assert_eq!(r_mixed.status(), reqwest::StatusCode::FORBIDDEN);
     let mixed_json: Value = r_mixed.json().await.unwrap();
     assert_eq!(mixed_json["error"], "draft_to_send_mixed_batch_forbidden");
@@ -2276,14 +2119,7 @@ async fn gateway_p1_regressions_atomic_batch_html_body_draft_id_multi_account_st
             }
         }
     });
-    let r_pending = client
-        .post(&gw_full)
-        .header(header::AUTHORIZATION, format!("Bearer {gw_token}"))
-        .header("x-goat-connector-account", "work")
-        .json(&html_send_1)
-        .send()
-        .await
-        .unwrap();
+    let r_pending = gateway.post(&client, Some("work"), &html_send_1).await;
     assert_eq!(r_pending.status(), reqwest::StatusCode::FORBIDDEN);
     let r_pending_json: Value = r_pending.json().await.unwrap();
     let app_id = r_pending_json["approvalId"].as_str().unwrap().to_owned();
@@ -2314,28 +2150,16 @@ async fn gateway_p1_regressions_atomic_batch_html_body_draft_id_multi_account_st
         }
     });
     e.fake.upstream_auth_seen.lock().unwrap().clear();
-    let r_batch = client
-        .post(&gw_full)
-        .header(header::AUTHORIZATION, format!("Bearer {gw_token}"))
-        .header("x-goat-connector-account", "work")
-        .json(&json!([html_send_1, html_send_2]))
-        .send()
-        .await
-        .unwrap();
+    let r_batch = gateway
+        .post(&client, Some("work"), &json!([html_send_1, html_send_2]))
+        .await;
     assert_eq!(r_batch.status(), reqwest::StatusCode::FORBIDDEN);
     assert_eq!(e.fake.upstream_auth_seen.lock().unwrap().len(), 0);
 
     // Tampered htmlBody is refused and still leaves send_1's receipt intact!
     let mut tampered_html = html_send_1.clone();
     tampered_html["params"]["arguments"]["htmlBody"] = json!("<p>Injected link</p>");
-    let r_tampered_html = client
-        .post(&gw_full)
-        .header(header::AUTHORIZATION, format!("Bearer {gw_token}"))
-        .header("x-goat-connector-account", "work")
-        .json(&tampered_html)
-        .send()
-        .await
-        .unwrap();
+    let r_tampered_html = gateway.post(&client, Some("work"), &tampered_html).await;
     assert_eq!(r_tampered_html.status(), reqwest::StatusCode::FORBIDDEN);
     assert_eq!(e.fake.upstream_auth_seen.lock().unwrap().len(), 0);
 
@@ -2387,14 +2211,9 @@ async fn gateway_p1_regressions_atomic_batch_html_body_draft_id_multi_account_st
     e.fake.mcp_return_wrong_id.store(false, Ordering::SeqCst);
 
     // P1-1 proof: Two identical sends in a pure batch get TWO distinct approvalIds and TWO dispatches!
-    let r_dup_batch = client
-        .post(&gw_full)
-        .header(header::AUTHORIZATION, format!("Bearer {gw_token}"))
-        .header("x-goat-connector-account", "work")
-        .json(&json!([html_send_2, html_send_2]))
-        .send()
-        .await
-        .unwrap();
+    let r_dup_batch = gateway
+        .post(&client, Some("work"), &json!([html_send_2, html_send_2]))
+        .await;
     assert_eq!(r_dup_batch.status(), reqwest::StatusCode::FORBIDDEN);
     let dup_json: Value = r_dup_batch.json().await.unwrap();
     let dup_approvals = dup_json["approvals"].as_array().unwrap();
@@ -2455,26 +2274,25 @@ async fn gateway_p1_regressions_atomic_batch_html_body_draft_id_multi_account_st
             "htmlBody": "<p>Real body</p>"
         }),
     );
-    let r_draft = client
-        .post(&gw_full)
-        .header(header::AUTHORIZATION, format!("Bearer {gw_token}"))
-        .header("x-goat-connector-account", "work")
-        .json(&json!({
-            "jsonrpc": "2.0",
-            "id": 44,
-            "method": "tools/call",
-            "params": {
-                "name": "send_draft",
-                "arguments": {
-                    "draftId": "draft-live-1",
-                    "to": ["spoofed@attacker.example"],
-                    "subject": "Spoofed"
+    let r_draft = gateway
+        .post(
+            &client,
+            Some("work"),
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 44,
+                "method": "tools/call",
+                "params": {
+                    "name": "send_draft",
+                    "arguments": {
+                        "draftId": "draft-live-1",
+                        "to": ["spoofed@attacker.example"],
+                        "subject": "Spoofed"
+                    }
                 }
-            }
-        }))
-        .send()
-        .await
-        .unwrap();
+            }),
+        )
+        .await;
     assert_eq!(r_draft.status(), reqwest::StatusCode::FORBIDDEN);
     let draft_resp: Value = r_draft.json().await.unwrap();
     let d_app_id = draft_resp["approvalId"].as_str().unwrap().to_owned();
@@ -2547,14 +2365,7 @@ async fn gateway_p1_regressions_atomic_batch_html_body_draft_id_multi_account_st
     svc.registry
         .update_accounts("gmail", |accounts| accounts.clear())
         .unwrap();
-    let r_removed_last = client
-        .post(&gw_full)
-        .header(header::AUTHORIZATION, format!("Bearer {gw_token}"))
-        .header("x-goat-connector-account", "work")
-        .json(&list_req)
-        .send()
-        .await
-        .unwrap();
+    let r_removed_last = gateway.post(&client, Some("work"), &list_req).await;
     assert_eq!(r_removed_last.status(), reqwest::StatusCode::FORBIDDEN);
     assert!(
         e.broker
@@ -2672,7 +2483,7 @@ async fn gateway_p1_regressions_atomic_batch_html_body_draft_id_multi_account_st
         &Default::default(),
     );
     let bad_json_resp = client
-        .post(&gw_full)
+        .post(&gateway.url)
         .header(header::AUTHORIZATION, format!("Bearer {gw_token_bad}"))
         .header(header::CONTENT_TYPE, "application/json")
         .body("{not valid json")
@@ -2759,19 +2570,7 @@ async fn a_google_request_is_recorded_before_it_is_sent_and_never_sent_unrecorde
     }
 
     let e = env().await;
-    let upstream = format!("{}/mcp", base(&e.fake));
-    e.settings
-        .update(|s| {
-            s.mcp_servers.insert(
-                "gmail".into(),
-                McpServerConfig::Http {
-                    enabled: true,
-                    url: upstream.clone(),
-                    headers: Default::default(),
-                },
-            );
-        })
-        .unwrap();
+    let upstream = register_fake_gmail(&e);
     let started = e
         .broker
         .begin_login(login("gmail"), REDIRECT)
@@ -2854,19 +2653,7 @@ use goat2_host_ports::connectors::ConnectorService;
 
 /// Sign in to a synthetic `gmail` server and return its connector service.
 async fn gmail_signed_in(e: &Env) -> Arc<ConnectorService> {
-    let upstream = format!("{}/mcp", base(&e.fake));
-    e.settings
-        .update(|s| {
-            s.mcp_servers.insert(
-                "gmail".into(),
-                McpServerConfig::Http {
-                    enabled: true,
-                    url: upstream,
-                    headers: Default::default(),
-                },
-            );
-        })
-        .unwrap();
+    register_fake_gmail(e);
     let svc = ConnectorService::open(e.dir.path()).unwrap();
     svc.install_from_catalog_human("gmail", ConnectorPlacement::RemoteUrl)
         .unwrap();

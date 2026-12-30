@@ -9,15 +9,18 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
-use goat2_contracts::{
-    BotSessionCapabilities, EngineConfig, FollowUpMode, LogEvent, ThreadCreated, ThreadId,
-    ThreadKind,
-};
-use goat2_host::config::{EngineChoice, HostConfig};
+use goat2_contracts::{BotSessionCapabilities, EngineConfig, LogEvent, ThreadCreated, ThreadId};
 use goat2_host::engine::fake::{FakeCall, FakeEngine, FakeScript};
 use goat2_host::store::{LaneAStore, ThreadStore};
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message;
+
+#[path = "support/fake_config.rs"]
+mod fake_config;
+#[path = "support/thread_created.rs"]
+mod thread_created;
+use fake_config::fake_config;
+use thread_created::thread_created;
 
 const SESSION: &str = "019b7d00-0000-7000-8000-000000000001";
 const SECRET: &str = "ONLY_IN_THE_IMPORTED_THREAD";
@@ -30,22 +33,8 @@ fn create(store: &LaneAStore, id: &str, ceiling: Option<BotSessionCapabilities>)
     .unwrap();
     let created = ThreadCreated {
         capability_ceiling: ceiling,
-        kind: ThreadKind::User,
-        title: id.into(),
-        project_id: None,
-        bot_id: None,
-        parent: None,
-        launched_by: None,
-        side_chat_of: None,
-        forked_from: None,
-        engine_ref: None,
-        workspace: None,
-        client_request_id: None,
-        request_hash: None,
         engine,
-        follow_up_mode: FollowUpMode::Steer,
-        bot_work_kind: None,
-        google_workspace_connectors: None,
+        ..thread_created(id)
     };
     store.create(&ThreadId::from(id), created).unwrap();
 }
@@ -87,20 +76,7 @@ async fn a_link_reads_what_the_thread_id_reads_and_no_more() {
         auto_finish: false,
         ..FakeScript::default()
     });
-    let cfg = HostConfig {
-        data_dir: dir.path().to_path_buf(),
-        port: 0,
-        ui_token: Some("ui-secret".into()),
-        engine: EngineChoice::Fake,
-        codex_bin: None,
-        claude_bin: None,
-        grok_bin: None,
-        fx_bin: None,
-        antigravity_bin: None,
-        exit_on_stdin_close: false,
-        owner: Default::default(),
-        owner_id: None,
-    };
+    let cfg = fake_config(dir.path());
     let running = goat2_host::server::start_with_engine(cfg, Some(Arc::new(fake.clone())))
         .await
         .unwrap();

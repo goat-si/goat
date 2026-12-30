@@ -1,16 +1,8 @@
-//! The one `WaitFor` / `WaitGone` loop, shared by [`crate::Goat2PhoneAdapter`] (sidecar and in-process
-//! devices) and the in-process [`crate::CommandEngine`].
-//!
-//! A wait only observes: it never sends input, so every outcome it reports is
-//! [`ActionEffect::NotSent`] or a confirmed observation. Rules:
-//! - Each poll is bounded by the wait's own deadline, so a hung observation cannot outlive it.
-//! - The privacy curtain is read before and after every observation; the observation is used only
-//!   when both snapshots are inactive with equal epochs ([`CurtainSnapshot`]). Otherwise the wait
-//!   stops with `privacy_curtain_active` and the observation is discarded.
-//! - `WaitFor` confirms on any observation that positively shows the text. `WaitGone` confirms only
-//!   on a complete observation (an elements array that was not malformed and is not empty, and an
-//!   explicit `false` for `locked`, `secureScreenDetected` and `privacyCurtainActive`) without it.
-//! - Values of `isSecure` elements never match.
+//! Read-only waits bound each poll by the deadline. Discard the frame and refuse with
+//! `privacy_curtain_active` unless both [`CurtainSnapshot`] values are inactive with equal epochs.
+//! `WaitFor` needs a positive match. `WaitGone` needs a complete, nonempty tree with explicit false
+//! lock, secure-screen and curtain flags. Secure values never match. Only confirmed observations or
+//! [`ActionEffect::NotSent`] may result.
 
 use std::future::Future;
 use std::time::Duration;
@@ -22,8 +14,7 @@ use unicode_normalization::UnicodeNormalization;
 use crate::guards::CurtainSnapshot;
 use crate::protocol::{ActionEffect, CommandReceipt, CommandVerdict, SnapshotId};
 
-/// Pauses between the observations of one wait: short at first, since most text shows up soon after
-/// the action that brings it, then the last one for the rest of the wait.
+/// Poll quickly after input, then repeat the final interval.
 pub(crate) const WAIT_POLL_RAMP: [Duration; 4] = [
     Duration::from_millis(50),
     Duration::from_millis(75),
@@ -31,7 +22,6 @@ pub(crate) const WAIT_POLL_RAMP: [Duration; 4] = [
     Duration::from_millis(250),
 ];
 
-/// The pause after the polls-th observation (counted from one).
 fn wait_poll_pause(polls: u64) -> Duration {
     let step = usize::try_from(polls.saturating_sub(1)).unwrap_or(usize::MAX);
     WAIT_POLL_RAMP[step.min(WAIT_POLL_RAMP.len() - 1)]
@@ -41,15 +31,13 @@ pub(crate) const MAX_WAIT_TIMEOUT_MS: u64 = 60_000;
 /// Longest text a wait may look for, in characters.
 pub(crate) const MAX_WAIT_TEXT_CHARS: usize = 256;
 
-/// Whether the wait ends when the text shows up or when it is gone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum WaitMode {
     Appear,
     Gone,
 }
 
-/// Polls `observe` until `needle` appears (`WaitMode::Appear`) or is gone (`WaitMode::Gone`), or
-/// `timeout_ms` passes. `curtain` reads the device's privacy curtain atomically with its epoch.
+/// `curtain` must read the device curtain and epoch atomically.
 pub(crate) async fn wait_for_text<O, OF, C>(
     method: &'static str,
     needle: &str,
@@ -80,13 +68,10 @@ where
     let started = Instant::now();
     let deadline = started + Duration::from_millis(timeout_ms);
     let mut polls: u64 = 0;
-    // Whether the last poll left the screen state unknown (no complete observation).
     let mut inconclusive: bool;
-    // Whether the wait saw an unresolved retryable transient curtain that has not yet cleared
-    // onto an explicitly security-clear observation.
+    // Only an explicitly clear frame resolves a transient curtain.
     let mut saw_unresolved_transient_curtain = false;
-    // Whether the wait saw an unresolved transient window-transition refusal (such as
-    // `window_offscreen_transition`) that has not yet settled onto a clear frame.
+    // Window transitions also need a clear frame before timeout.
     let mut saw_unresolved_transition_code: Option<&'static str> = None;
     loop {
         let before = curtain();
@@ -94,7 +79,6 @@ where
             return curtain_refusal(method);
         }
         let Ok(mut receipt) = tokio::time::timeout_at(deadline, observe()).await else {
-            // The observation did not finish before the deadline; nothing is known about it.
             inconclusive = true;
             break;
         };
@@ -115,8 +99,7 @@ where
                         inconclusive = true;
                     }
                     WaitSecurityState::NotClear => {
-                        // Missing/null flags or locked without curtain: never search or clear a
-                        // prior unresolved transient curtain.
+                        // Unknown flags or a lock cannot clear a previous curtain.
                         inconclusive = true;
                     }
                     WaitSecurityState::Clear => {
@@ -159,8 +142,7 @@ where
                     }
                 }
             }
-            // Transient mid-animation window transitions (`window_offscreen_transition`,
-            // `window_not_ready`) may resolve on a later poll; every other refusal stops at once.
+            // Retry transient window transitions only.
             CommandVerdict::Refused => {
                 if let Some(code) = receipt
                     .error_code
@@ -272,11 +254,8 @@ fn transient_transition_code_static(code: &str) -> Option<&'static str> {
     }
 }
 
-/// Checks whether `curtainSignals.platform` provides explicit, complete proof that an Android
-/// mid-transition curtain fired ONLY because of a transient accessibility scan / foreground
-/// bracket transition (`s3SecurityScanIncomplete` or `s1ForegroundBracketMismatch`), with every
-/// Android S1/S2/S3/S4 hard security signal explicitly `false` and `s1DexSecureWindowPackages`
-/// explicitly empty. Any missing, null, non-bool, or `true` hard signal fails closed (`false`).
+/// Retry Android scan or foreground bracket transitions only with all S1–S4 hard signals explicitly
+/// false and `s1DexSecureWindowPackages` explicitly empty.
 fn is_android_scan_transition_signal_strict(detail: &Value) -> bool {
     let Some(platform) = detail
         .get("curtainSignals")
@@ -317,10 +296,8 @@ fn is_android_scan_transition_signal_strict(detail: &Value) -> bool {
     scan_incomplete || bracket_mismatch
 }
 
-/// Returns `true` ONLY when `detail` represents a retryable transient mid-transition curtain
-/// (never a hard security curtain, lock screen, FLAG_SECURE, biometric, password field, or
-/// malformed metadata). A frame returning `true` here must NEVER be accepted as clear or settled;
-/// it only permits bounded retries / wait polling until an explicitly clear, attested frame lands.
+/// Permit bounded polling only for a proven transient curtain. Reject malformed evidence and hard
+/// security signals. Even retryable frames cannot settle a wait.
 pub(crate) fn is_retryable_transition_curtain(detail: &Value) -> bool {
     classify_wait_security(detail) == WaitSecurityState::RetryableTransientCurtain
 }
@@ -492,10 +469,8 @@ fn classify_wait_security(detail: &Value) -> WaitSecurityState {
     }
 }
 
-/// Returns `true` ONLY when a `phone.waitStable` receipt or observation frame provides explicit,
-/// well-formed evidence that the device is unlocked and free of any privacy curtain, secure
-/// screen, hard security banner, or hard security signal. Missing, `null`, or malformed security
-/// flags fail closed (`false`).
+/// Require explicit false lock, curtain and secure-screen flags and no hard banner or signal.
+/// Missing or malformed security evidence fails closed.
 pub fn wait_stable_receipt_is_clear(detail: &Value) -> bool {
     let Ok(curtain_flag) = optional_bool_strict(detail, "privacyCurtainActive") else {
         return false;
@@ -519,28 +494,17 @@ pub fn wait_stable_receipt_is_clear(detail: &Value) -> bool {
         && !hard_signal
 }
 
-/// Fail-closed predicate for `phone.waitStable` receipts and observation frames: returns `true`
-/// unless the detail carries explicit clear security evidence (`!wait_stable_receipt_is_clear`).
+/// Treat every frame lacking [`wait_stable_receipt_is_clear`] evidence as curtained.
 pub fn wait_stable_receipt_is_curtained(detail: &Value) -> bool {
     !wait_stable_receipt_is_clear(detail)
 }
 
-/// Polls `observe` until explicitly clear observations show one unchanged layout for at least
-/// `stable_ms`, or `timeout_ms` passes. Rules:
-/// - Every frame must pass the host-curtain epoch check and [`wait_stable_receipt_is_clear`]. A
-///   locked, secure, curtained or otherwise unclear frame restarts the window; a hard curtain or an
-///   explicit lock ends the wait at once.
-/// - A layout's window starts when the observation that first returned it began, so that
-///   observation's latency counts toward `stable_ms` and a window as long as the whole wait
-///   (`stable_ms == timeout_ms`) can be met.
-/// - A frame without comparable elements ([`wait_stable_fingerprint`] returns `None`: blank,
-///   loading, video-only or malformed) shows nothing that could change, so it restarts the window.
-/// - At the deadline the wait settles when the layout's window reaches `stable_ms` by then, it was
-///   seen on at least two frames, its last frame is fresh (no older than one poll interval plus that
-///   frame's own observation time, so an observation hung for longer than the last one took cannot
-///   stand in for the end of the window) and the host curtain did not change after that frame.
-///   The window counts from the start of the first observation, so it can overstate the layout's
-///   age by at most that observation's latency: the same sampling tolerance as between two frames.
+/// Require an unchanged layout on at least two clear frames for `stable_ms`. Check curtain epochs
+/// and [`wait_stable_receipt_is_clear`] on every frame. Hard curtains and explicit locks end the
+/// wait. Unclear or incomparable frames reset the window. Count from the first capture's start so
+/// `stable_ms == timeout_ms` is possible, tolerating up to one capture's latency. At the deadline
+/// require an unchanged host curtain and a last frame no older than one poll interval plus its
+/// capture latency.
 pub(crate) async fn wait_until_stable<O, OF, C>(
     method: &'static str,
     stable_ms: u64,
@@ -572,11 +536,9 @@ where
     let mut run: Option<StableRun> = None;
     let mut elementless_polls: u64 = 0;
     let mut saw_unresolved_transient_curtain = false;
-    // Frames without explicit clear security flags since the last clear one: a wait that ends on
-    // them never had evidence the screen was readable, so it reports the curtain, not a timeout.
+    // Unresolved security flags yield a curtain refusal instead of a timeout.
     let mut saw_unresolved_not_clear = false;
     let mut saw_unresolved_transition_code: Option<&'static str> = None;
-    // Why the frames since the last clear one were not attested.
     let mut unattested: Option<Value> = None;
     loop {
         let before = curtain();
@@ -731,24 +693,19 @@ fn copy_surface_cause(frame: &Value, detail: &mut Value) {
     }
 }
 
-/// The refusal of a frame that the next read may correct.
 fn is_rereadable_refusal(receipt: &CommandReceipt) -> bool {
     receipt.error_code.as_deref() == Some("surface_metadata_invalid")
         && receipt.detail.get(REREADABLE_KEY) == Some(&Value::Bool(true))
 }
 
-/// One layout seen on consecutive clear frames of a [`wait_until_stable`] wait.
 struct StableRun {
     fingerprint: Vec<String>,
     /// When the observation that first returned this layout began.
     since: Instant,
     frames: u64,
-    /// When the latest frame with this layout came back.
     last_seen: Instant,
-    /// How long the observation of the latest frame took.
     last_latency: Duration,
     snapshot_id: Option<SnapshotId>,
-    /// The host curtain read right after the latest frame.
     curtain: CurtainSnapshot,
 }
 
@@ -786,11 +743,8 @@ const WAIT_STABLE_CHROME_ROLES: &[&str] = &[
     "progress_indicator",
 ];
 
-/// The layout of one frame: foreground app, orientation, and each content element's role, label,
-/// text, value (never a secure element's) and rounded bounds. `None` when the frame has nothing to
-/// compare: no `elements` array,
-/// an `elementsMalformed` tree, or no element beyond chrome (a blank, loading or video-only
-/// screen). Two such frames can show different screens, so they never count as the same layout.
+/// Compare app, orientation and content roles, labels, text, non-secure values and rounded bounds.
+/// Missing, malformed or chrome-only trees cannot establish equality, even in consecutive frames.
 fn wait_stable_fingerprint(detail: &Value) -> Option<Vec<String>> {
     if detail.get("elementsMalformed").and_then(Value::as_bool) == Some(true) {
         return None;
@@ -845,11 +799,8 @@ fn wait_stable_fingerprint(detail: &Value) -> Option<Vec<String>> {
     (parts.len() > 1).then_some(parts)
 }
 
-/// True when the observation can prove absence: a real, non-empty elements array and an explicit
-/// `false` for every flag that hides part of the screen. Every element must be an object with a
-/// string `label` or `text`, and each searched field it carries (`label`, `text`, `value`) must be a
-/// string or null; anything else (a null element, a bare value, no text field, a number where text
-/// belongs) leaves part of the screen unread, so the observation cannot prove anything is gone.
+/// Absence requires explicit false hiding flags and a nonempty, complete tree. Each object needs a
+/// string label or text, and all present label, text and value fields must be strings or null.
 pub(crate) fn observation_complete(detail: &Value) -> bool {
     let flag_false = |key: &str| detail.get(key).and_then(Value::as_bool) == Some(false);
     detail.get("elementsMalformed").and_then(Value::as_bool) != Some(true)
@@ -874,14 +825,12 @@ fn element_readable(item: &Value) -> bool {
     })
 }
 
-/// Canonical (NFC) and lowercased, so composed and decomposed spellings of the same text (Korean
-/// Hangul syllables and jamo, accented Latin) compare equal.
+/// Lowercase and normalize to NFC so composed and decomposed spellings match.
 fn fold(text: &str) -> String {
     text.nfc().collect::<String>().to_lowercase()
 }
 
-/// Finds the first element whose label or (non-secure) value contains `wanted` (already
-/// folded). Returns its `@eN` ref when the element carries one.
+/// Match folded labels or non-secure values and return the first match's ref if present.
 fn find_text(detail: &Value, wanted: &str) -> Option<Option<String>> {
     let items = detail.get("elements")?.as_array()?;
     for item in items {

@@ -1,38 +1,20 @@
-//! Sans-IO responder policy over `noise::ResponderHandshake`: kind dispatch (session, join, account), PSK by callback,
-//! explained refusals, PQ bookkeeping, deadlines as values.
+//! Responder handshake (`pen/internal/session/session.go:449-603`, `rekey.go`,
+//! `pen/internal/daemon/accept.go:46-147`). The caller owns the link and clock and must
+//! close with [`timeout_close`] (4408) at [`HANDSHAKE_TIMEOUT`] from link opening.
 //!
-//! Owner: lane P1-A (proto). Ports: `pen/internal/session/session.go:449-603` (`Respond`), `rekey.go`, and the admission
-//! dispatch of `pen/internal/daemon/accept.go:46-147` ([`route`]).
+//! 1. [`read_message1`] returns [`Message1`] or [`Close`] (4400).
+//! 2. Use [`route::route`] to choose the admission path, then pass [`Admit`] to [`Message1::answer`].
+//!    Only message 2 mixes in the join PSK (0x03), once the invite is known. A refusal can carry
+//!    an explanation in message 2.
+//! 3. Check each record immediately with [`Confirming::on_record`] (`session.go:567-595`).
+//!    Expect an empty classical record, or ML-KEM ciphertext in classical record 0 followed
+//!    by an empty hybrid record 0.
 //!
-//! The caller owns the link and the clock. A handshake runs in three steps, each answering with bytes to send and a close
-//! code exactly where Go's `respond` sends and closes:
-//!
-//! 1. [`read_message1`] checks message 1 and returns a [`Message1`] (kind, remote static key, payload, PQ offer, rekey
-//!    interval) or a [`Close`] (4400).
-//! 2. The caller decides admission ([`Admit`], usually through [`route::route`]) and calls [`Message1::answer`]: a refusal
-//!    is a [`Close`] (with message 2 when Go explains it); an admission is an [`Answer`] holding message 2 and a
-//!    [`Confirming`] state. Join sessions (kind 0x03) get their PSK here, after the payload named the invite: IKpsk2 mixes
-//!    the PSK into message 2 only.
-//! 3. [`Confirming::on_record`] takes the key confirmation: one empty classical record, or for a hybrid session the
-//!    ML-KEM ciphertext as classical record 0 and then an empty hybrid record 0. Each record is checked when it arrives,
-//!    as Go does (`session.go:567-595`).
-//!
-//! The whole handshake is bounded by [`HANDSHAKE_TIMEOUT`] from the moment the link opened; when it passes the caller
-//! closes with [`timeout_close`] (4408).
-//!
-//! Known difference (blueprint D3, X-1; devlog P1-A-D3), a blocker for using this responder in a node: message 1's
-//! payload is decoded by the phone's `SessionPayload` (serde: exact member names, an error on a repeated member, typed
-//! ranges), Go's with `encoding/json` (names matched case-insensitively, the last repeated member wins). Both decode and
-//! check `assertion` and `tempWebGrant` alike (X-2). Two kinds of non-canonical payload differ:
-//! some close 4400 here and reach admission in Go (a case-variant `stream`, a repeated member, a port outside u16, a
-//! missing or null `stream`), and some reach admission here and close 4400 in Go (a case-variant member Go reads last,
-//! such as `V`); a case-variant `stream` also routes differently.
-//! Go, the phone and the web client only write canonical payloads, so no canonical exchange differs, and
-//! `proto-responder.json` pins every listed case. The phone facade exposes no raw line, so P1-A cannot decode the payload
-//! as Go does: lane P2-D must not admit sessions through this responder until X-1 and its `SessionPayload` change give it
-//! the raw, Go-decoded payload.
-//! [`line::payload_line`] gives a node message 1's line again (P2-2b), so it can read a line as Go does where the
-//! parsed payload cannot prove it.
+//! For node admission, use [`line::payload_line`] where `SessionPayload` cannot establish Go's
+//! interpretation. Serde requires exact names, unique fields and typed ranges. Go folds case
+//! and uses the last duplicate. Rust may reject missing, null or miscapitalized `stream`,
+//! duplicates and ports outside `u16` with 4400 where Go proceeds. A later `V` can reverse
+//! that outcome. `stream` casing can change routing (`proto-responder.json`).
 
 pub mod line;
 pub mod route;
@@ -74,8 +56,7 @@ pub fn timeout_close() -> Close {
 pub enum CloseReason {
     /// Message 1 or a confirmation record failed a check (size, kind, key, Noise, payload, rekey, ML-KEM): 4400.
     Crypto,
-    /// This node requires the hybrid exchange and the initiator did not offer it: 4400, error `PQ_REQUIRED`
-    /// (`session.go:503-508`).
+    /// Missing required hybrid offer (`PQ_REQUIRED`, 4400, `session.go:503-508`).
     PqRequired,
     /// Admission refused with this code (4401 unless the decision named another).
     Refused,
@@ -114,8 +95,7 @@ pub struct ResponderPolicy {
     pub pq: PqMode,
 }
 
-/// Step 1 (`session.go:483-508`): check message 1 in Go's order. Every failure is 4400; a classical initiator under
-/// `require` is refused here, before admission, with 4400 and never 4401.
+/// Message 1 failures close 4400 before admission, including missing required PQ (`session.go:483-508`).
 pub fn read_message1(
     policy: &ResponderPolicy,
     local: &PenIdentity,
@@ -160,8 +140,7 @@ pub struct Message1 {
 /// The admission decision (`session.AdmitFunc`, `session.go:441-447`). `Debug` never prints a PSK.
 #[derive(Clone, PartialEq, Eq)]
 pub enum Admit {
-    /// Admit. A join session (kind 0x03) needs its 32-byte PSK; any other length, or none, closes 4401 as Go's
-    /// `SetPresharedKey` failure does. Other kinds ignore `psk`.
+    /// Joins (0x03) require a 32-byte PSK or close 4401. Other kinds ignore `psk`.
     Accept { psk: Option<Zeroizing<Vec<u8>>> },
     /// Refuse with `code` (0 means 4401, as `relay.CodeOf` of a plain error; 4429 for a full phone slot).
     Refuse { code: u16 },
@@ -235,8 +214,7 @@ impl Message1 {
         self.answer_with(local, decision, *eph, seed)
     }
 
-    /// Step 2 with the ephemeral private key and the ML-KEM-768 seed (`d || z`) given, for vectors
-    /// (`session.go:509-556`).
+    /// Supply the ephemeral private key and ML-KEM-768 seed (`d || z`) for vectors (`session.go:509-556`).
     pub fn answer_with(
         self,
         local: &PenIdentity,
@@ -257,8 +235,7 @@ impl Message1 {
                 });
             }
             Admit::Explain { reason } => {
-                // Explained only on kind 0x01 with refusal 1; the message 2 is best effort, as Go's (a reason too
-                // long for one 2048-byte line goes unexplained).
+                // Omit explanations that exceed the 2048-byte line limit.
                 let message2 = if self.kind == KIND_SESSION && self.asks_refusal() {
                     self.hs.write_explained_refusal(&reason, eph_priv).ok()
                 } else {
@@ -332,8 +309,7 @@ pub struct Confirming {
     kind: u8,
     payload: SessionPayload,
     pending: PendingResponderSession,
-    /// The classical receive cipher, for a hybrid session only: record 0 (the ML-KEM ciphertext) is authenticated with it
-    /// the moment it arrives, as Go does before waiting for the hybrid confirmation.
+    /// Authenticate classical record 0 (ML-KEM ciphertext) before waiting for hybrid confirmation.
     probe: Option<CipherState>,
     kem_record: Option<Vec<u8>>,
 }
@@ -353,8 +329,7 @@ pub struct Established {
     pub session: NoiseSession,
     pub kind: u8,
     pub payload: SessionPayload,
-    /// Lift the link's receive cap now (`raiseQueue`): every kind but 0x04, whose initiator may be any key
-    /// (`session.go:597-601`).
+    /// `raiseQueue` applies except to 0x04, whose initiator may use any key (`session.go:597-601`).
     pub raise_queue: bool,
 }
 
@@ -408,11 +383,9 @@ pub type SplitKeys = (Zeroizing<[u8; 32]>, Zeroizing<[u8; 32]>);
 const PROTOCOL_IK: &[u8] = b"Noise_IK_25519_ChaChaPoly_BLAKE2s";
 const PROTOCOL_IKPSK2: &[u8] = b"Noise_IKpsk2_25519_ChaChaPoly_BLAKE2s";
 
-/// The responder's Noise split keys `(k_i2r, k_r2i)` after message 2, from the chaining key alone. In IK and IKpsk2 the
-/// chaining key depends only on the DH results and the PSK (the prologue and the encrypted fields go into the handshake
-/// hash, never into it), so the responder can derive the keys from its static and ephemeral keys and the initiator's
-/// ephemeral (message 1) and static keys. `responder` uses `k_i2r` to authenticate a hybrid session's record 0 before the
-/// hybrid confirmation arrives. `psk` is the join PSK for kind 0x03 and ignored otherwise.
+/// Derive `(k_i2r, k_r2i)` from the IK or IKpsk2 chaining key after message 2. The prologue
+/// and encrypted fields affect only the handshake hash. Only joins (0x03) use `psk`.
+/// `k_i2r` authenticates the first classical record before hybrid confirmation.
 pub fn responder_split_keys(
     kind: u8,
     local: &PenIdentity,

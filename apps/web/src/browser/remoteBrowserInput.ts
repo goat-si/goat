@@ -1,6 +1,3 @@
-// Pure coordinate mapping and input translation helpers for interactive remote & hosted browser live views.
-// Kept zero-React so coordinate math, object-contain letterboxing, forbidden host shortcut guards, and
-// pointer-move throttling have fast deterministic unit tests.
 import type { LiveViewInputEvent, LiveViewMouseButton } from "@goat2/contracts-rs";
 import { isImeComposingEvent, type ImeKeyEventLike } from "../ui-state/ime.ts";
 import "../i18n/groups/surfaceView.ts";
@@ -31,10 +28,7 @@ export interface LiveViewportPoint {
   readonly y: number;
 }
 
-/**
- * Computes the rendered image rectangle inside a `(containerWidth, containerHeight)` box
- * drawn with CSS `object-contain` for media of aspect `(mediaWidth, mediaHeight)`.
- */
+/** Match the rendered bounds of an image styled with object-fit: contain. */
 export function containImageRect(
   containerWidth: number,
   containerHeight: number,
@@ -77,14 +71,8 @@ export function containImageRect(
   };
 }
 
-/**
- * Maps a DOM client point `(clientX, clientY)` over an `object-contain` `<img>` element into host
- * CSS viewport coordinates `(0..=viewportWidth, 0..=viewportHeight)` clamped to wire bounds.
- *
- * When `clampToImage` is `false` (default for `pointerdown` and `wheel`), returns `null` if the
- * pointer lies inside letterbox/pillarbox margins so empty margins never trigger stray page clicks.
- * When `clampToImage` is `true` (active pointer drag / `pointerup`), clamps cleanly to the edges.
- */
+// Ignore letterbox margins on pointerdown and wheel to avoid stray clicks.
+// Clamp drags and releases to the image edge before mapping to host CSS pixels.
 export function mapClientPointToLiveViewport(
   box: ElementBoxRect,
   clientX: number,
@@ -127,7 +115,6 @@ export function mapClientPointToLiveViewport(
   };
 }
 
-/** Converts DOM `PointerEvent.button` index into wire `LiveViewMouseButton`. */
 export function mouseButtonFromPointer(button: number): LiveViewMouseButton {
   if (button === 1) return "middle";
   if (button === 2) return "right";
@@ -215,7 +202,6 @@ export function isForbiddenRemoteLiveKey(
   return false;
 }
 
-/** True when a keydown/keyup represents the native clipboard paste chord (Cmd/Ctrl+V). */
 export function isLivePasteShortcut(event: {
   readonly key: string;
   readonly code: string;
@@ -240,10 +226,7 @@ export interface KeyEventLike {
   readonly shiftKey: boolean;
 }
 
-/**
- * Builds a wire `LiveViewInputEvent` (`type: "key"`) or returns `null` when the browser event
- * should NOT be intercepted (IME composition, forbidden host shortcut, or native paste chord).
- */
+/** Leave composition, forbidden host shortcuts and native paste to the browser. */
 export function buildLiveKeyInputEvent(
   action: "down" | "up",
   event: KeyEventLike,
@@ -299,10 +282,7 @@ export function sanitizeLiveInputText(raw: string): string | null {
 /** Same window as the IME-safe forms' commit Enter (`IME_COMMIT_ENTER_WINDOW_MS` in ui-state/imeForm.ts). */
 export const LIVE_IME_POST_COMMIT_WINDOW_MS = 40;
 
-/**
- * Composition state of one live view's IME sink. Mutated only by the functions below, from event handlers, so the
- * component holding it needs no effect. Timestamps are the events' own `timeStamp`s.
- */
+/** Event handlers own this per-view state and use event.timeStamp for all deadlines. */
 export interface LiveImeGuard {
   composing: boolean;
   lastCommitAt: number;
@@ -340,12 +320,8 @@ export function beginLiveImeComposition(guard: LiveImeGuard): void {
   guard.escapeInComposition = false;
 }
 
-/**
- * Ends a composition and returns the text to send, or null. A non-empty string `data` commits. Without one, the
- * sink's `fallbackValue` commits (input methods such as IBus and Fcitx, and a commit forced by blur, leave `data`
- * empty), unless Escape ended the composition. The sink is cleared after every commit, so the value only ever holds
- * the current composition and nothing already sent comes back. Otherwise it is a cancel: nothing is sent.
- */
+// IBus, Fcitx and blur can commit with empty data. Use the sink value unless Escape cancelled.
+// Clear the sink after each commit so the fallback never resends earlier text.
 export function endLiveImeComposition(guard: LiveImeGuard, data: unknown, now: number, fallbackValue = ""): string | null {
   const escaped = guard.escapeInComposition;
   guard.composing = false;
@@ -365,13 +341,8 @@ export function endLiveImeComposition(guard: LiveImeGuard, data: unknown, now: n
 
 export type LiveImeKeyEvent = Pick<KeyEventLike, "key" | "code"> & ImeKeyEventLike;
 
-/**
- * Whether a keydown/keyup belongs to the IME and must not reach the page. Every key while composing (`isComposing`,
- * keyCode 229, "Process", "Dead"). Also the Enter that confirmed a composition, and the Enter or Escape that cancelled
- * one, when the browser sends it after `compositionend` with `isComposing` false (macOS Chromium and Safari): its
- * keydown within the commit window. The keyup of any key whose keydown was taken is taken too, also when it arrives after the
- * composition ended, so the page never sees an orphan keyup.
- */
+// On macOS Chromium and Safari, Enter (or Escape on cancel) can follow compositionend
+// with isComposing already false. Suppress the matching keyup even after the commit window.
 export function suppressLiveImeKey(
   guard: LiveImeGuard,
   action: "down" | "up",
@@ -407,11 +378,7 @@ export interface LiveImeInputLike {
   readonly inputType?: string | undefined;
 }
 
-/**
- * Whether an `input` event on the sink is the IME's own: anything during a composition or carrying a composition
- * input type, and the duplicate `insertText` echo of the text a composition just committed. A space or letter typed
- * after a Hangul syllable is a different value and passes through.
- */
+// Ignore composition events and exact insertText echoes. A space or letter after Hangul must pass.
 export function ignoreLiveImeInput(guard: LiveImeGuard, input: LiveImeInputLike, value: string, now: number): boolean {
   if (guard.composing || input.isComposing === true) return true;
   const type = input.inputType;
@@ -424,10 +391,7 @@ export function ignoreLiveImeInput(guard: LiveImeGuard, input: LiveImeInputLike,
   );
 }
 
-/**
- * Throttles high-frequency `pointermove` bursts so 60–120 Hz mouse movement never overflows
- * the host's 64-slot `LiveViewControlQueue`.
- */
+/** Throttle 60–120 Hz moves to protect the host's 64-slot LiveViewControlQueue. */
 export function shouldSendLivePointerMove(
   lastSentAtMs: number,
   nowMs: number,
@@ -436,7 +400,6 @@ export function shouldSendLivePointerMove(
   return nowMs - lastSentAtMs >= intervalMs;
 }
 
-/** Extracts a concise display label (hostname or "localhost") for a submitted http(s) URL. */
 export function siteLabelForUrl(rawUrl: string): string | undefined {
   try {
     const parsed = new URL(rawUrl);
@@ -471,12 +434,8 @@ const NON_WEB_SCHEMES = new Set([
   "wss:",
 ]);
 
-/**
- * Pure address-bar normalizer matching GOAT's preview URL rules without importing `@goat2/shared`:
- * accepts `http://` / `https://`, bare domains and `host:port` (defaulting loopback to `http://`
- * and everything else to `https://`), rejects non-web schemes (`javascript:`, `file:`, `data:`,
- * `ftp:`, etc.), and turns plain search queries into the configured search template URL.
- */
+// Match preview rules without pulling in @goat2/shared. Allow only HTTP(S), default bare
+// loopback hosts to HTTP and others to HTTPS, and use the search template for queries.
 export function resolveRemoteBrowserAddressInput(
   rawInput: string,
   searchUrlTemplate = "https://duckduckgo.com/?q=%s",

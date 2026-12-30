@@ -5,29 +5,13 @@
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
 use goat2_host_testkit as _;
 
-use std::path::Path;
-use std::sync::Arc;
-
 use goat2_contracts::ClientFrame;
 use goat2_host::api::WsHost;
-use goat2_host::core::{Host, HostOptions};
-use goat2_host::engine::fake::{FakeEngine, FakeScript};
-use goat2_host::stall::StallRecorder;
-use goat2_host::store::LaneAStore;
 use goat2_host::ws::phone::phone_frame_allowed;
 
-fn open_test_host(dir: &Path) -> Host {
-    let (store, _) = LaneAStore::open(dir).unwrap();
-    let engine = Arc::new(FakeEngine::new(FakeScript::default()));
-    let opts = HostOptions::new(
-        dir.to_path_buf(),
-        1,
-        "test-ui-token".into(),
-        dir.display().to_string(),
-    );
-    let stall = StallRecorder::open(dir).unwrap();
-    Host::open(opts, Arc::new(store), engine, stall).unwrap()
-}
+#[path = "support/open_ws_host.rs"]
+mod open_ws_host;
+use open_ws_host::open_test_host;
 
 fn lease(id: &str, release: bool) -> ClientFrame {
     ClientFrame::LanLease {

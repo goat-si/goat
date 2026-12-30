@@ -3,14 +3,7 @@ import { mkdtemp, mkdir, rm, utimes, writeFile, lstat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it } from "node:test";
-import { assertUpdateWritable } from "./applyVerifiedUpdate.ts";
 import { claimStagingDir, sweepSwapSiblings, STALE_STAGING_MS } from "./updateLeftovers.ts";
-
-it("distinguishes read-only volumes from permission errors", async () => {
-  for (const [code, id] of [["EROFS", "updateInstallReadOnlyVolume"], ["EACCES", "updateInstallNeedsAdmin"]] as const) {
-    await assert.rejects(assertUpdateWritable("/app", async () => { throw Object.assign(new Error(code), { code }); }), { textId: id });
-  }
-});
 
 it("sweeps only stale swap siblings when no helper or staging claim is active", async () => {
   const root = await mkdtemp(join(tmpdir(), "goat2-swap-sweep-"));

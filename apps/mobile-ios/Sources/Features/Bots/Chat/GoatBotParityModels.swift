@@ -402,10 +402,9 @@ public struct GoatBotMemberProfile: Sendable, Equatable {
     /// The `update_bot` fields that differ from `saved`. An untouched field is left out, so this never reverts an edit
     /// made on another device.
     func changes(from saved: GoatBotMemberProfile) -> [String: Any] {
-        func trimmed(_ text: String) -> String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
         var fields: [String: Any] = [:]
-        if trimmed(name) != saved.name { fields["name"] = trimmed(name) }
-        if trimmed(purpose) != saved.purpose { fields["purpose"] = trimmed(purpose) }
+        if TextValue.trimmed(name) != saved.name { fields["name"] = TextValue.trimmed(name) }
+        if TextValue.trimmed(purpose) != saved.purpose { fields["purpose"] = TextValue.trimmed(purpose) }
         if instructions != saved.instructions { fields["instructions"] = instructions }
         if runtimeMode != saved.runtimeMode { fields["runtimeMode"] = runtimeMode }
         if finalConfirm != saved.finalConfirm { fields["finalConfirm"] = finalConfirm }

@@ -1,18 +1,13 @@
-//! Symlink-safe anchored input reader for reference images, masks, keyframes, and source videos.
-//!
-//! Walks every path component with `O_NOFOLLOW` on Unix (using `openat` + `O_DIRECTORY` for
-//! intermediate folders) and canonical-root containment on Windows. Under `<data_dir>`, a thread
-//! caller reads only its own thread's `blobs/`; the thread-less studio caller (no
-//! `thread_blobs_dir`, owner scope) may also read library blobs and previews, uploaded media inputs
-//! and any thread's blobs. Secret dotfiles and `.git/` remain blocked.
-//! Computes SHA-256 on the original bytes BEFORE any vendor compression.
+//! Under the data root, threads can read only their own blobs. Studio can also read
+//! library blobs, previews, uploads and all thread blobs. Block secrets and `.git`.
+//! Hash original bytes before provider compression.
 
 use std::fs::File;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
 use goat2_host_kit::fenced_files::FencedCaller;
-use sha2::{Digest, Sha256};
+pub use goat2_host_kit::primitives::sha256_hex;
 
 use crate::error::MediaGenError;
 use crate::save_path::{fence_error, is_forbidden_segment};
@@ -26,7 +21,6 @@ pub struct AdmittedMediaInput {
     pub sha256: String,
 }
 
-/// Allowed root directories for resolving media input paths.
 #[derive(Debug, Clone)]
 pub struct InputRoots {
     pub workspace_root: Option<PathBuf>,
@@ -105,16 +99,6 @@ pub fn sniff_video_mime(bytes: &[u8]) -> Option<&'static str> {
     None
 }
 
-pub fn sha256_hex(bytes: &[u8]) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(bytes);
-    hasher
-        .finalize()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
-}
-
 fn read_bounded_file(
     raw_path: &str,
     roots: &InputRoots,
@@ -135,9 +119,7 @@ fn read_bounded_file(
     Ok((display_name, buf))
 }
 
-/// Open a media file under `roots` with the same anchored, link-refusing walk and size bound as
-/// the readers above, without reading it: returns its display name, the open file at offset 0 and
-/// its length.
+/// Return the display name, bounded file at offset zero and length without reading its contents.
 pub fn open_bounded_file(
     raw_path: &str,
     roots: &InputRoots,
@@ -155,7 +137,6 @@ pub fn open_bounded_file(
     }
     let candidate = Path::new(trimmed);
 
-    // Determine anchored (root, relative_segments).
     let (root, segments) = resolve_anchored(candidate, roots)?;
     for seg in &segments {
         if is_forbidden_segment(seg) {
@@ -195,8 +176,7 @@ pub fn open_bounded_file(
     Ok((display_name, file, meta.len()))
 }
 
-/// Whether [resolve_anchored] chose the thread's own blobs. They lie in the data folder, and a fenced agent can read them
-/// itself.
+/// Fenced agents may read their own thread's blobs inside the data directory.
 fn is_own_blobs(root: &Path, roots: &InputRoots) -> bool {
     let own = [&roots.data_dir, &roots.thread_blobs_dir];
     (own.into_iter().flatten()).any(|dir| {
@@ -240,7 +220,6 @@ fn resolve_anchored(
         return Ok((root.clone(), segments));
     }
 
-    // Data-directory paths are anchored at the data root, with only media blobs and uploads admitted.
     if let Some(data_dir) = &roots.data_dir {
         let canonical = std::fs::canonicalize(data_dir).unwrap_or_else(|_| data_dir.clone());
         if let Ok(rel) = candidate
@@ -248,8 +227,7 @@ fn resolve_anchored(
             .or_else(|_| candidate.strip_prefix(&canonical))
         {
             let segments = collect_relative_segments(rel)?;
-            // A thread caller is confined to its own thread's blobs; only the studio caller (no
-            // thread) reaches the library, uploads and other threads' blobs.
+            // Only Studio can read library files, uploads and other threads' blobs.
             let studio_scope = roots.thread_blobs_dir.is_none();
             let own_blobs = |id: &str| {
                 roots
@@ -334,9 +312,8 @@ fn collect_relative_segments(rel: &Path) -> Result<Vec<String>, MediaGenError> {
     Ok(out)
 }
 
-/// Open a regular file strictly confined under `root` via anchored component walk (`openat` +
-/// `O_DIRECTORY | O_NOFOLLOW` on Unix; canonical containment + reparse-point check on Windows)
-/// and `fstat` regular-file/size checks on the opened descriptor.
+/// Walk from `root` with `openat` and `O_NOFOLLOW` on Unix or canonical containment and
+/// reparse checks on Windows. Check type and size on the open descriptor.
 pub(crate) fn open_confined_file_under_root(
     root: &Path,
     segments: &[String],

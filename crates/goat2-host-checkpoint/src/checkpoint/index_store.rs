@@ -8,10 +8,7 @@ impl CheckpointService {
         self.data_dir.join("threads").join(thread.as_str())
     }
 
-    /// The thread's `checkpoints` folder, made when missing by a non-recursive create under the
-    /// thread folder. The store deletes a thread by renaming `threads/<id>` to `.trash-*`; a
-    /// recursive create after that would make a folder without `goat.jsonl` or an index row (an
-    /// orphan that a same-id create then refuses), so a missing thread folder is `ThreadGone`.
+    /// Create only the checkpoint directory. Recreating a deleted thread would orphan it.
     pub(super) fn checkpoints_dir(
         &self,
         thread: &ThreadId,
@@ -34,10 +31,7 @@ impl CheckpointService {
         }
     }
 
-    /// Writes `checkpoints/<name>` atomically under the thread store's write gate
-    /// (goat2_win_store_write_gate decision 2): the store holds the thread's lock and its hot log
-    /// passed the append's identity check for the whole write. A refusal is `Refused`, or
-    /// `ThreadGone` when the thread folder is gone.
+    /// Atomically write under the store's thread lock and hot-log identity check.
     pub(super) fn write_checkpoint_file(
         &self,
         thread: &ThreadId,
@@ -58,9 +52,7 @@ impl CheckpointService {
         written.unwrap_or(Err(CheckpointWriteError::Refused))
     }
 
-    /// [Self::write_checkpoint_file] inside the gate (temp file `.<tmp_stem>-<uuid>.json`, then
-    /// rename). No step creates a parent folder, so a thread deleted at any point is never brought
-    /// back: a write that fails because the thread folder went away is `ThreadGone`.
+    /// Rename in place without recreating parents. A concurrent deletion yields `ThreadGone`.
     pub(super) fn write_checkpoint_file_gated(
         &self,
         thread: &ThreadId,
@@ -85,8 +77,7 @@ impl CheckpointService {
         Ok(())
     }
 
-    /// Logs a write that was not made: a deleted thread is a fact worth a line, an i/o error a
-    /// warning. The run (or restore) that wrote it goes on either way.
+    /// Write failures never interrupt a run or restore.
     pub(super) fn note_write(
         thread: &ThreadId,
         what: &str,
@@ -158,8 +149,7 @@ impl CheckpointService {
         reverts::Reverts::empty()
     }
 
-    /// Changes the thread's revert markers under its index lock and writes them atomically when
-    /// `change` says it changed something (as the index file; never once the thread folder is gone).
+    /// Atomically persist changed markers under the index lock.
     pub(super) fn update_reverts(
         &self,
         thread: &ThreadId,
@@ -193,9 +183,7 @@ impl CheckpointService {
             .and_then(|t| t.run_id)
     }
 
-    /// Read, change and save the thread's index file under its file lock (synchronous, no git), so
-    /// writers never lose each other's entries. The file is written atomically (temp file and
-    /// rename); nothing is written once the thread folder is gone. Returns what `change` returned.
+    /// Hold the file lock across read, change and atomic save to prevent lost updates.
     pub(super) fn update_index<R>(
         &self,
         thread: &ThreadId,
@@ -215,17 +203,31 @@ impl CheckpointService {
         result
     }
 
-    /// The thread's index reconciled with its refs (refs are the truth for commits). A ref updates
-    /// its own run's entry wherever that entry stands, else takes its turn number from an entry
-    /// that is not another run's reservation; a reservation (`pending` / `cancelled`, no commit) of
-    /// another run that shares the number stays beside it, so every run keeps its own entry
-    /// (reviews r1, r4, r5). The seal and turn-list cache misses persist entries.
+    /// Refs determine commits. Match by run and preserve another run's reservation even
+    /// when it shares the same number.
     pub(super) async fn index(&self, thread: &ThreadId, cwd: &Path) -> ThreadIndex {
+        self.index_with_reverts(thread, cwd).await.0
+    }
+
+    /// [Self::index], also returning the revert-related refs and the turn numbers confirmed present
+    /// in git refs from the same single `for-each-ref` call.
+    pub(super) async fn index_with_reverts(
+        &self,
+        thread: &ThreadId,
+        cwd: &Path,
+    ) -> (
+        ThreadIndex,
+        ThreadRevertRefs,
+        std::collections::HashSet<u32>,
+    ) {
         let mut index = self.read_index_file(thread).unwrap_or(ThreadIndex {
             v: INDEX_VERSION,
             turns: Vec::new(),
         });
-        for from_ref in rebuild_index(thread, cwd).await.turns {
+        let (rebuilt, reverts) = rebuild_index_and_reverts(thread, cwd).await;
+        let mut ref_turns = std::collections::HashSet::with_capacity(rebuilt.turns.len());
+        for from_ref in rebuilt.turns {
+            ref_turns.insert(from_ref.turn);
             let own = from_ref.run_id.as_ref().and_then(|run| {
                 index
                     .turns
@@ -263,7 +265,7 @@ impl CheckpointService {
             }
         }
         index.turns.sort_by_key(|t| t.turn);
-        index
+        (index, reverts, ref_turns)
     }
 
     /// The run whose seal is alive in this host and not finished, if any.
@@ -275,9 +277,7 @@ impl CheckpointService {
             .map(|p| p.run_id.clone())
     }
 
-    /// Writes a reconciled index (from `index`) into the thread's file; the caller holds the
-    /// thread lock. An entry written to the file since the merge (a run's reservation takes no
-    /// thread lock) is kept when the merge has no entry of its run (or, for a baseline, its turn).
+    /// Caller holds the thread lock. Preserve concurrent reservations by run and baselines by turn.
     pub(super) fn persist_merged(&self, thread: &ThreadId, merged: &ThreadIndex) {
         self.update_index(thread, |index| {
             let mut turns = merged.turns.clone();

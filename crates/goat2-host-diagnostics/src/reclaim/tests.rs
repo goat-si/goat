@@ -1,12 +1,18 @@
 //! The storage cleanup on scratch data folders. Change times cannot be set, so tests move the clock
 //! forward instead of making files old.
 
+use std::collections::HashSet;
 use std::fs;
 use std::os::fd::AsRawFd;
+use std::path::Path;
 use std::sync::atomic::AtomicU64;
 
 use goat2_engine_api::ONE_OFF_SESSIONS_DIR as ONE_OFF_DIR;
 
+use super::moves::{MOVES_FILE, remove_all};
+use super::names::{REFERENCE_SCAN_MIN_BYTES, Scan, UNREADABLE};
+use super::report::MIB;
+use super::tree::{NotRemoved, Reads};
 use super::*;
 
 const PROFILE: &str = "providers/antigravity/ac0a3dfd6dddb20962cecff6ee5fe65e19d3923be20e52c5ab52ff877f7e4c32/antigravity-acp";

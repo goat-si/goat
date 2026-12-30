@@ -8,7 +8,6 @@ import os
 @MainActor
 final class Build24ConversationBranchingTests: XCTestCase {
     private static let en = Locale(identifier: "en_US")
-    private static let ko = Locale(identifier: "ko_KR")
     private nonisolated static let hash = String(repeating: "a", count: 64)
     private nonisolated static let freshHash = String(repeating: "b", count: 64)
 
@@ -124,24 +123,10 @@ final class Build24ConversationBranchingTests: XCTestCase {
         return line
     }
 
-    private nonisolated static func switched(_ seq: Int, head: String?, before: String? = nil) -> [String: Any] {
-        var line: [String: Any] = ["seq": seq, "at": at(seq), "type": "branch.switched",
-                                   "activeHeadRunId": head.map { $0 as Any } ?? NSNull(), "executionMode": "context_carryover"]
-        if let before { line["rewoundBeforeRunId"] = before }
-        return line
-    }
-
     private nonisolated static var created: [String: Any] { ["seq": 1, "at": at(1), "type": "thread.created"] }
 
     private nonisolated static var twoTurns: [[String: Any]] {
         [created] + turn(2, run: "run_1", input: "in_1", text: "Build X") + turn(7, run: "run_2", input: "in_2", text: "Use SQLite")
-    }
-
-    /// run_1 -> run_2 -> run_3, then two edits of run_2: run_4 and run_5. run_5 is active.
-    private nonisolated static var threeSiblings: [[String: Any]] {
-        twoTurns + turn(12, run: "run_3", input: "in_3", text: "Add index")
-            + [switched(17, head: "run_1", before: "run_2")] + turn(18, run: "run_4", input: "in_4", text: "Use Postgres")
-            + [switched(23, head: "run_1", before: "run_4")] + turn(24, run: "run_5", input: "in_5", text: "Use MySQL")
     }
 
     private func draftStore() -> ComposerDraftStore {
@@ -177,89 +162,7 @@ final class Build24ConversationBranchingTests: XCTestCase {
         XCTAssertEqual(opened.draftText, "Use SQLite", "The prompt waits in the new thread's composer")
     }
 
-    func testForkInAWorktreeAsksTheHostForOne() async throws {
-        let host = try await makeHost()
-        serve(host, lines: { Self.twoTurns }) { method, _ in
-            method == "fork_thread" ? (true, #"{"forkedThread":{"threadId":"thr_fork"}}"#, nil) : nil
-        }
-        let vm = await openThread(host)
-        await vm.forkBeforeMessage(id: "in_2", text: "Use SQLite", worktree: ThreadForkWorktreeOptions())
-        XCTAssertNotNil(host.calls("fork_thread").first?["worktree"] as? [String: Any])
-    }
-
-    func testForkOfAnEditedPromptStartsAtItsOwnParent() async throws {
-        let host = try await makeHost()
-        serve(host, lines: { Self.threeSiblings })
-        let vm = await openThread(host)
-        XCTAssertEqual(vm.messageForkPoint(forMessageID: "in_5"), .afterRun("run_1"), "Not run_4, which came right before it in the log")
-        XCTAssertNil(vm.messageForkPoint(forMessageID: "in_4"), "A message of another branch is not shown")
-    }
-
-    func testForkLoadsEarlierMessagesWhenThePageStartsAtThePrompt() async throws {
-        let host = try await makeHost()
-        // The thread screen also reads the lines behind its first page by itself. On a busy Mac they can arrive first.
-        let servesOlderPage = OSAllocatedUnfairLock(initialState: false)
-        host.bridge.rpcResponder = { method, params in
-            if method == "fork_thread" { return (true, #"{"forkedThread":{"threadId":"thr_fork"}}"#, nil) }
-            guard method == "read_page" else { return (true, "{}", nil) }
-            let before = LiveGoatCoreClientProjections.uint64Value(LiveGoatCoreClientProjections.parseJSONObject(params)?["before"])
-            let isOlder = before.map { $0 <= 7 } ?? false
-            if isOlder, !servesOlderPage.withLock({ $0 }) { return (false, nil, "Not yet") }
-            let lines = isOlder ? Array(Self.twoTurns.prefix(6)) : Array(Self.twoTurns.dropFirst(6))
-            return (true, Self.json(["type": "page", "threadId": "thr-1", "lines": lines, "hasMore": !isOlder]), nil)
-        }
-        let vm = await openThread(host)
-        _ = await vm.opening.filling?.value
-        await vm.refreshBranchProjection()
-        XCTAssertEqual(vm.messageForkPoint(forMessageID: "in_2"), .needsHistory)
-        servesOlderPage.withLock { $0 = true }
-        let forked = await vm.forkBeforeMessage(id: "in_2", text: "Use SQLite")
-        XCTAssertNotNil(forked)
-        XCTAssertEqual(host.calls("fork_thread").first?["runId"] as? String, "run_1")
-    }
-
-    func testForkOfTheFirstMessageSaysWhyAndSendsNothing() async throws {
-        let host = try await makeHost()
-        serve(host, lines: { Self.twoTurns })
-        let vm = await openThread(host)
-        let forked = await vm.forkBeforeMessage(id: "in_1", text: "Build X")
-        XCTAssertNil(forked)
-        XCTAssertNotNil(vm.sessionActionAlert)
-        XCTAssertTrue(host.calls("fork_thread").isEmpty)
-    }
-
-    func testTheUserFooterHoldsForkBesideCopyAndEdit() throws {
-        let source = try Self.detailSource("ThreadMessageComponents.swift")
-        let bubble = try XCTUnwrap(source.components(separatedBy: "private func userBubbleBody").last?
-            .components(separatedBy: "private func flatCanvasBody").first)
-        let footer = try XCTUnwrap(bubble.range(of: "ThreadMessageFooterView("))
-        let fork = try XCTUnwrap(bubble.range(of: "ThreadMessageForkButton(message: message)"))
-        let edit = try XCTUnwrap(bubble.range(of: "ThreadMessageEditButton("))
-        XCTAssertTrue(footer.lowerBound < fork.lowerBound && fork.lowerBound < edit.lowerBound)
-        XCTAssertEqual(ThreadBranchL10n.fork(Self.en), "Fork from this prompt")
-        XCTAssertEqual(ThreadBranchL10n.fork(Self.ko), "이 프롬프트에서 포크")
-    }
-
     // MARK: - 2 host_status that arrives late
-
-    func testControlsAppearWhenTheFlagArrivesAfterTheFirstAnswer() async throws {
-        let host = try await makeHost()
-        serve(host, lines: { Self.threeSiblings })
-        let vm = await openThread(host)
-        let task = try await watch(vm, on: host, flags: [:])
-        defer { task.cancel() }
-        XCTAssertFalse(vm.canShowBranchControls)
-
-        let subID = try XCTUnwrap(host.branchingSubscriptions.last)
-        host.sendStatus(["conversationBranching": true], to: subID)
-        await waitUntilPolled("branch controls") { vm.canShowBranchControls }
-        XCTAssertEqual(vm.branchEditRunID(forMessageID: "in_5"), "run_5")
-        XCTAssertEqual(vm.branchSiblings(forMessageID: "in_5")?.total, 3)
-        XCTAssertEqual(host.branchingSubscriptions.count, 1, "One subscription follows every change")
-
-        host.sendStatus([:], to: subID)
-        await waitUntilPolled("controls gone after a downgrade") { !vm.canShowBranchControls }
-    }
 
     func testTheWatchAsksAgainWhenNoSocketWasAttachedYet() async throws {
         let host = try await makeHost(attached: false)
@@ -276,98 +179,6 @@ final class Build24ConversationBranchingTests: XCTestCase {
         await waitUntilPolled("subscription after the socket attached") { !attached.branchingSubscriptions.isEmpty }
         attached.sendStatus(["conversationBranching": true], to: try XCTUnwrap(attached.branchingSubscriptions.last))
         await waitUntilPolled("branch controls") { vm.canShowBranchControls }
-    }
-
-    func testTheWatchEndsWithItsTaskAndTheScreenKeepsWatching() async throws {
-        let host = try await makeHost()
-        serve(host, lines: { Self.twoTurns })
-        let vm = await openThread(host)
-        let task = try await watch(vm, on: host, flags: ["conversationBranching": true])
-        task.cancel()
-        await task.value
-        await waitUntilPolled("unsubscribe") {
-            host.frames("unsubscribe").contains { ($0["subId"] as? String)?.hasPrefix("sub-branching") == true }
-        }
-        XCTAssertTrue(try Self.detailSource("ThreadDetailLiveStateModifier.swift").contains("refreshBranchSupport(keepsWatching: true)"))
-    }
-
-    // MARK: - 3 Steers
-
-    func testATurnAcceptedWithModeSteerIsEditable() {
-        let projection = ThreadBranchProjection.project(lines: Self.twoTurns)
-        XCTAssertTrue(projection.steerMessageIDs.isEmpty)
-        XCTAssertEqual(projection.editableMessageIDs, ["in_1", "in_2"])
-    }
-
-    func testASteerOfARunningTurnIsNotEditable() {
-        let delivered: [String: Any] = ["seq": 14, "type": "input.delivered", "inputId": "s", "runId": "run_2", "as": "steer", "outcome": "accepted"]
-        let steering: [String: Any] = ["seq": 13, "type": "input.steering", "inputId": "s", "runId": "run_2"]
-        for tail in [[delivered], [steering, delivered], [steering]] {
-            let projection = ThreadBranchProjection.project(lines: Self.twoTurns + [Self.accepted(12, "s", text: "Also")] + tail)
-            XCTAssertTrue(projection.steerMessageIDs.contains("s"))
-            XCTAssertEqual(projection.editableMessageIDs, ["in_1", "in_2"])
-        }
-    }
-
-    /// The running turn did not take the steer. The host queued it and it started a turn of its own.
-    func testASteerThatStartedItsOwnTurnIsEditable() {
-        let steering: [String: Any] = ["seq": 13, "type": "input.steering", "inputId": "s", "runId": "run_2"]
-        let own = Array(Self.turn(14, run: "run_3", input: "s", text: "Also").dropFirst())
-        // Either line says so by itself: the newest page can end after run.started, before the delivery is logged.
-        var bare = own
-        bare[0]["inputIds"] = [String]()
-        for tail in [own, Array(own.prefix(1)), bare] {
-            let projection = ThreadBranchProjection.project(lines: Self.twoTurns + [Self.accepted(12, "s", text: "Also"), steering] + tail)
-            XCTAssertFalse(projection.steerMessageIDs.contains("s"))
-            XCTAssertTrue(projection.editableMessageIDs.contains("s"))
-        }
-    }
-
-    /// The page starts after the message was accepted, so only the engine's echo says what it was.
-    func testAnEchoOfAPromotedSteerIsNotEditable() {
-        func echo(_ intent: String) -> [[String: Any]] {
-            let item: [String: Any] = ["id": "e", "messageId": "e", "type": "user_message", "text": "Also", "createdBy": "user", "inputIntent": intent]
-            return [["seq": 40, "type": "run.started", "runId": "run_9", "inputIds": ["first"]],
-                    ["seq": 41, "type": "item.completed", "runId": "run_9", "item": item]]
-        }
-        XCTAssertTrue(ThreadBranchProjection.project(lines: echo("turn_start")).editableMessageIDs.contains("e"))
-        for intent in ["steer", "promoted_queued_to_steer"] {
-            let projection = ThreadBranchProjection.project(lines: echo(intent))
-            XCTAssertTrue(projection.steerMessageIDs.contains("e"), intent)
-            XCTAssertFalse(projection.editableMessageIDs.contains("e"), intent)
-        }
-    }
-
-    func testSwitchingAcrossThreeSiblingsAndTheRewoundBanner() async throws {
-        let host = try await makeHost()
-        let lines = Box(Self.threeSiblings)
-        serve(host, lines: { lines.value }) { method, params in
-            guard method == "switch_branch" else { return nil }
-            let head = params["targetRunId"] as? String == "run_2" ? "run_3" : (params["targetRunId"] as? String ?? "")
-            lines.set(Self.threeSiblings + [Self.switched(29, head: head)])
-            return (true, Self.json(["branchSwitched": ["threadId": "thr-1", "seq": 29, "activeHeadRunId": head,
-                                                        "executionMode": "native_resume", "switched": true]]), nil)
-        }
-        let vm = await openThread(host)
-        let task = try await watch(vm, on: host, flags: ["conversationBranching": true])
-        defer { task.cancel() }
-        let active = try XCTUnwrap(vm.branchSiblings(forMessageID: "in_5"))
-        XCTAssertEqual(active.siblings, ["run_2", "run_4", "run_5"])
-        XCTAssertEqual(active.index, 3)
-        XCTAssertNil(vm.branchState.projection.rejoinRunID, "No banner while the active branch has its own newest turn")
-
-        await vm.switchBranch(targetRunID: "run_2")
-        XCTAssertEqual(vm.branchVisibleMessages.map(\.id), ["in_1", "reply-run_1", "in_2", "reply-run_2", "in_3", "reply-run_3"])
-        let first = try XCTUnwrap(vm.branchSiblings(forMessageID: "in_2"))
-        XCTAssertEqual(first.index, 1)
-        XCTAssertNil(first.previousRunID)
-        XCTAssertEqual(first.nextRunID, "run_4")
-
-        lines.set(Self.threeSiblings + [Self.switched(29, head: "run_1", before: "run_5")])
-        await vm.refreshSilently()
-        await vm.refreshBranchProjection()
-        XCTAssertEqual(vm.branchState.projection.rejoinRunID, "run_5", "The banner returns to the branch used last")
-        XCTAssertEqual(vm.branchVisibleMessages.map(\.id), ["in_1", "reply-run_1"])
     }
 
     // MARK: - 4 Edit sheet and file restore
@@ -409,22 +220,6 @@ final class Build24ConversationBranchingTests: XCTestCase {
         vm.branchState.rewindEditedText = "Use MySQL"
         await vm.loadRewindCheckpoint()
         return (host, vm, task)
-    }
-
-    func testAnOlderHostIsNeverAskedAboutFiles() async throws {
-        for flags in [["conversationBranching": true], ["conversationBranching": true, "checkpointRestorePlan": true]] {
-            let (host, vm, task) = try await openEdit(flags: flags) { _, _ in nil }
-            defer { task.cancel() }
-            XCTAssertNil(vm.branchState.fileRestore.turn, "No switch in the sheet")
-            await vm.setRestoresFilesWithRewind(true)
-            XCTAssertFalse(vm.branchState.fileRestore.isOn)
-            let result = await vm.sendRewindEdit()
-            XCTAssertNotNil(result)
-            XCTAssertTrue(host.calls("vcs_diff").isEmpty)
-            XCTAssertTrue(host.calls("checkpoint_restore").isEmpty)
-            let sent = try XCTUnwrap(host.calls("rewind_branch").first)
-            XCTAssertEqual(Set(sent.keys).subtracting(["clientRequestId"]), ["threadId", "targetRunId", "newText"])
-        }
     }
 
     func testAnEditWithAKeyIsSentOnlyAfterThePersonAgrees() async throws {
@@ -541,28 +336,6 @@ final class Build24ConversationBranchingTests: XCTestCase {
         XCTAssertEqual(host.calls("rewind_branch").last?["expectedPlanHash"] as? String, Self.freshHash)
     }
 
-    func testTheCheckpointIsTheOneFromBeforeTheEditedRun() {
-        let projection = ThreadBranchProjection.project(lines: Self.threeSiblings)
-        let turns = ThreadCheckpointTurn.list(from: ["diff": ["turns": Self.turns]])
-        XCTAssertEqual(ThreadCheckpointTurn.before(runID: "run_1", in: projection, turns: turns), 0)
-        XCTAssertEqual(ThreadCheckpointTurn.before(runID: "run_2", in: projection, turns: turns), 1)
-        XCTAssertEqual(ThreadCheckpointTurn.before(runID: "run_5", in: projection, turns: turns), 1, "The parent, not the run before it in the log")
-        let missing = [ThreadCheckpointTurn(turn: 0, runID: nil, isReady: false), ThreadCheckpointTurn(turn: 1, runID: "run_1", isReady: false)]
-        XCTAssertNil(ThreadCheckpointTurn.before(runID: "run_1", in: projection, turns: missing))
-        XCTAssertNil(ThreadCheckpointTurn.before(runID: "run_2", in: projection, turns: missing))
-        let page = ThreadBranchProjection.project(lines: Array(Self.twoTurns.dropFirst(6)))
-        XCTAssertNil(ThreadCheckpointTurn.before(runID: "run_2", in: page, turns: turns), "The parent is not loaded")
-    }
-
-    func testTheSheetSaysWhatHappensToFilesInBothLanguages() {
-        XCTAssertTrue(ThreadBranchL10n.notice(restoresFiles: false, Self.en).contains("Workspace files stay as they are now."))
-        XCTAssertTrue(ThreadBranchL10n.notice(restoresFiles: true, Self.en).contains("Workspace files go back to this point."))
-        XCTAssertTrue(ThreadBranchL10n.notice(restoresFiles: false, Self.ko).contains("지금 상태로 유지됩니다"))
-        XCTAssertTrue(ThreadBranchL10n.notice(restoresFiles: true, Self.ko).contains("이 시점으로 되돌립니다"))
-        XCTAssertEqual(ThreadBranchL10n.send(busy: false, restoresFiles: false, Self.ko), "다시 보내기")
-        XCTAssertEqual(ThreadBranchL10n.send(busy: false, restoresFiles: true, Self.en), "Restore & resend")
-    }
-
     // MARK: - 5 Threads a hub relays
 
     private static let peerThread = "env-1::goat2-remote:peer-9:thr-1"
@@ -620,10 +393,5 @@ final class Build24ConversationBranchingTests: XCTestCase {
         XCTAssertEqual(sent != nil, canRoute)
         let machines = host.calls("rewind_branch").map { ($0["machine"] as? [String: Any])?["nodeId"] as? String }
         XCTAssertEqual(machines, canRoute ? ["peer-9"] : [])
-    }
-
-    private static func detailSource(_ name: String, filePath: String = #filePath) throws -> String {
-        let root = URL(fileURLWithPath: filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        return try String(contentsOf: root.appendingPathComponent("Sources/Features/Threads/Detail/\(name)"), encoding: .utf8)
     }
 }

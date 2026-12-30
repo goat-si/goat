@@ -1,9 +1,5 @@
-//! Go's `time.Time` as the policy and accounting code use it: Unix seconds that wrap as Go's `time.Unix` does, `Add`
-//! and `Sub` that saturate as Go's do, the strict RFC 3339 reader `time.Time.UnmarshalJSON` uses
-//! (`parseStrictRFC3339`), and the RFC 3339 writers (`MarshalJSON`'s nanosecond form, `Format(time.RFC3339)`).
-//!
-//! Go keeps a time as seconds since 0001-01-01 UTC plus nanoseconds; so does [`GoTime`], so values Go wraps or clamps
-//! (an `exp` of `i64::MAX`, say) compare as they do in Go.
+//! [`GoTime`] stores seconds since 0001-01-01 UTC plus nanoseconds to match Go's wrapping Unix conversion,
+//! saturating arithmetic and RFC 3339 formatting.
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -169,8 +165,7 @@ impl GoTime {
         )
     }
 
-    /// `MarshalJSON`'s text (RFC 3339 with nanoseconds, trailing zeros cut), without the quotes; `None` where Go fails
-    /// ("year outside of range [0,9999]").
+    /// Unquoted RFC 3339 with fractional zeros trimmed. Return `None` outside years 0000–9999.
     pub fn format_rfc3339_nano(&self) -> Option<String> {
         let c = self.civil();
         if !(0..=9999).contains(&c.year) {
@@ -189,10 +184,8 @@ impl GoTime {
         Some(out)
     }
 
-    /// `time.Time.UnmarshalJSON`'s parse of the bytes between the quotes (`parseStrictRFC3339`), in UTC. Go reads them
-    /// raw: an escape is never decoded, so a value holding one is refused. Go 1.26 has the strict checks switched off
-    /// (`format_rfc3339.go:168-171`): what the fast RFC 3339 reader refuses goes to `time.Parse(time.RFC3339, s)`, which
-    /// also takes a one-digit hour, a comma before the fraction and zone offsets up to 24:60.
+    /// Parse raw JSON string contents without unescaping. Go 1.26 disables strict checks
+    /// (`format_rfc3339.go:168-171`), accepting one-digit hours, comma fractions and offsets through 24:60.
     pub fn parse_rfc3339(s: &[u8]) -> Option<GoTime> {
         GoTime::parse_rfc3339_fast(s).or_else(|| GoTime::parse_rfc3339_layout(s))
     }

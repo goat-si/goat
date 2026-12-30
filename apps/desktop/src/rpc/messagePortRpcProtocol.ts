@@ -1,6 +1,3 @@
-// Versioned point-to-point MessagePort RPC wire protocol between Electron main and trusted top-level app windows.
-// Pure TypeScript with zero Electron runtime imports so protocol validation runs identically in Node tests and preload.
-
 export const RPC_PROTOCOL_VERSION = 1 as const;
 export const MAX_RPC_METHOD_LEN = 128;
 export const MAX_RPC_TOPIC_LEN = 128;

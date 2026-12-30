@@ -204,13 +204,12 @@ pub async fn execute_join_qr(
     terminal: Option<&mut (dyn std::io::Write + Send)>,
 ) -> CliOutcome {
     let transport = UnixPenControlTransport::new(data_dir);
-    join_qr::execute_join_qr(&transport, terminal, &now_ms).await
-}
-
-fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+    join_qr::execute_join_qr(
+        &transport,
+        terminal,
+        &goat2_host_kit::primitives::now_ms_i64,
+    )
+    .await
 }
 
 /// Executes one `goat2 connect` subcommand against an injectable [`PenControlTransport`].
@@ -260,7 +259,9 @@ pub async fn execute_with_transport(
             execute_redeem(data_dir, code, login_url.as_deref(), transport).await
         }
         // No terminal here: the code is shown only through [execute_join_qr].
-        ConnectCommand::JoinQr => join_qr::execute_join_qr(transport, None, &now_ms).await,
+        ConnectCommand::JoinQr => {
+            join_qr::execute_join_qr(transport, None, &goat2_host_kit::primitives::now_ms_i64).await
+        }
     }
 }
 

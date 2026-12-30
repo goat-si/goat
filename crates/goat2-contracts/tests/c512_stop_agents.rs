@@ -110,10 +110,6 @@ fn stop_agents_is_closed_and_never_echoes_rejected_input() {
         ("missing targets", without(frame(json!([])), "targets")),
         ("empty targets", frame(json!([]))),
         (
-            "257 targets",
-            frame(Value::Array(vec![thread_target(); 257])),
-        ),
-        (
             "missing threadId",
             without(frame(json!([thread_target()])), "threadId"),
         ),
@@ -134,16 +130,22 @@ fn stop_agents_is_closed_and_never_echoes_rejected_input() {
 #[test]
 fn targets_and_subagent_ids_have_the_agreed_bounds() {
     let schema = client_schema();
-    for n in [1, 256] {
+    for n in [1, 256, 257] {
         let targets = (0..n)
             .map(|i| with(native_target(), "subagentId", json!(format!("task-{i}"))))
             .collect();
         let input = frame(Value::Array(targets));
-        assert!(
-            serde_json::from_value::<ClientFrame>(input.clone()).is_ok(),
-            "{n}"
-        );
-        assert!(schema.is_valid(&input), "{n}");
+        assert_eq!(schema.is_valid(&input), n <= 256, "{n}");
+        if n <= 256 {
+            assert!(serde_json::from_value::<ClientFrame>(input).is_ok(), "{n}");
+        } else {
+            assert_eq!(
+                serde_json::from_value::<ClientFrame>(input)
+                    .unwrap_err()
+                    .to_string(),
+                "invalid client frame"
+            );
+        }
     }
     // NativeAgentSummary.subagentId's rule: 1..=256 UTF-16 units (serde is authoritative; the
     // schema counts code points).

@@ -1,6 +1,5 @@
-//! Bounded idempotency ledger with collision-free length-prefixed composite keys,
-//! payload fingerprint conflict detection (`operation_id_conflict`), and strict
-//! `ActionEffect::NotSent` non-consumption semantics.
+//! Bounded ledger rejects changed payloads (`operation_id_conflict`) and leaves
+//! `ActionEffect::NotSent` IDs reusable.
 
 use std::collections::{HashMap, VecDeque};
 
@@ -11,11 +10,8 @@ use crate::protocol::{ActionEffect, CommandReceipt, CommandVerdict, PhoneCommand
 /// Maximum idempotency entries retained in memory per adapter instance.
 const MAX_IDEMPOTENCY_ENTRIES: usize = 1024;
 
-/// Builds a collision-free length-prefixed composite idempotency key:
-/// `"{caller.len()}:{caller}|{op_id}"`.
-///
-/// Prefixing `caller.len()` guarantees that a caller containing `'|'` can never collide with
-/// a different `(caller, op_id)` split.
+/// Prefix the caller length in `"{caller.len()}:{caller}|{op_id}"` so embedded separators cannot
+/// change the split.
 pub fn idempotency_key(caller: &str, op_id: &str) -> String {
     format!("{}:{caller}|{op_id}", caller.len())
 }
@@ -36,7 +32,6 @@ struct LedgerEntry {
     receipt: CommandReceipt,
 }
 
-/// Outcome of checking an operation ID against [`IdempotencyLedger`].
 #[derive(Debug, Clone)]
 pub(crate) enum IdempotencyLookup {
     Miss,
@@ -71,9 +66,7 @@ impl IdempotencyLedger {
         }
     }
 
-    /// Records the receipt ONLY if the action actually started or completed (`effect != NotSent`).
-    /// Errors and refusals with `ActionEffect::NotSent` never consume an operation ID, keeping
-    /// retries with the same `operationId` safe.
+    /// Record only started or completed actions. `NotSent` keeps the operation ID reusable.
     pub(crate) fn record_if_consumed(
         &mut self,
         caller: &str,

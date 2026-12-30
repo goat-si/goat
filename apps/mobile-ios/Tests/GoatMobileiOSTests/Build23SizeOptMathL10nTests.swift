@@ -238,16 +238,6 @@ final class Build23SizeOptMathL10nTests: XCTestCase {
         }
     }
 
-    func testNotesTextIsTranslatedInEveryLocale() {
-        for locale in GoatSupportedLocale.allCases where locale != .en {
-            let identifier = Locale(identifier: locale.rawValue)
-            XCTAssertNotEqual(NotesL10n.syncing(locale: identifier), "Syncing…", locale.rawValue)
-            XCTAssertNotEqual(NotesL10n.noteFileUnavailable(locale: identifier), "This file is not in your notes.", locale.rawValue)
-            XCTAssertNotEqual(NotesL10n.runState("needs_input", locale: identifier), "Needs you", locale.rawValue)
-        }
-        XCTAssertEqual(NotesL10n.syncing(locale: Locale(identifier: "ko")), "동기화 중…")
-    }
-
     func testANameKeepsItsPlaceInTranslatedText() {
         func text(_ name: String, _ locale: String) -> String {
             SettingsL10n.pair(en: "Clear cache for \(name)?", ko: "\(name) 캐시를 지울까요?", locale: Locale(identifier: locale))

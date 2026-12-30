@@ -84,6 +84,54 @@ fn git(dir: &Path, args: &[&str]) {
     );
 }
 
+fn add_origin(repo: &Path) {
+    git(
+        repo,
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/acme/repo.git",
+        ],
+    );
+}
+
+async fn driver_host(
+    driver: &Arc<Driver>,
+) -> (Host, crate::engine::fake::FakeEngine, tempfile::TempDir) {
+    let config = crate::forge::host::ForgeHostConfig {
+        pr_driver: Some(driver.clone()),
+        ..Default::default()
+    };
+    make_host_with_forge(None, None, Some(config)).await
+}
+
+fn create_grant(thread_id: ThreadId, caller: &Caller) -> McpGrant {
+    McpGrant {
+        thread_id,
+        process_generation: caller.process_generation,
+        host_generation: 1,
+        model_id: None,
+        screen_capable: false,
+        driver_kind: Some("codex".into()),
+        provider_instance_id: Some("codex".into()),
+        code_mode_setting: goat2_contracts::ProviderCodeMode::Auto,
+        agent_tool_listing: goat2_contracts::AgentToolListing::Core,
+        client: None,
+        aside_turn: None,
+    }
+}
+
+async fn call_create(host: Host, grant: McpGrant, payload: Value) -> SurfaceResult {
+    // A fresh router for every call excludes in-memory replays.
+    let service = goat2_host_mcp::Service::for_test(Arc::new(crate::McpSurface(host)));
+    let breaker =
+        goat2_host_mcp::circuit_breaker::McpCircuitBreaker::new(Default::default()).unwrap();
+    service
+        .call(&breaker, grant, "pull_request.create", payload)
+        .await
+}
+
 struct Fixture {
     host: Host,
     grant: McpGrant,
@@ -95,11 +143,7 @@ struct Fixture {
 impl Fixture {
     async fn new(mode: RuntimeMode, driver: Driver) -> Self {
         let driver = Arc::new(driver);
-        let config = crate::forge::host::ForgeHostConfig {
-            pr_driver: Some(driver.clone()),
-            ..Default::default()
-        };
-        let (host, engine, dir) = make_host_with_forge(None, None, Some(config)).await;
+        let (host, engine, dir) = driver_host(&driver).await;
         let root = dir.path().join("repo");
         std::fs::create_dir(&root).unwrap();
         git(&root, &["init", "-b", "topic"]);
@@ -116,15 +160,7 @@ impl Fixture {
                 "initial",
             ],
         );
-        git(
-            &root,
-            &[
-                "remote",
-                "add",
-                "origin",
-                "https://github.com/acme/repo.git",
-            ],
-        );
+        add_origin(&root);
         git(&root, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
         git(
             &root,
@@ -142,19 +178,7 @@ impl Fixture {
             mode,
         )
         .await;
-        let grant = McpGrant {
-            thread_id,
-            process_generation: caller.process_generation,
-            host_generation: 1,
-            model_id: None,
-            screen_capable: false,
-            driver_kind: Some("codex".into()),
-            provider_instance_id: Some("codex".into()),
-            code_mode_setting: goat2_contracts::ProviderCodeMode::Auto,
-            agent_tool_listing: goat2_contracts::AgentToolListing::Core,
-            client: None,
-            aside_turn: None,
-        };
+        let grant = create_grant(thread_id, &caller);
         Self {
             host,
             grant,
@@ -165,14 +189,22 @@ impl Fixture {
     }
 
     async fn call(&self, args: Value) -> SurfaceResult {
-        // A fresh router for every call excludes in-memory replays.
-        let service =
-            goat2_host_mcp::Service::for_test(Arc::new(crate::McpSurface(self.host.clone())));
-        let breaker =
-            goat2_host_mcp::circuit_breaker::McpCircuitBreaker::new(Default::default()).unwrap();
-        service
-            .call(&breaker, self.grant.clone(), "pull_request.create", args)
-            .await
+        call_create(self.host.clone(), self.grant.clone(), args).await
+    }
+
+    fn accept(&self, id: RequestId) {
+        self.host
+            .append(
+                &self.grant.thread_id,
+                vec![LogEvent::RequestResolved(RequestResolved {
+                    request_id: id,
+                    outcome: RequestOutcome::Accept,
+                    option_id: None,
+                    text: None,
+                    answers: None,
+                })],
+            )
+            .unwrap();
     }
 }
 
@@ -288,18 +320,7 @@ async fn approval_is_bound_and_handoff_releases_the_key() {
         panic!("missing approval")
     };
     let id = RequestId::new(handoff.handoff_id.clone());
-    f.host
-        .append(
-            &f.grant.thread_id,
-            vec![LogEvent::RequestResolved(RequestResolved {
-                request_id: id,
-                outcome: RequestOutcome::Accept,
-                option_id: None,
-                text: None,
-                answers: None,
-            })],
-        )
-        .unwrap();
+    f.accept(id);
     let mut changed = call.clone();
     changed["title"] = json!("Changed title");
     assert!(matches!(
@@ -409,18 +430,7 @@ async fn fork_approval_discloses_the_pair_and_cannot_be_retargeted() {
     ] {
         assert!(detail.contains(part), "{detail}");
     }
-    f.host
-        .append(
-            &f.grant.thread_id,
-            vec![LogEvent::RequestResolved(RequestResolved {
-                request_id: id.clone(),
-                outcome: RequestOutcome::Accept,
-                option_id: None,
-                text: None,
-                answers: None,
-            })],
-        )
-        .unwrap();
+    f.accept(id.clone());
     git(
         &root,
         &[
@@ -504,11 +514,7 @@ async fn a_rejected_post_is_distinct_from_uncertainty() {
 #[tokio::test]
 async fn optional_cwd_opens_pr_from_nested_repo_and_rejects_outside_workspace() {
     let driver = Arc::new(Driver::default());
-    let config = crate::forge::host::ForgeHostConfig {
-        pr_driver: Some(driver.clone()),
-        ..Default::default()
-    };
-    let (host, engine, _data_dir) = make_host_with_forge(None, None, Some(config)).await;
+    let (host, engine, _data_dir) = driver_host(&driver).await;
     // Workspace is outside host `data_dir` (matching production where PrivateData blocks `.goat2`).
     let ws_dir = tempfile::tempdir().unwrap();
     let nested = ws_dir.path().join("nested-sub");
@@ -516,15 +522,7 @@ async fn optional_cwd_opens_pr_from_nested_repo_and_rejects_outside_workspace() 
     git(&nested, &["init", "-b", "main"]);
     git(&nested, &["config", "user.name", "Test"]);
     git(&nested, &["config", "user.email", "test@example.com"]);
-    git(
-        &nested,
-        &[
-            "remote",
-            "add",
-            "origin",
-            "https://github.com/acme/repo.git",
-        ],
-    );
+    add_origin(&nested);
     std::fs::write(nested.join("README.md"), "nested\n").unwrap();
     git(&nested, &["add", "."]);
     git(&nested, &["commit", "-m", "init"]);
@@ -542,32 +540,8 @@ async fn optional_cwd_opens_pr_from_nested_repo_and_rejects_outside_workspace() 
         RuntimeMode::FullAccess,
     )
     .await;
-    let grant = McpGrant {
-        thread_id,
-        process_generation: caller.process_generation,
-        host_generation: 1,
-        model_id: None,
-        screen_capable: false,
-        driver_kind: Some("codex".into()),
-        provider_instance_id: Some("codex".into()),
-        code_mode_setting: goat2_contracts::ProviderCodeMode::Auto,
-        agent_tool_listing: goat2_contracts::AgentToolListing::Core,
-        client: None,
-        aside_turn: None,
-    };
-    let call = |payload: Value| {
-        let host = host.clone();
-        let grant = grant.clone();
-        async move {
-            let service = goat2_host_mcp::Service::for_test(Arc::new(crate::McpSurface(host)));
-            let breaker =
-                goat2_host_mcp::circuit_breaker::McpCircuitBreaker::new(Default::default())
-                    .unwrap();
-            service
-                .call(&breaker, grant, "pull_request.create", payload)
-                .await
-        }
-    };
+    let grant = create_grant(thread_id, &caller);
+    let call = |payload| call_create(host.clone(), grant.clone(), payload);
 
     // Without cwd, parent workspace is not a git repo -> not_a_repository.
     refusal(call(args("no-cwd")).await, "not_a_repository");

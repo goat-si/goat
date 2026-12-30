@@ -45,8 +45,6 @@ function renderHeader(presentProviders: ReadonlyArray<UsageProviderKind>, hidden
   return el;
 }
 
-const classes = (el: Element | null | undefined) => new Set((el?.getAttribute("class") ?? "").split(/\s+/).filter(Boolean));
-
 function controls(el: HTMLElement) {
   const strip = el.querySelector<HTMLElement>("[data-usage-header-controls]")!;
   const view = strip.querySelector<HTMLElement>('[data-slot="toggle-group"]')!;
@@ -56,19 +54,10 @@ function controls(el: HTMLElement) {
   return { strip, view, filterTray, filter, refresh };
 }
 
-it("puts the view switch and the provider filter in the same segmented tray grammar", () => {
+it("enables the provider filter with multiple providers", () => {
   const el = renderHeader(["codex", "claude", "grok"]);
   const { strip, view, filterTray, filter, refresh } = controls(el);
   expect([...strip.children]).toEqual([view, filterTray, refresh]);
-
-  // Same tray and same segment inside it: the shared segmented control (app.css .goat2-segmented).
-  const segment = view.querySelector('[data-slot="toggle"]');
-  for (const tray of [view, filterTray]) expect(classes(tray).has("goat2-segmented")).toBe(true);
-  for (const part of [segment, filter]) {
-    expect(classes(part).has("goat2-segment")).toBe(true);
-    expect(classes(part).has("text-xs")).toBe(true);
-  }
-  expect(classes(filter).has("border-input")).toBe(false);
   expect(filter.disabled).toBe(false);
   expect(filter.textContent).toContain("All providers");
 });

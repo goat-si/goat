@@ -2,144 +2,61 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { act, createElement, Profiler } from "react";
-import { createRoot } from "react-dom/client";
+import { cardsById as localCards, installSidebarDom, offlineSidebarClient, sidebarListProps, sidebarRoot, sidebarTree } from "./__tests__/sidebarFixtures.tsx";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { HostClient } from "../host/client.ts";
-import { HostProvider } from "../host/HostProvider.tsx";
-import { memoryStorage } from "../host/outbox.ts";
-import { OfflineTransport } from "../host/transport.ts";
 import { knowLocalNode } from "../test/localFleet.ts";
 import * as SidebarLogic from "../components/Sidebar.logic.ts";
-import { V1I18n } from "../i18n.tsx";
 import { clearThreadSidebarSearch } from "./ThreadSidebarHeader.tsx";
 import { ThreadSidebarList, type ThreadSidebarListProps } from "./ThreadSidebarList.tsx";
 import { type Goat2SidebarCard } from "./cardShell.ts";
+import { makeCard as projectCard } from "./testing/projectViewFixtures.ts";
 import { setSidebarRowLayout } from "./sidebarRowLayout.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
-function makeCard(
-  id: string,
-  title: string,
-  overrides: Partial<Goat2SidebarCard> = {},
-): Goat2SidebarCard {
-  const baseTime = "2026-12-03T10:00:00.000Z";
+function makeCard(id: string, title: string, overrides: Partial<Goat2SidebarCard> = {}): Goat2SidebarCard {
+  const base = projectCard(id);
   return {
-    id,
-    kind: "user",
-    botId: null,
+    ...base,
     title,
+    botId: null,
     projectId: null,
-    parent: null,
-    engine: {
-      providerInstanceId: "codex",
-      modelSelection: { instanceId: "codex", model: "gpt-6" },
-      runtimeMode: "full-access",
-      cwd: "/Users/dev/goat2",
-    },
-    status: "idle",
-    needsYou: null,
-    latestAnswerExcerpt: "",
-    archivedAt: null,
-    updatedAt: baseTime,
+    engine: { ...base.engine, cwd: "/Users/dev/goat2" },
+    updatedAt: at("10:00"),
     ...overrides,
-  } as Goat2SidebarCard;
+  };
+}
+
+const at = (time: string) => `2026-12-03T${time}:00.000Z`;
+const prompt = (created: string, latest = created) => ({
+  createdAt: at(created), latestUserMessageAt: at(latest),
+});
+
+function launchOf(parent: Goat2SidebarCard, environmentId: string | null = null) {
+  return { kind: "launch", threadId: parent.id, environmentId, threadTitle: parent.title, via: "thread_launch" };
 }
 
 let cleanup: (() => void) | null = null;
-
-function installJsdomMocks() {
-  Object.defineProperty(window, "matchMedia", {
-    configurable: true,
-    writable: true,
-    value: () => ({
-      matches: false,
-      media: "",
-      onchange: null,
-      addListener: () => {},
-      removeListener: () => {},
-      addEventListener: () => {},
-      removeEventListener: () => {},
-      dispatchEvent: () => false,
-    }),
-  });
-  (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = class {
-    observe() {}
-    unobserve() {}
-    disconnect() {}
-  };
-  Element.prototype.getAnimations = () => [];
-  Element.prototype.scrollIntoView = () => {};
-}
 
 function mountSidebar(
   initialProps: Partial<ThreadSidebarListProps> & { readonly cards: Record<string, Goat2SidebarCard> },
   onProfile?: (id: string, phase: "mount" | "update" | "nested-update", actualDuration: number) => void,
 ) {
-  const container = document.createElement("div");
-  document.body.appendChild(container);
-  const root = createRoot(container);
-  const noop = () => {};
-  const hostClient = new HostClient(new OfflineTransport(), {
-    outbox: memoryStorage(),
-    cache: null,
-    demo: null,
-  });
+  const { container, render, unmount } = sidebarRoot();
+  const hostClient = offlineSidebarClient();
   // "origin-mac" is this machine: a remote launched child below names it as its launcher's machine.
   knowLocalNode(hostClient, "origin-mac");
-  const baseProps: ThreadSidebarListProps = {
-    cards: initialProps.cards,
-    activeThreadId: null,
-    foldOpen: true,
-    onFoldOpenChange: noop,
-    snoozedOpen: false,
-    onSnoozedOpenChange: noop,
-    onOpenThread: noop,
-    onPin: noop,
-    onUnpin: noop,
-    onReorderPinned: async () => true,
-    onRename: noop,
-    onSettle: noop,
-    onUnsettle: noop,
-    onSnooze: noop,
-    onUnsnooze: noop,
-    onSetAutoSettle: noop,
-    onArchive: noop,
-    onRegenerateTitle: noop,
-    onDelete: noop,
-    onError: noop,
-    onMarkThreadsRead: async () => new Set<string>(),
-    providers: null,
-    ...initialProps as Omit<typeof initialProps, "cards">,
-  };
-  let currentProps = baseProps;
-
+  let currentProps = sidebarListProps(initialProps);
   const draw = (props: ThreadSidebarListProps) => {
     const listEl = createElement(ThreadSidebarList, props);
     const wrapped = onProfile
       ? createElement(Profiler, { id: "sidebar", onRender: (id, phase, actual) => onProfile(id, phase, actual) }, listEl)
       : listEl;
-    act(() => {
-      root.render(
-        createElement(
-          V1I18n,
-          null,
-          createElement(
-            HostProvider as import("react").ComponentType<Omit<import("react").ComponentProps<typeof HostProvider>, "children"> & { children?: import("react").ReactNode }>,
-            { value: { client: hostClient, now: () => new Date(), desktop: false, build: null } },
-            wrapped,
-          ),
-        ),
-      );
-    });
+    render(sidebarTree(hostClient, wrapped, () => new Date()));
   };
 
   draw(currentProps);
-  cleanup = () => {
-    act(() => root.unmount());
-    hostClient.close();
-    container.remove();
-  };
+  cleanup = () => unmount(() => hostClient.close());
 
   return {
     container,
@@ -158,7 +75,7 @@ function rowIdsInOrder(container: HTMLElement, selector = "[data-sidebar-row]"):
 
 describe("Sidebar Priority sorting, child group status order/dots, worktree indicators, and perf", () => {
   beforeEach(() => {
-    installJsdomMocks();
+    installSidebarDom("replace");
     window.localStorage.clear();
     clearThreadSidebarSearch();
     setSidebarRowLayout("two-line");
@@ -175,47 +92,37 @@ describe("Sidebar Priority sorting, child group status order/dots, worktree indi
     const needsYou = makeCard("t-needs", "Needs approval", {
       status: "needs_you",
       needsYou: { kind: "approval", summary: "Run command" },
-      createdAt: "2026-12-03T09:00:00.000Z",
-      latestUserMessageAt: "2026-12-03T09:00:00.000Z",
-      updatedAt: "2026-12-03T09:05:00.000Z",
-    } as Partial<Goat2SidebarCard>);
+      ...prompt("09:00"),
+      updatedAt: at("09:05"),
+    });
     const runningNewerPrompt = makeCard("t-run-new", "Running newer prompt", {
       status: "running",
-      createdAt: "2026-12-03T10:00:00.000Z",
-      latestUserMessageAt: "2026-12-03T10:10:00.000Z",
-      updatedAt: "2026-12-03T10:11:00.000Z",
-    } as Partial<Goat2SidebarCard>);
+      ...prompt("10:00", "10:10"),
+      updatedAt: at("10:11"),
+    });
     const runningOlderPrompt = makeCard("t-run-old", "Running older prompt", {
       status: "running",
-      createdAt: "2026-12-03T08:00:00.000Z",
-      latestUserMessageAt: "2026-12-03T08:05:00.000Z",
+      ...prompt("08:00", "08:05"),
       // Streamed much later than runningNewerPrompt, but prompted earlier!
-      updatedAt: "2026-12-03T11:59:00.000Z",
-    } as Partial<Goat2SidebarCard>);
+      updatedAt: at("11:59"),
+    });
     const unreadDone = makeCard("t-unread", "Unread finished", {
       status: "idle",
       unread: true,
       latestAnswerExcerpt: "Done",
-      createdAt: "2026-12-03T11:00:00.000Z",
-      latestUserMessageAt: "2026-12-03T11:00:00.000Z",
-      updatedAt: "2026-12-03T11:01:00.000Z",
-    } as Partial<Goat2SidebarCard>);
+      ...prompt("11:00"),
+      updatedAt: at("11:01"),
+    });
     const pinnedCard = makeCard("t-pin", "Pinned idle", {
       status: "idle",
-      pinnedAt: "2026-12-03T07:00:00.000Z",
+      pinnedAt: at("07:00"),
       pinOrderKey: "a",
-      createdAt: "2026-12-03T07:00:00.000Z",
-      updatedAt: "2026-12-03T07:00:00.000Z",
-    } as Partial<Goat2SidebarCard>);
+      createdAt: at("07:00"),
+      updatedAt: at("07:00"),
+    });
 
     const { container } = mountSidebar({
-      cards: {
-        [runningOlderPrompt.id]: runningOlderPrompt,
-        [unreadDone.id]: unreadDone,
-        [pinnedCard.id]: pinnedCard,
-        [runningNewerPrompt.id]: runningNewerPrompt,
-        [needsYou.id]: needsYou,
-      },
+      cards: localCards(runningOlderPrompt, unreadDone, pinnedCard, runningNewerPrompt, needsYou),
     });
 
     const ids = rowIdsInOrder(container);
@@ -236,67 +143,27 @@ describe("Sidebar Priority sorting, child group status order/dots, worktree indi
 
     const parent = makeCard("t-main", "고트2 메인스레드", {
       status: "running",
-      createdAt: "2026-12-03T09:00:00.000Z",
-      latestUserMessageAt: "2026-12-03T09:00:00.000Z",
-    } as Partial<Goat2SidebarCard>);
+      ...prompt("09:00"),
+    });
 
-    const launchOf = {
-      kind: "launch",
-      threadId: parent.id,
-      environmentId: null,
-      threadTitle: parent.title,
-      via: "thread_launch",
-    };
-
-    const childDone = makeCard("c-done", "Child done", {
-      status: "idle",
-      latestAnswerExcerpt: "Finished cleanly",
-      launchedBy: launchOf,
-      createdAt: "2026-12-03T11:30:00.000Z",
-      latestUserMessageAt: "2026-12-03T11:30:00.000Z",
-      updatedAt: "2026-12-03T11:35:00.000Z",
-    } as Partial<Goat2SidebarCard>);
-    const childFailed = makeCard("c-failed", "Child failed", {
-      status: "failed",
-      // Unread: the red dot is an unread failure only (failed-marks.md); read, it is v1's green finished dot.
-      unread: true,
-      launchedBy: launchOf,
-      createdAt: "2026-12-03T10:00:00.000Z",
-      latestUserMessageAt: "2026-12-03T10:00:00.000Z",
-      updatedAt: "2026-12-03T10:05:00.000Z",
-    } as Partial<Goat2SidebarCard>);
-    const childRunOld = makeCard("c-run-old", "Child running older prompt", {
-      status: "running",
-      launchedBy: launchOf,
-      createdAt: "2026-12-03T09:10:00.000Z",
-      latestUserMessageAt: "2026-12-03T09:10:00.000Z",
-      updatedAt: "2026-12-03T11:59:00.000Z", // newer updatedAt must NOT jump ahead of newer prompt
-    } as Partial<Goat2SidebarCard>);
-    const childRunNew = makeCard("c-run-new", "Child running newer prompt", {
-      status: "running",
-      launchedBy: launchOf,
-      createdAt: "2026-12-03T10:20:00.000Z",
-      latestUserMessageAt: "2026-12-03T10:20:00.000Z",
-      updatedAt: "2026-12-03T10:21:00.000Z",
-    } as Partial<Goat2SidebarCard>);
-    const childNeeds = makeCard("c-needs", "Child needs you", {
-      status: "needs_you",
-      needsYou: { kind: "question", summary: "Pick one" },
-      launchedBy: launchOf,
-      createdAt: "2026-12-03T08:00:00.000Z",
-      latestUserMessageAt: "2026-12-03T08:00:00.000Z",
-      updatedAt: "2026-12-03T08:01:00.000Z",
-    } as Partial<Goat2SidebarCard>);
+    const launchedBy = launchOf(parent);
+    function child(id: string, title: string, time: string, updated: string, patch: Partial<Goat2SidebarCard>) {
+      return makeCard(id, title, { launchedBy, ...prompt(time), updatedAt: at(updated), ...patch });
+    }
 
     const { container } = mountSidebar({
-      cards: {
-        [parent.id]: parent,
-        [childDone.id]: childDone,
-        [childFailed.id]: childFailed,
-        [childRunOld.id]: childRunOld,
-        [childRunNew.id]: childRunNew,
-        [childNeeds.id]: childNeeds,
-      },
+      cards: localCards(
+        parent,
+        child("c-done", "Child done", "11:30", "11:35", { status: "idle", latestAnswerExcerpt: "Finished cleanly" }),
+        // Only an unread failure gets the red dot (failed-marks.md).
+        child("c-failed", "Child failed", "10:00", "10:05", { status: "failed", unread: true }),
+        // Newer updatedAt must not jump ahead of a newer prompt.
+        child("c-run-old", "Child running older prompt", "09:10", "11:59", { status: "running" }),
+        child("c-run-new", "Child running newer prompt", "10:20", "10:21", { status: "running" }),
+        child("c-needs", "Child needs you", "08:00", "08:01", {
+          status: "needs_you", needsYou: { kind: "question", summary: "Pick one" },
+        }),
+      ),
       activeThreadId: parent.id,
     });
 
@@ -327,57 +194,34 @@ describe("Sidebar Priority sorting, child group status order/dots, worktree indi
 
   it("shows worktree indicators for BOTH local and remote worktree threads (top-level, launched child, unmanaged, and Projects view)", () => {
     const launcher = makeCard("t-coord", "Coordinator", { status: "running" });
+    const worktree = (root: string, worktreePath: string, branch: string) => ({
+      mode: "worktree", managed: true, root, worktreePath, branch, preparation: "ready",
+    });
     const localTopWt = makeCard("t-local-top-wt", "Local top worktree", {
       status: "running",
-      workspace: {
-        mode: "worktree",
-        managed: true,
-        root: "/Users/dev/goat2",
-        worktreePath: "/Users/dev/.goat2/worktrees/goat2/local-top",
-        branch: "feat/local-top",
-        preparation: "ready",
-      },
+      workspace: worktree("/Users/dev/goat2", "/Users/dev/.goat2/worktrees/goat2/local-top", "feat/local-top"),
     });
     const localUnmanagedOmittedMode = makeCard("t-local-unmanaged", "Local unmanaged worktree", {
       status: "running",
       workspace: {
-        managed: false,
-        root: "/Users/dev/goat2",
-        worktreePath: "/Users/dev/wt-manual",
-        branch: "feat/manual",
-        preparation: "ready",
+        managed: false, root: "/Users/dev/goat2", worktreePath: "/Users/dev/wt-manual",
+        branch: "feat/manual", preparation: "ready",
       },
     });
     const remoteTopWt = makeCard("t-remote-top-wt", "Remote top worktree", {
       status: "running",
       machine: { nodeId: "peer-cc-01", name: "cc-01" },
-      workspace: {
-        mode: "worktree",
-        managed: true,
-        root: "/home/ubuntu/Developer/goat2",
-        worktreePath: "/home/ubuntu/.goat2/worktrees/goat2/remote-top",
-        branch: "feat/remote-top",
-        preparation: "ready",
-      },
+      workspace: worktree(
+        "/home/ubuntu/Developer/goat2", "/home/ubuntu/.goat2/worktrees/goat2/remote-top", "feat/remote-top",
+      ),
     });
     const remoteChildWt = makeCard("t-remote-child-wt", "Remote child worktree", {
       status: "running",
       machine: { nodeId: "peer-studio", name: "mac-studio" },
-      workspace: {
-        mode: "worktree",
-        managed: true,
-        root: "/Users/jun/Developer/goat2",
-        worktreePath: "/Users/jun/.goat2/worktrees/goat2/remote-child",
-        branch: "feat/remote-child",
-        preparation: "ready",
-      },
-      launchedBy: {
-        kind: "launch",
-        threadId: launcher.id,
-        environmentId: "origin-mac",
-        threadTitle: launcher.title,
-        via: "thread_launch",
-      },
+      workspace: worktree(
+        "/Users/jun/Developer/goat2", "/Users/jun/.goat2/worktrees/goat2/remote-child", "feat/remote-child",
+      ),
+      launchedBy: launchOf(launcher, "origin-mac"),
     });
     const remoteLocalCheckout = makeCard("t-remote-main", "Remote main checkout", {
       status: "running",
@@ -393,9 +237,7 @@ describe("Sidebar Priority sorting, child group status order/dots, worktree indi
     });
 
     const cards: Record<string, Goat2SidebarCard> = {
-      [launcher.id]: launcher,
-      [localTopWt.id]: localTopWt,
-      [localUnmanagedOmittedMode.id]: localUnmanagedOmittedMode,
+      ...localCards(launcher, localTopWt, localUnmanagedOmittedMode),
       [`peer-cc-01:${remoteTopWt.id}`]: remoteTopWt,
       [`peer-studio:${remoteChildWt.id}`]: remoteChildWt,
       [`peer-cc-02:${remoteLocalCheckout.id}`]: remoteLocalCheckout,
@@ -423,9 +265,8 @@ describe("Sidebar Priority sorting, child group status order/dots, worktree indi
     const parentId = "t-coord-300";
     cards[parentId] = makeCard(parentId, "고트2 메인스레드", {
       status: "running",
-      createdAt: "2026-12-03T10:00:00.000Z",
-      latestUserMessageAt: "2026-12-03T10:00:00.000Z",
-    } as Partial<Goat2SidebarCard>);
+      ...prompt("10:00"),
+    });
 
     // 40 launched children under parent: 4 needs-you, 13 running, 3 failed, 20 done
     for (let i = 0; i < 40; i++) {
@@ -438,14 +279,8 @@ describe("Sidebar Priority sorting, child group status order/dots, worktree indi
         createdAt: created,
         latestUserMessageAt: created,
         updatedAt: created,
-        launchedBy: {
-          kind: "launch",
-          threadId: parentId,
-          environmentId: null,
-          threadTitle: "고트2 메인스레드",
-          via: "thread_launch",
-        },
-      } as Partial<Goat2SidebarCard>);
+        launchedBy: launchOf(cards[parentId]!),
+      });
     }
 
     // 259 more cards (total 300): mix of Priority, Pinned, and Settled
@@ -462,7 +297,7 @@ describe("Sidebar Priority sorting, child group status order/dots, worktree indi
         createdAt: created,
         latestUserMessageAt: created,
         updatedAt: created,
-      } as Partial<Goat2SidebarCard>);
+      });
     }
 
     const sortSpy = vi.spyOn(SidebarLogic, "sortPriorityThreadsForSidebar");

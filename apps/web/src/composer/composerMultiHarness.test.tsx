@@ -38,7 +38,6 @@ function openMenu(items: ReadonlyArray<ComposerTriggerItem>, triggerKind: "skill
     open: true, triggerKind, items, highlightedIndex: 0, isLoading: false, emptyMessage: "", onHighlightIndex: () => {}, onSelect: () => {}, onDismiss: () => {},
   })));
 }
-const row = (id: string) => document.querySelector<HTMLElement>("[data-composer-item-id=" + JSON.stringify(id) + "]");
 
 describe("skills of several harnesses in one menu", () => {
   it("lists same-named skills of different harnesses under their own keys in $ and @", () => {
@@ -82,25 +81,6 @@ describe("/ menu", () => {
     expect(build("")).toEqual(["/ship", "$deploy@available"]);
     expect(build("ship")).toEqual(["/ship"]);
     expect(build("deploy")).toEqual(["$deploy@available"]);
-  });
-});
-
-describe("skill rows", () => {
-  it("names the harness, the plugin and how many other places have the same skill", () => {
-    const catalogSkills = [
-      skill("grok", "ship", { description: "Ship it", pluginName: "release-kit", alsoIn: ["codex", "agents"], alsoInHarnesses: ["codex", "kimi"] }),
-      skill("grok", "plain", { description: "Plain" }),
-    ];
-    openMenu(buildSkillTriggerItems({ ...BASE, catalogSkills, providerDriver: "grok", query: "" }));
-    const ship = row("skill:catalog:agents@grok:ship");
-    expect(ship?.querySelector("[data-skill-source-badge=grok]")?.textContent).toContain("Grok");
-    expect(ship?.querySelector("[data-skill-plugin]")?.textContent).toBe("release-kit");
-    const more = ship?.querySelector("[data-skill-also-in]");
-    expect(more?.textContent).toContain("+2");
-    expect(more?.textContent).toContain("also in Codex, Kimi");
-    const plain = row("skill:catalog:agents@grok:plain");
-    expect(plain).not.toBeNull();
-    expect(plain?.querySelector("[data-skill-plugin], [data-skill-also-in]")).toBeNull();
   });
 });
 

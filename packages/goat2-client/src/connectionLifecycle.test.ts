@@ -9,7 +9,6 @@ import {
   freshThreadSubscriptions,
   parseAccessRefusal,
   resumeViewsAwaitingMachine,
-  reviseThreadViews,
   settlePendingWaiters,
   startCardsSubscription,
   syncDeferredPanelWatches,
@@ -84,14 +83,6 @@ describe("reconnect subscriptions", () => {
     const next = freshThreadSubscriptions(threads, ["a"], (id): Folded => view(id), () => "thread-1");
     expect(next.a?.foldPages).toBeUndefined();
     expect(next.a?.foldedTurns).toBe(digests);
-  });
-
-  it("returns null when no view was revised and a new map otherwise", () => {
-    const threads = { a: view("a"), b: view("b") };
-    expect(reviseThreadViews(threads, (v) => v)).toBeNull();
-    const next = reviseThreadViews(threads, (v) => (v.threadId === "b" ? { ...v, caughtUp: false } : v));
-    expect(next?.a).toBe(threads.a);
-    expect(next?.b?.caughtUp).toBe(false);
   });
 
   it("resubscribes only the watched views that waited for a card naming their machine", () => {

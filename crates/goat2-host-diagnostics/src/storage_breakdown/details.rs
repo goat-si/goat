@@ -1,6 +1,5 @@
-//! Parts of the data folder a person asks about by name: build output in worktrees, checkpoints,
-//! artifacts and what Pen keeps. They stand beside the categories: some are already in one of them
-//! ([DetailUsage::in_total]), so nothing is ever added up twice. Read-only, and never through a link.
+//! Read build output, checkpoint, artifact and Pen sizes without following links.
+//! [DetailUsage::in_total] flags bytes already counted in category totals.
 
 use std::collections::BTreeMap;
 use std::fs;

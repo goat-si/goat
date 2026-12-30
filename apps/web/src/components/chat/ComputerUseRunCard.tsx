@@ -1,7 +1,3 @@
-// Seam (lane F / MCP-5): replaces v1 apps/web/src/components/chat/ComputerUseRunCard.tsx @916b5cc.
-// Renders an expanded computer-use call's status, target app/action summary, elapsed duration,
-// expandable action steps when present, and linked input history.
-// Listed in docs/PROVENANCE.md (v1 bridge table).
 import { useState } from "react";
 import * as DateTime from "effect/DateTime";
 import { computerUseItemResult } from "@goat2/client/runtime/work-log/computerUse";

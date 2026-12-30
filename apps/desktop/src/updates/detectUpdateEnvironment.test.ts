@@ -36,57 +36,23 @@ describe("detectUpdateEnvironment", () => {
     assert.equal(resolveMacAppBundlePath(""), null);
   });
 
-  it("detects darwin x64 under Rosetta arm64 translation and native architectures", () => {
-    assert.deepEqual(
-      detectDesktopUpdateRuntimeInfo({
-        platform: "darwin",
-        arch: "x64",
-        runningUnderARM64Translation: true,
-      }),
-      { hostArch: "arm64", appArch: "x64", runningUnderArm64Translation: true },
-    );
-
-    assert.deepEqual(
-      detectDesktopUpdateRuntimeInfo({
-        platform: "darwin",
-        arch: "arm64",
-        runningUnderARM64Translation: false,
-      }),
-      { hostArch: "arm64", appArch: "arm64", runningUnderArm64Translation: false },
-    );
-
-    assert.deepEqual(
-      detectDesktopUpdateRuntimeInfo({
-        platform: "linux",
-        arch: "x64",
-        runningUnderARM64Translation: false,
-      }),
-      { hostArch: "x64", appArch: "x64", runningUnderArm64Translation: false },
-    );
+  it("detects native architectures", () => {
+    for (const [platform, arch] of [["darwin", "arm64"], ["linux", "x64"]] as const) {
+      assert.deepEqual(
+        detectDesktopUpdateRuntimeInfo({ platform, arch, runningUnderARM64Translation: false }),
+        { hostArch: arch, appArch: arch, runningUnderArm64Translation: false },
+      );
+    }
   });
 
   it("classifies translocated, read-only-volume, needs-admin, writable, and non-darwin installations", () => {
-    const okProbes = {
-      accessSync: () => undefined,
-      probeDirectoryWritable: () => undefined,
-    };
-
-    // Writable /Applications bundle -> no notice
-    assert.equal(
-      detectDesktopUpdateInstallationNotice({
-        platform: "darwin",
-        isPackaged: true,
-        execPath: "/Applications/GOAT 2.app/Contents/MacOS/GOAT 2",
-        probes: okProbes,
-      }),
-      undefined,
-    );
-
-    // Translocated bundle (including case-insensitive APFS path and without probing FS writes)
+    const mac = {
+      platform: "darwin", isPackaged: true, execPath: "/Applications/GOAT 2.app/Contents/MacOS/GOAT 2",
+    } as const;
+    const deny = (code: string) => () => { throw makeErrno(code); };
     let probeCalled = false;
     const translocated = detectDesktopUpdateInstallationNotice({
-      platform: "darwin",
-      isPackaged: true,
+      ...mac,
       execPath: "/private/var/folders/xx/apptranslocation/abc/d/GOAT 2.app/Contents/MacOS/GOAT 2",
       probes: {
         accessSync: () => { probeCalled = true; },
@@ -96,98 +62,38 @@ describe("detectUpdateEnvironment", () => {
     assert.match(translocated ?? "", /where it was downloaded/i);
     assert.equal(probeCalled, false, "AppTranslocation detection should short-circuit before running filesystem write probes");
 
-    // Read-only volume via EROFS from accessSync
     const readOnly = detectDesktopUpdateInstallationNotice({
-      platform: "darwin",
-      isPackaged: true,
-      execPath: "/Volumes/GOAT 2/GOAT 2.app/Contents/MacOS/GOAT 2",
-      probes: {
-        accessSync: () => {
-          throw makeErrno("EROFS");
-        },
-        probeDirectoryWritable: () => undefined,
-      },
+      ...mac, execPath: "/Volumes/GOAT 2/GOAT 2.app/Contents/MacOS/GOAT 2",
+      probes: { accessSync: deny("EROFS"), probeDirectoryWritable: () => undefined },
     });
     assert.match(readOnly ?? "", /read-only disk/i);
-
-    // Needs admin via EACCES on parent directory
     const needsAdmin = detectDesktopUpdateInstallationNotice({
-      platform: "darwin",
-      isPackaged: true,
-      execPath: "/Applications/GOAT 2.app/Contents/MacOS/GOAT 2",
+      ...mac,
       probes: {
-        accessSync: (target) => {
-          if (target === "/Applications") throw makeErrno("EACCES");
-        },
+        accessSync: (target) => { if (target === "/Applications") throw makeErrno("EACCES"); },
         probeDirectoryWritable: () => undefined,
       },
     });
     assert.match(needsAdmin ?? "", /administrator/i);
-
-    // L7: Linux read-only system directory emits guidance; unpackaged builds return undefined
     const linuxReadOnly = detectDesktopUpdateInstallationNotice({
-      platform: "linux",
-      isPackaged: true,
-      execPath: "/opt/goat2/goat2",
-      probes: {
-        accessSync: () => {
-          throw makeErrno("EACCES");
-        },
-      },
+      platform: "linux", isPackaged: true, execPath: "/opt/goat2/goat2",
+      probes: { accessSync: deny("EACCES") },
     });
     assert.match(linuxReadOnly ?? "", /read-only|package manager/i);
-    assert.equal(
-      detectDesktopUpdateInstallationNotice({
-        platform: "darwin",
-        isPackaged: false,
-        execPath: "/Applications/GOAT 2.app/Contents/MacOS/GOAT 2",
-        probes: {
-          accessSync: () => {
-            throw makeErrno("EROFS");
-          },
-        },
-      }),
-      undefined,
-    );
+    assert.equal(detectDesktopUpdateInstallationNotice({
+      ...mac, isPackaged: false, probes: { accessSync: deny("EROFS") },
+    }), undefined);
   });
 
   it("resolves initial channel respecting Dev lock-in and valid saved channel preferences", () => {
-    assert.equal(
-      resolveInitialDesktopUpdateChannel({
-        appVersion: "1.0.0",
-        bundleId: "si.goat.goat2.dev",
-        savedChannel: "latest",
-      }),
-      "dev",
-    );
-    assert.equal(
-      resolveInitialDesktopUpdateChannel({
-        appVersion: "1.0.0-dev.42",
-        savedChannel: "nightly",
-      }),
-      "dev",
-    );
-    assert.equal(
-      resolveInitialDesktopUpdateChannel({
-        appVersion: "1.0.0",
-        savedChannel: "nightly",
-      }),
-      "nightly",
-    );
-    assert.equal(
-      resolveInitialDesktopUpdateChannel({
-        appVersion: "1.0.0-nightly.20261201.1",
-        savedChannel: "invalid",
-      }),
-      "nightly",
-    );
-    assert.equal(
-      resolveInitialDesktopUpdateChannel({
-        appVersion: "1.0.0",
-        savedChannel: "dev",
-      }),
-      "latest",
-    );
+    for (const [input, expected] of [
+      [{ appVersion: "1.0.0", bundleId: "si.goat.goat2.dev", savedChannel: "latest" }, "dev"],
+      [{ appVersion: "1.0.0-dev.42", savedChannel: "nightly" }, "dev"],
+      [{ appVersion: "1.0.0-nightly.20261201.1", savedChannel: "invalid" }, "nightly"],
+      [{ appVersion: "1.0.0", savedChannel: "dev" }, "latest"],
+    ] as const) {
+      assert.equal(resolveInitialDesktopUpdateChannel(input), expected);
+    }
     for (const savedChannel of ["latest", "dev", "nightly", undefined]) {
       assert.equal(
         resolveInitialDesktopUpdateChannel({ appVersion: "0.0.2100", bundleId: "si.goat.goat2.nightly", savedChannel }),
@@ -196,7 +102,7 @@ describe("detectUpdateEnvironment", () => {
     }
   });
 
-  it("assembles full detected environment", () => {
+  it("keeps the saved channel and reports Rosetta translation on a writable Mac install", () => {
     const env = detectUpdateEnvironment({
       appVersion: "1.0.0",
       savedChannel: "nightly",

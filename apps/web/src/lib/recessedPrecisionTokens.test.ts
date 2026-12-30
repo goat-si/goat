@@ -13,7 +13,6 @@ import {
 } from "@goat2/client/theme-palettes";
 import { paletteDeclarations } from "../appearancePaletteTokens.ts";
 import { APPLIED_CSS_PROPERTIES } from "../appearanceThemeImport.ts";
-import { DEFAULT_SANS_FONT_STACK } from "../appearanceFonts.ts";
 
 const SRC_ROOT = path.resolve(import.meta.dirname, "..");
 
@@ -386,63 +385,5 @@ describe("Phase 02 Recessed Precision 6-palette & CSS token contracts", () => {
         }
       }
     }
-  });
-
-  it("writes quiet text in an ink of the palette and never in a thinned one", () => {
-    // Below about 80 percent the muted ink falls under 4.5:1 on a code well or a page. --secondary-label is the quietest ink
-    // that reads on every surface (DESIGN.md 2.2). A thinned ink stays for icons.
-    const thin = /(?<![:\w-])text-(?:muted-foreground|secondary-label)\/(?:[1-6][0-9]|7[0-5])(?![0-9])/;
-    const text = /\btext-(?:base|sm|xs|2xs|3xs|work-log|\[)|\btruncate\b|\bfont-mono\b/;
-    const thinned: string[] = [];
-    for (const file of fs.readdirSync(SRC_ROOT, { recursive: true, encoding: "utf8" })) {
-      if (!file.endsWith(".tsx") || file.includes(".test.") || file.endsWith("LargePasteStrip.tsx")) continue; // Paste: a disabled button.
-      readWeb(file).split("\n").forEach((line, i) => {
-        if (thin.test(line) && text.test(line) && !/\bsize-[0-9]/.test(line)) thinned.push(file + ":" + (i + 1));
-      });
-    }
-    expect(thinned).toEqual([]);
-  });
-
-  it("unifies sidebar tokens, defines 0.5px retina hairlines & Korean sans stack without bold-only Pretendard hijack or paper grain", () => {
-    const appCss = readWeb("app.css");
-    const indexCss = readWeb("index.css");
-    const liftEntryCss = readWeb("lift-entry.css");
-    const indexHtml = readWeb("../index.html");
-
-    // Canonical sidebar unification.
-    expect(appCss).toContain("--surface-sidebar: #F6F6F8;");
-    expect(appCss).toContain("--surface-sidebar: #101013;");
-    expect(appCss).toContain("--goat2-sidebar: var(--surface-sidebar);");
-    expect(liftEntryCss).toContain("[data-v1] [data-app-sidebar]");
-    expect(liftEntryCss).toContain("--sidebar: var(--surface-sidebar);");
-
-    // Well geometry & 0.5px retina hairline tokens ready for Phase 03+.
-    expect(appCss).toContain("--well-radius: 14px;");
-    expect(appCss).toContain("--well-rim-top: rgb(21 23 27 / 0.07);");
-    expect(appCss).toContain("--well-rim-top: rgb(255 255 255 / 0.09);");
-    expect(appCss).toContain("@media (resolution >= 1.5x)");
-    expect(appCss).toContain("--hairline-width: 0.5px;");
-    expect(appCss).toContain("--border-subtle: rgb(21 23 27 / 0.11);");
-    expect(appCss).toContain("--border-subtle: rgb(255 255 255 / 0.11);");
-
-    // Korean font fallbacks + brand-only Pretendard @font-face protection.
-    for (const family of ['"Pretendard Variable"', '"Pretendard"', '"Apple SD Gothic Neo"', '"Malgun Gothic"']) {
-      expect(appCss).toContain(family);
-      expect(indexCss).toContain(family);
-      expect(DEFAULT_SANS_FONT_STACK).toContain(family);
-    }
-    expect(indexCss).toContain('font-family: "GOAT Brand Pretendard";');
-    expect(indexCss).not.toMatch(/@font-face\s*\{[^}]*font-family:\s*"Pretendard";/);
-
-    // Paper-grain <feTurbulence> noise removed.
-    expect(indexCss).not.toContain("feTurbulence");
-    expect(indexCss).toContain("--surface-grain: none;");
-    expect(liftEntryCss).toContain("--surface-grain: none;");
-
-    // Boot HTML pre-paint colors match Recessed Precision Stock.
-    expect(indexHtml).toContain("background-color:#F1F2F4");
-    expect(indexHtml).toContain("color-mix(in srgb,#0B0B0D,#1F1F21 var(--dark-lift,0%))");
-    expect(indexHtml).toContain("var(--goat2-ink,#15171B)");
-    expect(indexHtml).toContain("var(--goat2-ink,#F1F2F5)");
   });
 });

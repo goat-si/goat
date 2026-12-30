@@ -142,9 +142,12 @@ public enum RemoteBrowserTabs {
 
 public enum RemoteBrowserSurface: Equatable, Sendable {
     case browser, desktop
-    public var title: String { RemoteBrowserL10n.string(self == .browser ? .titleBrowser : .titleDesktop) }
-    public var stopLabel: String { RemoteBrowserL10n.string(self == .browser ? .stopBrowser : .stopDesktop) }
-    public var textPlaceholder: String { RemoteBrowserL10n.string(self == .browser ? .typeBrowser : .typeDesktop) }
+    public var title: String { title(locale: .current) }
+    public func title(locale: Locale) -> String { RemoteBrowserL10n.string(self == .browser ? .titleBrowser : .titleDesktop, locale: locale) }
+    public var stopLabel: String { stopLabel(locale: .current) }
+    public func stopLabel(locale: Locale) -> String { RemoteBrowserL10n.string(self == .browser ? .stopBrowser : .stopDesktop, locale: locale) }
+    public var textPlaceholder: String { textPlaceholder(locale: .current) }
+    public func textPlaceholder(locale: Locale) -> String { RemoteBrowserL10n.string(self == .browser ? .typeBrowser : .typeDesktop, locale: locale) }
     public var stopFailure: String { RemoteBrowserL10n.string(self == .browser ? .stopFailedBrowser : .stopFailedDesktop) }
     public var stopReason: String {
         self == .browser ? "Browser control stop requested from mobile live view" : "Emergency stop requested from mobile live view"

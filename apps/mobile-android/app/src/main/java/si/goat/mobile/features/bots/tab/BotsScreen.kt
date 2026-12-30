@@ -139,7 +139,7 @@ internal fun BotsScreen(coreClient: GoatCoreClient, state: BotsTabState, onOpenP
                     computer = roster.computerLabel ?: computerFallback,
                     nowMs = nowMs,
                     showAll = state.showAll,
-                    hiddenOpen = state.hiddenOpen,
+                    hiddenOpen = state.hiddenOpen || state.query.isNotBlank(),
                     enabled = !roster.displayOnlyRefresh,
                     reduceMotion = reduceMotion,
                     canOpenEntry = { bot -> canOpenBot || botTapAction(bot, roster.error, roster.environmentId) is BotTapAction.Alert },

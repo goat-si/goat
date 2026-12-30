@@ -1,5 +1,3 @@
-// HostClient layer 2: the outbox, remote routing and capability guards, thread and terminal scoping, and the command request/response path.
-// The decisions live in @goat2/client (remoteCommandGates.ts, commandDispatch.ts, Part 3 Wave 6A); this layer sends, times and traces.
 import { remoteSettingsOutdatedError } from "../remoteSettingsFeeds.ts";
 import { remoteStorageOutdatedError } from "../remoteStorageCleanup.ts";
 import { threadKey } from "../threadIdentity.ts";
@@ -15,6 +13,9 @@ import { type RemoteHostCapabilities } from "../remoteCaps.ts";
 import { type WorkspaceFileScope, type CommandOptions, newId } from "../clientSharedTypes.ts";
 import { HostClientState } from "./state.ts";
 import { HostClientSnapshot } from "./snapshot.ts";
+
+/** Max remote terminal scopes retained per HostClient (LRU evicted so closed terminals do not leak). */
+export const MAX_TERMINAL_SCOPES = 512;
 
 export abstract class HostClientCommands extends HostClientSnapshot {
   /** The refusals for a remote panel or Settings command the host does not forward (copy from the platform). */
@@ -218,8 +219,17 @@ export abstract class HostClientCommands extends HostClientSnapshot {
 
   protected recordTerminalScope(terminalId: string, target: { readonly threadId: string; readonly machine?: MachineRef }) {
     const key = terminalScopeKey(terminalId, target.machine);
-    if (target.machine) this.terminalScopes.set(key, target);
-    else this.terminalScopes.delete(key);
+    if (target.machine) {
+      this.terminalScopes.delete(key);
+      this.terminalScopes.set(key, target);
+      while (this.terminalScopes.size > MAX_TERMINAL_SCOPES) {
+        const oldest = this.terminalScopes.keys().next().value;
+        if (oldest === undefined) break;
+        this.terminalScopes.delete(oldest);
+      }
+    } else {
+      this.terminalScopes.delete(key);
+    }
   }
 
   protected resolveTerminalScope(terminalId: string, explicit?: WorkspaceFileScope): OptionalThreadScope {

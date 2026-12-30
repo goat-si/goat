@@ -3,13 +3,9 @@ import { cn } from "~/lib/utils";
 import { PULL_REQUEST_STATE_PRESENTATION, PullRequestGlyph } from "../pullRequest/pullRequestIcons";
 import { useWebT } from "../../i18n/index.ts";
 
-/** At most this many chips sit on a work row; the rest are counted. */
 const VISIBLE_PULL_REQUESTS = 2;
 
-/**
- * A work row's pull requests as text inside the row's own control. Each chip's sighted parts are
- * hidden from screen readers, which hear its full name on the control instead.
- */
+/** Hide chip fragments from screen readers because the containing control already announces the full name. */
 export function GoatBotPullRequestChips(props: {
   readonly row: Parameters<typeof goatBotRowPullRequests>[0];
 }) {

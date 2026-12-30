@@ -172,9 +172,11 @@ pub fn read_answer(value: &[u8], from_peer: bool) -> Result<SecretRequestAnswer,
         )
     };
     // The parser's own error can quote the value.
-    let answer = serde_json::from_slice(value)
+    let answer: SecretRequestAnswer = serde_json::from_slice(value)
         .map_err(|_| invalid("the sealed answer has an unknown format"))?;
-    if from_peer && matches!(answer, SecretRequestAnswer::Reference { .. }) {
+    if from_peer
+        && (answer.picks_saved_item() || matches!(answer, SecretRequestAnswer::Reference { .. }))
+    {
         return Err(invalid(
             "a saved item cannot be chosen through another machine",
         ));
@@ -271,5 +273,23 @@ pub fn secret_request_command_error(error: SecretRequestError) -> CommandError {
         message: error.to_string(),
         retryable,
         details: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_linked_machine_never_chooses_a_saved_item() {
+        let reads = |answer: &str, peer| super::read_answer(answer.as_bytes(), peer).is_ok();
+        let reference = |provider: &str| {
+            format!(
+                r#"{{"type":"reference","reference":{{"provider":"{provider}","reference":"x"}}}}"#
+            )
+        };
+        let card = r#"{"type":"use_saved_card","vaultItemId":"sec_1","cvc":"123"}"#.to_owned();
+        for pick in [card, reference("local_vault"), reference("1password")] {
+            assert!(reads(&pick, false) && !reads(&pick, true), "{pick}");
+        }
+        assert!(reads(r#"{"type":"save","secret":"typed"}"#, true));
     }
 }

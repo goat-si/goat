@@ -1,22 +1,11 @@
 package si.goat.mobile.core.ffi
 
 /**
- * Kotlin side of thread_list_ffi.rs: the groups of the main thread list, the background fill that reads them whole, and the order of its
- * threads. Implemented by DirectThreadListUniFfi in src/uniffiDirect (the Rust library) and src/uniffiStub (a JVM without it).
+ * Kotlin side of thread_list_ffi.rs: the groups of the main thread list, and the background fill that reads them whole.
+ * Implemented by DirectThreadListUniFfi in src/uniffiDirect (the Rust library) and src/uniffiStub (a JVM without it).
  */
 interface ThreadListFfi {
     fun fillPlanner(): RustFillPlanner
-
-    /** The places of [threads] in the order of the Threads shelf and of a project section. Other sections keep their own. */
-    fun orderThreads(threads: List<RustOrderedThread>, order: RustThreadOrder): List<Int>
-
-    /** False on a JVM without the Rust library, which has no rule for the projects. */
-    val hasProjectSections: Boolean
-
-    /** The sections of the list by project: projects from the newest, then folders by name, then threads without a project. */
-    fun projectSections(
-        projects: List<RustSectionProject>, threads: List<RustSectionThread>, machines: List<RustSectionMachine>, order: RustThreadOrder,
-    ): List<RustProjectSection>
 }
 
 enum class RustMainGroupKind {
@@ -40,6 +29,8 @@ data class RustMainGroup(
     val botId: String? = null,
     val counts: RustGroupCounts = RustGroupCounts(),
     val latestActivityMs: Long? = null,
+    /** Where the counts end, for a read of the whole group. */
+    val latestSeq: Long = 0L,
 )
 
 /** The groups of the main list on one machine that has reported them. */
@@ -53,6 +44,7 @@ data class RustMainGroups(
     /** Whether at least every group of a project, a bot or no project was reported. */
     val hasAllTopLevel: Boolean,
     val groups: List<RustMainGroup>,
+    val epoch: String? = null,
 )
 
 data class RustFillGroupId(
@@ -122,24 +114,4 @@ data class RustSectionProject(
     val createdMs: Long?, val updatedMs: Long?,
 )
 
-/** A thread that has a row, by the words of its card. */
-data class RustSectionThread(
-    val id: String, val nodeId: String?, val projectId: String?, val workspaceRoot: String?, val cwd: String, val worktreePath: String?,
-    /** The card says whether the thread works in a git checkout. [mainRoot] is null when it does not. */
-    val hasCheckout: Boolean, val mainRoot: String?,
-    val repositoryKey: String?, val rootCommitSha: String?, val isSnoozed: Boolean, val createdMs: Long?, val updatedMs: Long?, val latestUserMessageMs: Long?,
-)
-
 data class RustSectionMachine(val nodeId: String, val name: String)
-
-enum class RustProjectSectionKind { PROJECT, FOLDER, NO_PROJECT }
-
-data class RustSectionProjectRef(val nodeId: String?, val projectId: String)
-
-data class RustProjectSection(
-    val key: String, val kind: RustProjectSectionKind, val label: String, val machineName: String?, val pathHint: String?,
-    val projects: List<RustSectionProjectRef>, val threadIds: List<String>,
-)
-
-/** What places a thread. A time is null when the card has none. */
-data class RustOrderedThread(val id: String, val createdMs: Long?, val updatedMs: Long?)

@@ -57,16 +57,7 @@ async fn streamed(
 }
 
 async fn stop(t: &T, id: &ThreadId, key: &str) {
-    t.host
-        .command(ClientFrame::StopThread {
-            machine: None,
-            req_id: "r".into(),
-            client_request_id: key.into(),
-            thread_id: id.clone(),
-            expected_run_id: None,
-        })
-        .await
-        .unwrap();
+    t.command_ok(stop_frame(id.clone(), "r", key)).await;
     eventually("run finished", || count(t, id, "run.finished") == 1).await;
 }
 
@@ -89,13 +80,10 @@ fn stop_keeps_the_cut_off_answer_and_a_reload_shows_it() {
             // The engine's own item for the cut-off item, arriving late, is not stored twice; a
             // later late item of the same run is (and shows the first one was handled).
             for (item, text) in [("cut-1", "Hello, world"), ("late-2", "after")] {
-                t.fake.emit(
+                t.emit_item(
                     &id,
-                    EngineEvent::ItemCompleted {
-                        turn_id: turn.clone(),
-                        item: Box::new(assistant_item(&id, &ItemId::new(item), &turn, text)),
-                        locator: None,
-                    },
+                    &turn,
+                    assistant_item(&id, &ItemId::new(item), &turn, text),
                 );
             }
             eventually("late item", || items(&events(&t, &id), "late-2").len() == 1).await;
@@ -170,18 +158,10 @@ async fn an_item_that_completed_is_not_written_again() {
         &["all of it"],
     )
     .await;
-    t.fake.emit(
+    t.emit_item(
         &id,
-        EngineEvent::ItemCompleted {
-            turn_id: turn.clone(),
-            item: Box::new(assistant_item(
-                &id,
-                &ItemId::new("done-1"),
-                &turn,
-                "all of it",
-            )),
-            locator: None,
-        },
+        &turn,
+        assistant_item(&id, &ItemId::new("done-1"), &turn, "all of it"),
     );
     eventually("completed", || count(&t, &id, "item.completed") == 1).await;
     stop(&t, &id, "stop-c").await;
@@ -222,18 +202,15 @@ async fn a_cut_item_completed_late_after_a_later_run_is_not_written_again() {
         count(&t, &id, "run.finished") == 2
     })
     .await;
-    t.fake.emit(
+    t.emit_item(
         &id,
-        EngineEvent::ItemCompleted {
-            turn_id: turn.clone(),
-            item: Box::new(assistant_item(
-                &id,
-                &ItemId::new("late-1"),
-                &turn,
-                "half of it and the rest",
-            )),
-            locator: None,
-        },
+        &turn,
+        assistant_item(
+            &id,
+            &ItemId::new("late-1"),
+            &turn,
+            "half of it and the rest",
+        ),
     );
     // A later write to see the late item has been handled.
     send(&t, &id, "late-after", "and now", InputMode::Followup).await;
@@ -246,8 +223,7 @@ async fn a_cut_item_completed_late_after_a_later_run_is_not_written_again() {
 #[tokio::test]
 async fn a_run_without_a_stream_writes_no_item() {
     let t = setup(manual()).await;
-    let id = start_user_thread(&t, "cut-d", Some("go")).await;
-    eventually("running", || running(&t, &id)).await;
+    let id = t.start_running("cut-d", "go", "running").await;
     stop(&t, &id, "stop-d").await;
     assert_eq!(count(&t, &id, "item.completed"), 0);
     assert!(matches!(
@@ -367,13 +343,10 @@ async fn a_delta_after_the_item_completed_never_starts_its_stream_again() {
     )
     .await;
     let mut rx = t.host.watch_thread(&id).0;
-    t.fake.emit(
+    t.emit_item(
         &id,
-        EngineEvent::ItemCompleted {
-            turn_id: turn.clone(),
-            item: Box::new(assistant_item(&id, &ItemId::new("g-1"), &turn, "first")),
-            locator: None,
-        },
+        &turn,
+        assistant_item(&id, &ItemId::new("g-1"), &turn, "first"),
     );
     eventually("completed", || count(&t, &id, "item.completed") == 1).await;
     assert!(t.fake.content_delta(
@@ -427,13 +400,10 @@ async fn a_stream_leaves_the_live_set_before_its_ending_line() {
     )
     .await;
     let mut rx = t.host.watch_thread(&id).0;
-    t.fake.emit(
+    t.emit_item(
         &id,
-        EngineEvent::ItemCompleted {
-            turn_id: turn.clone(),
-            item: Box::new(assistant_item(&id, &ItemId::new("o-1"), &turn, "done soon")),
-            locator: None,
-        },
+        &turn,
+        assistant_item(&id, &ItemId::new("o-1"), &turn, "done soon"),
     );
     eventually("completed", || count(&t, &id, "item.completed") == 1).await;
     let msgs = drained(&mut rx);
@@ -489,16 +459,12 @@ async fn a_stream_leaves_the_live_set_before_its_ending_line() {
 #[tokio::test]
 async fn a_completed_item_with_no_live_entry_never_streams_on_a_late_delta() {
     let t = setup(manual()).await;
-    let id = start_user_thread(&t, "late-no-entry", Some("go")).await;
-    eventually("running", || running(&t, &id)).await;
+    let id = t.start_running("late-no-entry", "go", "running").await;
     let turn = t.fake.active_turn(&id).unwrap();
-    t.fake.emit(
+    t.emit_item(
         &id,
-        EngineEvent::ItemCompleted {
-            turn_id: turn.clone(),
-            item: Box::new(assistant_item(&id, &ItemId::new("n-1"), &turn, "whole")),
-            locator: None,
-        },
+        &turn,
+        assistant_item(&id, &ItemId::new("n-1"), &turn, "whole"),
     );
     eventually("completed", || count(&t, &id, "item.completed") == 1).await;
     assert!(t.fake.content_delta(
@@ -569,13 +535,10 @@ async fn a_later_session_reusing_a_cut_off_item_id_keeps_its_own_item() {
     send(&t, &id, "reuse-cut-2", "again", InputMode::Followup).await;
     eventually("running again", || running(&t, &id)).await;
     assert_eq!(t.fake.active_turn(&id).as_deref(), Some(turn));
-    t.fake.emit(
+    t.emit_item(
         &id,
-        EngineEvent::ItemCompleted {
-            turn_id: turn.into(),
-            item: Box::new(assistant_item(&id, &ItemId::new(item), turn, "SECOND RUN")),
-            locator: None,
-        },
+        turn,
+        assistant_item(&id, &ItemId::new(item), turn, "SECOND RUN"),
     );
     t.fake.emit(
         &id,

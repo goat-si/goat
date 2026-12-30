@@ -19,6 +19,10 @@ macro_rules! command_value_ops {
             #[serde(default, skip_serializing_if = "Option::is_none")]
             #[ts(optional)]
             pub remote_vault: Option<Box<crate::RemoteVaultReply>>,
+            /// Result of the Vault commands, except update_secret_metadata.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            #[ts(optional)]
+            pub vault: Option<Box<crate::VaultReply>>,
             /// Result of `machine_check`.
             #[serde(default, skip_serializing_if = "Option::is_none")]
             #[ts(optional)]

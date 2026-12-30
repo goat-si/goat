@@ -1,7 +1,3 @@
-// Shared shell for the setup checklists (Settings > Computer use, Settings > Devices): a compact modal
-// with a progress pill and one stacked row per requirement. Each row shows a live indicator, a title,
-// one plain line, and at most one action; ready rows lose their action and say so. Monochrome chrome:
-// color only on the ready check and the waiting/blocked marks.
 import { useEffect, useId, useRef, type ReactNode } from "react";
 import type { SetupRowStatus } from "@goat2/client";
 import { Button, FAINT, INK, MUTED, text } from "../../providers/ui.tsx";
@@ -38,7 +34,6 @@ export interface SetupChecklistDialogProps {
   readonly doneLabel: string;
   readonly laterLabel: string;
   readonly closeLabel: string;
-  /** One line above the footer (an action failed). */
   readonly error?: string | null | undefined;
   readonly onAction: (rowId: string) => void;
   readonly onClose: () => void;

@@ -70,17 +70,6 @@ export interface RuntimeSubagent {
   readonly updatedAt: string;
 }
 
-const TERMINAL_STATUSES: ReadonlySet<RuntimeSubagentStatus> = new Set([
-  "completed",
-  "failed",
-  "cancelled",
-  "interrupted",
-]);
-
-export function isTerminalSubagentStatus(status: RuntimeSubagentStatus): boolean {
-  return TERMINAL_STATUSES.has(status);
-}
-
 export function isLiveSubagentTurnItem(item: OrchestrationV2TurnItem): boolean {
   return item.type === "subagent" && isOrchestrationV2WorkActive(item.status);
 }

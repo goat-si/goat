@@ -26,6 +26,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import si.goat.mobile.core.ffi.DirectLinkHealthUniFfi
+import si.goat.mobile.core.ffi.DirectSupervisorUniFfi
 import si.goat.mobile.core.auth.ConnectionRouteKind
 import si.goat.mobile.core.ffi.LivePenHttp
 import si.goat.mobile.core.ffi.NativeChangeKind
@@ -161,19 +162,21 @@ class Beta33FastRecoveryTest {
     }
 
     @Test
-    fun noPauseBetweenDialsIsLongerThanEightSeconds() = phone { p ->
-        val dialledAt = mutableListOf<Long>()
+    fun pausesBetweenDialsEndWithTheBackoffOrTheCircuitBreaker() = phone { p ->
+        // The Rust governor grows the cooldown to four times its length and adds up to a quarter. The stand-in keeps it flat.
+        val longestCooldown = if (DirectSupervisorUniFfi.IS_DIRECT_COMPILED) 300_000L else 60_000L
+        val pauses = mutableListOf<Long>()
         repeat(14) {
             val before = p.dials()
             p.refuseDial()
             val failedAt = testScheduler.currentTime
             while (p.dials() == before) {
                 advanceTimeBy(100)
-                assertTrue("Dial ${it + 1} waits since ${testScheduler.currentTime - failedAt} ms", testScheduler.currentTime - failedAt <= 8_300)
+                assertTrue("Dial ${it + 1} waits since ${testScheduler.currentTime - failedAt} ms", testScheduler.currentTime - failedAt <= (if (it < 4) 30_000L else longestCooldown) + 300)
             }
-            dialledAt += testScheduler.currentTime
+            pauses += testScheduler.currentTime - failedAt
         }
-        assertEquals(14, dialledAt.size)
+        assertTrue("The breaker holds after five refusals: $pauses", pauses.drop(4).all { it >= 60_000L })
     }
 
     /** A page that needs nine seconds must not be cut off at seven each time. */

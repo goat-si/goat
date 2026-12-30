@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
-// Bot chat tabs in the bot view (#4246) over the demo FakeHost: open a chat (bot default model), switch, rename,
-// close and reopen; the bot without tabs keeps its single session thread.
 import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { setInputValue, activeTab, tabs } from "./__tests__/botChatFixtures.tsx";
 import { setWebLocaleForTest } from "../i18n/index.ts";
+import { FakeHost } from "../host/fakeHost.ts";
 import { poolMainReaderFor } from "./poolMainBot.ts";
 import { rememberedBotChat, rememberBotChat } from "./botChatTabs.ts";
 import { click, mountBotHome, setUpDom, tearDown, waitFor } from "./botHomeAppHarness.tsx";
@@ -21,23 +21,7 @@ afterEach(() => {
   setWebLocaleForTest(null);
 });
 
-const tabs = (root: HTMLElement) => [...root.querySelectorAll<HTMLElement>("[data-bot-chat-tab]")];
-const activeTab = (root: HTMLElement) => root.querySelector<HTMLElement>("[data-bot-chat-tab][aria-selected=true]")?.dataset.botChatTab ?? null;
-
 describe("bot chat tab bar", () => {
-  it("shows the Hub bot in Workspace and keeps the local chat selection separate", async () => {
-    rememberBotChat("reviewer", "local-chat");
-    const hub = { nodeId: "home", name: "Hub" };
-    const { container, host } = await mountBotHome({ botId: "reviewer" }, undefined, hub);
-    await waitFor(() => container.querySelector("[data-bot-chat-tabs]"), "the Hub tab bar");
-    await click(container.querySelector("[data-bot-chat-new]"), "New chat on Hub");
-    await waitFor(() => tabs(container).length === 2, "the second Hub tab");
-    const id = tabs(container)[1]!.dataset.botChatTab!;
-    expect(activeTab(container)).toBe(id);
-    expect(host.world.threads[id]?.card.machine).toEqual(hub);
-    expect(rememberedBotChat("reviewer")).toBe("local-chat");
-  });
-
   it("pins a cold Hub tab and keeps the session composer out until its card arrives", async () => {
     const hub = { nodeId: "remote", name: "Hub" };
     const { container, host, client } = await mountBotHome({ botId: "reviewer" }, undefined, hub);
@@ -87,11 +71,7 @@ describe("bot chat tab bar", () => {
     const second = tabs(container)[1]!;
     await act(async () => { second.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })); });
     const input = await waitFor(() => container.querySelector<HTMLInputElement>("[data-bot-chat-tab] input"), "the rename field");
-    await act(async () => {
-      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
-      setter.call(input, "Release review");
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-    });
+    await act(async () => setInputValue(input, "Release review"));
     await act(async () => { input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
     await waitFor(() => host.world.threads[tabId]!.card.title === "Release review", "the rename on the host");
     await waitFor(() => tabs(container)[1]?.textContent?.includes("Release review"), "the renamed tab");
@@ -108,42 +88,56 @@ describe("bot chat tab bar", () => {
     expect(container.querySelector("[data-bot-chat-reopen]")).toBeNull();
   });
 
-  it("focuses the composer when opening a new tab with the + button (#6594)", async () => {
+  it("focuses the new local composer after + (#6594)", async () => {
     const { container } = await mountBotHome({ botId: "standup" });
-    await waitFor(() => container.querySelector("[data-bot-chat-tabs]"), "the tab bar");
-    const addButton = container.querySelector<HTMLButtonElement>("[data-bot-chat-new]")!;
-    // Clicking the + button moves focus onto the button before it disables while busy.
-    await act(async () => { addButton.focus(); });
-    expect(document.activeElement).toBe(addButton);
-
-    await click(addButton, "New chat");
-    await waitFor(() => tabs(container).length === 2, "the new tab");
-    const secondId = tabs(container)[1]!.dataset.botChatTab!;
-    await waitFor(() => activeTab(container) === secondId, "the new tab active");
-    const editor = await waitFor(
-      () => container.querySelector<HTMLElement>('[data-bot-chat-column] [data-testid="composer-editor"], [data-bot-chat-column] [data-goat2-composer-editor="true"]'),
-      "the new tab composer",
-    );
-    await waitFor(() => document.activeElement === editor, "the composer focused after + click");
-    expect(document.activeElement).toBe(editor);
+    const add = await waitFor(() => container.querySelector<HTMLButtonElement>("[data-bot-chat-new]"), "New chat");
+    await act(async () => add.focus());
+    await click(add, "New chat");
+    await waitFor(() => activeTab(container) === tabs(container)[1]?.dataset.botChatTab, "the new tab active");
+    await waitFor(() => document.activeElement?.matches("[data-goat2-composer-editor]"), "the composer focused");
   });
 
-  it("leaves the keyboard alone while the Hub's new chat is not on screen yet", async () => {
+  it.each(["+", "Ctrl+T", "Ctrl+T then move focus"])("waits for the Hub chat after %s (#7738)", async (action) => {
+    let deliverCard: (() => void) | undefined;
+    const { onFrame } = FakeHost.prototype;
+    vi.spyOn(FakeHost.prototype, "onFrame").mockImplementation(function (this: FakeHost, receive) {
+      return onFrame.call(this, (frame) => {
+        if (action === "+" && frame.type === "card_changed" && frame.card.id.startsWith("t-standup-")) deliverCard = () => receive(frame);
+        else receive(frame);
+      });
+    });
     const hub = { nodeId: "home", name: "Hub" };
-    const { container, client } = await mountBotHome({ botId: "standup" }, undefined, hub);
-    const add = await waitFor(() => container.querySelector<HTMLButtonElement>("[data-bot-chat-tabs][data-solo] [data-bot-chat-new]"), "the lone Hub chat");
+    rememberBotChat("standup", "local-chat");
+    const { container, client, host } = await mountBotHome({ botId: "standup" }, undefined, hub);
+    const add = await waitFor(() => container.querySelector<HTMLButtonElement>("[data-bot-chat-new]"), "New chat");
+    const editor = () => container.querySelector<HTMLElement>("[data-goat2-composer-editor]");
+    const old = await waitFor(editor, "session editor");
     const reader = poolMainReaderFor(client);
-    const refresh = reader.refresh.bind(reader);
-    const held = vi.spyOn(reader, "refresh").mockImplementation(() => undefined as never);
-    await click(add, "New chat on Hub");
-    // The Hub answered, and the frame that would move the focus is over.
-    await waitFor(() => !add.disabled, "the answered New chat");
-    await act(async () => { await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))); });
-    // Still the old chat: words typed now would go to it.
+    const held = vi.spyOn(reader, "refresh").mockImplementation(() => {});
+    if (action === "+") {
+      await act(async () => add.focus());
+      await click(add, "New chat");
+    } else {
+      vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
+      expect(document.activeElement).toBe(document.body);
+      await act(async () => { document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "t", code: "KeyT", ctrlKey: true, bubbles: true, cancelable: true })); });
+    }
+    await waitFor(() => held.mock.calls.length && !add.disabled, "the answered New chat");
+    await act(async () => { await new Promise(requestAnimationFrame); });
     expect(tabs(container)).toHaveLength(0);
-    expect((document.activeElement as HTMLElement | null)?.dataset.testid).not.toBe("composer-editor");
+    expect(document.activeElement).not.toBe(old);
+    if (action === "Ctrl+T then move focus") await act(async () => add.focus());
     held.mockRestore();
-    await act(async () => void refresh());
-    await waitFor(() => tabs(container).length === 2, "the new Hub chat");
+    await act(async () => reader.refresh());
+    await waitFor(() => activeTab(container) === tabs(container)[1]?.dataset.botChatTab, "the new Hub tab active");
+    expect(host.world.threads[activeTab(container)!]?.card.machine).toEqual(hub);
+    expect(rememberedBotChat("standup")).toBe("local-chat");
+    if (action === "+") {
+      expect(editor()).toBeNull();
+      await act(async () => deliverCard!());
+    }
+    const next = await waitFor(() => editor() !== old && editor(), "the new Hub composer");
+    await act(async () => { await new Promise(requestAnimationFrame); });
+    expect(document.activeElement).toBe(action === "Ctrl+T then move focus" ? add : next);
   });
 });

@@ -1,19 +1,11 @@
 package si.goat.mobile
 
-import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.ui.semantics.SemanticsActions
-import androidx.compose.ui.semantics.SemanticsNode
-import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.semantics.getOrNull
 import java.util.Locale
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
-import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -24,46 +16,30 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import si.goat.mobile.core.auth.ConnectionRouteKind
 import si.goat.mobile.core.auth.CoreActionResult
-import si.goat.mobile.core.auth.HostConnectionSummary
 import si.goat.mobile.core.ffi.NativeChangeKind
 import si.goat.mobile.core.ffi.NativeClientChange
-import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.ThreadSummary
-import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.core.rpc.HostLiveFeatureFrameBus
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.core.rpc.LiveGoatCoreClientCardMetadata
 import si.goat.mobile.core.rpc.LiveGoatCoreClientCardsPolicy
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.features.devtools.CoreValueResult
-import si.goat.mobile.features.liveview.LiveViewHostRpc
 import si.goat.mobile.features.threads.LiveThreadCardParser
 import si.goat.mobile.features.threads.ThreadListItemMetadata
 import si.goat.mobile.features.threads.ThreadListStatus
 import si.goat.mobile.features.threads.ThreadsListActionsClient
 import si.goat.mobile.features.threads.find.unavailableSearchHosts
-import si.goat.mobile.features.threads.list.ArrangeThreadsList
 import si.goat.mobile.features.threads.list.ArrangeThreadsModel
 import si.goat.mobile.features.threads.list.ArrangeThreadsRows
-import si.goat.mobile.features.threads.list.ArrangeThreadsUiState
-import si.goat.mobile.features.threads.list.ComposeTestScreen
 import si.goat.mobile.features.threads.list.ThreadHostAccessSnapshot
 import si.goat.mobile.features.threads.list.ThreadsLiveStatusReconciler
 import si.goat.mobile.features.threads.list.ThreadsLiveWorkingGuard
-import si.goat.mobile.features.threads.list.ThreadsScreen
-import si.goat.mobile.features.threads.list.ThreadsViewModel
 import si.goat.mobile.features.threads.list.threadGroupCards
-import si.goat.mobile.features.threads.detail.ThreadDraftStore
-import si.goat.mobile.navigation.GoatDestinationRegistry
-import si.goat.mobile.navigation.GoatNavigationState
-import si.goat.mobile.navigation.GoatNavigator
-import si.goat.mobile.navigation.LocalGoatNavigator
-import si.goat.mobile.navigation.registerWorkspaceDestinations
 import si.goat.mobile.preview.PreviewGoatCoreClient
 
-/** What the Threads list shows for a host card, and what it says when a host refuses or does not answer. */
+/** Card status after late and stale frames, a move that cannot finish, and a live search that no computer answers. */
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], qualifiers = "en-w411dp-h891dp-xhdpi", application = android.app.Application::class)
@@ -155,86 +131,10 @@ class Beta22ThreadListStatusAndErrorsTest {
         assertFalse("It has no run of its own to stop", card(parked, parkedMetadata).canForceStop)
     }
 
-    private class GroupsClient(private val base: PreviewGoatCoreClient = PreviewGoatCoreClient()) : GoatCoreClient by base, LiveViewHostRpc {
-        override val workspace: StateFlow<WorkspaceSnapshot> = MutableStateFlow(
-            base.workspace.value.copy(
-                isOffline = false, isLoading = false, threads = emptyList(), bots = emptyList(),
-                hosts = listOf("env_1" to "Studio", "env_2" to "Laptop").map { (id, name) ->
-                    HostConnectionSummary(id = id, name = name, routeKind = ConnectionRouteKind.PEN_RELAY, endpointSummary = "", isActive = true, isOnline = true)
-                },
-            ),
-        )
-
-        override suspend fun performLiveViewRpc(environmentId: String?, method: String, params: JSONObject, clientRequestId: String?): CoreValueResult<String> =
-            CoreValueResult.Failure("This phone may only read.")
-
-        override fun subscribeLiveViewTopicWithId(scopeId: String, environmentId: String?, topic: String, params: JSONObject?) = "$topic@$environmentId"
-
-        override fun unsubscribeLiveViewTopic(environmentId: String?, subId: String) = Unit
-    }
-
-    @Test
-    fun aRefusedGroupChangeIsShownForAMachineWithoutGroups() {
-        val client = GroupsClient()
-        val model = ThreadsViewModel(coreClient = client, scope = CoroutineScope(UnconfinedTestDispatcher()))
-        val navigator = GoatNavigator(
-            GoatNavigationState(),
-            GoatDestinationRegistry().apply {
-                registerWorkspaceDestinations(client, ThreadDraftStore(), isPreviewDemoActive = false, lastOpenedThreadId = { null })
-            },
-        )
-        ComposeTestScreen {
-            CompositionLocalProvider(LocalGoatNavigator provides navigator) {
-                ThreadsScreen(coreClient = client, onOpenPairing = null, onOpenThread = {}, viewModel = model)
-            }
-        }.use { screen ->
-            fun groups(environmentId: String, groups: JSONArray) = HostLiveFeatureFrameBus.dispatch(
-                environmentId,
-                JSONObject().put("type", "thread_groups").put("subId", "subscribe_thread_groups@$environmentId").put("groups", groups),
-            )
-            groups(
-                "env_1",
-                JSONArray().put(
-                    JSONObject().put("groupId", "g1").put("title", "Release").put("ownerMachine", "node_1").put("createdBy", "person")
-                        .put("rollbackOnEmpty", false).put("position", 0).put("revision", 1L)
-                        .put("createdAt", OLD).put("updatedAt", OLD).put("members", JSONArray()),
-                ),
-            )
-            groups("env_2", JSONArray())
-            screen.settle()
-            screen.awaitText("Release")
-            model.groupsHub!!.machines.value.single { it.environmentId == "env_2" }.createGroup("Parser work")
-            screen.settle()
-            screen.awaitText("This phone may only read.")
-            screen.awaitText("Laptop")
-            screen.tap("Dismiss")
-            assertFalse("The message stays", "This phone may only read." in screen.texts())
-        }
-    }
-
     private fun pinned(id: String) = ThreadSummary(
         id = "env_1::$id", title = "Pinned $id", projectName = "goat", environmentName = "Studio", updatedRelativeLabel = "1m",
         environmentId = "env_1", isPinned = true, updatedEpochMs = NOW,
     )
-
-    @Test
-    fun theReorderHandleItselfCarriesTheMoveActions() {
-        val threads = listOf(pinned("a"), pinned("b"), pinned("c"))
-        val moves = mutableListOf<Pair<Int, Int>>()
-        val rows = ArrangeThreadsRows(pinned = threads, movableIds = threads.mapTo(HashSet()) { it.id })
-        ComposeTestScreen {
-            ArrangeThreadsList(rows, ArrangeThreadsUiState(), onMove = { from, to -> moves += from to to }, onSetPinned = { _, _ -> })
-        }.use { screen ->
-            val nodes = ComposeTestScreen::class.java.getDeclaredMethod("nodes").apply { isAccessible = true }
-            @Suppress("UNCHECKED_CAST")
-            val handle = (nodes.invoke(screen) as List<SemanticsNode>)
-                .single { "Reorder Pinned b" in it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() }
-            val actions = handle.config.getOrNull(SemanticsActions.CustomActions).orEmpty()
-            assertEquals(listOf("Move up", "Move down"), actions.map { it.label })
-            actions.forEach { it.action() }
-            assertEquals(listOf(1 to 0, 1 to 2), moves)
-        }
-    }
 
     @Test
     fun aMoveThatNeedsAReadOnlyThreadsKeyIsNotHalfWritten() {

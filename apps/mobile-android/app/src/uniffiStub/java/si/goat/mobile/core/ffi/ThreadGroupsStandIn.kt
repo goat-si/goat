@@ -77,7 +77,8 @@ internal class ThreadGroupsStandIn : RustThreadGroups {
             machine.omitted == 0L && machine.namedTopLevel && (nodeId == null || machine.groupCount <= LINKED_MACHINE_GROUPS_MAX)
         RustMainGroups(
             nodeId, machine.isStale, machine.hasEveryGroup, hasAllTopLevel,
-            machine.rows.values.mapNotNull { row -> row.mainKind?.let { RustMainGroup(row.key, it, row.projectId, row.botId, row.counts, row.latestActivityMs) } },
+            machine.rows.values.mapNotNull { row -> row.mainKind?.let { RustMainGroup(row.key, it, row.projectId, row.botId, row.counts, row.latestActivityMs, row.latestSeq) } },
+            machine.epoch,
         )
     }
 

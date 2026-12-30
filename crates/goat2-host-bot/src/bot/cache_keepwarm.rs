@@ -9,9 +9,8 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use chrono::{DateTime, SecondsFormat, Utc};
 use goat2_contracts::{
     CacheKeepWarmState, CacheKeepWarmStatus, CacheKeepWarmStopReason, CacheLifecycleAction,
     ThreadId,
@@ -147,8 +146,13 @@ pub fn wake_check(
     }
 }
 
-fn rfc3339(time: SystemTime) -> String {
-    DateTime::<Utc>::from(time).to_rfc3339_opts(SecondsFormat::Millis, true)
+fn epoch_ms(time: SystemTime) -> u64 {
+    time.duration_since(UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+fn format_time(time: SystemTime) -> String {
+    goat2_host_kit::util::rfc3339_from_ms(epoch_ms(time))
 }
 
 fn ping_estimate(used_tokens: u64) -> u64 {
@@ -458,8 +462,8 @@ fn armed_status(
         state: CacheKeepWarmState::Armed,
         action,
         pings_sent,
-        window_ends_at: window_end.map(rfc3339),
-        next_at: Some(rfc3339(next_at)),
+        window_ends_at: window_end.map(format_time),
+        next_at: Some(format_time(next_at)),
         stopped_reason: None,
     }
 }
@@ -473,7 +477,7 @@ fn ended_status(
         state: CacheKeepWarmState::Ended,
         action,
         pings_sent,
-        window_ends_at: window_end.map(rfc3339),
+        window_ends_at: window_end.map(format_time),
         next_at: None,
         stopped_reason: None,
     }
@@ -524,8 +528,8 @@ fn publish_state(
             state,
             action: job.action.clone(),
             pings_sent,
-            window_ends_at: job.window_end.map(rfc3339),
-            next_at: next_at.map(rfc3339),
+            window_ends_at: job.window_end.map(format_time),
+            next_at: next_at.map(format_time),
             stopped_reason: stopped,
         },
     );

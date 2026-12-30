@@ -17,7 +17,7 @@ use goat2_contracts::{
     RequestSecretInput, SecretReference, SecretRequestAnswer, SecretRequestFailureReason,
     SecretRequestKind, SecretRequestKindKnown, ThreadId, ThreadKind,
 };
-use goat2_host::api::{Caller, McpHost, SurfaceResult, ThreadLive, WsHost};
+use goat2_host::api::{Caller, CommandReply, McpHost, SurfaceResult, ThreadLive, WsHost};
 use goat2_host::core::{Host, HostOptions};
 use goat2_host::engine::fake::{FakeCall, FakeEngine, FakeScript};
 use goat2_host::pressure::{Sample, Sampler};
@@ -69,39 +69,82 @@ struct Harness {
     dir: tempfile::TempDir,
 }
 
-async fn setup(reader: Option<Arc<dyn ReferenceReader>>) -> Harness {
-    let dir = tempfile::tempdir().unwrap();
-    let clock = Arc::new(AtomicI64::new(START_MS));
-    let clock_fn = clock.clone();
-    let (store, _) = LaneAStore::open(dir.path()).unwrap();
+fn host_fixture(dir: &tempfile::TempDir, generation: u64) -> (FakeEngine, HostOptions) {
     let fake = FakeEngine::new(FakeScript {
         auto_finish: false,
         ..FakeScript::default()
     });
     let mut opts = HostOptions::new(
         dir.path().to_path_buf(),
-        1,
+        generation,
         "ui-token".into(),
         dir.path().display().to_string(),
     );
     opts.max_runs = Some(goat2_contracts::limits::MAX_CONCURRENT_RUNS);
     opts.pressure_sampler = Some(Arc::new(QuietMachine));
-    opts.secret_reader = reader;
-    opts.secret_clock = Some(Arc::new(move || clock_fn.load(Ordering::SeqCst)));
+    (fake, opts)
+}
+
+async fn start_host(
+    dir: &tempfile::TempDir,
+    opts: HostOptions,
+    store: Arc<LaneAStore>,
+    fake: FakeEngine,
+    settled: &[ThreadId],
+) -> Host {
     let host = Host::open(
         opts,
-        Arc::new(store),
-        Arc::new(fake.clone()),
+        store,
+        Arc::new(fake),
         StallRecorder::open(dir.path()).unwrap(),
     )
     .unwrap();
-    host.start(&[]).await.unwrap();
+    host.start(settled).await.unwrap();
+    host
+}
+
+async fn setup(reader: Option<Arc<dyn ReferenceReader>>) -> Harness {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(AtomicI64::new(START_MS));
+    let clock_fn = clock.clone();
+    let (store, _) = LaneAStore::open(dir.path()).unwrap();
+    let (fake, mut opts) = host_fixture(&dir, 1);
+    opts.secret_reader = reader;
+    opts.secret_clock = Some(Arc::new(move || clock_fn.load(Ordering::SeqCst)));
+    let host = start_host(&dir, opts, Arc::new(store), fake.clone(), &[]).await;
     Harness {
         host,
         fake,
         clock,
         dir,
     }
+}
+
+async fn wait_for_run(
+    host: &Host,
+    thread_id: &ThreadId,
+    live: &mut tokio::sync::broadcast::Receiver<ThreadLive>,
+    message: &str,
+) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        if host
+            .store()
+            .fold(thread_id)
+            .and_then(|f| f.active_run_id)
+            .is_some()
+        {
+            return;
+        }
+        loop {
+            if let ThreadLive::Line(line) = live.recv().await.unwrap()
+                && matches!(line.event, LogEvent::RunStarted(_))
+            {
+                return;
+            }
+        }
+    })
+    .await
+    .expect(message);
 }
 
 async fn start_running_thread(h: &Harness, title: &str) -> (ThreadId, Caller) {
@@ -136,25 +179,7 @@ async fn start_running_thread(h: &Harness, title: &str) -> (ThreadId, Caller) {
         .unwrap();
     let thread_id = reply.thread_id.unwrap();
     let (mut live, _) = h.host.watch_thread(&thread_id);
-    tokio::time::timeout(Duration::from_secs(5), async {
-        if h.host
-            .store()
-            .fold(&thread_id)
-            .and_then(|f| f.active_run_id)
-            .is_some()
-        {
-            return;
-        }
-        loop {
-            if let ThreadLive::Line(line) = live.recv().await.unwrap()
-                && matches!(line.event, LogEvent::RunStarted(_))
-            {
-                return;
-            }
-        }
-    })
-    .await
-    .expect("run started");
+    wait_for_run(&h.host, &thread_id, &mut live, "run started").await;
     let caller = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             let token = h.fake.calls().into_iter().rev().find_map(|c| match c {
@@ -201,20 +226,142 @@ fn secret_input(
     }
 }
 
-fn answer_frame(
-    req_id: &str,
-    client_request_id: &str,
-    thread_id: &ThreadId,
-    request_id: &RequestId,
-    answer: SecretRequestAnswer,
-) -> ClientFrame {
-    ClientFrame::AnswerSecretRequest {
-        req_id: req_id.into(),
-        client_request_id: client_request_id.into(),
-        thread_id: thread_id.clone(),
-        machine: None,
-        request_id: request_id.clone(),
-        answer,
+fn plain_input(label: &str, key: &str, timeout_ms: u64, wait: bool) -> RequestSecretInput {
+    secret_input(
+        SecretRequestKindKnown::Secret,
+        label,
+        key,
+        None,
+        None,
+        timeout_ms,
+        Some(wait),
+    )
+}
+
+async fn open_secret(
+    host: &Host,
+    caller: &Caller,
+    label: &str,
+    key: &str,
+    timeout_ms: u64,
+) -> RequestId {
+    open_wait_false(host, caller, plain_input(label, key, timeout_ms, false)).await
+}
+
+fn spawn_handoff(
+    host: &Host,
+    caller: &Caller,
+    input: impl FnOnce() -> RequestSecretInput + Send + 'static,
+) -> tokio::task::JoinHandle<SurfaceResult> {
+    let (host, caller) = (host.clone(), caller.clone());
+    tokio::spawn(async move { host.mcp().handoff_create(&caller, input()).await })
+}
+
+fn opened_secret(id: &RequestId, label: &str, reason: &str) -> LogEvent {
+    LogEvent::RequestOpened(RequestOpened {
+        response_mode: None,
+        restart_questions: None,
+        resumed_after_restart: None,
+        computer_use_app: None,
+        opened_at: None,
+        request_id: id.clone(),
+        run_id: None,
+        item_id: None,
+        kind: RequestKind::Secret,
+        summary: label.into(),
+        context: Some(reason.into()),
+        options: None,
+        recommended: None,
+        item: None,
+        origin: Some(RequestOrigin::Agent),
+        expires_at: None,
+        secret: Some(RequestSecret {
+            kind: SecretRequestKind::Secret,
+            label: label.into(),
+            reason: reason.into(),
+            placeholder: None,
+            delivery: None,
+            site_origin: None,
+        }),
+        handoff: None,
+        code_cell_approval: None,
+    })
+}
+
+fn save(secret: &str) -> SecretRequestAnswer {
+    SecretRequestAnswer::Save {
+        secret: secret.into(),
+    }
+}
+
+fn login(username: &str, password: &str) -> SecretRequestAnswer {
+    SecretRequestAnswer::SaveLogin {
+        username: username.into(),
+        password: password.into(),
+        authenticator_setup_key: None,
+    }
+}
+
+fn reference(provider: &str, reference: &str) -> SecretRequestAnswer {
+    SecretRequestAnswer::Reference {
+        reference: SecretReference {
+            provider: provider.into(),
+            reference: reference.into(),
+        },
+    }
+}
+
+struct SecretThread<'a> {
+    host: &'a Host,
+    id: &'a ThreadId,
+}
+
+impl<'a> SecretThread<'a> {
+    fn new(host: &'a Host, id: &'a ThreadId) -> Self {
+        Self { host, id }
+    }
+
+    fn open_requests(&self) -> Vec<RequestOpened> {
+        self.host.store().fold(self.id).unwrap().open_requests
+    }
+
+    #[track_caller]
+    fn assert_unsaved(&self, id: &RequestId) {
+        assert!(
+            self.host
+                .secret_requests()
+                .unwrap()
+                .saved_ref(self.id, id)
+                .is_none()
+        );
+    }
+
+    #[track_caller]
+    fn assert_resolved(&self, id: &RequestId, outcome: RequestOutcome) {
+        let lines = self.host.store().read_after(self.id, 0).unwrap();
+        assert!(lines.iter().any(|l| matches!(
+            &l.event,
+            LogEvent::RequestResolved(r) if &r.request_id == id && r.outcome == outcome
+        )));
+    }
+
+    async fn answer(
+        &self,
+        req_id: &str,
+        client_request_id: &str,
+        request_id: &RequestId,
+        answer: SecretRequestAnswer,
+    ) -> CommandReply {
+        self.host
+            .command(ClientFrame::AnswerSecretRequest {
+                req_id: req_id.into(),
+                client_request_id: client_request_id.into(),
+                thread_id: self.id.clone(),
+                machine: None,
+                request_id: request_id.clone(),
+                answer,
+            })
+            .await
     }
 }
 
@@ -252,39 +399,24 @@ async fn wait_for_open_secret(h: &Harness, thread_id: &ThreadId) -> RequestId {
 async fn waiting_handoff_receives_secret_ref_and_enforces_origin_and_one_use() {
     let h = setup(None).await;
     let (thread_id, caller) = start_running_thread(&h, "wait-save").await;
+    let thread = SecretThread::new(&h.host, &thread_id);
     let canary = "S6_WAITING_SECRET_CANARY_99182";
 
-    let (host_c, caller_c) = (h.host.clone(), caller.clone());
-    let waiting = tokio::spawn(async move {
-        host_c
-            .mcp()
-            .handoff_create(
-                &caller_c,
-                secret_input(
-                    SecretRequestKindKnown::Secret,
-                    "GitHub token",
-                    "gh-tok-1",
-                    Some("https://github.com/login"),
-                    None,
-                    30_000,
-                    None, // default wait: true
-                ),
-            )
-            .await
+    let waiting = spawn_handoff(&h.host, &caller, || {
+        secret_input(
+            SecretRequestKindKnown::Secret,
+            "GitHub token",
+            "gh-tok-1",
+            Some("https://github.com/login"),
+            None,
+            30_000,
+            None, // default wait: true
+        )
     });
 
     let request_id = wait_for_open_secret(&h, &thread_id).await;
-    let reply = h
-        .host
-        .command(answer_frame(
-            "ans-1",
-            "ans-key-1",
-            &thread_id,
-            &request_id,
-            SecretRequestAnswer::Save {
-                secret: canary.into(),
-            },
-        ))
+    let reply = thread
+        .answer("ans-1", "ans-key-1", &request_id, save(canary))
         .await
         .expect("answer accepted");
     assert_eq!(reply.deduped, None);
@@ -330,17 +462,13 @@ async fn waiting_handoff_receives_secret_ref_and_enforces_origin_and_one_use() {
     );
 
     // Repeating with the same clientRequestId is NEVER cached/deduped; returns already_answered.
-    let repeat_err = h
-        .host
-        .command(answer_frame(
+    let repeat_err = thread
+        .answer(
             "ans-2",
             "ans-key-1",
-            &thread_id,
             &request_id,
-            SecretRequestAnswer::Save {
-                secret: "OTHER_CANARY_NEVER_CACHED".into(),
-            },
-        ))
+            save("OTHER_CANARY_NEVER_CACHED"),
+        )
         .await
         .unwrap_err();
     assert_eq!(repeat_err.code, AgentSurfaceErrorCode::Conflict);
@@ -366,6 +494,7 @@ async fn waiting_handoff_receives_secret_ref_and_enforces_origin_and_one_use() {
 async fn wait_false_file_delivery_and_decline_work_end_to_end() {
     let h = setup(None).await;
     let (thread_id, caller) = start_running_thread(&h, "file-and-decline").await;
+    let thread = SecretThread::new(&h.host, &thread_id);
     let file_canary = "S6_FILE_SECRET_CANARY_77310";
 
     // 1. wait:false with delivery:file -> NeedsHuman -> AnswerSecretRequest -> collect returns file.
@@ -379,16 +508,8 @@ async fn wait_false_file_delivery_and_decline_work_end_to_end() {
         Some(false),
     );
     let request_id = open_wait_false(&h.host, &caller, file_req.clone()).await;
-    h.host
-        .command(answer_frame(
-            "file-ans",
-            "file-ans-key",
-            &thread_id,
-            &request_id,
-            SecretRequestAnswer::Save {
-                secret: file_canary.into(),
-            },
-        ))
+    thread
+        .answer("file-ans", "file-ans-key", &request_id, save(file_canary))
         .await
         .unwrap();
     let file_path = match h.host.mcp().handoff_create(&caller, file_req).await {
@@ -410,33 +531,25 @@ async fn wait_false_file_delivery_and_decline_work_end_to_end() {
     }
 
     // 2. Decline wakes a waiting handoff and leaves nothing stored.
-    let (host_c, caller_c) = (h.host.clone(), caller.clone());
-    let waiting = tokio::spawn(async move {
-        host_c
-            .mcp()
-            .handoff_create(
-                &caller_c,
-                secret_input(
-                    SecretRequestKindKnown::Code,
-                    "2FA code",
-                    "code-decline-1",
-                    Some(ORIGIN),
-                    None,
-                    30_000,
-                    Some(true),
-                ),
-            )
-            .await
+    let waiting = spawn_handoff(&h.host, &caller, || {
+        secret_input(
+            SecretRequestKindKnown::Code,
+            "2FA code",
+            "code-decline-1",
+            Some(ORIGIN),
+            None,
+            30_000,
+            Some(true),
+        )
     });
     let decline_id = wait_for_open_secret(&h, &thread_id).await;
-    h.host
-        .command(answer_frame(
+    thread
+        .answer(
             "dec-1",
             "dec-key-1",
-            &thread_id,
             &decline_id,
             SecretRequestAnswer::Decline,
-        ))
+        )
         .await
         .unwrap();
     let declined = tokio::time::timeout(Duration::from_secs(5), waiting)
@@ -447,13 +560,7 @@ async fn wait_false_file_delivery_and_decline_work_end_to_end() {
         SurfaceResult::Ok { value, .. } => assert_eq!(value["status"], "declined", "{value}"),
         other => panic!("expected declined result, got {other:?}"),
     }
-    assert!(
-        h.host
-            .secret_requests()
-            .unwrap()
-            .saved_ref(&thread_id, &decline_id)
-            .is_none()
-    );
+    thread.assert_unsaved(&decline_id);
 
     h.host.shutdown().await;
 }
@@ -468,36 +575,17 @@ async fn secret_reader_wires_reference_answers_and_fails_closed_without_provider
     });
     let h = setup(Some(reader)).await;
     let (thread_id, caller) = start_running_thread(&h, "ref-answer").await;
-    let request_id = open_wait_false(
-        &h.host,
-        &caller,
-        secret_input(
-            SecretRequestKindKnown::Secret,
-            "API key",
-            "ref-1",
-            None,
-            None,
-            30_000,
-            Some(false),
-        ),
-    )
-    .await;
+    let thread = SecretThread::new(&h.host, &thread_id);
+    let request_id = open_secret(&h.host, &caller, "API key", "ref-1", 30_000).await;
 
     // Unknown provider fails closed with reference_unreadable and keeps the card open.
-    let unreadable = h
-        .host
-        .command(answer_frame(
+    let unreadable = thread
+        .answer(
             "ref-bad",
             "ref-bad-key",
-            &thread_id,
             &request_id,
-            SecretRequestAnswer::Reference {
-                reference: SecretReference {
-                    provider: "unknown-vault".into(),
-                    reference: "op://Vault/GitHub/token".into(),
-                },
-            },
-        ))
+            reference("unknown-vault", "op://Vault/GitHub/token"),
+        )
         .await
         .unwrap_err();
     assert_eq!(unreadable.reason, "reference_unreadable");
@@ -505,19 +593,13 @@ async fn secret_reader_wires_reference_answers_and_fails_closed_without_provider
     assert!(unreadable.retryable);
 
     // Configured provider resolves through the wired host secret_reader.
-    h.host
-        .command(answer_frame(
+    thread
+        .answer(
             "ref-ok",
             "ref-ok-key",
-            &thread_id,
             &request_id,
-            SecretRequestAnswer::Reference {
-                reference: SecretReference {
-                    provider: "1password".into(),
-                    reference: "op://Vault/GitHub/token".into(),
-                },
-            },
-        ))
+            reference("1password", "op://Vault/GitHub/token"),
+        )
         .await
         .expect("reference answer succeeded");
     let secrets = h.host.secret_requests().unwrap();
@@ -529,34 +611,14 @@ async fn secret_reader_wires_reference_answers_and_fails_closed_without_provider
     // closed for unconfigured providers without spawning `op`.
     let default_h = setup(None).await;
     let (tid2, caller2) = start_running_thread(&default_h, "default-reader").await;
-    let req2 = open_wait_false(
-        &default_h.host,
-        &caller2,
-        secret_input(
-            SecretRequestKindKnown::Secret,
-            "Token",
-            "def-ref-1",
-            None,
-            None,
-            30_000,
-            Some(false),
-        ),
-    )
-    .await;
-    let err2 = default_h
-        .host
-        .command(answer_frame(
+    let req2 = open_secret(&default_h.host, &caller2, "Token", "def-ref-1", 30_000).await;
+    let err2 = SecretThread::new(&default_h.host, &tid2)
+        .answer(
             "def-ref",
             "def-ref-key",
-            &tid2,
             &req2,
-            SecretRequestAnswer::Reference {
-                reference: SecretReference {
-                    provider: "1password".into(),
-                    reference: "op://Vault/Missing/field".into(),
-                },
-            },
-        ))
+            reference("1password", "op://Vault/Missing/field"),
+        )
         .await
         .unwrap_err();
     assert_eq!(err2.reason, "reference_unreadable");
@@ -569,18 +631,17 @@ async fn secret_reader_wires_reference_answers_and_fails_closed_without_provider
 async fn refusals_expiry_run_end_and_drop_cleanup_work_deterministically() {
     let h = setup(None).await;
     let (thread_id, caller) = start_running_thread(&h, "refusals-and-expiry").await;
+    let thread = SecretThread::new(&h.host, &thread_id);
     let secrets = h.host.secret_requests().unwrap();
 
     // 1. Empty clientRequestId -> invalid_request.
-    let empty_key = h
-        .host
-        .command(answer_frame(
+    let empty_key = thread
+        .answer(
             "empty",
             "",
-            &thread_id,
             &RequestId::new("sec_none"),
             SecretRequestAnswer::Decline,
-        ))
+        )
         .await
         .unwrap_err();
     assert_eq!(empty_key.reason, "invalid_request");
@@ -601,51 +662,26 @@ async fn refusals_expiry_run_end_and_drop_cleanup_work_deterministically() {
         ),
     )
     .await;
-    let mismatch = h
-        .host
-        .command(answer_frame(
-            "mis",
-            "mis-key",
-            &thread_id,
-            &login_id,
-            SecretRequestAnswer::Save {
-                secret: "not-a-login".into(),
-            },
-        ))
+    let mismatch = thread
+        .answer("mis", "mis-key", &login_id, save("not-a-login"))
         .await
         .unwrap_err();
     assert_eq!(mismatch.reason, "answer_mismatch");
     assert_eq!(mismatch.code, AgentSurfaceErrorCode::InvalidRequest);
 
-    let short = h
-        .host
-        .command(answer_frame(
-            "short",
-            "short-key",
-            &thread_id,
-            &login_id,
-            SecretRequestAnswer::SaveLogin {
-                username: "alice".into(),
-                password: "abc".into(),
-                authenticator_setup_key: None,
-            },
-        ))
+    let short = thread
+        .answer("short", "short-key", &login_id, login("alice", "abc"))
         .await
         .unwrap_err();
     assert_eq!(short.reason, "too_short_for_sign_in");
 
-    h.host
-        .command(answer_frame(
+    thread
+        .answer(
             "login-ok",
             "login-ok-key",
-            &thread_id,
             &login_id,
-            SecretRequestAnswer::SaveLogin {
-                username: "alice@example.com".into(),
-                password: "LOGIN_PASS_CANARY_8821".into(),
-                authenticator_setup_key: None,
-            },
-        ))
+            login("alice@example.com", "LOGIN_PASS_CANARY_8821"),
+        )
         .await
         .expect("valid login accepted after earlier refusals");
     let login_ref = secrets.saved_ref(&thread_id, &login_id).unwrap();
@@ -668,67 +704,25 @@ async fn refusals_expiry_run_end_and_drop_cleanup_work_deterministically() {
     assert_eq!(seen_user, "alice@example.com");
 
     // 3. Request expiry via injected secret_clock (zero sleeps): closes Expired, stores nothing.
-    let exp_id = open_wait_false(
-        &h.host,
-        &caller,
-        secret_input(
-            SecretRequestKindKnown::Secret,
-            "Expiring token",
-            "exp-req-1",
-            None,
-            None,
-            5_000,
-            Some(false),
-        ),
-    )
-    .await;
+    let exp_id = open_secret(&h.host, &caller, "Expiring token", "exp-req-1", 5_000).await;
     h.clock.fetch_add(5_001, Ordering::SeqCst);
-    let exp_err = h
-        .host
-        .command(answer_frame(
+    let exp_err = thread
+        .answer(
             "exp-ans",
             "exp-ans-key",
-            &thread_id,
             &exp_id,
-            SecretRequestAnswer::Save {
-                secret: "EXPIRED_CANARY_NEVER_STORED".into(),
-            },
-        ))
+            save("EXPIRED_CANARY_NEVER_STORED"),
+        )
         .await
         .unwrap_err();
     assert_eq!(exp_err.reason, "already_answered");
     assert!(secrets.saved_ref(&thread_id, &exp_id).is_none());
-    let lines = h.host.store().read_after(&thread_id, 0).unwrap();
-    assert!(lines.iter().any(|l| matches!(
-        &l.event,
-        LogEvent::RequestResolved(r) if r.request_id == exp_id && r.outcome == RequestOutcome::Expired
-    )));
+    thread.assert_resolved(&exp_id, RequestOutcome::Expired);
 
     // 4. 24h TTL expiry on saved secretRef (zero sleeps).
-    let ttl_id = open_wait_false(
-        &h.host,
-        &caller,
-        secret_input(
-            SecretRequestKindKnown::Secret,
-            "TTL token",
-            "ttl-req-1",
-            None,
-            None,
-            30_000,
-            Some(false),
-        ),
-    )
-    .await;
-    h.host
-        .command(answer_frame(
-            "ttl-ans",
-            "ttl-ans-key",
-            &thread_id,
-            &ttl_id,
-            SecretRequestAnswer::Save {
-                secret: "TTL_CANARY_24H".into(),
-            },
-        ))
+    let ttl_id = open_secret(&h.host, &caller, "TTL token", "ttl-req-1", 30_000).await;
+    thread
+        .answer("ttl-ans", "ttl-ans-key", &ttl_id, save("TTL_CANARY_24H"))
         .await
         .unwrap();
     let ttl_ref = secrets.saved_ref(&thread_id, &ttl_id).unwrap();
@@ -741,52 +735,21 @@ async fn refusals_expiry_run_end_and_drop_cleanup_work_deterministically() {
     assert!(secrets.saved_ref(&thread_id, &ttl_id).is_none());
 
     // 5. Dropping a waiting handoff closes its open card cleanly with RequestOutcome::Cancel.
-    let (host_c, caller_c) = (h.host.clone(), caller.clone());
-    let dropped_wait = tokio::spawn(async move {
-        host_c
-            .mcp()
-            .handoff_create(
-                &caller_c,
-                secret_input(
-                    SecretRequestKindKnown::Secret,
-                    "Dropped wait",
-                    "drop-wait-1",
-                    None,
-                    None,
-                    30_000,
-                    Some(true),
-                ),
-            )
-            .await
+    let dropped_wait = spawn_handoff(&h.host, &caller, || {
+        plain_input("Dropped wait", "drop-wait-1", 30_000, true)
     });
     let drop_id = wait_for_open_secret(&h, &thread_id).await;
     dropped_wait.abort();
     assert!(dropped_wait.await.unwrap_err().is_cancelled());
     assert!(
-        h.host
-            .store()
-            .fold(&thread_id)
-            .unwrap()
-            .open_requests
+        thread
+            .open_requests()
             .iter()
             .all(|r| r.request_id != drop_id)
     );
 
     // 6. Finishing the run closes any open secret request and refuses subsequent answers.
-    let run_end_id = open_wait_false(
-        &h.host,
-        &caller,
-        secret_input(
-            SecretRequestKindKnown::Secret,
-            "Run end token",
-            "run-end-1",
-            None,
-            None,
-            30_000,
-            Some(false),
-        ),
-    )
-    .await;
+    let run_end_id = open_secret(&h.host, &caller, "Run end token", "run-end-1", 30_000).await;
     let (mut live, _) = h.host.watch_thread(&thread_id);
     h.fake.finish_turn(&thread_id, "done");
     tokio::time::timeout(Duration::from_secs(5), async {
@@ -800,25 +763,14 @@ async fn refusals_expiry_run_end_and_drop_cleanup_work_deterministically() {
     })
     .await
     .expect("run finished");
-    assert!(
-        h.host
-            .store()
-            .fold(&thread_id)
-            .unwrap()
-            .open_requests
-            .is_empty()
-    );
-    let after_end = h
-        .host
-        .command(answer_frame(
+    assert!(thread.open_requests().is_empty());
+    let after_end = thread
+        .answer(
             "after-end",
             "after-end-key",
-            &thread_id,
             &run_end_id,
-            SecretRequestAnswer::Save {
-                secret: "AFTER_END_CANARY".into(),
-            },
-        ))
+            save("AFTER_END_CANARY"),
+        )
         .await
         .unwrap_err();
     assert_eq!(after_end.reason, "already_answered");
@@ -830,47 +782,20 @@ async fn refusals_expiry_run_end_and_drop_cleanup_work_deterministically() {
         .store()
         .append(
             &thread_id,
-            vec![LogEvent::RequestOpened(RequestOpened {
-                response_mode: None,
-                restart_questions: None,
-                resumed_after_restart: None,
-                computer_use_app: None,
-                opened_at: None,
-                request_id: idle_req_id.clone(),
-                run_id: None,
-                item_id: None,
-                kind: RequestKind::Secret,
-                summary: "Idle secret".into(),
-                context: Some("Run already stopped.".into()),
-                options: None,
-                recommended: None,
-                item: None,
-                origin: Some(RequestOrigin::Agent),
-                expires_at: None,
-                secret: Some(RequestSecret {
-                    kind: SecretRequestKind::Secret,
-                    label: "Idle secret".into(),
-                    reason: "Run already stopped.".into(),
-                    placeholder: None,
-                    delivery: None,
-                    site_origin: None,
-                }),
-                handoff: None,
-                code_cell_approval: None,
-            })],
+            vec![opened_secret(
+                &idle_req_id,
+                "Idle secret",
+                "Run already stopped.",
+            )],
         )
         .unwrap();
-    let stopped_err = h
-        .host
-        .command(answer_frame(
+    let stopped_err = thread
+        .answer(
             "idle-ans",
             "idle-ans-key",
-            &thread_id,
             &idle_req_id,
-            SecretRequestAnswer::Save {
-                secret: "STOPPED_CANARY_NEVER_STORED".into(),
-            },
-        ))
+            save("STOPPED_CANARY_NEVER_STORED"),
+        )
         .await
         .unwrap_err();
     assert_eq!(stopped_err.reason, "agent_stopped");
@@ -924,6 +849,7 @@ async fn canary_secret_values_never_leak_to_logs_thread_store_inbox_or_replies()
     });
     let h = setup(Some(reader)).await;
     let (thread_id, caller) = start_running_thread(&h, "canary-proof").await;
+    let thread = SecretThread::new(&h.host, &thread_id);
     let mut surfaces = Vec::new();
 
     let r1 = open_wait_false(
@@ -940,66 +866,24 @@ async fn canary_secret_values_never_leak_to_logs_thread_store_inbox_or_replies()
         ),
     )
     .await;
-    let ok1 = h
-        .host
-        .command(answer_frame(
-            "c1",
-            "c1-key",
-            &thread_id,
-            &r1,
-            SecretRequestAnswer::Save {
-                secret: canaries[0].into(),
-            },
-        ))
-        .await;
+    let ok1 = thread.answer("c1", "c1-key", &r1, save(canaries[0])).await;
     surfaces.push(format!("{ok1:?}"));
     assert!(ok1.is_ok());
 
-    let err_dup = h
-        .host
-        .command(answer_frame(
-            "c2",
-            "c1-key",
-            &thread_id,
-            &r1,
-            SecretRequestAnswer::SaveLogin {
-                username: canaries[1].into(),
-                password: canaries[2].into(),
-                authenticator_setup_key: None,
-            },
-        ))
+    let err_dup = thread
+        .answer("c2", "c1-key", &r1, login(canaries[1], canaries[2]))
         .await;
     surfaces.push(format!("{err_dup:?}"));
     assert!(err_dup.is_err());
 
-    let r3 = open_wait_false(
-        &h.host,
-        &caller,
-        secret_input(
-            SecretRequestKindKnown::Secret,
-            "Ref secret",
-            "canary-3",
-            None,
-            None,
-            30_000,
-            Some(false),
-        ),
-    )
-    .await;
-    let ok3 = h
-        .host
-        .command(answer_frame(
+    let r3 = open_secret(&h.host, &caller, "Ref secret", "canary-3", 30_000).await;
+    let ok3 = thread
+        .answer(
             "c3",
             "c3-key",
-            &thread_id,
             &r3,
-            SecretRequestAnswer::Reference {
-                reference: SecretReference {
-                    provider: "1password".into(),
-                    reference: "op://Vault/Canary/token".into(),
-                },
-            },
-        ))
+            reference("1password", "op://Vault/Canary/token"),
+        )
         .await;
     surfaces.push(format!("{ok3:?}"));
     assert!(ok3.is_ok());
@@ -1071,27 +955,9 @@ async fn p1_1_ended_runtime_run_rejects_answer_even_while_fold_active_run_remain
     let clock_fn = clock.clone();
     let (store, _) = LaneAStore::open(dir.path()).unwrap();
     let store = Arc::new(store);
-    let fake = FakeEngine::new(FakeScript {
-        auto_finish: false,
-        ..FakeScript::default()
-    });
-    let mut opts = HostOptions::new(
-        dir.path().to_path_buf(),
-        1,
-        "ui-token".into(),
-        dir.path().display().to_string(),
-    );
-    opts.max_runs = Some(goat2_contracts::limits::MAX_CONCURRENT_RUNS);
-    opts.pressure_sampler = Some(Arc::new(QuietMachine));
+    let (fake, mut opts) = host_fixture(&dir, 1);
     opts.secret_clock = Some(Arc::new(move || clock_fn.load(Ordering::SeqCst)));
-    let host = Host::open(
-        opts,
-        store.clone(),
-        Arc::new(fake),
-        StallRecorder::open(dir.path()).unwrap(),
-    )
-    .unwrap();
-    host.start(&[]).await.unwrap();
+    let host = start_host(&dir, opts, store.clone(), fake, &[]).await;
 
     // Create a thread whose log has an active RunStarted + open RequestKind::Secret, while
     // `host` runtime has NO active run (matching the mid-`finish_run` window).
@@ -1136,34 +1002,11 @@ async fn p1_1_ended_runtime_run_rejects_answer_even_while_fold_active_run_remain
                     generation: 1,
                     engine_ref: None,
                 }),
-                LogEvent::RequestOpened(RequestOpened {
-                    response_mode: None,
-                    restart_questions: None,
-                    resumed_after_restart: None,
-                    computer_use_app: None,
-                    opened_at: None,
-                    request_id: req_id.clone(),
-                    run_id: None,
-                    item_id: None,
-                    kind: RequestKind::Secret,
-                    summary: "Mid-finish secret".into(),
-                    context: Some("Must not accept after runtime clears active_run.".into()),
-                    options: None,
-                    recommended: None,
-                    item: None,
-                    origin: Some(RequestOrigin::Agent),
-                    expires_at: None,
-                    secret: Some(RequestSecret {
-                        kind: SecretRequestKind::Secret,
-                        label: "Mid-finish secret".into(),
-                        reason: "Must not accept after runtime clears active_run.".into(),
-                        placeholder: None,
-                        delivery: None,
-                        site_origin: None,
-                    }),
-                    handoff: None,
-                    code_cell_approval: None,
-                }),
+                opened_secret(
+                    &req_id,
+                    "Mid-finish secret",
+                    "Must not accept after runtime clears active_run.",
+                ),
             ],
         )
         .unwrap();
@@ -1172,26 +1015,19 @@ async fn p1_1_ended_runtime_run_rejects_answer_even_while_fold_active_run_remain
         Some(&run_id)
     );
 
-    let err = host
-        .command(answer_frame(
+    let thread = SecretThread::new(&host, &thread_id);
+    let err = thread
+        .answer(
             "p1-1-ans",
             "p1-1-key",
-            &thread_id,
             &req_id,
-            SecretRequestAnswer::Save {
-                secret: "P1_1_CANARY_NEVER_STORED".into(),
-            },
-        ))
+            save("P1_1_CANARY_NEVER_STORED"),
+        )
         .await
         .unwrap_err();
     assert_eq!(err.reason, "agent_stopped");
     assert_eq!(err.code, AgentSurfaceErrorCode::Cancelled);
-    assert!(
-        host.secret_requests()
-            .unwrap()
-            .saved_ref(&thread_id, &req_id)
-            .is_none()
-    );
+    thread.assert_unsaved(&req_id);
 
     host.shutdown().await;
 }
@@ -1206,26 +1042,8 @@ async fn p1_2_host_restart_closes_open_secret_cards_and_rejects_under_new_run() 
     let request_id;
     {
         let (store, _) = LaneAStore::open(dir.path()).unwrap();
-        let fake = FakeEngine::new(FakeScript {
-            auto_finish: false,
-            ..FakeScript::default()
-        });
-        let mut opts = HostOptions::new(
-            dir.path().to_path_buf(),
-            1,
-            "ui-token".into(),
-            dir.path().display().to_string(),
-        );
-        opts.max_runs = Some(goat2_contracts::limits::MAX_CONCURRENT_RUNS);
-        opts.pressure_sampler = Some(Arc::new(QuietMachine));
-        let host = Host::open(
-            opts,
-            Arc::new(store),
-            Arc::new(fake.clone()),
-            StallRecorder::open(dir.path()).unwrap(),
-        )
-        .unwrap();
-        host.start(&[]).await.unwrap();
+        let (fake, opts) = host_fixture(&dir, 1);
+        let host = start_host(&dir, opts, Arc::new(store), fake.clone(), &[]).await;
         let h1 = Harness {
             host: host.clone(),
             fake,
@@ -1233,18 +1051,12 @@ async fn p1_2_host_restart_closes_open_secret_cards_and_rejects_under_new_run() 
             dir: tempfile::tempdir().unwrap(),
         };
         let (tid, caller) = start_running_thread(&h1, "restart-secret").await;
-        let rid = open_wait_false(
+        let rid = open_secret(
             &host,
             &caller,
-            secret_input(
-                SecretRequestKindKnown::Secret,
-                "Pre-restart secret",
-                "pre-restart-1",
-                None,
-                None,
-                60_000,
-                Some(false),
-            ),
+            "Pre-restart secret",
+            "pre-restart-1",
+            60_000,
         )
         .await;
         assert_eq!(host.store().fold(&tid).unwrap().open_requests.len(), 1);
@@ -1261,43 +1073,19 @@ async fn p1_2_host_restart_closes_open_secret_cards_and_rejects_under_new_run() 
         .iter()
         .map(|s| ThreadId::new(s.thread_id.clone()))
         .collect();
-    let fake2 = FakeEngine::new(FakeScript {
-        auto_finish: false,
-        ..FakeScript::default()
-    });
-    let mut opts2 = HostOptions::new(
-        dir.path().to_path_buf(),
-        2,
-        "ui-token".into(),
-        dir.path().display().to_string(),
-    );
-    opts2.max_runs = Some(goat2_contracts::limits::MAX_CONCURRENT_RUNS);
-    opts2.pressure_sampler = Some(Arc::new(QuietMachine));
-    let host2 = Host::open(
-        opts2,
-        Arc::new(store2),
-        Arc::new(fake2.clone()),
-        StallRecorder::open(dir.path()).unwrap(),
-    )
-    .unwrap();
-    host2.start(&settled_ids).await.unwrap();
+    let (fake2, opts2) = host_fixture(&dir, 2);
+    let host2 = start_host(&dir, opts2, Arc::new(store2), fake2.clone(), &settled_ids).await;
 
+    let thread = SecretThread::new(&host2, &thread_id);
     // Pre-restart secret card is already closed on startup.
     assert!(
-        host2
-            .store()
-            .fold(&thread_id)
-            .unwrap()
-            .open_requests
+        thread
+            .open_requests()
             .iter()
             .all(|r| r.request_id != request_id),
         "restart settlement must close open RequestKind::Secret"
     );
-    let lines = host2.store().read_after(&thread_id, 0).unwrap();
-    assert!(lines.iter().any(|l| matches!(
-        &l.event,
-        LogEvent::RequestResolved(r) if r.request_id == request_id && r.outcome == RequestOutcome::Cancel
-    )));
+    thread.assert_resolved(&request_id, RequestOutcome::Cancel);
 
     // Even after starting a brand-new active run on the same thread, answering the pre-restart
     // secret request is refused and stores nothing.
@@ -1319,47 +1107,26 @@ async fn p1_2_host_restart_closes_open_secret_cards_and_rejects_under_new_run() 
         })
         .await
         .unwrap();
-    tokio::time::timeout(Duration::from_secs(5), async {
-        if host2
-            .store()
-            .fold(&thread_id)
-            .and_then(|f| f.active_run_id)
-            .is_some()
-        {
-            return;
-        }
-        loop {
-            if let ThreadLive::Line(line) = live2.recv().await.unwrap()
-                && matches!(line.event, LogEvent::RunStarted(_))
-            {
-                return;
-            }
-        }
-    })
-    .await
-    .expect("new run started after restart");
+    wait_for_run(
+        &host2,
+        &thread_id,
+        &mut live2,
+        "new run started after restart",
+    )
+    .await;
 
-    let err = host2
-        .command(answer_frame(
+    let err = thread
+        .answer(
             "post-restart-ans",
             "post-restart-ans-key",
-            &thread_id,
             &request_id,
-            SecretRequestAnswer::Save {
-                secret: "POST_RESTART_CANARY_NEVER_STORED".into(),
-            },
-        ))
+            save("POST_RESTART_CANARY_NEVER_STORED"),
+        )
         .await
         .unwrap_err();
     assert_eq!(err.reason, "already_answered");
     assert_eq!(err.code, AgentSurfaceErrorCode::Conflict);
-    assert!(
-        host2
-            .secret_requests()
-            .unwrap()
-            .saved_ref(&thread_id, &request_id)
-            .is_none()
-    );
+    thread.assert_unsaved(&request_id);
 
     host2.shutdown().await;
 }
@@ -1368,18 +1135,11 @@ async fn p1_2_host_restart_closes_open_secret_cards_and_rejects_under_new_run() 
 async fn p1_3_handoff_create_expiry_on_wait_false_and_wait_true_retries() {
     let h = setup(None).await;
     let (thread_id, caller) = start_running_thread(&h, "p1-3-expiry").await;
+    let thread = SecretThread::new(&h.host, &thread_id);
 
     // 1. `wait: false` collection past `expires_at` closes the card as Expired and returns
     // `status: "timed_out"` instead of looping `NeedsHuman` forever.
-    let exp_input = secret_input(
-        SecretRequestKindKnown::Secret,
-        "Collect expired",
-        "p1-3-wait-false",
-        None,
-        None,
-        5_000,
-        Some(false),
-    );
+    let exp_input = plain_input("Collect expired", "p1-3-wait-false", 5_000, false);
     let exp_id = open_wait_false(&h.host, &caller, exp_input.clone()).await;
     h.clock.fetch_add(5_001, Ordering::SeqCst);
     match h.host.mcp().handoff_create(&caller, exp_input).await {
@@ -1387,35 +1147,22 @@ async fn p1_3_handoff_create_expiry_on_wait_false_and_wait_true_retries() {
         other => panic!("expected timed_out on expired wait:false collect, got {other:?}"),
     }
     assert!(
-        h.host
-            .store()
-            .fold(&thread_id)
-            .unwrap()
-            .open_requests
+        thread
+            .open_requests()
             .iter()
             .all(|r| r.request_id != exp_id),
         "expired wait:false collect must close the open card"
     );
-    let lines = h.host.store().read_after(&thread_id, 0).unwrap();
-    assert!(lines.iter().any(|l| matches!(
-        &l.event,
-        LogEvent::RequestResolved(r) if r.request_id == exp_id && r.outcome == RequestOutcome::Expired
-    )));
+    thread.assert_resolved(&exp_id, RequestOutcome::Expired);
 
     // 2. `wait: true` retry (`owns_card == false`) with a shorter retry timeout does NOT close
     // an unexpired original card when its own wait elapses.
-    let open_id = open_wait_false(
+    let open_id = open_secret(
         &h.host,
         &caller,
-        secret_input(
-            SecretRequestKindKnown::Secret,
-            "Retry unexpired",
-            "p1-3-retry-unexpired",
-            None,
-            None,
-            30_000,
-            Some(false),
-        ),
+        "Retry unexpired",
+        "p1-3-retry-unexpired",
+        30_000,
     )
     .await;
     let short_retry = h
@@ -1423,15 +1170,7 @@ async fn p1_3_handoff_create_expiry_on_wait_false_and_wait_true_retries() {
         .mcp()
         .handoff_create(
             &caller,
-            secret_input(
-                SecretRequestKindKnown::Secret,
-                "Retry unexpired",
-                "p1-3-retry-unexpired",
-                None,
-                None,
-                15,
-                Some(true),
-            ),
+            plain_input("Retry unexpired", "p1-3-retry-unexpired", 15, true),
         )
         .await;
     match short_retry {
@@ -1439,43 +1178,31 @@ async fn p1_3_handoff_create_expiry_on_wait_false_and_wait_true_retries() {
         other => panic!("expected timed_out for short retry, got {other:?}"),
     }
     assert!(
-        h.host
-            .store()
-            .fold(&thread_id)
-            .unwrap()
-            .open_requests
+        thread
+            .open_requests()
             .iter()
             .any(|r| r.request_id == open_id),
         "non-owning short retry timeout must leave unexpired card open"
     );
     // The still-open card can still be answered validly.
-    h.host
-        .command(answer_frame(
+    thread
+        .answer(
             "p1-3-still-open",
             "p1-3-still-open-key",
-            &thread_id,
             &open_id,
-            SecretRequestAnswer::Save {
-                secret: "P1_3_STILL_ANSWERABLE_CANARY".into(),
-            },
-        ))
+            save("P1_3_STILL_ANSWERABLE_CANARY"),
+        )
         .await
         .expect("unexpired card remained answerable after non-owning retry timed out");
 
     // 3. `wait: true` retry is bounded by `min(timeout_ms, remaining_until(opened.expires_at))`:
     // advancing the clock to 20ms before expiry bounds a 60s retry timeout to ~20ms.
-    let _bounded_id = open_wait_false(
+    let _bounded_id = open_secret(
         &h.host,
         &caller,
-        secret_input(
-            SecretRequestKindKnown::Secret,
-            "Bounded retry",
-            "p1-3-bounded-retry",
-            None,
-            None,
-            5_000,
-            Some(false),
-        ),
+        "Bounded retry",
+        "p1-3-bounded-retry",
+        5_000,
     )
     .await;
     h.clock.fetch_add(4_980, Ordering::SeqCst);
@@ -1483,15 +1210,7 @@ async fn p1_3_handoff_create_expiry_on_wait_false_and_wait_true_retries() {
         Duration::from_secs(2),
         h.host.mcp().handoff_create(
             &caller,
-            secret_input(
-                SecretRequestKindKnown::Secret,
-                "Bounded retry",
-                "p1-3-bounded-retry",
-                None,
-                None,
-                60_000,
-                Some(true),
-            ),
+            plain_input("Bounded retry", "p1-3-bounded-retry", 60_000, true),
         ),
     )
     .await

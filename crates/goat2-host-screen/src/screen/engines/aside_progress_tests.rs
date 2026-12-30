@@ -30,7 +30,7 @@ async fn open_any(engine: &AsideEngine) -> ScreenTabRef {
 
 async fn read(engine: &AsideEngine, tab: &ScreenTabRef, args: Value) -> Value {
     match engine
-        .send(&key(), on_tab("read_page", tab, args), soon())
+        .send(&key(), FakeDesktop::on_tab("read_page", tab, args), soon())
         .await
     {
         TabSend::Answered(ScreenTabOutcome::Ok {

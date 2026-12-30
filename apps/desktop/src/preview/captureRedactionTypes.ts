@@ -1,5 +1,3 @@
-// Shared wire & decision types for CaptureRedaction.ts, RecordingRedaction.ts, and captureRedactionPage.ts.
-
 export interface RedactionRect {
   readonly x: number;
   readonly y: number;
@@ -7,7 +5,6 @@ export interface RedactionRect {
   readonly height: number;
 }
 
-/** The visual viewport of a pinch zoomed page: its place in the layout viewport and its scale. */
 export interface PinchZoom {
   readonly x: number;
   readonly y: number;
@@ -45,7 +42,6 @@ export interface CollectedFrame {
   readonly used: number;
   /** The text budget ran out: every text-bearing element must be masked. */
   readonly overflow: boolean;
-  /** window.origin of the document this was read from. */
   readonly origin?: string;
   /** A srcdoc frame can share an opaque origin with the top document. */
   readonly sharesOpaqueOrigin?: boolean;
@@ -91,18 +87,11 @@ export interface FrameVerification {
   readonly changed?: { readonly texts: ReadonlyArray<CollectedText>; readonly fields: ReadonlyArray<CollectedField> };
   /** Screenshots: how many elements that may have shown a shadow root were taken out of the page (helper takeOut). */
   readonly takenOut?: number;
-  /**
-   * Screenshots: changed holds the text of changes from before main's decision that hid nothing in this frame. How many
-   * elements they took out (helper takeOut(true)). Main masks those changes (helper maskEarly) if another frame hides or could take a secret.
-   */
+  // Count elements removed before the decision. Mask early changes if another frame hides or could take a secret.
   readonly early?: number;
-  /** Frame devicePixelRatio at verification time. */
   readonly dpr?: number;
-  /** Frame CSS viewport width at verification time. */
   readonly viewportWidth?: number;
-  /** Frame CSS viewport height at verification time. */
   readonly viewportHeight?: number;
-  /** Screenshots: set while the page is pinch zoomed. */
   readonly pinch?: PinchZoom;
 }
 
@@ -128,7 +117,6 @@ export interface LiveCandidates {
   readonly texts: ReadonlyArray<LiveTextCandidate>;
 }
 
-/** Main's clear-only answer: the candidate fields to show and the candidate elements to unmask. */
 export interface LiveDecision {
   readonly show: ReadonlyArray<number>;
   readonly unmask: ReadonlyArray<number>;

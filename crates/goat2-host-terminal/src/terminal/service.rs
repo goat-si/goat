@@ -528,6 +528,7 @@ impl Registry {
                     .is_some_and(|a| a.exited().is_some())
             {
                 self.attached.remove(&old);
+                self.controls.remove(&old);
             }
         }
     }

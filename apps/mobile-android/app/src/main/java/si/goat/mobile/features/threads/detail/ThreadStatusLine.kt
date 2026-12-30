@@ -132,12 +132,35 @@ internal fun ThreadStatusLineSlot(
             onEmergencyStop = live?.onEmergencyStop ?: {},
             onForceStop = onForceStop,
             sideChats = sideChats,
-            // The only one opens at once. Of several the person picks one.
-            onOpenSideChats = { sideChats.chats.singleOrNull()?.let(openSideChat) ?: run { showsSideChats = true } },
+            // Opens the single side chat directly when no archived side chats exist; otherwise opens the sheet (`P1-2`).
+            onOpenSideChats = {
+                if (sideChats.chats.size == 1 && sideChats.archivedChats.isEmpty()) {
+                    openSideChat(sideChats.chats.first())
+                } else {
+                    showsSideChats = true
+                }
+            },
         )
     }
     if (showsSideChats) {
-        ThreadSideChatsSheet(sideChats, openSideChat, newSideChat.takeIf { canOperateThread }, onClose = { showsSideChats = false })
+        val isRemote = si.goat.mobile.features.threads.board.decodeRemoteMachineThreadId(ref.threadId) != null
+        val canManageSideChats = canOperateThread && !isRemote
+        ThreadSideChatsSheet(
+            sideChats = sideChats,
+            onOpen = openSideChat,
+            onStart = newSideChat.takeIf { canOperateThread },
+            onClose = { showsSideChats = false },
+            canManage = canManageSideChats,
+            onArchive = { chat ->
+                actionResultFeedback(coreClient.setThreadArchived(coreClient.threadKey(chat.thread.environmentId, chat.thread.id), archived = true))
+            },
+            onUnarchive = { chat ->
+                actionResultFeedback(coreClient.setThreadArchived(coreClient.threadKey(chat.thread.environmentId, chat.thread.id), archived = false))
+            },
+            onDelete = (coreClient as? si.goat.mobile.features.threads.ThreadsListActionsClient)?.let { deleter ->
+                { chat -> actionResultFeedback(deleter.deleteThread(coreClient.threadKey(chat.thread.environmentId, chat.thread.id))) }
+            },
+        )
     }
     if (isOpen) {
         ThreadWorkSheet(

@@ -313,24 +313,46 @@ async fn read_tail(
 
 /// Ends what is left of a server. Never its terminal's first process by number alone: that id may be somebody else's by now.
 async fn end_processes(server_id: &str, seen: &HashSet<SeenProcess>) -> Result<(), TerminalError> {
-    let left = async || {
+    const MARKER_RESCAN_INTERVAL: Duration = Duration::from_millis(250);
+    const INITIAL_POLL: Duration = Duration::from_millis(25);
+    const MAX_POLL: Duration = Duration::from_millis(100);
+
+    let scan_marked = async || {
         let marker = server_id.to_owned();
         let marked = tokio::task::spawn_blocking(move || ports::marked(&marker)).await;
-        let mut left = marked.unwrap_or_default();
-        left.retain(SeenProcess::is_running);
-        left.extend(seen.iter().filter(|process| process.is_running()));
-        left
+        let mut found = marked.unwrap_or_default();
+        found.retain(SeenProcess::is_running);
+        found
     };
+
+    let mut tracked: HashSet<SeenProcess> = seen.clone();
     for (kill, wait) in [(false, TERM_WAIT), (true, KILL_WAIT)] {
         let until = tokio::time::Instant::now() + wait;
         let mut told = HashSet::new();
+        let mut last_scan: Option<tokio::time::Instant> = None;
+        let mut poll_delay = INITIAL_POLL;
         loop {
-            let left = left().await;
-            if left.is_empty() {
-                return Ok(());
+            let now = tokio::time::Instant::now();
+            let need_scan = last_scan
+                .is_none_or(|at| now.saturating_duration_since(at) >= MARKER_RESCAN_INTERVAL);
+            if need_scan {
+                tracked.extend(scan_marked().await);
+                last_scan = Some(tokio::time::Instant::now());
+            }
+            tracked.retain(SeenProcess::is_running);
+            if tracked.is_empty() {
+                // Confirm with one final marker scan before declaring all descendants gone so a
+                // child spawned since the previous scan is never missed.
+                if !need_scan {
+                    tracked.extend(scan_marked().await);
+                    tracked.retain(SeenProcess::is_running);
+                }
+                if tracked.is_empty() {
+                    return Ok(());
+                }
             }
             // Also one that was started since the last look.
-            for process in left {
+            for process in tracked.iter().copied() {
                 if told.insert(process) {
                     signal(&process, kill);
                 }
@@ -338,7 +360,8 @@ async fn end_processes(server_id: &str, seen: &HashSet<SeenProcess>) -> Result<(
             if tokio::time::Instant::now() >= until {
                 break;
             }
-            tokio::time::sleep(Duration::from_millis(25)).await;
+            tokio::time::sleep(poll_delay).await;
+            poll_delay = (poll_delay * 2).min(MAX_POLL);
         }
     }
     Err(HcError::Unavailable("processes of the server are still running".into()).into())

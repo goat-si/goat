@@ -991,7 +991,7 @@ dependencies = [
 
 [[package]]
 name = "cua-driver-contract"
-version = "0.79.2-goat.8"
+version = "0.87.0-goat.1"
 dependencies = [
  "schemars 1.2.3",
  "serde",
@@ -3226,6 +3226,7 @@ dependencies = [
  "goat2-host-kit",
  "goat2-host-secrets",
  "goat2-phone",
+ "goat2-secret-redaction",
  "goat2-thread-store",
  "hmac 0.12.1",
  "image",
@@ -3282,6 +3283,7 @@ dependencies = [
 name = "goat2-host-secrets"
 version = "0.0.0"
 dependencies = [
+ "aes-gcm",
  "argon2",
  "async-trait",
  "base64 0.22.1",

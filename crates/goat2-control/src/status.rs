@@ -80,7 +80,7 @@ pub struct Quorum {
 pub enum Writes {
     /// This node leads with a majority answering, or a leader is known to forward to.
     Open,
-    /// Paused: the UI shows "Changes paused: <reason>".
+    /// The UI shows `Changes paused: <reason>`.
     Paused { reason: PauseReason },
 }
 

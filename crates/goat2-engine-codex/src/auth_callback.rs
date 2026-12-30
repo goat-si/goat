@@ -1,9 +1,6 @@
-//! Finishing Codex's ChatGPT browser sign-in with a pasted or relayed callback address
-//! (v1 `provider.auth.complete`, `CodexChatGptAuth.ts` `codexCallbackUrl` at 916b5ccc1b).
-//!
-//! Delegates strict URL validation, constant-time state verification, and zero-TOCTOU post-connect
-//! socket ownership proof to `goat2_engine_api::loopback_callback` so Codex's callback code is
-//! never delivered to an unrelated local service or port squatter.
+//! Complete browser sign-in through `goat2_engine_api::loopback_callback`. URL validation,
+//! constant-time state checks and post-connect socket ownership verification prevent delivery of the
+//! code to another local service.
 
 pub(crate) use goat2_engine_api::loopback_callback::{ListenerOwner, LoopbackCallback};
 

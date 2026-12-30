@@ -2,10 +2,32 @@
 
 use serde_json::{Value, json};
 
-use super::mock::{Answer, BOT_TOKEN, Harness, USER_TOKEN};
+use super::mock::{Answer, BOT_TOKEN, Harness, Mock, USER_TOKEN};
 use crate::slack_transport::SlackTransportError;
 
-fn leased(extra: Value) -> Value {
+impl Mock {
+    pub(super) fn answer_error(&self, method: &str, error: &str) {
+        self.answer(method, Answer::json(json!({ "ok": false, "error": error })));
+    }
+}
+
+impl Harness {
+    pub(super) async fn started() -> Self {
+        let mut h = Self::new().await;
+        h.start(json!({})).await;
+        h
+    }
+
+    pub(super) async fn leased_error(
+        &mut self,
+        method: &str,
+        params: Value,
+    ) -> SlackTransportError {
+        self.req(method, leased(params)).await.unwrap_err()
+    }
+}
+
+pub(super) fn leased(extra: Value) -> Value {
     let mut params = json!({ "connectionId": "slack-main", "leaseSeq": 1 });
     if let (Some(target), Some(more)) = (params.as_object_mut(), extra.as_object()) {
         target.extend(more.clone());
@@ -15,8 +37,7 @@ fn leased(extra: Value) -> Value {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn reads_lookups_and_search_shape_messages_for_the_agent() {
-    let mut h = Harness::new().await;
-    h.start(json!({})).await;
+    let mut h = Harness::started().await;
     h.mock.answer("conversations.history", Answer::json(json!({ "ok": true, "has_more": true, "messages": [
         { "ts": "1.000002", "user": "U0BOB", "text": "newer", "files": [{ "name": "a.png", "url_private": "https://files.slack.com/x" }] },
         { "ts": "1.000001", "user": "U0ALICE", "text": "older", "reply_count": 2 },
@@ -52,12 +73,11 @@ async fn reads_lookups_and_search_shape_messages_for_the_agent() {
         "1.000001"
     );
     let too_many = h
-        .req(
+        .leased_error(
             "slack/thread_read",
-            leased(json!({ "channelId": "C0OPEN", "limit": 500 })),
+            json!({ "channelId": "C0OPEN", "limit": 500 }),
         )
-        .await
-        .unwrap_err();
+        .await;
     assert!(
         matches!(too_many, SlackTransportError::Failed { ref message, .. } if message == "limit must be 1 to 200")
     );
@@ -74,10 +94,7 @@ async fn reads_lookups_and_search_shape_messages_for_the_agent() {
         "profile": { "real_name": "Alice A", "display_name": "ali" } } }),
         ),
     );
-    h.mock.answer(
-        "users.info",
-        Answer::json(json!({ "ok": false, "error": "user_not_found" })),
-    );
+    h.mock.answer_error("users.info", "user_not_found");
     let members = h
         .ok("slack/members", leased(json!({ "channelId": "C0OPEN" })))
         .await;
@@ -107,23 +124,21 @@ async fn reads_lookups_and_search_shape_messages_for_the_agent() {
         Some(format!("Bearer {USER_TOKEN}").as_str())
     );
     let refused = h
-        .req(
+        .leased_error(
             "slack/search",
-            leased(json!({ "query": "deploy", "userToken": BOT_TOKEN })),
+            json!({ "query": "deploy", "userToken": BOT_TOKEN }),
         )
-        .await
-        .unwrap_err();
+        .await;
     assert!(
         matches!(refused, SlackTransportError::Failed { ref message, .. } if message == "search needs a user token")
     );
 
     let lookup = h
-        .req(
+        .leased_error(
             "slack/user_lookup",
-            leased(json!({ "email": "a@x.io", "query": "al" })),
+            json!({ "email": "a@x.io", "query": "al" }),
         )
-        .await
-        .unwrap_err();
+        .await;
     assert!(
         matches!(lookup, SlackTransportError::Failed { ref code, .. } if code == "bad_request")
     );
@@ -134,10 +149,7 @@ async fn reads_lookups_and_search_shape_messages_for_the_agent() {
         .await;
     assert_eq!(by_name["users"].as_array().unwrap().len(), 1);
 
-    h.mock.answer(
-        "chat.delete",
-        Answer::json(json!({ "ok": false, "error": "message_not_found" })),
-    );
+    h.mock.answer_error("chat.delete", "message_not_found");
     let deleted = h
         .ok(
             "slack/delete_message",
@@ -163,8 +175,7 @@ async fn reads_lookups_and_search_shape_messages_for_the_agent() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn downloads_follow_checked_redirects_without_carrying_the_token_across_origins() {
-    let mut h = Harness::new().await;
-    h.start(json!({})).await;
+    let mut h = Harness::started().await;
     let dir = tempfile::tempdir().unwrap();
     let dest = dir.path().join("report.txt");
     h.mock.answer(
@@ -226,26 +237,22 @@ async fn downloads_follow_checked_redirects_without_carrying_the_token_across_or
         },
     );
     let login = h
-        .req(
+        .leased_error(
             "slack/download_file",
-            leased(
-                json!({ "url": "https://files.slack.com/files-pri/T1-F1/login",
+            json!({ "url": "https://files.slack.com/files-pri/T1-F1/login",
             "destPath": dir.path().join("x").to_str().unwrap() }),
-            ),
         )
-        .await
-        .unwrap_err();
+        .await;
     assert!(
         matches!(login, SlackTransportError::Slack { ref slack_error, .. } if slack_error == "login_page")
     );
     let outside = h
-        .req(
+        .leased_error(
             "slack/download_file",
-            leased(json!({ "url": "https://evil.example.com/f",
-            "destPath": dir.path().join("y").to_str().unwrap() })),
+            json!({ "url": "https://evil.example.com/f",
+            "destPath": dir.path().join("y").to_str().unwrap() }),
         )
-        .await
-        .unwrap_err();
+        .await;
     assert!(
         matches!(outside, SlackTransportError::Slack { ref slack_error, ref message } if slack_error == "disallowed_url" && message == "refusing to download from https://evil.example.com"),
         "{outside:?}"
@@ -259,26 +266,22 @@ async fn downloads_follow_checked_redirects_without_carrying_the_token_across_or
         },
     );
     let big = h
-        .req(
+        .leased_error(
             "slack/download_file",
-            leased(
-                json!({ "url": "https://files.slack.com/files-pri/T1-F1/big",
+            json!({ "url": "https://files.slack.com/files-pri/T1-F1/big",
             "destPath": dir.path().join("z").to_str().unwrap(), "maxBytes": 10 }),
-            ),
         )
-        .await
-        .unwrap_err();
+        .await;
     assert!(
         matches!(big, SlackTransportError::Slack { ref slack_error, .. } if slack_error == "size_exceeded")
     );
     assert!(!dir.path().join("z").exists());
     let relative = h
-        .req(
+        .leased_error(
             "slack/download_file",
-            leased(json!({ "url": "https://files.slack.com/a", "destPath": "rel/x" })),
+            json!({ "url": "https://files.slack.com/a", "destPath": "rel/x" }),
         )
-        .await
-        .unwrap_err();
+        .await;
     assert!(
         matches!(relative, SlackTransportError::Failed { ref message, .. } if message == "destPath must be absolute")
     );
@@ -286,8 +289,7 @@ async fn downloads_follow_checked_redirects_without_carrying_the_token_across_or
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn uploads_use_the_external_upload_flow() {
-    let mut h = Harness::new().await;
-    h.start(json!({})).await;
+    let mut h = Harness::started().await;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("notes.md");
     std::fs::write(&path, b"# notes").unwrap();
@@ -328,24 +330,22 @@ async fn uploads_use_the_external_upload_flow() {
         "upload_url": "https://evil.example.com/up", "file_id": "F1" })),
     );
     let evil = h
-        .req(
+        .leased_error(
             "slack/upload",
-            leased(json!({ "channelId": "C0OPEN", "path": path.to_str().unwrap() })),
+            json!({ "channelId": "C0OPEN", "path": path.to_str().unwrap() }),
         )
-        .await
-        .unwrap_err();
+        .await;
     assert!(
         matches!(evil, SlackTransportError::Slack { ref slack_error, .. } if slack_error == "invalid_upload_ticket")
     );
     let empty = dir.path().join("empty");
     std::fs::write(&empty, b"").unwrap();
     let refused = h
-        .req(
+        .leased_error(
             "slack/upload",
-            leased(json!({ "channelId": "C0OPEN", "path": empty.to_str().unwrap() })),
+            json!({ "channelId": "C0OPEN", "path": empty.to_str().unwrap() }),
         )
-        .await
-        .unwrap_err();
+        .await;
     assert!(
         matches!(refused, SlackTransportError::Failed { ref code, .. } if code == "bad_request")
     );
@@ -353,8 +353,7 @@ async fn uploads_use_the_external_upload_flow() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn channel_history_paginates_across_31_plus_messages_with_next_cursor() {
-    let mut h = Harness::new().await;
-    h.start(json!({})).await;
+    let mut h = Harness::started().await;
 
     // Slack returns conversations.history newest-first across pages:
     // Page 1 (newest): messages 35..=21 (15 msgs), has_more: true, next_cursor: "cur-page-2"
@@ -373,33 +372,21 @@ async fn channel_history_paginates_across_31_plus_messages_with_next_cursor() {
             .collect()
     };
 
-    h.mock.answer(
-        "conversations.history",
-        Answer::json(json!({
-            "ok": true,
-            "has_more": true,
-            "messages": make_page(35, 21),
-            "response_metadata": { "next_cursor": "cur-page-2" }
-        })),
-    );
-    h.mock.answer(
-        "conversations.history",
-        Answer::json(json!({
-            "ok": true,
-            "has_more": true,
-            "messages": make_page(20, 6),
-            "response_metadata": { "next_cursor": "cur-page-3" }
-        })),
-    );
-    h.mock.answer(
-        "conversations.history",
-        Answer::json(json!({
-            "ok": true,
-            "has_more": false,
-            "messages": make_page(5, 1),
-            "response_metadata": { "next_cursor": "" }
-        })),
-    );
+    for (high, low, more, cursor) in [
+        (35, 21, true, "cur-page-2"),
+        (20, 6, true, "cur-page-3"),
+        (5, 1, false, ""),
+    ] {
+        h.mock.answer(
+            "conversations.history",
+            Answer::json(json!({
+                "ok": true,
+                "has_more": more,
+                "messages": make_page(high, low),
+                "response_metadata": { "next_cursor": cursor }
+            })),
+        );
+    }
 
     let mut pages_newest_to_oldest: Vec<Vec<Value>> = Vec::new();
     let mut cursor: Option<String> = None;
@@ -467,12 +454,11 @@ async fn channel_history_paginates_across_31_plus_messages_with_next_cursor() {
     assert!(null_cursor.get("nextCursor").is_none());
 
     let empty_cursor = h
-        .req(
+        .leased_error(
             "slack/channel_history",
-            leased(json!({ "channelId": "C0OPEN", "cursor": "   " })),
+            json!({ "channelId": "C0OPEN", "cursor": "   " }),
         )
-        .await
-        .unwrap_err();
+        .await;
     assert!(
         matches!(empty_cursor, SlackTransportError::Failed { ref code, .. } if code == "bad_request")
     );
@@ -480,8 +466,7 @@ async fn channel_history_paginates_across_31_plus_messages_with_next_cursor() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn scope_headers_and_missing_scope_survive_transport() {
-    let mut h = Harness::new().await;
-    h.start(json!({})).await;
+    let mut h = Harness::started().await;
     let initial = h
         .ok("slack/status", json!({"connectionId":"slack-main"}))
         .await;
@@ -492,18 +477,16 @@ async fn scope_headers_and_missing_scope_survive_transport() {
             .header("x-oauth-scopes", "chat:write, channels:read"),
     );
     let error = h
-        .req("slack/join", leased(json!({"channelId":"C0OPEN"})))
-        .await
-        .unwrap_err();
+        .leased_error("slack/join", json!({"channelId":"C0OPEN"}))
+        .await;
     assert!(
         format!("{error:?}")
             .contains("conversations.join failed: missing_scope (needed: channels:join)")
     );
     h.mock.answer("conversations.join", Answer::json(json!({"ok":false,"error":"missing_scope","response_metadata":{"messages":["missing scope: channels:join"]}})));
     let error = h
-        .req("slack/join", leased(json!({"channelId":"C0OPEN"})))
-        .await
-        .unwrap_err();
+        .leased_error("slack/join", json!({"channelId":"C0OPEN"}))
+        .await;
     assert!(format!("{error:?}").contains("(needed: channels:join)"));
     let status = h
         .ok("slack/status", json!({"connectionId":"slack-main"}))
@@ -518,8 +501,7 @@ async fn scope_headers_and_missing_scope_survive_transport() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_room_lookup_ends_with_its_caller() {
     use crate::slack_transport::SlackTransport;
-    let mut h = Harness::new().await;
-    h.start(json!({})).await;
+    let mut h = Harness::started().await;
     h.mock.answer(
         "conversations.info",
         Answer::status(429, json!({})).header("retry-after", "1"),
@@ -544,8 +526,7 @@ async fn a_room_lookup_ends_with_its_caller() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn channel_tools_validate_and_page() {
-    let mut h = Harness::new().await;
-    h.start(json!({})).await;
+    let mut h = Harness::started().await;
     h.mock.answer(
         "conversations.open",
         Answer::json(json!({"ok":true,"channel":{"id":"D0A"}})),
@@ -613,10 +594,7 @@ async fn channel_tools_validate_and_page() {
     );
     h.mock
         .answer("users.list", Answer::json(json!({"ok":true,"members":[]})));
-    h.mock.answer(
-        "users.info",
-        Answer::json(json!({"ok":false,"error":"user_not_found"})),
-    );
+    h.mock.answer_error("users.info", "user_not_found");
     let channels = h
         .ok("slack/channels_list", leased(json!({"query":"alex"})))
         .await;
@@ -632,8 +610,7 @@ async fn channel_tools_validate_and_page() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn member_lookup_bounds_individual_requests_without_dropping_ids() {
-    let mut h = Harness::new().await;
-    h.start(json!({})).await;
+    let mut h = Harness::started().await;
     let ids: Vec<String> = (0..30).map(|i| format!("U{i:03}")).collect();
     h.mock.answer(
         "conversations.members",
@@ -650,8 +627,7 @@ async fn member_lookup_bounds_individual_requests_without_dropping_ids() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn query_filters_bots_and_reuses_member_cache() {
-    let mut h = Harness::new().await;
-    h.start(json!({})).await;
+    let mut h = Harness::started().await;
     h.mock.answer(
         "users.list",
         Answer::json(json!({"ok":true,"members":[
@@ -677,8 +653,7 @@ async fn query_filters_bots_and_reuses_member_cache() {
 
 #[tokio::test]
 async fn search_refuses_a_token_for_a_different_workspace_before_sending_the_query() {
-    let mut h = Harness::new().await;
-    h.start(json!({})).await;
+    let mut h = Harness::started().await;
     h.mock.answer(
         "auth.test",
         Answer::json(json!({"ok":true,"team_id":"T0OTHER","user_id":"U0USER"})),

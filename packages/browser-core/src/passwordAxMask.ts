@@ -143,3 +143,123 @@ export function redactAxTreePasswords<T>(axTree: T): T {
   if (nextSingle !== single) holder = put(holder, "node", nextSingle);
   return holder as T;
 }
+
+interface AxRelation {
+  readonly relatedNodes?: ReadonlyArray<{ readonly backendDOMNodeId?: number }>;
+}
+
+interface AxNameSource {
+  readonly type?: string;
+  readonly superseded?: boolean;
+  readonly value?: unknown;
+  readonly attributeValue?: AxRelation;
+  readonly nativeSource?: string;
+  readonly nativeSourceValue?: AxRelation;
+}
+
+/** The parts of a CDP AXNode that say what its name was computed from. */
+export interface AxNameNode {
+  readonly nodeId?: string;
+  readonly childIds?: ReadonlyArray<string>;
+  readonly backendDOMNodeId?: number;
+  readonly role?: { readonly value?: unknown };
+  readonly name?: { readonly value?: unknown; readonly sources?: ReadonlyArray<AxNameSource> };
+  readonly properties?: ReadonlyArray<{ readonly name?: unknown; readonly value?: { readonly value?: unknown } }>;
+}
+
+const TYPED_ROLES: ReadonlySet<unknown> = new Set(["textbox", "searchbox", "spinbutton"]);
+/** A label larger than this is not compared with the name read from it: the name is dropped. */
+const MAX_LABEL_NODES = 200;
+
+/** Chromium says "richtext" or "plaintext". */
+const holdsEditableText = (node: AxNameNode): boolean =>
+  node.properties?.some(({ name, value }) => name === "editable" && Boolean(value?.value) && value?.value !== "false") === true;
+
+const withoutSpace = (value: unknown): string => (typeof value === "string" ? value.replace(/\s+/gu, "") : "");
+
+/** One frame's nodes, and what each one's name can be read from. */
+interface NameGraph<T> {
+  readonly childrenOf: (node: T) => ReadonlyArray<T | undefined>;
+  readonly labelsOf: (source: AxNameSource) => ReadonlyArray<T | undefined>;
+  readonly sourcesOf: (node: T) => ReadonlyArray<AxNameSource>;
+}
+
+function nameGraphOf<T extends AxNameNode>(nodes: ReadonlyArray<T>): NameGraph<T> {
+  const byId = new Map<string | undefined, T>();
+  const byBackendId = new Map<number | undefined, T>();
+  for (const node of nodes) {
+    byId.set(node.nodeId, node);
+    if (!byBackendId.has(node.backendDOMNodeId)) byBackendId.set(node.backendDOMNodeId, node);
+  }
+  byId.delete(undefined);
+  byBackendId.delete(undefined);
+  return {
+    childrenOf: (node) => (node.childIds ?? []).map((id) => byId.get(id)),
+    labelsOf: (source) =>
+      (source.attributeValue?.relatedNodes ?? source.nativeSourceValue?.relatedNodes ?? []).map((node) => byBackendId.get(node.backendDOMNodeId)),
+    sourcesOf: (node) => (node.name?.sources ?? []).filter((source) => source.superseded !== true && source.value !== undefined),
+  };
+}
+
+/** Adds what follow finds from every node of the set. A set yields what is added on the way, and nothing twice, so cycles end. */
+function spread<T>(from: Set<T>, follow: (node: T) => ReadonlyArray<T | undefined>): Set<T> {
+  for (const node of from) for (const next of follow(node)) if (next !== undefined) from.add(next);
+  return from;
+}
+
+/** The text and image names under roots, without what withheld nodes hold. Null when that cannot be told. */
+function shownText<T extends AxNameNode>(roots: ReadonlyArray<T | undefined>, graph: NameGraph<T>, withheld: ReadonlySet<T>, tainted: ReadonlySet<T>): string | null {
+  const pending = roots.toReversed();
+  const seen = new Set<T>();
+  const shown: string[] = [];
+  while (pending.length > 0) {
+    const node = pending.pop();
+    if (node === undefined || seen.size >= MAX_LABEL_NODES) return null;
+    if (withheld.has(node) || seen.has(node)) continue;
+    seen.add(node);
+    const role = node.role?.value;
+    const isImage = role === "image" || role === "img";
+    if (isImage && tainted.has(node)) return null;
+    if (isImage || role === "StaticText") shown.push(withoutSpace(node.name?.value));
+    else for (const child of graph.childrenOf(node).toReversed()) pending.push(child);
+  }
+  return shown.join("");
+}
+
+/**
+ * Empties every name that may hold typed text or text isMasked names, and calls the outermost generic rich editor a textbox.
+ * A name read from around such nodes stays only when it is the text shown beside them. A label that is not among the nodes
+ * cannot be checked, so its name goes. nodes are one frame's full tree. Adapted from Ovis (MIT, docs/PROVENANCE.md).
+ */
+export function omitEditableDerivedAxNames<T extends AxNameNode>(nodes: ReadonlyArray<T>, isMasked: (node: T) => boolean = () => false): T[] {
+  const graph = nameGraphOf(nodes);
+  const editors = nodes.filter((node) => holdsEditableText(node) || TYPED_ROLES.has(node.role?.value));
+  const secret = new Set<T>([...editors, ...nodes.filter(isMasked)]);
+  const insideEditor = spread(new Set([...secret].flatMap(graph.childrenOf).filter((node) => node !== undefined)), graph.childrenOf);
+  /** The nodes whose name can take in the key's text: its parents, and what it labels. */
+  const readers = new Map<T | undefined, T[]>();
+  const omitted = new Set<T>();
+  for (const node of nodes) {
+    // The <title> of an SVG is the one relation Chromium reports without its element.
+    const relations = graph.sourcesOf(node).filter((source) => source.type === "relatedElement" && source.nativeSource !== "title");
+    const related = relations.map(graph.labelsOf);
+    if (related.some((labels) => labels.length === 0 || labels.includes(undefined))) omitted.add(node);
+    for (const read of [...graph.childrenOf(node), ...related.flat()]) {
+      const known = readers.get(read);
+      if (known === undefined) readers.set(read, [node]);
+      else known.push(node);
+    }
+  }
+  const tainted = spread(new Set<T>([...secret, ...insideEditor, ...omitted]), (node) => readers.get(node) ?? []);
+  const withheld = new Set<T>([...secret, ...insideEditor]);
+  const isDerived = (node: T) => (source: AxNameSource): boolean => {
+    const from = source.type === "contents" ? [node] : source.type === "relatedElement" ? graph.labelsOf(source) : [];
+    return from.some((each) => each !== undefined && tainted.has(each)) && shownText(from, graph, withheld, tainted) !== withoutSpace(node.name?.value);
+  };
+  for (const node of tainted) if (graph.sourcesOf(node).some(isDerived(node))) omitted.add(node);
+  return nodes.map((node) => {
+    const promoted = node.role?.value === "generic" && !insideEditor.has(node) && holdsEditableText(node);
+    if (!promoted && !omitted.has(node)) return node;
+    return { ...node, ...(promoted ? { role: { ...node.role, value: "textbox" } } : {}), ...(omitted.has(node) ? { name: { value: "" } } : {}) };
+  });
+}

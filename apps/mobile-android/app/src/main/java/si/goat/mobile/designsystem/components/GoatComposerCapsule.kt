@@ -67,45 +67,21 @@ import si.goat.mobile.designsystem.theme.icon
 import si.goat.mobile.designsystem.theme.iconMuted
 
 private val ExpandedFieldHorizontalPadding = 14.dp
-// ComposerCapsuleLayout top pad: 6pt with staged attachments, else 10pt (ThreadComposerComponents.swift:243).
 private val ExpandedFieldTopPaddingWithAccessory = 6.dp
 private val ExpandedFieldTopPaddingDefault = 10.dp
 
-// The compact rail never takes the editor's last 80dp (ThreadComposerComponents.swift:233).
 private val CompactMinEditorWidth = 80.dp
 
-// Expanded: the rail keeps 8pt clear of the action (:313) and the editor at least 36pt (:244).
 private val RailGap = 8.dp
 
-// A rail with less room than this, in split screen or on a cover display, takes the gap for the model name.
 private val NarrowRailWidth = 120.dp
 private val ExpandedMinEditorHeight = 36.dp
 private val ExpandedFieldBottomGap = 4.dp
 private val ComposerFieldVerticalPadding = 8.dp
 private val SendArrowIconSize = 18.dp
 
-// iOS attach glyph: .system(size: 20) (ThreadComposerComponents.swift:529).
 private val AttachIconSize = 20.dp
 
-/**
- * Floating composer capsule mirroring the native iOS composer bar in both 1-row compact and 2-row
- * expanded layouts.
- *
- * Mirrors iOS `ThreadComposerBarView.composerCapsule` (`ThreadComposerComponents.swift:464-499`) and
- * `ComposerCapsuleLayout` (`ThreadComposerComponents.swift:215-335`), whose four pieces are the attach
- * button ([leading]), the editor ([field]), the model phrase ([rail]) and Send or Stop ([action]):
- * - Keeps `GoatRadius.ComposerCompact` (27dp) in both modes (`:186`, `:466`), surface
- *   `GoatComposerStyle.surface(colors)` (`:183`), 1dp border at the iOS alphas (`:189`) and the
- *   outside shadow (`:190-192`).
- * - [action] is measured first and always keeps its size; [rail] gets what is left after the editor's
- *   80dp in compact mode (`:233`), so a long model phrase truncates instead of pushing Send out.
- * - Expanded: [field] on top (14dp side padding, top pad 10dp or 6dp with an [accessory], `:243`),
- *   the rail row below. Under a bounded height (keyboard open) the rail keeps its height first, then
- *   the [accessory] (staged attachments) and the editor share the rest; the editor scrolls inside it.
- * - One [Layout] repositions the pieces between modes without remounting [field] or dropping IME focus.
- *
- * Android deviation: 48dp row floor (iOS 44pt, `GoatTokens.swift:208`) and RTL-aware placement.
- */
 @Composable
 fun GoatComposerCapsule(
     leading: @Composable () -> Unit,
@@ -175,7 +151,6 @@ private fun ComposerCapsuleLayout(
         fun widthLeft(vararg used: Int): Int =
             if (boundedWidth) (maxWidth - used.sum()).coerceAtLeast(0) else Constraints.Infinity
 
-        // The action first: it always keeps its size. The rail takes what the editor leaves.
         val leadingP = measurables[0].measure(loose)
         val actionP = measurables[2].measure(loose.copy(maxWidth = widthLeft(leadingP.width)))
         val railReserve = when {
@@ -197,7 +172,6 @@ private fun ComposerCapsuleLayout(
         val editorFloor = if (expanded) ExpandedMinEditorHeight.roundToPx() else 0
         val fullWidth = if (boundedWidth) maxWidth else 0
 
-        // Then the accessory, after the rail and the editor's floor are set aside.
         val accessoryMaxHeight = if (boundedHeight) {
             (constraints.maxHeight - railHeight - topPad - gap - editorFloor).coerceAtLeast(0)
         } else {
@@ -207,7 +181,6 @@ private fun ComposerCapsuleLayout(
             loose.copy(minWidth = fullWidth, maxHeight = accessoryMaxHeight),
         )
 
-        // The editor gets the rest; under a bounded height it scrolls inside it.
         val fieldWidth = if (expanded) {
             widthLeft(ExpandedFieldHorizontalPadding.roundToPx() * 2)
         } else {
@@ -262,13 +235,6 @@ private fun ComposerCapsuleLayout(
     }
 }
 
-/**
- * Plain attach ("+") button for the leading slot of [GoatComposerCapsule].
- *
- * Mirrors iOS `attachmentButton` (`ThreadComposerComponents.swift:524-539`): a 20dp plus glyph
- * in `colors.icon` with no fill or border, framed by the minimum touch target and labelled
- * "Add attachment". Android deviation: 48dp target (iOS 44pt) with a circular platform ripple.
- */
 @Composable
 fun GoatComposerAttachButton(
     onClick: () -> Unit,
@@ -294,37 +260,11 @@ fun GoatComposerAttachButton(
     }
 }
 
-/**
- * The other ways to send while a run is active. A long press on [GoatComposerSendButton] opens [items] as a menu (RN
- * SendActionButton.tsx); a tap keeps the default.
- */
 @Immutable
 data class GoatComposerSendChoice(val label: String, val items: List<GoatMenuItem>)
 
-/** Set by a composer whose run takes a follow-up in more than one way, for the send button inside its capsule. */
 val LocalGoatComposerSendChoice = compositionLocalOf<GoatComposerSendChoice?> { null }
 
-/**
- * Monochrome circular Send / Stop primary action button for [GoatComposerCapsule].
- *
- * Mirrors `trailingActionButton` (`ThreadComposerComponents.swift:556-623`) and
- * `ComposerCapsuleStyle` (`ThreadComposerComponents.swift:156-158`, `:193-200`):
- * - 32dp circular fill (`GoatLayout.ComposerActionCircle`, `:156`).
- * - Idle: opaque `colors.primary` fill when [canSend] else opaque `colors.iconMuted` (never
- *   alpha-faded, preserving >= 3:1 disabled contrast, `:193-196`, `:204-211`) with an upward arrow
- *   in `colors.onPrimary` (`:607-611`).
- * - Stop shows only while [isRunning] with nothing to send (`:556`); a sendable draft sends even
- *   while a run streams.
- * - Stop: `colors.primary` fill (or `colors.iconMuted` while [stopPending] disables taps,
- *   `:564-566`, `:588`) with an 11dp rounded (2.5dp) `colors.onPrimary` stop square (`:157-158`,
- *   `:571-579`).
- *
- * Android deviation: expands the touch target to Android's 48dp minimum
- * (`GoatLayout.MinTouchTarget`, iOS uses 44pt at `GoatTokens.swift:208`), uses platform ripple
- * press feedback instead of SwiftUI `OpaqueComposerActionButtonStyle` opacity, and exposes
- * TalkBack `Role.Button` with [sendContentDescription] / [stopContentDescription] on the clickable
- * node.
- */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun GoatComposerSendButton(
@@ -340,8 +280,6 @@ fun GoatComposerSendButton(
     sendChoice: GoatComposerSendChoice? = LocalGoatComposerSendChoice.current,
 ) {
     val colors = GoatTheme.colors
-    // A sendable draft always sends, even while a run streams; Stop shows only when there is
-    // nothing to send (ThreadComposerComponents.swift:556).
     val showsStop = isRunning && !canSend
     val enabled = if (showsStop) !stopPending else canSend
     val description = if (showsStop) stopContentDescription else sendContentDescription
@@ -351,7 +289,6 @@ fun GoatComposerSendButton(
         else -> colors.iconMuted
     }
     val choice = sendChoice.takeIf { isRunning && canSend }
-    // Starts closed again after the choice goes away, so a menu left open by an ending run does not come back.
     var choosing by remember(choice != null) { mutableStateOf(false) }
 
     Box(
@@ -391,8 +328,6 @@ fun GoatComposerSendButton(
                 )
             } else {
                 Icon(
-                    // An offline machine queues to the outbox: pass Icons.Rounded.MoveToInbox, the
-                    // stand-in for iOS tray.and.arrow.down (ThreadComposerComponents.swift:607-621).
                     imageVector = sendIcon,
                     contentDescription = null,
                     tint = colors.onPrimary,
@@ -403,21 +338,6 @@ fun GoatComposerSendButton(
     }
 }
 
-/**
- * Plain multiline composer text input for the `field` slot of [GoatComposerCapsule].
- *
- * Mirrors `plainComposerField` (`ThreadComposerComponents.swift:501-522`): `GoatType.Input`
- * (16sp regular, `:510`) in `colors.foreground` (`:511`), cursor tint `colors.focus` (`:512`),
- * placeholder in `colors.iconMuted` (`:505`), 8dp vertical padding (`:513`), default 6-line cap
- * (`:509`), and TalkBack `contentDescription = placeholder` (`:521`).
- *
- * Android deviation: uses Compose Foundation [BasicTextField] on the platform font instead of
- * SwiftUI `TextField(.plain)` and keeps the 8dp vertical padding inside `decorationBox` so the
- * entire padded area focuses the editor on tap, with a 48dp minimum height for the touch target.
- */
-/**
- * Extracts pasted image URIs from Android [ClipData] without disturbing plain-text items.
- */
 fun extractClipboardImageUris(clipData: ClipData?): List<Uri> {
     if (clipData == null || clipData.itemCount <= 0) return emptyList()
     val description = clipData.description
@@ -459,7 +379,6 @@ fun GoatComposerFieldText(
     onSelectionChange: ((Int) -> Unit)? = null,
     onPasteImageUris: ((List<Uri>) -> Unit)? = null,
     visualTransformation: VisualTransformation = VisualTransformation.None,
-    /** May correct an edit before the field takes it, given the value before and the value after. */
     reviseEdit: (TextFieldValue, TextFieldValue) -> TextFieldValue = { _, next -> next },
 ) {
     val colors = GoatTheme.colors

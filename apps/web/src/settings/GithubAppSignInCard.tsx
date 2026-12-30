@@ -1,6 +1,4 @@
-// Settings › Source Control: GitHub App device sign-in on this host (forge lane L2,
-// docs/design/forge-github-app.md). The host runs the device flow and keeps the token fresh; this card
-// shows the code, polls the host's status while a sign-in is pending, and signs out.
+// The host owns GitHub device sign-in and token refresh. Poll only while sign-in is pending.
 import { useEffect, useEffectEvent, useRef, useState, type CSSProperties } from "react";
 import { registerSignInReconciler } from "../auth/signInReconcile.ts";
 import { writeClipboardText } from "../bot-home/useCopyFeedback.ts";

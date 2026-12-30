@@ -19,7 +19,6 @@ export interface MotionClock {
   readonly schedule: (task: (timeMs: number) => void) => void;
   /** Something moved (an animation started, streamed text appeared): stay awake for another idle window. */
   readonly markDelta: () => void;
-  /** The person did something. */
   readonly markActivity: () => void;
   readonly setPageVisible: (visible: boolean) => void;
   readonly setReducedMotion: (reduced: boolean) => void;

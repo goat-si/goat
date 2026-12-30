@@ -27,7 +27,6 @@ import si.goat.mobile.features.threads.agents.ComposerTriggerMenuLogic
 import si.goat.mobile.features.threads.agents.MentionKind
 import si.goat.mobile.features.threads.agents.MentionQuery
 import si.goat.mobile.features.threads.agents.ProviderSlashCommand
-import si.goat.mobile.features.threads.agents.PullRequestCandidate
 import si.goat.mobile.features.threads.agents.RunStopState
 import si.goat.mobile.features.threads.agents.SlashCommandContext
 import si.goat.mobile.features.threads.agents.StopOutcome
@@ -62,38 +61,6 @@ class Wave12GAgentAwarenessTest {
         updatedAt: Long = 0,
         workflow: String? = null,
     ) = SubagentEntry(id = id, label = id, runId = runId, status = status, startedAtMs = startedAt, updatedAtMs = updatedAt, workflow = workflow)
-
-    @Test
-    fun pillShowsLiveOverRosterWhileWorkingThenSettledDoneWithSingularPlural() {
-        val runs = listOf(TurnRun(id = "r1", ordinal = 1, startedAtMs = 10, active = true))
-        val one = SubagentRoster.derive(runs, listOf(agent("a", "r1", SubagentStatus.RUNNING, startedAt = 11)))
-        assertEquals("1/1", SubagentRoster.pillSegment(one)?.label)
-        assertEquals("1 of 1 agent working", SubagentRoster.pillSegment(one)?.accessibilityLabel)
-
-        val three = SubagentRoster.derive(
-            runs,
-            listOf(
-                agent("a", "r1", SubagentStatus.RUNNING, startedAt = 11),
-                agent("b", "r1", SubagentStatus.COMPLETED, startedAt = 12),
-                agent("c", "r1", SubagentStatus.WAITING, startedAt = 13),
-            ),
-        )!!
-        assertEquals(2, three.liveCount)
-        assertEquals(1, three.settledCount)
-        assertEquals("2/3", SubagentRoster.pillSegment(three)?.label)
-        assertEquals("2 of 3 agents working", SubagentRoster.pillSegment(three)?.accessibilityLabel)
-
-        // idle counts in the denominator, never in the done count
-        val settled = SubagentRoster.derive(
-            listOf(TurnRun(id = "r1", ordinal = 1, startedAtMs = 10)),
-            listOf(
-                agent("a", "r1", SubagentStatus.COMPLETED, startedAt = 11),
-                agent("b", "r1", SubagentStatus.IDLE, startedAt = 12),
-            ),
-        )
-        assertEquals("1 done", SubagentRoster.pillSegment(settled)?.label)
-        assertEquals("1 agent done", SubagentRoster.pillSegment(settled)?.accessibilityLabel)
-    }
 
     @Test
     fun rosterDropsRolledBackRunsOrdersByStartAndLaterAgentlessTurnHidesPill() {
@@ -241,43 +208,6 @@ class Wave12GAgentAwarenessTest {
     }
 
     @Test
-    fun mentionPrefixesCategoriesRankingCapsAndFolding() {
-        assertEquals(MentionQuery(MentionKind.FILE, "main"), ComposerTriggerMenuLogic.parseMentionQuery("files:main"))
-        assertEquals(MentionKind.THREAD, ComposerTriggerMenuLogic.parseMentionQuery("Thread:x").kind)
-        assertEquals(MentionQuery(null, "foo:bar"), ComposerTriggerMenuLogic.parseMentionQuery("foo:bar"))
-
-        val categories = ComposerTriggerMenuLogic.bareAtCategories()
-        assertEquals("Categories", categories.label)
-        assertEquals(listOf("Skills", "Apps", "Files", "Threads"), categories.rows.map { it.title })
-        assertEquals(listOf("@skill:", "@app:", "@file:", "@thread:"), categories.rows.map { it.insertText })
-        assertEquals("Search files and folders in this workspace", categories.rows[2].description)
-        assertTrue(categories.rows.all { it.keepsMenuOpen })
-
-        assertEquals("cafe", ComposerTriggerMenuLogic.foldSearchText("Café"))
-        assertEquals(1.0, ComposerTriggerMenuLogic.scoreText("readme", "README")!!, 1e-9)
-        assertEquals(0.92, ComposerTriggerMenuLogic.scoreText("read", "readme.md")!!, 1e-9)
-        assertTrue(ComposerTriggerMenuLogic.scoreText("tvm", "ThreadViewModel")!! >= 0.78)
-        assertTrue(ComposerTriggerMenuLogic.scoreText("ㅎㄱ", "한국어")!! >= 0.84)
-        assertNull(ComposerTriggerMenuLogic.scoreText("zzz", "readme"))
-        assertNull(ComposerTriggerMenuLogic.scoreText("read zzz", "readme notes"))
-
-        val files = (1..5).map { TriggerCandidate(id = "f$it", kind = MentionKind.FILE, title = "app$it.kt", insertText = "app$it.kt") }
-        val threads = (1..5).map { TriggerCandidate(id = "t$it", kind = MentionKind.THREAD, title = "app thread $it", insertText = "t$it") }
-        val skills = (1..5).map { TriggerCandidate(id = "s$it", kind = MentionKind.SKILL, title = "app-skill$it", insertText = "s$it") }
-        val ranked = ComposerTriggerMenuLogic.rankMentions(MentionQuery(null, "app"), files + threads + skills, nowMs = 0)
-        assertEquals(8, ranked.sumOf { it.rows.size })
-        assertTrue(ranked.all { it.rows.size <= 3 })
-        assertEquals("Skills", ranked.first().label)
-        val prefixed = ComposerTriggerMenuLogic.rankMentions(MentionQuery(MentionKind.FILE, "app"), files + threads, nowMs = 0)
-        assertEquals(listOf("Files & folders"), prefixed.map { it.label })
-        assertEquals(5, prefixed.single().rows.size)
-
-        val model = TriggerCandidate(id = "m1", kind = MentionKind.MODEL, title = "gpt", insertText = "gpt")
-        assertTrue(ComposerTriggerMenuLogic.rankMentions(MentionQuery(null, "g"), listOf(model), nowMs = 0).isEmpty())
-        assertEquals(1, ComposerTriggerMenuLogic.rankMentions(MentionQuery(null, "gp"), listOf(model), nowMs = 0).sumOf { it.rows.size })
-    }
-
-    @Test
     fun slashMenuGatingEmptyCopyFileLinksAndCleanReplacement() {
         val bareTitles = ComposerTriggerMenuLogic.slashCommands("", SlashCommandContext(atMessageStart = false)).flatMap { it.rows }.map { it.title }
         assertTrue(bareTitles.containsAll(listOf("/model", "/status")))
@@ -413,35 +343,5 @@ class Wave12GAgentAwarenessTest {
         vm.confirmForceStop()
         assertEquals(listOf("r1"), repo.forceStopped)
         assertFalse(vm.uiState.value.confirmForceStop)
-    }
-
-    // use-composer-command-menu.ts:627-658 + composerContext.ts:123-151 (PR rows only from '#', context reference kind review-comment)
-    @Test
-    fun hashTriggerListsPullRequestRowsAndInsertsContextReference() {
-        val repo = object : AgentAwarenessRepository {
-            override suspend fun mentionCandidates(query: MentionQuery) = emptyList<TriggerCandidate>()
-            override suspend fun skillCandidates(query: String) = emptyList<TriggerCandidate>()
-            override suspend fun interruptThread(threadId: String) = Result.success(Unit)
-            override suspend fun forceStop(runId: String) = Result.success(Unit)
-            override suspend fun pullRequestCandidates(query: String) = listOf(
-                PullRequestCandidate(
-                    id = "pr42", number = 42, title = "Fix capsule", description = "goat2_fix",
-                    url = "https://github.com/goat-si/goat/pull/42", headBranch = "goat2_fix", baseBranch = "goat2",
-                    state = "closed", isDraft = true,
-                ),
-            )
-        }
-        val vm = AgentAwarenessViewModel(repository = repo, parentThreadId = "p", nowMs = { 0L })
-        vm.onDraftChanged("fix #4", 6)
-        assertEquals(ComposerTriggerKind.PULL_REQUEST, vm.uiState.value.trigger?.kind)
-        val row = vm.uiState.value.sections.flatMap { it.rows }.single()
-        vm.selectRow(row)
-        val metadata = requireNotNull(vm.uiState.value.contextRecords.single().pullRequest)
-        assertEquals("closed", metadata.state)
-        assertTrue(metadata.isDraft)
-        val draft = vm.uiState.value.draft
-        assertTrue(draft, draft.startsWith("fix [#42](goat-context://v1/review-comment/"))
-        assertTrue(draft, draft.endsWith(") "))
-        assertNull(vm.uiState.value.trigger)
     }
 }

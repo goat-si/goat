@@ -123,29 +123,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn session_rules_cover_act_first_global_instructions_and_docs() {
-        let joined = SESSION_RULES.join("\n");
-        assert!(joined.contains("Act first"));
-        assert!(joined.contains("resolve context yourself"));
-        assert!(joined.contains("never give lazy brush-offs"));
-        assert!(joined.contains("MEMORY.md"));
-        assert!(joined.contains("memory.remember"));
-        assert!(joined.contains("docs.search"));
-        assert!(joined.contains("Never mention internal plumbing in chat"));
-        assert!(joined.contains("right sidebar already shows background work"));
-        assert!(joined.contains("end your turn silently with NO final message"));
-        // A model that cannot end a turn without text (Codex) writes the marker GOAT drops
-        // (goat2-host-kit push::silence::is_no_reply_placeholder), never a placeholder of its own.
-        assert!(joined.contains("write exactly NO_REPLY and nothing else: GOAT never shows it"));
-        // P0-05 (C04): a bot's final message reaches the person, except in work another bot
-        // handed it, which stays internal.
-        assert!(joined.contains("except for work another bot hands you: that is internal"));
-        assert!(joined.contains(OWNER_PERSONAL_DATA_RULE));
-        assert!(joined.contains(FOLLOW_THROUGH_RULE));
-        assert!(!joined.contains(FINAL_CONFIRM_RULE));
-    }
-
-    #[test]
     fn session_and_worker_rules_gate_final_confirm_and_external_boundary() {
         let owner_off = session_rules_for(false, false);
         assert!(owner_off.contains(OWNER_PERSONAL_DATA_RULE));

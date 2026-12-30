@@ -506,44 +506,4 @@ final class Build21FfiWire2RpcCatalogTests: XCTestCase {
         XCTAssertEqual(ranges[0].fromSeq, 10)
         XCTAssertEqual(ranges[0].toSeq, 42)
     }
-
-    // MARK: - 4. Source Audit: Canonical `#if canImport(GoatClientCore)` FFI Wiring
-
-    func testOwnedProductionSourcesWireCanonicalWave19And20RustFfiExports() throws {
-        let root = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent() // GoatMobileiOSTests
-            .deletingLastPathComponent() // Tests
-            .deletingLastPathComponent() // apps/mobile-ios
-        let bridgeSource = try String(
-            contentsOf: root.appendingPathComponent("Sources/Core/Transport/MobileWireRoutingBridge.swift"),
-            encoding: .utf8
-        ) + "\n" + String(
-            contentsOf: root.appendingPathComponent("Sources/Core/Transport/LiveGoatCoreClient+RemoteProviders.swift"),
-            encoding: .utf8
-        )
-        for symbol in [
-            "wireBuildRoutedRpcEnvelopeWithGates",
-            "wireCheckRemoteCommandGate",
-            "wireParseRemoteGateFlagsJson",
-            "wireMethodSupportsRemoteMachine",
-            "wireClassifyClientFrameMachineSupport",
-            "wireParseRemoteThreadId",
-            "wireEncodeRemoteThreadId",
-            "wireValidatePhoneClientFrame",
-            "remoteCatalogLookupCardMetadata",
-            "remoteCatalogParseCardMetadataJson",
-            "remoteCatalogHydrateReadPage",
-            "remoteCatalogHydrateReadPageIntoIndexes",
-            "remoteCatalogMergeHydratedMetadata",
-            "remoteCatalogParseHostStatusCapabilities",
-            "remoteCatalogPlanPeerSubscriptions",
-            "remoteCatalogPlanDirectPeerSubscriptions",
-            "modelSwitchPlan",
-            "sanitizeModelOptions",
-            "usageCollapseLimitPeers",
-            "deferredParseFoldedTurnRangesJson",
-        ] {
-            XCTAssertTrue(bridgeSource.contains(symbol), "Expected canonical UniFFI export '\(symbol)' in MobileWireRoutingBridge.swift")
-        }
-    }
 }

@@ -1,27 +1,16 @@
-//! Every remote machine's cards as this host holds them, for the host's card subscriptions (R-D slice S8; PRD
-//! perf.md #14 invariants 2-3 and 6, lane E's conditions on the remote-card design, 2026-11-30).
+//! Remote machines' cards on this host (R-D S8; perf.md #14 inv. 2-3, 6).
 //!
-//! One [MachineCards] per linked machine, behind one mutex that is never held across an await: a [Feed] (one per
-//! machine, owned by that machine's link task) applies a batch of the machine's frames under the lock and publishes
-//! the resulting changes as ONE [RemoteEvent] on a bounded broadcast before it lets the lock go (a broadcast send
-//! never waits on a subscriber). Every hub change publishes the same way, so events go out in exactly the order the
-//! projection changed, also across a detach and the next attach of the same machine (a paused old feed cannot
-//! publish after its successor; review r1 P1 2): every subscriber sees each machine's changes in that machine's seq
-//! order. [RemoteCards::answer] copies, under the lock, what a
-//! subscription needs for its cursor: per machine one seq-range read from the projection, never a scan.
+//! One [MachineCards] per machine behind one mutex (never held across an await): a [Feed] applies
+//! a frame batch under the lock and publishes ONE [RemoteEvent] before releasing it, preserving
+//! per-machine seq order across detach/reattach.
 //!
-//! Two ways a machine's link ends (P0-B, 3-plane fleet sync, owner 2026-12-08):
-//! - **Detached** ([RemoteCards::detach]): this host's resource policy closed the link (the active-link cap's LRU
-//!   eviction, a working machine's grace running out, a summary demotion, idle eviction). The machine is still a
-//!   member: its projection, its generation and its saved remote cursor stay, subscribers see it only as
-//!   unreachable, and the next [RemoteCards::attach] of the same node id resumes the same projection (the link
-//!   reopens from [MachineCards::resume_from], a delta, never a wipe).
-//! - **Left** ([RemoteCards::forget], or the owning [Feed] dropped while it still owns its machine): the machine is
-//!   no longer a member (forget, unpair, disabled, removed from Pen, identity rotated, host stop). Its cards go
-//!   and every subscription gets one machine-scoped reset ([RemoteEvent::Left]).
+//! Two ways a link ends (P0-B):
+//! - **Detached** ([RemoteCards::detach]): resource policy closed the link; cards, generation,
+//!   remote cursor, and retained inbox items stay until the next attach or forget.
+//! - **Left** ([RemoteCards::forget], or owning [Feed] dropped): machine leaves and every
+//!   subscription gets one machine-scoped reset ([RemoteEvent::Left]).
 //!
-//! Detached machines still count against the machine cap; when an attach finds the hub full, the detached machine
-//! detached longest ago leaves (Left) to make room. Attached machines are never evicted.
+//! Detached machines count against the cap; a full hub evicts the oldest detached machine.
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::num::NonZeroUsize;
@@ -51,8 +40,7 @@ pub const REMOTE_EVENTS_CAPACITY: usize = 4096;
 /// `CardCursor.remotes` always serializes cleanly).
 pub const MAX_REMOTE_MACHINES: usize = goat2_contracts::MAX_CURSOR_REMOTES;
 
-/// Scale-opt-in machine cap for 100-1,000+ machine fleets (used with [`RemoteCards::with_machine_cap`]
-/// and [`crate::fleet_delta::FleetDeltaHub`]).
+/// Scale-opt-in machine cap for 100-1,000+ machine fleets.
 pub const MAX_FLEET_MACHINES: usize = 1_024;
 
 /// One machine's changes, published after its feed applied them.
@@ -61,37 +49,31 @@ pub enum RemoteEvent {
     Changes {
         machine: Arc<MachineRef>,
         generation: Epoch,
-        /// The projection's newest seq after this batch (every change here is at or below it).
         seq: u64,
         changes: Arc<[CardChange]>,
-        /// The machine has sent its first `cards_caught_up` in this generation.
         synced: bool,
         omitted: u64,
     },
-    /// Changes of threads clients paged in that the projection leaves out ([RemoteCards::watch_threads]). Only a
-    /// subscription that watches threads reads it.
+    /// Changes of threads clients paged in that the projection leaves out ([RemoteCards::watch_threads]).
     Watched {
         machine: Arc<MachineRef>,
         generation: Epoch,
         changes: Arc<[CardChange]>,
     },
-    /// The machine's link went up or down (a cursorless subscription stops waiting for an unreachable machine).
+    /// The machine's link went up or down.
     Reachable { node_id: String, reachable: bool },
-    /// The machine left the mesh: every subscription drops its cards (one machine-scoped reset, no cards after).
+    /// The machine left the mesh: every subscription drops its cards with one scoped reset.
     Left {
         machine: Arc<MachineRef>,
         generation: Epoch,
     },
 }
 
-/// What a subscription gets for one machine when it (re)subscribes with a cursor or without one.
+/// Subscription answer for one machine.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MachineAnswer {
     pub machine: Arc<MachineRef>,
-    /// Where the subscription stands once these changes are sent.
     pub cursor: RemoteCardCursor,
-    /// Set when the subscription sent a cursor and its entry for this machine cannot be served or is missing
-    /// (lane C, 2026-11-30): a machine-scoped reset comes first, then `changes` is every card the projection holds.
     pub reset: Option<ResetReason>,
     pub changes: Vec<CardChange>,
     pub synced: bool,
@@ -99,15 +81,11 @@ pub struct MachineAnswer {
     pub omitted: u64,
 }
 
-/// The answer for one subscription's remote cursor entries.
+/// Subscription answer for remote cursor entries.
 #[derive(Debug, Default, PartialEq)]
 pub struct RemoteAnswer {
-    /// Machines this host holds, sorted by node id.
     pub machines: Vec<MachineAnswer>,
-    /// Entries of the subscription's cursor for machines this host no longer holds (they left while the client
-    /// was away), with the generation the entry named: each gets one machine-scoped reset with no cards after it.
-    /// The machine is the one that left (its name is kept for the last [MAX_REMOTE_MACHINES] that left), else a
-    /// ref with the node id as its name.
+    /// Cursor entries for machines that left while the client was away (one scoped reset each).
     pub gone: Vec<(Arc<MachineRef>, Epoch)>,
 }
 
@@ -126,6 +104,8 @@ struct Entry {
     replay_wake: Arc<tokio::sync::Notify>,
     synced: bool,
     reachable: bool,
+    /// Retains inbox items across policy detach / cache hydration until live link reports status.
+    inbox_retained: bool,
     /// The [Feed] that writes this machine (its token), or 0 while the machine is detached.
     owner: u64,
     /// When it was detached (a hub-wide order), for the cap's LRU; 0 while attached.
@@ -134,7 +114,9 @@ struct Entry {
     rollups: Option<MachineRollups>,
 }
 
-/// Per machine counters for the host's perf record and `/debug/mesh`.
+type UnlinkedInboxEntry = (Arc<MachineRef>, u64, u32, Vec<Arc<ThreadCard>>);
+
+/// Per-machine counters for `/debug/mesh`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MachineCounters {
     pub node_id: String,
@@ -144,12 +126,10 @@ pub struct MachineCounters {
     pub seq: u64,
     pub synced: bool,
     pub reachable: bool,
-    /// A link owns the machine (false: detached, its cards kept).
     pub attached: bool,
 }
 
-/// Bounded O(1) lookup table for recently departed machines (eliminates linear scans during
-/// detach churn and gone-machine resolution in [`RemoteCards::answer`]).
+/// Bounded O(1) lookup table for recently departed machines.
 struct LeftHistory {
     max_entries: usize,
     next_seq: u64,
@@ -181,7 +161,6 @@ impl LeftHistory {
                 self.by_id.remove(&old_id);
             }
         }
-        // Compact superseded duplicate entries in `order` if repeated churn on a few ids grew it.
         if self.order.len() > self.max_entries * 2 {
             self.order
                 .retain(|(s, id)| self.by_id.get(id).is_some_and(|(cur, _)| cur == s));
@@ -193,9 +172,7 @@ impl LeftHistory {
     }
 }
 
-/// One reachable machine's open `needs_you` cards and their immediate parent metadata (title/bot,
-/// preserved even if the quiet parent card was evicted under cap pressure), collected in O(K) by
-/// [`RemoteCards::inbox_snapshot`] without cloning quiet threads.
+/// One machine's open `needs_you` cards and immediate parent metadata, collected in O(K).
 #[derive(Debug, Clone)]
 pub struct RemoteInboxMachine {
     pub machine: Arc<MachineRef>,
@@ -205,19 +182,15 @@ pub struct RemoteInboxMachine {
 
 pub struct RemoteCards {
     machines: Mutex<BTreeMap<String, Entry>>,
-    /// The machines that left most recently, indexed in O(1) for [RemoteAnswer::gone].
+    unlinked_inbox: Mutex<BTreeMap<String, UnlinkedInboxEntry>>,
     left: Mutex<LeftHistory>,
     events: broadcast::Sender<RemoteEvent>,
     bots: broadcast::Sender<Arc<MachineRef>>,
     subscriber_seq: watch::Sender<u64>,
-    /// Monotonic counter bumped only when any reachable machine's `needs_you` inbox set changes
-    /// (or a machine with `needs_you` items joins/leaves/changes reachability).
     inbox_seq: watch::Sender<u64>,
-    /// Bumped when a machine's group rows change, or its link goes up or down.
     rollup_seq: watch::Sender<u64>,
     cap: NonZeroUsize,
     machine_cap: usize,
-    /// Feed tokens and detach order (both only move forward; 0 is never handed out).
     tokens: std::sync::atomic::AtomicU64,
     mirror: Option<Arc<dyn CardMirror>>,
     labels: Arc<std::sync::OnceLock<crate::cards::CardLabels>>,
@@ -295,6 +268,7 @@ impl RemoteCards {
         let machine_cap = machine_cap.clamp(1, MAX_FLEET_MACHINES);
         Arc::new(RemoteCards {
             machines: Mutex::new(BTreeMap::new()),
+            unlinked_inbox: Mutex::new(BTreeMap::new()),
             left: Mutex::new(LeftHistory::new(machine_cap)),
             events: broadcast::channel(REMOTE_EVENTS_CAPACITY).0,
             bots: broadcast::channel(64).0,
@@ -314,14 +288,12 @@ impl RemoteCards {
         self.machine_cap
     }
 
-    /// Active live subscribers watching remote card or inbox events (e.g. Desktop UI / phone
-    /// `subscribe_cards` or `subscribe_inbox`).
+    /// Active live subscribers watching remote card or inbox events.
     pub fn subscriber_count(&self) -> usize {
         self.events.receiver_count() + self.inbox_seq.receiver_count()
     }
 
-    /// Watch receiver incremented whenever a new live remote-card subscriber attaches (race-free
-    /// wakeup for client-gated mesh probing/linking).
+    /// Watch receiver incremented whenever a new live remote-card subscriber attaches.
     pub fn watch_subscribers(&self) -> watch::Receiver<u64> {
         self.subscriber_seq.subscribe()
     }
@@ -333,43 +305,130 @@ impl RemoteCards {
         rx
     }
 
-    /// Watch receiver bumped ONLY when a reachable peer's inbox (`needs_you`) projection changes.
-    /// Never lags under heavy quiet-card bursts across 100 machines. Also notifies client-gated
-    /// mesh observers via `subscriber_seq` so inbox-only clients still wake peer links.
+    /// Watch receiver bumped when remote inbox (`needs_you`) projection changes.
     pub fn watch_inbox(&self) -> watch::Receiver<u64> {
         let rx = self.inbox_seq.subscribe();
         self.subscriber_seq.send_modify(|n| *n = n.wrapping_add(1));
         rx
     }
 
-    /// Collects only open `needs_you` cards (plus their immediate parents) across all reachable
-    /// machines in O(M + K) without cloning quiet cards.
+    fn unlinked(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, UnlinkedInboxEntry>> {
+        self.unlinked_inbox
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Update Plane-1 `needs_you` summaries for an unlinked or detached peer.
+    pub fn set_unlinked_inbox(
+        &self,
+        machine: MachineRef,
+        cards: Vec<Arc<ThreadCard>>,
+        overflow: u32,
+    ) {
+        let (node_id, token) = (machine.node_id.clone(), self.token());
+        let mut machines = self.lock();
+        let (detached, attached_synced, was_retained, detached_at) =
+            match machines.get_mut(&node_id) {
+                Some(e) if e.owner == 0 => (
+                    true,
+                    false,
+                    std::mem::replace(&mut e.inbox_retained, true),
+                    e.detached_at,
+                ),
+                Some(e) => (false, e.synced, e.inbox_retained, e.detached_at),
+                None => (false, false, false, 0),
+            };
+        let mut live = self.unlinked();
+        let changed = if cards.is_empty() && !detached {
+            live.remove(&node_id)
+                .is_some_and(|(_, _, _, o)| !o.is_empty())
+        } else {
+            let prev = live.get(&node_id);
+            let same = prev.is_some_and(|(m, _, o, c)| {
+                m.as_ref() == &machine && *o == overflow && *c == cards
+            });
+            let first = detached && prev.is_none_or(|(_, at, _, _)| *at <= detached_at);
+            live.insert(node_id, (Arc::new(machine), token, overflow, cards));
+            !attached_synced && (!same || !was_retained || first)
+        };
+        drop((live, machines));
+        if changed {
+            self.bump_inbox();
+        }
+    }
+
+    /// Clear Plane-1 unlinked inbox summaries and detached retained inbox for an offline/unreachable peer.
+    pub fn clear_unlinked_inbox(&self, node_id: &str) {
+        let (mut machines, mut live) = (self.lock(), self.unlinked());
+        let live_had = live
+            .remove(node_id)
+            .is_some_and(|(_, _, _, c)| !c.is_empty());
+        let detached_had = machines.get_mut(node_id).is_some_and(|e| {
+            e.owner == 0
+                && std::mem::replace(&mut e.inbox_retained, false)
+                && e.cards.inbox_len() > 0
+        });
+        drop((live, machines));
+        if live_had || detached_had {
+            self.bump_inbox();
+        }
+    }
+
+    /// Collects open `needs_you` cards across reachable, policy-detached, and unlinked peers.
     pub fn inbox_snapshot(&self) -> Vec<RemoteInboxMachine> {
-        let machines = self.lock();
+        let (machines, live) = (self.lock(), self.unlinked());
         let mut out = Vec::new();
-        for entry in machines.values() {
-            if !entry.reachable || entry.cards.inbox_len() == 0 {
-                continue;
+        for (node_id, entry) in machines
+            .iter()
+            .filter(|(_, e)| e.reachable || e.inbox_retained)
+        {
+            let mut cards = entry.cards.inbox_cards();
+            if (entry.owner == 0 || entry.inbox_retained)
+                && let Some((_, at, ov, lh)) = live.get(node_id)
+                && *at > entry.detached_at
+            {
+                if *ov == 0 {
+                    let keep: HashSet<&ThreadId> = lh.iter().map(|c| &c.id).collect();
+                    cards.retain(|c| keep.contains(&c.id));
+                }
+                let held: HashSet<ThreadId> = cards.iter().map(|c| c.id.clone()).collect();
+                cards.extend(lh.iter().filter(|c| !held.contains(&c.id)).cloned());
+            } else if entry.reachable
+                && !entry.synced
+                && cards.is_empty()
+                && let Some((_, _, _, lh)) = live.get(node_id)
+            {
+                cards.extend(lh.iter().cloned());
             }
-            let cards = entry.cards.inbox_cards();
             if cards.is_empty() {
                 continue;
             }
-            let mut parents = HashMap::new();
-            for card in &cards {
-                if let Some(parent) = card.parent.as_ref()
-                    && !parents.contains_key(&parent.thread_id)
-                    && let Some(meta) = entry.cards.inbox_parent_meta(&parent.thread_id)
-                {
-                    parents.insert(parent.thread_id.clone(), meta);
-                }
-            }
+            let parents = cards
+                .iter()
+                .filter_map(|c| c.parent.as_ref())
+                .filter_map(|p| {
+                    Some((
+                        p.thread_id.clone(),
+                        entry.cards.inbox_parent_meta(&p.thread_id)?,
+                    ))
+                })
+                .collect();
             out.push(RemoteInboxMachine {
                 machine: entry.machine.clone(),
                 cards,
                 parents,
             });
         }
+        out.extend(
+            live.iter()
+                .filter(|(id, (_, _, _, c))| !machines.contains_key(*id) && !c.is_empty())
+                .map(|(_, (m, _, _, c))| RemoteInboxMachine {
+                    machine: m.clone(),
+                    cards: c.clone(),
+                    parents: HashMap::new(),
+                }),
+        );
+        out.sort_by(|a, b| a.machine.node_id.cmp(&b.machine.node_id));
         out
     }
 
@@ -393,9 +452,7 @@ impl RemoteCards {
         self.lock().contains_key(node_id)
     }
 
-    /// Atomically validates machine existence (when `node_id` is `Some`), visits all held cards in
-    /// scope, and returns the exact omitted card count from the same locked snapshot.
-    /// Returns `None` only when `node_id` is `Some(id)` and that machine is not held.
+    /// Atomically validates machine existence (`node_id`), visits held cards, and returns omitted count.
     pub fn visit_cards_with_omitted(
         &self,
         node_id: Option<&str>,
@@ -405,28 +462,21 @@ impl RemoteCards {
         let machines = self.lock();
         if let Some(node) = node_id {
             let entry = machines.get(node)?;
-            for card in entry.cards.iter_cards() {
-                f(&entry.machine, card);
-            }
+            entry.cards.iter_cards().for_each(|c| f(&entry.machine, c));
             return Some(u32::try_from(entry.cards.omitted()).unwrap_or(u32::MAX));
         }
-        let mut total_omitted = 0u64;
+        let mut total = 0u64;
         for (id, entry) in machines.iter() {
-            if let Some(allowed) = allowed_nodes
-                && !allowed.contains(id.as_str())
-            {
+            if allowed_nodes.is_some_and(|a| !a.contains(id.as_str())) {
                 continue;
             }
-            total_omitted = total_omitted.saturating_add(entry.cards.omitted());
-            for card in entry.cards.iter_cards() {
-                f(&entry.machine, card);
-            }
+            total = total.saturating_add(entry.cards.omitted());
+            entry.cards.iter_cards().for_each(|c| f(&entry.machine, c));
         }
-        Some(u32::try_from(total_omitted).unwrap_or(u32::MAX))
+        Some(u32::try_from(total).unwrap_or(u32::MAX))
     }
 
-    /// Visits held cards across one machine (`Some(node_id)`) or all machines (`None`) under a
-    /// single lock without allocating full-fleet `CardChange` snapshots.
+    /// Visits held cards across one machine or all machines under a single lock.
     pub fn visit_cards(
         &self,
         node_id: Option<&str>,
@@ -445,7 +495,36 @@ impl RemoteCards {
             .wrapping_add(1)
     }
 
-    /// Restore a cached machine as unreachable until its link attaches.
+    fn evict_oldest_detached_locked(
+        &self,
+        machines: &mut BTreeMap<String, Entry>,
+    ) -> Result<(), AttachError> {
+        if machines.len() < self.machine_cap {
+            return Ok(());
+        }
+        let oldest = machines
+            .iter()
+            .filter(|(_, e)| e.owner == 0)
+            .min_by_key(|(_, e)| e.detached_at)
+            .map(|(node, _)| node.clone())
+            .ok_or(AttachError::Full)?;
+        if let Some(e) = machines.remove(&oldest) {
+            if (e.reachable || e.inbox_retained) && e.cards.inbox_len() > 0 {
+                self.bump_inbox();
+            }
+            self.finish_left(e.machine, e.cards.generation().clone());
+        }
+        Ok(())
+    }
+
+    fn init_projection(&self, cards: &mut MachineCards) {
+        if self.mirror.is_some() {
+            cards.enable_mirror();
+        }
+        cards.share_labels(self.labels.clone());
+    }
+
+    /// Restore a cached machine as detached until its link attaches.
     pub fn hydrate_detached(
         &self,
         machine: MachineRef,
@@ -456,8 +535,7 @@ impl RemoteCards {
         self.hydrate_detached_with_omitted(machine, epoch, seq, cards, 0)
     }
 
-    /// Restore a cached machine plus any persisted cache-evicted `omitted_count` as unreachable
-    /// until its link attaches.
+    /// Restore a cached machine plus persisted `omitted_count` as detached until its link attaches.
     pub fn hydrate_detached_with_omitted(
         &self,
         machine: MachineRef,
@@ -470,17 +548,7 @@ impl RemoteCards {
         if machines.contains_key(&machine.node_id) {
             return Err(AttachError::Attached);
         }
-        if machines.len() >= self.machine_cap {
-            let oldest = machines
-                .iter()
-                .filter(|(_, e)| e.owner == 0)
-                .min_by_key(|(_, e)| e.detached_at)
-                .map(|(node, _)| node.clone())
-                .ok_or(AttachError::Full)?;
-            if let Some(e) = machines.remove(&oldest) {
-                self.finish_left(e.machine, e.cards.generation().clone());
-            }
-        }
+        self.evict_oldest_detached_locked(&mut machines)?;
         let mut projection = MachineCards::hydrated_with_omitted(
             machine.clone(),
             self.cap,
@@ -489,11 +557,9 @@ impl RemoteCards {
             cards,
             omitted_count,
         );
-        if self.mirror.is_some() {
-            projection.enable_mirror();
-        }
-        projection.share_labels(self.labels.clone());
+        self.init_projection(&mut projection);
         projection.relabel_all();
+        let has_inbox = projection.inbox_len() > 0;
         machines.insert(
             machine.node_id.clone(),
             Entry {
@@ -502,29 +568,26 @@ impl RemoteCards {
                 replay_wake: Arc::new(tokio::sync::Notify::new()),
                 synced: true,
                 reachable: false,
+                inbox_retained: true,
                 owner: 0,
                 detached_at: self.token(),
                 rollups: None,
             },
         );
+        if has_inbox {
+            self.bump_inbox();
+        }
         Ok(())
     }
 
-    /// Start holding `machine`'s cards. A machine this hub holds detached is resumed: same projection, generation and
-    /// remote cursor, so subscriptions see only what changed since. Otherwise a new projection generation starts;
-    /// when the hub is full, the machine detached longest ago leaves to make room. The returned feed is that
-    /// machine's only writer; dropping it while it still owns the machine is the machine leaving the mesh.
+    /// Attach `machine`'s card stream (resumes a detached projection or evicts the oldest detached).
     pub fn attach(self: &Arc<Self>, machine: MachineRef) -> Result<Feed, AttachError> {
-        let machine = Arc::new(machine);
-        let owner = self.token();
-        let mut machines = self.lock();
+        let (machine, owner, mut machines) = (Arc::new(machine), self.token(), self.lock());
         if let Some(e) = machines.get_mut(&machine.node_id) {
             if e.owner != 0 {
                 return Err(AttachError::Attached);
             }
-            // resume the detached projection (a renamed machine keeps its cards under its new name)
             e.owner = owner;
-            e.detached_at = 0;
             e.machine = machine.clone();
             e.cards.set_machine((*machine).clone());
             return Ok(Feed {
@@ -534,24 +597,9 @@ impl RemoteCards {
                 owner,
             });
         }
-        if machines.len() >= self.machine_cap {
-            let oldest = machines
-                .iter()
-                .filter(|(_, e)| e.owner == 0)
-                .min_by_key(|(_, e)| e.detached_at)
-                .map(|(node, _)| node.clone());
-            let Some(oldest) = oldest else {
-                return Err(AttachError::Full);
-            };
-            if let Some(e) = machines.remove(&oldest) {
-                self.finish_left(e.machine, e.cards.generation().clone());
-            }
-        }
+        self.evict_oldest_detached_locked(&mut machines)?;
         let mut cards = MachineCards::new((*machine).clone(), self.cap);
-        if self.mirror.is_some() {
-            cards.enable_mirror();
-        }
-        cards.share_labels(self.labels.clone());
+        self.init_projection(&mut cards);
         let replay_wake = Arc::new(tokio::sync::Notify::new());
         machines.insert(
             machine.node_id.clone(),
@@ -561,6 +609,7 @@ impl RemoteCards {
                 machine: machine.clone(),
                 synced: false,
                 reachable: true,
+                inbox_retained: false,
                 owner,
                 detached_at: 0,
                 rollups: None,
@@ -587,13 +636,12 @@ impl RemoteCards {
         true
     }
 
-    /// One card this hub holds of a machine, by the machine's node id.
+    /// One card this hub holds of a machine, by node id.
     pub fn card(&self, node_id: &str, id: &ThreadId) -> Option<Arc<ThreadCard>> {
         self.lock().get(node_id)?.cards.card(id)
     }
 
-    /// Specific cards this hub holds for `node_id` in O(K) without cloning the whole peer snapshot,
-    /// ordered by `cardSeq`.
+    /// Specific cards held for `node_id` in O(K), ordered by `cardSeq`.
     pub fn cards_by_ids(
         &self,
         node_id: &str,
@@ -601,25 +649,20 @@ impl RemoteCards {
     ) -> Option<(Arc<MachineRef>, Vec<Arc<ThreadCard>>)> {
         let machines = self.lock();
         let entry = machines.get(node_id)?;
-        let mut cards: Vec<Arc<ThreadCard>> =
-            ids.iter().filter_map(|id| entry.cards.card(id)).collect();
-        cards.sort_by_key(|card| card.card_seq);
+        let mut cards: Vec<_> = ids.iter().filter_map(|id| entry.cards.card(id)).collect();
+        cards.sort_by_key(|c| c.card_seq);
         Some((entry.machine.clone(), cards))
     }
 
-    /// Machines in this hub and whether each currently holds the requested thread card.
-    /// This reads the per-machine indexes without copying the cards themselves.
+    /// Machines in this hub and whether each holds `id`.
     pub fn thread_machines(&self, id: &ThreadId) -> Vec<(Arc<MachineRef>, bool)> {
         self.lock()
             .values()
-            .map(|entry| (entry.machine.clone(), entry.cards.contains_thread(id)))
+            .map(|e| (e.machine.clone(), e.cards.contains_thread(id)))
             .collect()
     }
 
-    /// Detached (non-destructive): the machine's link was closed by this host's resource policy, the machine is still
-    /// a member. Its feed stops owning it at once (a later write or drop of that feed changes nothing), its cards,
-    /// generation and remote cursor stay, a replay staged by the closed link is dropped, and subscribers see it as
-    /// unreachable (no reset, no card removed). False when the machine is not held or already detached.
+    /// Detached (non-destructive): policy closed the link; cards, cursor, and retained inbox stay.
     pub fn detach(&self, node_id: &str) -> bool {
         let at = self.token();
         let mut machines = self.lock();
@@ -641,9 +684,7 @@ impl RemoteCards {
             });
         }
         if std::mem::replace(&mut e.reachable, false) {
-            if e.cards.inbox_len() > 0 {
-                self.bump_inbox();
-            }
+            e.inbox_retained = true;
             self.publish(RemoteEvent::Reachable {
                 node_id: node_id.to_owned(),
                 reachable: false,
@@ -652,29 +693,35 @@ impl RemoteCards {
         true
     }
 
-    /// Left (purge): the machine is no longer a member (forget, unpair, disabled, removed from Pen, its identity
-    /// rotated, host stop). Synchronous, so an immediate reattach never races an aborted link task's delayed
-    /// [Feed::drop]; every subscription gets the machine's one scoped reset. True if the machine was held.
+    /// Left (purge): machine left the mesh; every subscription gets one scoped reset.
     pub fn forget(&self, node_id: &str) -> bool {
         let mut machines = self.lock();
         let gone = machines.remove(node_id);
-        if let Some(e) = gone {
-            if e.reachable && e.cards.inbox_len() > 0 {
-                self.bump_inbox();
-            }
-            self.finish_left(e.machine, e.cards.generation().clone());
-            true
-        } else {
-            false
+        let live_had = self
+            .unlinked()
+            .remove(node_id)
+            .is_some_and(|(_, _, _, c)| !c.is_empty());
+        let had = live_had
+            || gone
+                .as_ref()
+                .is_some_and(|e| (e.reachable || e.inbox_retained) && e.cards.inbox_len() > 0);
+        if had {
+            self.bump_inbox();
         }
+        let Some(e) = gone else { return false };
+        self.finish_left(e.machine, e.cards.generation().clone());
+        true
     }
 
     /// Left for every machine, attached or detached (host stop): each gets its one scoped reset.
     pub fn forget_all(&self) {
         let mut machines = self.lock();
-        let mut had_inbox = false;
+        let mut live = self.unlinked();
+        let mut had_inbox = live.values().any(|(_, _, _, c)| !c.is_empty());
+        live.clear();
+        drop(live);
         for (_, e) in std::mem::take(&mut *machines) {
-            had_inbox |= e.reachable && e.cards.inbox_len() > 0;
+            had_inbox |= (e.reachable || e.inbox_retained) && e.cards.inbox_len() > 0;
             self.finish_left(e.machine, e.cards.generation().clone());
         }
         if had_inbox {
@@ -880,7 +927,7 @@ impl Feed {
         let omitted_before = e.cards.omitted();
         let inbox_rev_before = e.cards.inbox_revision();
         let (changes, r) = f(&mut e.cards);
-        if e.reachable && e.cards.inbox_revision() != inbox_rev_before {
+        if (e.reachable || e.inbox_retained) && e.cards.inbox_revision() != inbox_rev_before {
             self.hub.bump_inbox();
         }
         if let Some(mirror) = &self.hub.mirror {
@@ -923,10 +970,14 @@ impl Feed {
         else {
             return;
         };
-        if std::mem::replace(&mut e.reachable, reachable) != reachable {
-            if e.cards.inbox_len() > 0 {
-                self.hub.bump_inbox();
-            }
+        let was_visible = e.reachable || e.inbox_retained;
+        let was_reachable = std::mem::replace(&mut e.reachable, reachable);
+        e.inbox_retained = false;
+        e.detached_at = 0;
+        if was_visible != e.reachable && e.cards.inbox_len() > 0 {
+            self.hub.bump_inbox();
+        }
+        if was_reachable != reachable {
             self.hub.rollup_seq.send_modify(|n| *n = n.wrapping_add(1));
             self.hub.publish(RemoteEvent::Reachable {
                 node_id: self.machine.node_id.clone(),
@@ -944,7 +995,7 @@ impl Drop for Feed {
             .is_some_and(|e| e.owner == self.owner)
             && let Some(e) = machines.remove(&self.machine.node_id)
         {
-            if e.reachable && e.cards.inbox_len() > 0 {
+            if (e.reachable || e.inbox_retained) && e.cards.inbox_len() > 0 {
                 self.hub.bump_inbox();
             }
             self.hub

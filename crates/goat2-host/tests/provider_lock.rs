@@ -1,14 +1,21 @@
 //! Gap G9 (owner decision following v1 deriveLockedProvider): a thread keeps its provider; a
 //! model on another provider instance is refused instead of running on the old driver.
 
+#[path = "support/start_thread.rs"]
+mod start_thread;
+
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
 use goat2_host_mcp_dispatch::HostMcp as _;
 use goat2_host_testkit as _;
 
+#[path = "support/send_input.rs"]
+mod send_input;
+use send_input::send_input;
+
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use goat2_contracts::{ClientFrame, ModelSelection, ThreadId, ThreadKind};
+use goat2_contracts::{ClientFrame, ModelSelection, ThreadId};
 use goat2_host::api::{McpHost, SurfaceResult, ThreadStartMcpInput, WsHost, thread_start_input};
 use goat2_host::core::{Host, HostOptions};
 use goat2_host::engine::fake::{FakeCall, FakeEngine, FakeScript};
@@ -48,32 +55,22 @@ fn selection(instance: &str, model: &str) -> ModelSelection {
     }
 }
 
+fn user_thread(key: &str, title: &str, text: Option<&str>) -> ClientFrame {
+    start_thread::start_thread(
+        key,
+        serde_json::json!({
+            "reqId": "r", "title": title, "text": text,
+            "modelSelection": selection("codex", "gpt-6.1-terra")
+        }),
+    )
+}
+
 async fn started_thread(host: &Host) -> ThreadId {
-    host.command(ClientFrame::StartThread {
-        additional_workspace_roots: None,
-        context_records: None,
-        interaction_mode: None,
-        attachments: None,
-        machine: None,
-        req_id: "r".into(),
-        client_request_id: "start".into(),
-        kind: ThreadKind::User,
-        title: Some("g9".into()),
-        bot_id: None,
-        parent: None,
-        side_chat_of: None,
-        model_selection: Some(selection("codex", "gpt-6.1-terra")),
-        runtime_mode: None,
-        cwd: Some("/tmp".into()),
-        text: Some("hello".into()),
-        mode: None,
-        workspace_strategy: None,
-        project_id: None,
-    })
-    .await
-    .unwrap()
-    .thread_id
-    .unwrap()
+    host.command(user_thread("start", "g9", Some("hello")))
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap()
 }
 
 fn change(id: &ThreadId, key: &str, selection: ModelSelection) -> ClientFrame {
@@ -150,27 +147,7 @@ async fn an_empty_thread_moves_to_another_instance_and_starts_there() {
     .unwrap();
     // No input yet: the thread can still move.
     let id = host
-        .command(ClientFrame::StartThread {
-            additional_workspace_roots: None,
-            context_records: None,
-            interaction_mode: None,
-            attachments: None,
-            machine: None,
-            req_id: "r".into(),
-            client_request_id: "empty".into(),
-            kind: ThreadKind::User,
-            title: Some("empty".into()),
-            bot_id: None,
-            parent: None,
-            side_chat_of: None,
-            model_selection: Some(selection("codex", "gpt-6.1-terra")),
-            runtime_mode: None,
-            cwd: Some("/tmp".into()),
-            text: None,
-            mode: None,
-            workspace_strategy: None,
-            project_id: None,
-        })
+        .command(user_thread("empty", "empty", None))
         .await
         .unwrap()
         .thread_id
@@ -181,20 +158,13 @@ async fn an_empty_thread_moves_to_another_instance_and_starts_there() {
     let card = host.store().card(&id).unwrap();
     assert_eq!(card.engine.provider_instance_id.to_string(), "codex-2");
     // Its first run starts on the new instance.
-    host.command(ClientFrame::SendInput {
-        machine: None,
-        context_records: None,
-        req_id: "r".into(),
-        client_request_id: "first".into(),
-        thread_id: id.clone(),
-        text: "go".into(),
-        mode: goat2_contracts::InputMode::Followup,
-        attachments: None,
-        workspace_strategy: None,
-        expected_pool_owner: None,
-        model_override: None,
-        quoted_message: None,
-    })
+    host.command(send_input(
+        &id,
+        "r",
+        "first",
+        "go",
+        goat2_contracts::InputMode::Followup,
+    ))
     .await
     .unwrap();
     let start = Instant::now();
@@ -219,7 +189,7 @@ async fn an_empty_thread_moves_to_another_instance_and_starts_there() {
 }
 
 /// An unstarted thread cannot move to an instance that is turned off: refused now with the
-/// refusal its first start would give, and the thread keeps its instance (lane E review P3).
+/// refusal its first start would give, and the thread keeps its instance.
 #[tokio::test]
 async fn an_empty_thread_does_not_move_to_a_turned_off_instance() {
     let (host, _dir) = setup().await;
@@ -239,27 +209,7 @@ async fn an_empty_thread_does_not_move_to_a_turned_off_instance() {
     .await
     .unwrap();
     let id = host
-        .command(ClientFrame::StartThread {
-            additional_workspace_roots: None,
-            context_records: None,
-            interaction_mode: None,
-            attachments: None,
-            machine: None,
-            req_id: "r".into(),
-            client_request_id: "empty".into(),
-            kind: ThreadKind::User,
-            title: Some("empty".into()),
-            bot_id: None,
-            parent: None,
-            side_chat_of: None,
-            model_selection: Some(selection("codex", "gpt-6.1-terra")),
-            runtime_mode: None,
-            cwd: Some("/tmp".into()),
-            text: None,
-            mode: None,
-            workspace_strategy: None,
-            project_id: None,
-        })
+        .command(user_thread("empty", "empty", None))
         .await
         .unwrap()
         .thread_id
@@ -571,27 +521,7 @@ async fn a_move_with_a_model_only_another_driver_lists_is_refused() {
     )
     .await;
     let id = host
-        .command(ClientFrame::StartThread {
-            additional_workspace_roots: None,
-            context_records: None,
-            interaction_mode: None,
-            attachments: None,
-            machine: None,
-            req_id: "r".into(),
-            client_request_id: "empty".into(),
-            kind: ThreadKind::User,
-            title: Some("empty".into()),
-            bot_id: None,
-            parent: None,
-            side_chat_of: None,
-            model_selection: Some(selection("codex", "gpt-6.1-terra")),
-            runtime_mode: None,
-            cwd: Some("/tmp".into()),
-            text: None,
-            mode: None,
-            workspace_strategy: None,
-            project_id: None,
-        })
+        .command(user_thread("empty", "empty", None))
         .await
         .unwrap()
         .thread_id

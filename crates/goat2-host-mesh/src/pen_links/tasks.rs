@@ -249,6 +249,23 @@ impl Drop for ProbeReservations {
     }
 }
 
+impl PenLinks {
+    /// Clears Plane-1 unlinked and detached retained inbox entries for bound members Pen now
+    /// reports offline (and not linked/connected), upholding B-F08 on Pen offline transitions.
+    pub(super) fn clear_offline_inboxes(&self) {
+        let offline_devices: Vec<String> = {
+            let held = self.members.lock().unwrap_or_else(|p| p.into_inner());
+            held.iter()
+                .filter(|(_, m)| !m.info.online && !m.connected)
+                .filter_map(|(node_id, _)| self.bindings.device_of(node_id))
+                .collect()
+        };
+        for device_id in offline_devices {
+            self.links.hub().clear_unlinked_inbox(&device_id);
+        }
+    }
+}
+
 /// Periodically probes bound, Pen-online, unlinked peers via one-shot `/mesh/host_status` so:
 /// 1. A Summary or LRU-evicted peer whose GOAT host is down (at startup or later) flips to `GoatOff`
 ///    automatically without waiting for an explicit status query.
@@ -272,6 +289,11 @@ pub(super) async fn unlinked_probe_loop(
     };
     let mut sweep_at: Option<tokio::time::Instant> = None;
     let mut arrivals_seen = 0;
+    let mut last_observer_sweep: Option<tokio::time::Instant> = None;
+    let observer_sweep_cooldown = interval.min(Duration::from_secs(5));
+    if let Some(this) = links.upgrade() {
+        this.clear_offline_inboxes();
+    }
     loop {
         // Client-Gated Star (P0-2) with no timer (Perf-R7): periodic sweeps are armed only while
         // someone observes; an observer, a subscriber or a state change (a host hold) re-checks at once.
@@ -285,36 +307,42 @@ pub(super) async fn unlinked_probe_loop(
                 armed.then(|| sweep_at.unwrap_or_else(|| tokio::time::Instant::now() + interval));
         }
         let was_observed = sweep_at.is_some();
-        let mut new_observer = false;
-        let full_sweep = tokio::select! {
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum WakeKind {
+            Timer,
+            Targeted,
+            Subscriber,
+            Observer,
+            State,
+        }
+        let wake_kind = tokio::select! {
             () = sleep_until_armed(sweep_at), if sweep_at.is_some() => {
                 sweep_at = None;
                 #[cfg(test)]
                 if let Some(this) = links.upgrade() {
                     this.timer_wakes.fetch_add(1, Ordering::Relaxed);
                 }
-                true
+                WakeKind::Timer
             }
-            _ = wake.notified() => false,
+            _ = wake.notified() => WakeKind::Targeted,
             res = subscriber_rx.changed() => {
                 if res.is_err() {
                     return;
                 }
-                new_observer = true;
-                true
+                WakeKind::Subscriber
             }
             res = observer_rx.changed() => {
                 if res.is_err() {
                     return;
                 }
-                true
+                WakeKind::Observer
             }
-            res = state_rx.changed(), if sweep_at.is_none() => {
+            res = state_rx.changed() => {
                 if res.is_err() {
                     return;
                 }
-                // A host hold can make this host observed: sweep at once, like a new observer.
-                true
+                // Clears offline peer inboxes immediately; if unobserved, a host hold may now observe.
+                WakeKind::State
             }
         };
         let Some(links) = links.upgrade() else {
@@ -323,23 +351,50 @@ pub(super) async fn unlinked_probe_loop(
         if links.stopped.load(Ordering::SeqCst) {
             return;
         }
+        if wake_kind == WakeKind::State {
+            links.clear_offline_inboxes();
+            if was_observed {
+                continue;
+            }
+        }
+        let full_sweep = wake_kind != WakeKind::Targeted;
         // Client-Gated Star (P0-2): headless hosts with zero UI/phone subscribers and no
         // explicit interest/holds skip periodic full-mesh status probes completely.
         if full_sweep && !links.has_active_observer() {
             continue;
         }
-        // Someone new is looking: probe every machine now, also one that was waiting after failed probes.
         let arrivals = links.observer_arrivals.load(Ordering::Relaxed);
-        new_observer |= !was_observed || arrivals != arrivals_seen;
-        if full_sweep && new_observer {
+        let observer_arrived = arrivals != arrivals_seen;
+        // An observer departure while another observer stays active must NOT trigger a full sweep.
+        if wake_kind == WakeKind::Observer && was_observed && !observer_arrived {
+            continue;
+        }
+        let now = tokio::time::Instant::now();
+        let is_arrival_wake = matches!(
+            wake_kind,
+            WakeKind::Subscriber | WakeKind::Observer | WakeKind::State
+        );
+        let new_observer = !was_observed || observer_arrived || wake_kind == WakeKind::Subscriber;
+        if is_arrival_wake && new_observer {
             arrivals_seen = arrivals;
+            // Coalesce multi-subscription bursts (e.g. page load subscribing to cards + inbox +
+            // fleet feeds at once) into a single sweep instead of repeated clear_all storms.
+            if was_observed
+                && last_observer_sweep
+                    .is_some_and(|at| now.saturating_duration_since(at) < observer_sweep_cooldown)
+            {
+                continue;
+            }
+            last_observer_sweep = Some(now);
             links.probe_waits().clear_all();
+            sweep_at = None;
+        } else if full_sweep {
+            sweep_at = None;
         }
         #[cfg(test)]
         if full_sweep {
             links.probe_sweeps.fetch_add(1, Ordering::Relaxed);
         }
-        let now = tokio::time::Instant::now();
         let reservation_gen = links.next_gen();
         let targets: Vec<(String, String)> = {
             let mut active = links
@@ -514,11 +569,13 @@ pub(super) async fn member(
         }
     }
     let mut bindings_rx = weak.upgrade().map(|links| links.bindings.watch_changes());
+    let mut state_rx = weak.upgrade().map(|links| links.state_tx.subscribe());
     let mut failures = 0u32;
     let mut refused_attempts = 0u32;
     let mut last_refusal: Option<Refusal> = None;
     loop {
         enum NextWait {
+            WaitOnline,
             Dial(Duration),
             Refused {
                 delay: Duration,
@@ -540,109 +597,138 @@ pub(super) async fn member(
                 links.notify_change();
                 return;
             }
-            let probe = async {
-                let rank = links.dial_rank_for_node(&info.node_id);
-                let _slot = links.links.gate().admit(rank).await;
-                tokio::time::timeout(OPEN_MACHINE_TIMEOUT, async {
-                    let (mut socket, session_path) =
-                        dial_path_with(&links.transport, &target, PEER_CARDS_PATH)
-                            .await
-                            .ok()?;
-                    if let Some(path_watch) = session_path
-                        && let Some(seen) = path_watch.borrow().clone()
-                    {
-                        links.record_observed_path_hint(&info.node_id, &seen);
-                    }
-                    read_hello(&mut socket, &HelloCheck::default()).await.ok()
-                })
-                .await
-                .ok()
-                .flatten()
+            // Do not dial an offline unbound Pen member in a backoff loop: wait silently on
+            // `state_rx` until Pen reports `online: true` (or this incarnation ends).
+            if let Some(rx) = state_rx.as_mut() {
+                rx.borrow_and_update();
+            }
+            let online = {
+                let held = links.members.lock().unwrap_or_else(|p| p.into_inner());
+                let Some(m) = held
+                    .get(&info.node_id)
+                    .filter(|m| m.member_gen == member_gen && m.info.noise_pub == info.noise_pub)
+                else {
+                    return;
+                };
+                m.info.online
             };
-            match probe.await {
-                Some(hello) => {
-                    failures = 0;
-                    let claimed = hello.machine.node_id.clone();
-                    let (decision, changed, claimed_holder, self_device) = {
-                        let _reconcile = links
-                            .reconcile_lock
-                            .lock()
-                            .unwrap_or_else(|p| p.into_inner());
-                        let still_current = !links.stopped.load(Ordering::SeqCst)
-                            && links
-                                .members
+            if !online {
+                NextWait::WaitOnline
+            } else {
+                let probe = async {
+                    let rank = links.dial_rank_for_node(&info.node_id);
+                    let _slot = links.links.gate().admit(rank).await;
+                    tokio::time::timeout(OPEN_MACHINE_TIMEOUT, async {
+                        let (mut socket, session_path) =
+                            dial_path_with(&links.transport, &target, PEER_CARDS_PATH)
+                                .await
+                                .ok()?;
+                        if let Some(path_watch) = session_path
+                            && let Some(seen) = path_watch.borrow().clone()
+                        {
+                            links.record_observed_path_hint(&info.node_id, &seen);
+                        }
+                        read_hello(&mut socket, &HelloCheck::default()).await.ok()
+                    })
+                    .await
+                    .ok()
+                    .flatten()
+                };
+                match probe.await {
+                    Some(hello) => {
+                        failures = 0;
+                        let claimed = hello.machine.node_id.clone();
+                        let (decision, changed, claimed_holder, self_device) = {
+                            let _reconcile = links
+                                .reconcile_lock
                                 .lock()
-                                .unwrap_or_else(|p| p.into_inner())
-                                .get(&info.node_id)
-                                .is_some_and(|m| {
-                                    m.member_gen == member_gen && m.info.noise_pub == info.noise_pub
-                                });
-                        if !still_current {
-                            return;
-                        }
-                        if let Some(rx) = &mut bindings_rx {
-                            rx.borrow_and_update();
-                        }
-                        let claimed_holder = links.bindings.node_of(&claimed);
-                        let self_device = links.bindings.device_of(&info.node_id);
-                        let now =
-                            chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-                        let names = |node: &str| links.member_name(node);
-                        let (decision, changed) = decide_with_change(
-                            &links.bindings,
-                            &links.alerts,
-                            &info.node_id,
-                            &hello,
-                            &now,
-                            names,
-                            last_refusal.as_ref(),
-                        );
-                        if matches!(decision, Decision::Link(_)) {
-                            {
-                                let mut held =
-                                    links.members.lock().unwrap_or_else(|p| p.into_inner());
-                                if let Some(m) = held.get_mut(&info.node_id) {
-                                    m.last_hello = Some(hello);
-                                    m.last_seen_at = Some(now);
+                                .unwrap_or_else(|p| p.into_inner());
+                            let still_current = !links.stopped.load(Ordering::SeqCst)
+                                && links
+                                    .members
+                                    .lock()
+                                    .unwrap_or_else(|p| p.into_inner())
+                                    .get(&info.node_id)
+                                    .is_some_and(|m| {
+                                        m.member_gen == member_gen
+                                            && m.info.noise_pub == info.noise_pub
+                                    });
+                            if !still_current {
+                                return;
+                            }
+                            if let Some(rx) = &mut bindings_rx {
+                                rx.borrow_and_update();
+                            }
+                            let claimed_holder = links.bindings.node_of(&claimed);
+                            let self_device = links.bindings.device_of(&info.node_id);
+                            let now = chrono::Utc::now()
+                                .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+                            let names = |node: &str| links.member_name(node);
+                            let (decision, changed) = decide_with_change(
+                                &links.bindings,
+                                &links.alerts,
+                                &info.node_id,
+                                &hello,
+                                &now,
+                                names,
+                                last_refusal.as_ref(),
+                            );
+                            if matches!(decision, Decision::Link(_)) {
+                                {
+                                    let mut held =
+                                        links.members.lock().unwrap_or_else(|p| p.into_inner());
+                                    if let Some(m) = held.get_mut(&info.node_id) {
+                                        m.last_hello = Some(hello);
+                                        m.last_seen_at = Some(now);
+                                    }
+                                }
+                                links.reconcile_links_locked();
+                            }
+                            (decision, changed, claimed_holder, self_device)
+                        };
+                        match decision {
+                            Decision::Link(_) => {
+                                links.notify_change();
+                                links.probe_new_member(&info.node_id);
+                                return;
+                            }
+                            Decision::Refused(refusal) => {
+                                if changed {
+                                    links.notify_change();
+                                }
+                                refused_attempts = refused_attempts.saturating_add(1);
+                                last_refusal = Some(refusal.clone());
+                                NextWait::Refused {
+                                    delay: refused_retry_delay(refused_attempts),
+                                    refusal,
+                                    claimed,
+                                    claimed_holder,
+                                    self_device,
                                 }
                             }
-                            links.reconcile_links_locked();
-                        }
-                        (decision, changed, claimed_holder, self_device)
-                    };
-                    match decision {
-                        Decision::Link(_) => {
-                            links.notify_change();
-                            links.probe_new_member(&info.node_id);
-                            return;
-                        }
-                        Decision::Refused(refusal) => {
-                            if changed {
-                                links.notify_change();
-                            }
-                            refused_attempts = refused_attempts.saturating_add(1);
-                            last_refusal = Some(refusal.clone());
-                            NextWait::Refused {
-                                delay: refused_retry_delay(refused_attempts),
-                                refusal,
-                                claimed,
-                                claimed_holder,
-                                self_device,
-                            }
                         }
                     }
-                }
-                None => {
-                    failures = failures.saturating_add(1);
-                    NextWait::Dial(goat2_mesh::connect::retry_delay(
-                        f64::from(failures - 1),
-                        rand::random(),
-                        false,
-                    ))
+                    None => {
+                        failures = failures.saturating_add(1);
+                        NextWait::Dial(goat2_mesh::connect::retry_delay(
+                            f64::from(failures - 1),
+                            rand::random(),
+                            false,
+                        ))
+                    }
                 }
             }
         };
         match next_wait {
+            NextWait::WaitOnline => {
+                failures = 0;
+                let Some(rx) = state_rx.as_mut() else {
+                    return;
+                };
+                if rx.changed().await.is_err() {
+                    return;
+                }
+            }
             NextWait::Dial(sleep_for) => tokio::time::sleep(sleep_for).await,
             NextWait::Refused {
                 delay,
@@ -709,5 +795,171 @@ pub(super) async fn member(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod p1_probe_storm_tests {
+    use super::*;
+
+    const NODE_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const TS: &str = "2026-12-29T00:00:00Z";
+
+    struct CountingRefuse(Arc<AtomicU64>);
+    impl PeerTransport for CountingRefuse {
+        fn open(&self, _target: ServiceTarget) -> TransportFuture {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Err(LinkError::Refused) })
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn observer_burst_and_departure_do_not_cause_probe_storms() {
+        let opens = Arc::new(AtomicU64::new(0));
+        let bindings = Arc::new(Bindings::in_memory());
+        bindings.check_and_bind("device-a", NODE_A, TS).unwrap();
+        let pen = PenLinks::with_transport(
+            Arc::new(CountingRefuse(opens.clone())),
+            "self".into(),
+            RemoteLinks::new(),
+            bindings,
+            Arc::new(IdentityAlerts::default()),
+            None,
+        );
+        pen.sync(&[SnapshotMember {
+            node_id: NODE_A.into(),
+            noise_pub: "x".into(),
+            name: "Peer A".into(),
+            online: true,
+        }]);
+
+        let _obs1 = pen.acquire_observer();
+        // discipline-allow: test-fixed-sleep start_paused virtual clock; no real child or wall time
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(opens.load(Ordering::SeqCst), 1, "initial observer sweep");
+
+        // Rapid burst of 8 observer/subscriber arrivals + departures within 100ms must coalesce
+        // instead of clearing probe_waits and probing 8+ times in a row.
+        let mut guards = Vec::new();
+        for _ in 0..8 {
+            guards.push(pen.acquire_observer());
+            let _sub = pen.links.hub().subscribe();
+            // discipline-allow: test-fixed-sleep start_paused virtual clock; no real child or wall time
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        drop(guards);
+        // discipline-allow: test-fixed-sleep start_paused virtual clock; no real child or wall time
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let total = opens.load(Ordering::SeqCst);
+        assert!(
+            total <= 2,
+            "observer burst/departure must not storm probes: got {total} opens"
+        );
+        pen.stop();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn offline_unbound_member_does_not_dial_until_online() {
+        let opens = Arc::new(AtomicU64::new(0));
+        let pen = PenLinks::with_transport(
+            Arc::new(CountingRefuse(opens.clone())),
+            "self".into(),
+            RemoteLinks::new(),
+            Arc::new(Bindings::in_memory()),
+            Arc::new(IdentityAlerts::default()),
+            None,
+        );
+        pen.sync(&[SnapshotMember {
+            node_id: NODE_A.into(),
+            noise_pub: "x".into(),
+            name: "Offline Unbound".into(),
+            online: false,
+        }]);
+        // discipline-allow: test-fixed-sleep start_paused virtual clock; no real child or wall time
+        tokio::time::sleep(Duration::from_secs(120)).await;
+        assert_eq!(
+            opens.load(Ordering::SeqCst),
+            0,
+            "offline unbound member must not dial in a backoff loop"
+        );
+
+        // Once Pen reports it online, it wakes immediately and dials.
+        pen.sync(&[SnapshotMember {
+            node_id: NODE_A.into(),
+            noise_pub: "x".into(),
+            name: "Offline Unbound".into(),
+            online: true,
+        }]);
+        // discipline-allow: test-fixed-sleep start_paused virtual clock; no real child or wall time
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        assert!(
+            opens.load(Ordering::SeqCst) >= 1,
+            "member must dial once Pen marks it online"
+        );
+        pen.stop();
+    }
+
+    #[tokio::test]
+    async fn pen_offline_sync_clears_unlinked_and_detached_inbox_items() {
+        let bindings = Arc::new(Bindings::in_memory());
+        bindings.check_and_bind("device-a", NODE_A, TS).unwrap();
+        let remote = RemoteLinks::new();
+        let mut card: goat2_contracts::ThreadCard = serde_json::from_str(include_str!(
+            "../../../goat2-contracts/tests/fixtures/thread_card/example.json"
+        ))
+        .unwrap();
+        card.id = goat2_contracts::ThreadId::new("thr-off");
+        card.status = goat2_contracts::ThreadStatus::NeedsYou;
+        card.needs_you = Some(goat2_contracts::NeedsYou {
+            kind: goat2_contracts::RequestKind::Approval,
+            summary: "Approve".into(),
+            request_id: None,
+        });
+        card.needs_you_at = Some(TS.into());
+        card.open_asks = 1;
+        remote
+            .hub()
+            .hydrate_detached(
+                MachineRef {
+                    node_id: "device-a".into(),
+                    name: "Peer A".into(),
+                },
+                goat2_contracts::Epoch::new("ep"),
+                1,
+                vec![card.clone()],
+            )
+            .unwrap();
+        remote.hub().set_unlinked_inbox(
+            MachineRef {
+                node_id: "device-a".into(),
+                name: "Peer A".into(),
+            },
+            vec![Arc::new(card)],
+            0,
+        );
+        assert_eq!(remote.hub().inbox_snapshot().len(), 1);
+
+        let pen = PenLinks::with_transport(
+            Arc::new(CountingRefuse(Arc::new(AtomicU64::new(0)))),
+            "self".into(),
+            remote.clone(),
+            bindings,
+            Arc::new(IdentityAlerts::default()),
+            None,
+        );
+        pen.sync(&[SnapshotMember {
+            node_id: NODE_A.into(),
+            noise_pub: "x".into(),
+            name: "Peer A".into(),
+            online: false,
+        }]);
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !remote.hub().inbox_snapshot().is_empty() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("Pen offline sync must clear detached and unlinked inbox items (B-F08)");
+        pen.stop();
     }
 }

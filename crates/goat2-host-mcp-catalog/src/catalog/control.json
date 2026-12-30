@@ -240,7 +240,7 @@
     "name": "goat_provider_update",
     "summary": "Enable, name, pause or order a provider account, or set its Code Mode or Aside thread sharing.",
     "description": "Update a configured provider instance on this machine or an authorized remote Pen 2 machine: enabled, codeMode (auto | off), displayName, paused, accountOrder and, for Aside, shareActiveThreadMcp. Requires clientRequestId and settings.write authorization. Reconcile with provider.list after an uncertain outcome.",
-    "guide": "Give instanceId, clientRequestId and at least one field. paused keeps an account out of new work without signing it out. accountOrder is the whole order in which the accounts of the instance's driver are tried after its default account, and an empty list clears it. An empty displayName clears the name. The fields of one call are applied one after the other: accountOrder, displayName, paused, then enabled with codeMode and shareActiveThreadMcp. shareActiveThreadMcp is for an Aside account of this machine: while its turn runs, a full-access MCP client on the computer acts as that thread. Turning it on always asks a person, in full access too. When one fails after another was applied, the error has details.partialSideEffect and details.applied, which gives true, false or 'unknown' for each field. A machine with an older GOAT 2 still takes enabled and codeMode, and answers remote_outdated for a call with any other field without changing anything. Outside full-access, opens an inline approval card without consuming the key. Reconcile with provider.list.",
+    "guide": "Give instanceId, clientRequestId and at least one field. paused keeps an account out of new work without signing it out. accountOrder is the whole order in which the accounts of the instance's driver are tried after its default account, and an empty list clears it. An empty displayName clears the name. The fields of one call are applied one after the other: accountOrder, displayName, paused, then enabled with codeMode and shareActiveThreadMcp. shareActiveThreadMcp is on by default for an Aside account of this machine (set false to opt out): while a turn runs, only local full-access MCP calls carrying a valid goatTurn for that running turn act as that thread. Turning it on always asks a person, in full access too. When one fails after another was applied, the error has details.partialSideEffect and details.applied, which gives true, false or 'unknown' for each field. A machine with an older GOAT 2 still takes enabled and codeMode, and answers remote_outdated for a call with any other field without changing anything. Outside full-access, opens an inline approval card without consuming the key. Reconcile with provider.list.",
     "effect": "destructive",
     "capability": "settings.write",
     "idempotency": "key",
@@ -288,7 +288,7 @@
         },
         "shareActiveThreadMcp": {
           "type": "boolean",
-          "description": "Aside accounts of this machine only: whether Aside's goat2 MCP server acts as the running GOAT thread. true needs a person's approval."
+          "description": "Aside accounts of this machine only (on by default; set false to opt out): whether Aside's goat2 MCP calls carrying a valid goatTurn for a running turn act as that GOAT thread. true needs a person's approval."
         },
         "clientRequestId": {
           "type": "string",

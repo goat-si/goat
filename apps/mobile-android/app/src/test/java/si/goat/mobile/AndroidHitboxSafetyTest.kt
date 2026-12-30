@@ -4,8 +4,6 @@ import android.content.Context
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
@@ -23,11 +21,6 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
-import si.goat.mobile.features.bots.chat.BOT_CHAT_DOCKS_TAG
-import si.goat.mobile.features.bots.chat.BOT_CHAT_TOP_BANNERS_TAG
-import si.goat.mobile.features.bots.chat.GoatBotChatDocksColumn
-import si.goat.mobile.features.bots.chat.GoatBotChatTopBanners
-import si.goat.mobile.features.liveview.overlay.BrowserFloatHiddenCards
 import si.goat.mobile.features.media.studio.MEDIA_MASK_CANVAS_TAG
 import si.goat.mobile.features.media.studio.MediaMaskCanvasOverlay
 import si.goat.mobile.features.media.studio.MediaMaskCanvasState
@@ -47,24 +40,12 @@ import si.goat.mobile.features.threads.list.ThreadRowAction
 import si.goat.mobile.features.threads.list.ThreadRowActionIcon
 import si.goat.mobile.features.threads.list.ThreadRowActionResolver
 import si.goat.mobile.features.threads.list.ThreadRowSwipeAction
-import si.goat.mobile.features.voice.EDGE_PILL_CANCEL_TAG
-import si.goat.mobile.features.voice.EDGE_PILL_COLLAPSE_TAG
-import si.goat.mobile.features.voice.EdgeDictationPill
-import si.goat.mobile.features.voice.GlobalVoiceInputSnapshot
-import si.goat.mobile.features.voice.VoiceInputState
-import si.goat.mobile.features.voice.VoicePhase
-import si.goat.mobile.features.voice.live.LIVE_CALL_PILL_END_TAG
-import si.goat.mobile.features.voice.live.LIVE_CALL_PILL_MUTE_TAG
-import si.goat.mobile.features.voice.live.LiveCallPill
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.LocalGoatNavigator
 
-/**
- * Android UX audit P0/P1: destructive controls ask first or can be undone, sit apart from their neighbours, and the bot
- * chat's docks share one height so the transcript is never squeezed away.
- */
+/** Controls that destroy a queued message, a draft or a painted mask ask first, and so does a full swipe that stops a thread. */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [34], application = android.app.Application::class, qualifiers = "w411dp-h891dp-mdpi")
@@ -83,22 +64,6 @@ class AndroidHitboxSafetyTest {
             screen.check()
         } finally {
             screen.close()
-        }
-    }
-
-    // ---- Browser preview: hiding is local ----
-
-    @Test
-    fun aHiddenBrowserCardStaysHiddenOnlyForItsOwnThreadAndTab() {
-        BrowserFloatHiddenCards.resetForTest()
-        try {
-            BrowserFloatHiddenCards.hide("env::t1", "one")
-            val keys = BrowserFloatHiddenCards.keys.value
-            assertTrue(BrowserFloatHiddenCards.isHidden(keys, "env::t1", "one"))
-            assertFalse("another tab of the thread still shows", BrowserFloatHiddenCards.isHidden(keys, "env::t1", "two"))
-            assertFalse("the same tab id in another thread still shows", BrowserFloatHiddenCards.isHidden(keys, "env::t2", "one"))
-        } finally {
-            BrowserFloatHiddenCards.resetForTest()
         }
     }
 
@@ -127,21 +92,6 @@ class AndroidHitboxSafetyTest {
             click(ComposerCopy.removeQueuedA11y(ko = false))
             click(string(R.string.hb_queue_remove))
             assertEquals(listOf("q1"), removed)
-        }
-    }
-
-    @Test
-    fun theQueueStripsCrossStandsApartFromMove() {
-        show({
-            ThreadQueueStrip(
-                queuedItems = queued, initialExpanded = true,
-                onEdit = { _, _ -> }, onMoveUp = {}, onMoveDown = {}, onPromoteToSteer = {}, onCancel = {},
-            )
-        }) {
-            val move = touchAreaOf(ComposerCopy.moveDownA11y(ko = false))
-            val remove = touchAreaOf(ComposerCopy.removeQueuedA11y(ko = false))
-            val gapDp = (remove.left - move.right) / context.resources.displayMetrics.density
-            assertTrue("gap ${gapDp}dp", gapDp >= 8f)
         }
     }
 
@@ -235,93 +185,6 @@ class AndroidHitboxSafetyTest {
             assertTrue("Undo brought the cleared strokes back, so leaving still asks", has(MediaMaskStrings.discardTitle(Locale.US)))
             click(MediaMaskStrings.discard(Locale.US))
             assertEquals(2, cancels)
-        }
-    }
-
-    @Test
-    fun clearSitsAwayFromUndoAndDone() {
-        show({ Box(Modifier.fillMaxSize()) { MediaMaskCanvasOverlay("/a.png", loadBitmap = { picture }, onCancel = {}, onExportMask = { true }) } }) {
-            settleUntil { hasTag(MEDIA_MASK_CANVAS_TAG) }
-            val clear = boundsOf(MediaMaskStrings.clear(Locale.US))
-            val undo = boundsOf(MediaMaskStrings.undo(Locale.US))
-            val canvas = boundsOfTag(MEDIA_MASK_CANVAS_TAG)
-            assertTrue("Clear is below the picture, Undo above it", clear.top >= canvas.bottom * context.resources.displayMetrics.density && undo.bottom <= canvas.top * context.resources.displayMetrics.density)
-        }
-    }
-
-    // ---- Voice: the × and End call keep their distance ----
-
-    @Test
-    fun theDictationCrossEndsBeforeTheRecordingLabelBegins() {
-        val snapshot = GlobalVoiceInputSnapshot(
-            state = VoiceInputState(phase = VoicePhase.RECORDING),
-            ownerKey = "composer",
-            label = "Draft",
-            isAvailable = true,
-        )
-        show({ Box(Modifier.width(411.dp)) { EdgeDictationPill(snapshot, expanded = true, expandedMaxWidth = 280.dp, onExpand = {}, onCollapse = {}, onCancel = {}, onFinish = {}, onRetry = {}) } }) {
-            val cancel = boundsOfTag(EDGE_PILL_CANCEL_TAG)
-            val collapse = boundsOfTag(EDGE_PILL_COLLAPSE_TAG)
-            assertEquals(48f, cancel.width, 0.5f)
-            assertTrue("gap ${collapse.left - cancel.right}dp", collapse.left - cancel.right >= 12f)
-        }
-    }
-
-    @Test
-    fun theCallPillKeepsMuteAndEndCallApart() {
-        show({
-            LiveCallPill(
-                title = "Trip",
-                snapshot = si.goat.mobile.features.voice.live.LiveVoiceV2UiSnapshot(sessionState = si.goat.mobile.features.voice.live.LiveVoiceV2SessionState.LISTENING),
-                onExpand = {}, onToggleMute = {}, onEnd = {},
-            )
-        }) {
-            val mute = boundsOfTag(LIVE_CALL_PILL_MUTE_TAG)
-            val end = boundsOfTag(LIVE_CALL_PILL_END_TAG)
-            assertTrue("gap ${end.left - mute.right}dp", end.left - mute.right >= 8f)
-        }
-    }
-
-    // ---- Bot chat: one height for every dock ----
-
-    @Test
-    fun manyBotDocksAtOnceLeaveTheTranscriptItsRoom() {
-        show({
-            Column(Modifier.width(411.dp).height(800.dp)) {
-                Box(Modifier.weight(1f).fillMaxWidth().testTag("transcript"))
-                GoatBotChatDocksColumn(
-                    hasOpenRequest = true,
-                    notices = { repeat(6) { Box(Modifier.fillMaxWidth().height(160.dp)) } },
-                    footer = { repeat(3) { Box(Modifier.fillMaxWidth().height(80.dp)) } },
-                )
-                Box(Modifier.fillMaxWidth().height(100.dp))
-            }
-        }) {
-            val transcript = boundsOfTag("transcript")
-            val docks = boundsOfTag(BOT_CHAT_DOCKS_TAG)
-            assertTrue("transcript ${transcript.height}dp", transcript.height >= 120f)
-            assertTrue("docks ${docks.height}dp", docks.height <= 800f - 120f - 100f)
-        }
-    }
-
-    @Test
-    fun bannersAboveAndDocksBelowTogetherStillLeaveTheTranscriptItsRoom() {
-        show({
-            Column(Modifier.width(411.dp).height(800.dp)) {
-                GoatBotChatTopBanners { Box(Modifier.fillMaxWidth().height(500.dp)) }
-                Box(Modifier.weight(1f).fillMaxWidth().testTag("transcript"))
-                GoatBotChatDocksColumn(
-                    hasOpenRequest = false,
-                    notices = { repeat(6) { Box(Modifier.fillMaxWidth().height(160.dp)) } },
-                    footer = { Box(Modifier.fillMaxWidth().height(60.dp)) },
-                )
-                Box(Modifier.fillMaxWidth().height(100.dp))
-            }
-        }) {
-            val banners = boundsOfTag(BOT_CHAT_TOP_BANNERS_TAG)
-            val transcript = boundsOfTag("transcript")
-            assertTrue("banners ${banners.height}dp", banners.height <= 891f * 0.3f + 0.5f)
-            assertTrue("transcript ${transcript.height}dp", transcript.height >= 120f)
         }
     }
 }

@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
+import { createTestDom, installSettingsLayout } from "./test/virtualListLayout.ts";
 import { act, createElement } from "react";
 import { formatPinnedWorktreeInstructions, type FleetSnapshot, type HostSettings, type MachineRef } from "@goat2/contracts-rs";
 import worktreeAgentRulesFixture from "../../../packages/contracts-rs/test/worktreeAgentRules.fixture.json";
-import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HostClient } from "./host/client.ts";
 import { demoWorld, withWorktreeCleanup } from "./host/demoWorld.ts";
@@ -30,7 +30,7 @@ import { installCleanupPort, installStorageCleanupSettingsWrite } from "./worktr
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
-let cleanupRender: (() => void) | null = null;
+const dom = createTestDom();
 let activeClient: HostClient | null = null;
 
 async function flushUi(ticks = 6) {
@@ -49,29 +49,18 @@ class RefusingSettingsTransport implements Transport {
 
   send(frame: ClientFrame): void {
     this.received.push(frame);
-    if (frame.type === "subscribe_settings") {
-      queueMicrotask(() => {
-        for (const cb of this.frameCbs) {
-          cb({
-            type: "error",
-            subId: frame.subId,
-            code: "not_available" as never,
-            message: "Settings feed is not available on this host.",
-          });
-        }
-      });
-    } else if (frame.type === "subscribe_storage_cleanup") {
-      queueMicrotask(() => {
-        for (const cb of this.frameCbs) {
-          cb({
-            type: "error",
-            subId: frame.subId,
-            code: "not_available" as never,
-            message: "Storage cleanup is not available on this host.",
-          });
-        }
-      });
-    }
+    if (frame.type !== "subscribe_settings" && frame.type !== "subscribe_storage_cleanup") return;
+    const source = frame.type === "subscribe_settings" ? "Settings feed" : "Storage cleanup";
+    queueMicrotask(() => {
+      for (const cb of this.frameCbs) {
+        cb({
+          type: "error",
+          subId: frame.subId,
+          code: "not_available" as never,
+          message: `${source} is not available on this host.`,
+        });
+      }
+    });
   }
 
   onFrame(cb: (frame: HostFrame) => void): () => void {
@@ -124,10 +113,32 @@ async function press(button: HTMLButtonElement | undefined) {
   await flushUi();
 }
 
+function storageHost(
+  fake = new FakeHost(demoWorld(), { now: () => "2026-11-30T12:00:00.000Z" }),
+  commandTimeoutMs?: number,
+) {
+  const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "test" });
+  if (commandTimeoutMs !== undefined) client.commandTimeoutMs = commandTimeoutMs;
+  activeClient = client;
+  wireCleanupPort(client);
+  return { fake, client };
+}
+
+function storageRoot() {
+  const { host: container, root } = dom.mount();
+  return { container, root };
+}
+
+function expectUnavailable(container: HTMLDivElement) {
+  expect(container.querySelector("[data-storage-unavailable]")).not.toBeNull();
+  expect(container.textContent).toContain("Storage settings are not available on this host.");
+  expect(container.querySelector("#storage-worktrees")).toBeNull();
+  expect(container.querySelector("#storage-worktrees-location")).toBeNull();
+  expect(container.querySelectorAll('[role="switch"]')).toHaveLength(0);
+}
+
 async function renderStorageScreen(client: HostClient | null) {
-  const container = document.createElement("div");
-  document.body.appendChild(container);
-  const root = createRoot(container);
+  const { container, root } = storageRoot();
   const screen = createElement(
     V1I18n,
     null,
@@ -143,47 +154,20 @@ async function renderStorageScreen(client: HostClient | null) {
       client ? createElement(HostProvider, { value: makeHostContext(client) } as Parameters<typeof HostProvider>[0], screen) : screen,
     );
   });
-  cleanupRender = () => {
-    act(() => root.unmount());
-    container.remove();
-  };
   await flushUi();
   return container;
 }
 
 beforeEach(() => {
   setGoat2Location({ pathname: SETTINGS_STORAGE_PATH, hash: "", search: {}, state: {} });
-  if (typeof globalThis.ResizeObserver === "undefined") {
-    globalThis.ResizeObserver = class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    };
-  }
+  installSettingsLayout();
   if (typeof Element !== "undefined" && typeof Element.prototype.getAnimations !== "function") {
     Element.prototype.getAnimations = () => [];
-  }
-  if (typeof window.matchMedia !== "function") {
-    Object.defineProperty(window, "matchMedia", {
-      configurable: true,
-      writable: true,
-      value: vi.fn(() => ({
-        matches: false,
-        media: "",
-        onchange: null,
-        addEventListener: () => {},
-        removeEventListener: () => {},
-        addListener: () => {},
-        removeListener: () => {},
-        dispatchEvent: () => true,
-      })),
-    });
   }
 });
 
 afterEach(() => {
-  cleanupRender?.();
-  cleanupRender = null;
+  dom.cleanup();
   installDiskUsagePort(null);
   installStorageCleanupSettingsWrite(null);
   installCleanupPort(null);
@@ -216,34 +200,15 @@ describe("Settings › Storage (Neon W8)", () => {
       settingsSearch: { machine: "local" },
     });
 
-    expect(
-      searchSettings("Open storage settings", LIVE_SETTINGS_SEARCH_ITEMS).some(
-        (item) => item.to === SETTINGS_STORAGE_PATH,
-      ),
-    ).toBe(true);
-    expect(
-      searchSettings("worktree cleanup", LIVE_SETTINGS_SEARCH_ITEMS).some(
-        (item) => item.to === SETTINGS_STORAGE_PATH,
-      ),
-    ).toBe(true);
-    expect(
-      searchSettings("Worktree location", LIVE_SETTINGS_SEARCH_ITEMS).some(
-        (item) => item.targetId === "storage-worktrees-location",
-      ),
-    ).toBe(true);
-    expect(
-      searchSettings("Artifacts and logs", LIVE_SETTINGS_SEARCH_ITEMS).some(
-        (item) => item.targetId === "storage-artifacts",
-      ),
-    ).toBe(true);
+    const search = (query: string) => searchSettings(query, LIVE_SETTINGS_SEARCH_ITEMS);
+    expect(search("Open storage settings").some((item) => item.to === SETTINGS_STORAGE_PATH)).toBe(true);
+    expect(search("worktree cleanup").some((item) => item.to === SETTINGS_STORAGE_PATH)).toBe(true);
+    expect(search("Worktree location").some((item) => item.targetId === "storage-worktrees-location")).toBe(true);
+    expect(search("Artifacts and logs").some((item) => item.targetId === "storage-artifacts")).toBe(true);
   });
 
   it("mounts P5-U2 WorktreeSettingsSection + GOAT 1's 4 missing sections in verbatim v1 order with no duplicate Worktrees heading", async () => {
-    const fake = new FakeHost(demoWorld(), { now: () => "2026-11-30T12:00:00.000Z" });
-    const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "test" });
-    activeClient = client;
-    wireCleanupPort(client);
-
+    const { fake, client } = storageHost();
     const container = await renderStorageScreen(client);
 
     expect(container.textContent).toContain(
@@ -323,9 +288,7 @@ describe("Settings › Storage (Neon W8)", () => {
       "Cleanup runner and history are not available on this host yet.",
     );
     expect(container.querySelector("#storage-cleanup-last-run")).toBeNull();
-    const deleteNow = [...container.querySelectorAll("button")].find(
-      (btn) => btn.textContent?.trim() === "Delete now",
-    );
+    const deleteNow = buttonIn(container, "Delete now");
     expect(deleteNow).toBeDefined();
     expect(deleteNow?.disabled).toBe(true);
 
@@ -358,13 +321,9 @@ describe("Settings › Storage (Neon W8)", () => {
   });
 
   it("mounts P5-U2 WorktreeCleanupPreviewPanel inside #storage-cleanup and handles run_storage_cleanup not_available calmly", async () => {
-    const fake = new FakeHost(withWorktreeCleanup(demoWorld(), true), {
-      now: () => "2026-11-30T12:00:00.000Z",
-    });
-    const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "test" });
-    activeClient = client;
-    wireCleanupPort(client);
-
+    const { fake, client } = storageHost(
+      new FakeHost(withWorktreeCleanup(demoWorld(), true), { now: () => "2026-11-30T12:00:00.000Z" }),
+    );
     const container = await renderStorageScreen(client);
 
     const cleanupSection = container.querySelector("#storage-cleanup");
@@ -378,9 +337,7 @@ describe("Settings › Storage (Neon W8)", () => {
     expect(container.querySelector("#storage-cleanup-last-run")).not.toBeNull();
 
     // Clicking Delete now when FakeHost answers run_storage_cleanup with not_available shows calm inline status without crashing.
-    const deleteNow = [...container.querySelectorAll("button")].find(
-      (btn) => btn.textContent?.trim() === "Delete now",
-    );
+    const deleteNow = buttonIn(container, "Delete now");
     expect(deleteNow).toBeDefined();
     expect(deleteNow?.disabled).toBe(false);
 
@@ -425,10 +382,7 @@ describe("Settings › Storage (Neon W8)", () => {
       finish() { this.holding = false; for (const frame of this.held.splice(0)) super.send(frame); }
     }
     const fake = new SlowRunHost(withWorktreeCleanup(demoWorld(), true), { now: () => "2026-11-30T12:00:00.000Z" });
-    const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "test" });
-    client.commandTimeoutMs = 50; // stands in for the 15 s bound a busy host's run outlasts
-    activeClient = client;
-    wireCleanupPort(client);
+    const { client } = storageHost(fake, 50); // stands in for the 15 s bound a busy host's run outlasts
     const container = await renderStorageScreen(client);
     const button = () => [...container.querySelectorAll("button")].find((btn) => /^(Delete now|Deleting…)$/.test(btn.textContent?.trim() ?? ""));
     await press(button());
@@ -492,10 +446,7 @@ describe("Settings › Storage (Neon W8)", () => {
     }
 
     function mount(client: HostClient) {
-      const container = document.createElement("div");
-      document.body.appendChild(container);
-      const root = createRoot(container);
-      cleanupRender = () => { act(() => root.unmount()); container.remove(); };
+      const { container, root } = storageRoot();
       const show = async (selectedMachineId: string | null) => {
         await act(async () => {
           root.render(
@@ -577,7 +528,7 @@ describe("Settings › Storage (Neon W8)", () => {
       await press(buttonIn(first.container, "Delete now"));
       expect(cleanupDialog()?.textContent).toContain("Days without activity: 7 or more");
       expect(cleanupDialog()?.textContent).not.toContain("The pull request is merged");
-      cleanupRender?.();
+      dom.cleanup();
 
       const second = mount(scopedClient({ worktreeCleanup: { mode: "off" } }).client);
       await second.show(MAC_B.nodeId);
@@ -593,20 +544,13 @@ describe("Settings › Storage (Neon W8)", () => {
 
     const container = await renderStorageScreen(client);
 
-    expect(container.querySelector("[data-storage-unavailable]")).not.toBeNull();
-    expect(container.textContent).toContain("Storage settings are not available on this host.");
-    expect(container.querySelector("#storage-worktrees")).toBeNull();
-    expect(container.querySelector("#storage-worktrees-location")).toBeNull();
-    expect(container.querySelectorAll('[role="switch"]')).toHaveLength(0);
+    expectUnavailable(container);
   });
 
   it("shows GOAT 2's own Storage strings in Korean", async () => {
     setWebLocaleForTest("ko");
     await loadWebLocale("ko");
-    const fake = new FakeHost(demoWorld(), { now: () => "2026-11-30T12:00:00.000Z" });
-    const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "test" });
-    activeClient = client;
-    wireCleanupPort(client);
+    const { client } = storageHost();
 
     const container = await renderStorageScreen(client);
 
@@ -619,10 +563,7 @@ describe("Settings › Storage (Neon W8)", () => {
   });
 
   it("previews the pinned worktree agent rules the host injects, in English and Korean", async () => {
-    const fake = new FakeHost(demoWorld(), { now: () => "2026-11-30T12:00:00.000Z" });
-    const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "test" });
-    activeClient = client;
-    wireCleanupPort(client);
+    const { client } = storageHost();
     // The host's formatter (goat2-host-worktree agent_rules.rs) is tested against the same fixture.
     const fixture = worktreeAgentRulesFixture as { cases: Array<{ projectRules: string[]; expected: string }> };
     const builtInOnly = fixture.cases.find((c) => c.projectRules.length === 0);
@@ -639,8 +580,7 @@ describe("Settings › Storage (Neon W8)", () => {
     expect(section?.querySelectorAll("input, button, textarea")).toHaveLength(0);
     expect(section?.querySelector("[data-worktree-rules-remote]")).toBeNull();
 
-    cleanupRender?.();
-    cleanupRender = null;
+    dom.cleanup();
     setWebLocaleForTest("ko");
     await loadWebLocale("ko");
     const korean = await renderStorageScreen(client);
@@ -651,14 +591,8 @@ describe("Settings › Storage (Neon W8)", () => {
   });
 
   it("notes on a remote machine's Storage page that the preview shows this version's rules", async () => {
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const root = createRoot(container);
+    const { container, root } = storageRoot();
     act(() => root.render(createElement(WorktreeAgentRulesPreview, { remote: true })));
-    cleanupRender = () => {
-      act(() => root.unmount());
-      container.remove();
-    };
     expect(container.querySelector("[data-worktree-rules-remote]")?.textContent).toBe(
       "The selected machine adds the rules of the GOAT version it runs; this preview shows this version's rules.",
     );
@@ -670,18 +604,11 @@ describe("Settings › Storage (Neon W8)", () => {
   it("renders calm unavailable state when mounted without a HostProvider", async () => {
     const container = await renderStorageScreen(null);
 
-    expect(container.querySelector("[data-storage-unavailable]")).not.toBeNull();
-    expect(container.textContent).toContain("Storage settings are not available on this host.");
-    expect(container.querySelector("#storage-worktrees")).toBeNull();
-    expect(container.querySelector("#storage-worktrees-location")).toBeNull();
-    expect(container.querySelectorAll('[role="switch"]')).toHaveLength(0);
+    expectUnavailable(container);
   });
 
   it("surfaces inline error from P5-U2 WorktreeSettingsSection without crashing when update_settings answers not_available", async () => {
-    const fake = new FakeHost(demoWorld(), { now: () => "2026-11-30T12:00:00.000Z" });
-    const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "test" });
-    activeClient = client;
-    wireCleanupPort(client);
+    const { client } = storageHost();
 
     const container = await renderStorageScreen(client);
 
@@ -713,10 +640,7 @@ describe("Settings › Storage (Neon W8)", () => {
   });
 
   it("mounts P5-U2 live DiskUsageSection without duplicating Disk usage when host_status.disk is reported", async () => {
-    const fake = new FakeHost(demoWorld(), { now: () => "2026-11-30T12:00:00.000Z" });
-    const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "test" });
-    activeClient = client;
-    wireCleanupPort(client);
+    const { client } = storageHost();
     installDiskUsagePort({
       watch: (cb) => {
         cb({

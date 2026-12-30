@@ -421,9 +421,7 @@ pub fn held(host: &Host) -> Option<HeldBrain> {
 
 /// Milliseconds since the Unix epoch (the record's clock is the leaders' clocks).
 pub fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as u64)
+    goat2_host_kit::primitives::now_ms()
 }
 
 /// One keeper tick at `now_ms`: renews, takes over or asks back as [`route_main_request`] says,

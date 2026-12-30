@@ -1,7 +1,4 @@
-//! Seatbelt rules for credential files that are known by name only.
-//!
-//! The kernel compares the names when the program opens a file. So nothing has to be listed to make the profile,
-//! and a file that is made or renamed after the launch is covered as well.
+//! Seatbelt matches names at open time, covering new and renamed credentials without enumeration.
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -25,8 +22,7 @@ fn any_of<'a>(names: impl IntoIterator<Item = &'a str>) -> Result<String, Sandbo
     Ok(names.into_iter().collect::<Vec<_>>().join("|"))
 }
 
-/// The names [crate::is_sensitive_credential_file_name] answers yes to, as three conditions: the profile reader
-/// takes no string of 1024 bytes or more.
+/// Split [crate::is_sensitive_credential_file_name] patterns into strings shorter than 1024 bytes.
 fn name_condition() -> Result<String, SandboxError> {
     // An entry with a folder in it is a fixed place and has its own rule.
     let (ends, whole): (Vec<&str>, Vec<&str>) = UNIX_CREDENTIAL_FILES
@@ -58,8 +54,7 @@ fn seen_as(path: &str, canonical: &str) -> Vec<String> {
         .collect()
 }
 
-/// Deny rules for the credential names in each of `homes` and at any depth of its content folders. They must
-/// follow every allow rule, since the last matching rule decides.
+/// Deny matching names in homes and throughout content trees last to override all grants.
 pub(super) fn credential_name_rules(homes: &[String]) -> Result<String, SandboxError> {
     let name = name_condition()?;
     let content = any_of(USER_CONTENT_FOLDERS)?;

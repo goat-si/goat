@@ -21,8 +21,8 @@ import {
   makeLongThreadHostDouble,
   type LiveStreamingStep,
 } from '~/perf/testing/longThreadFixture.ts';
-import { delta, quiet, rendererMetrics, until } from './ownerLoadProbe'
-import { frames, longTaskRecorder, startProfile } from './mainThreadProbe'
+import { delta, quiet, rendererMetrics, until } from '../test/ownerLoadProbe'
+import { frames, longTaskRecorder, startProfile } from '../test/mainThreadProbe'
 import { rememberTimelinePosition } from '../components/chat/timelineScrollAnchoring'
 import { scopedThreadKey, scopeThreadRef } from '@goat2/client/scoped-refs'
 import { ThreadId } from '@goat2/contracts'

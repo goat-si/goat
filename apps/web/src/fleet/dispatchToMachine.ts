@@ -1,6 +1,4 @@
-// Shared first-dispatch helper: target a newly linked or chosen machine in New Chat,
-// wake an idle Pen 2 peer seamlessly (#5517 Bug 3), open New Chat, focus the composer,
-// and surface a one-shot highlight + screen-reader confirmation on the Run-on control.
+import { subscribeToSet } from "../lib/subscribeToSet.ts";
 import { useSyncExternalStore } from "react";
 import type { MachineRef, Project as WireProject } from "@goat2/contracts-rs";
 import type { HostClient } from "../host/client.ts";
@@ -46,12 +44,7 @@ export function clearMachineDispatchHighlight(): void {
   emitHighlight();
 }
 
-function subscribeHighlight(listener: () => void): () => void {
-  highlightListeners.add(listener);
-  return () => {
-    highlightListeners.delete(listener);
-  };
-}
+const subscribeHighlight = subscribeToSet(highlightListeners);
 
 function readHighlight(): MachineDispatchHighlight | null {
   return highlight;
@@ -68,11 +61,6 @@ export interface DispatchToMachineOptions {
   readonly onBeforeOpen?: () => void;
 }
 
-/**
- * One-click handoff to start a thread on `machine` (optionally inside `project`):
- * dials an idle peer if a client is supplied, updates New Chat draft + Recent list,
- * arms the one-shot Run-on confirmation ring, opens New Chat, and focuses the composer.
- */
 export function dispatchToMachine(machine: MachineRef, options?: DispatchToMachineOptions): void {
   if (options?.client?.openMachine) {
     void options.client.openMachine(machine);

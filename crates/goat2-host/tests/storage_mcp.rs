@@ -18,10 +18,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use goat2_contracts::{
-    ApprovalDecision, ClientFrame, LogEvent, MachineRef, ModelSelection, ProviderProbeResult,
-    RequestKind, RequestOpened, RequestOrigin, RequestOutcome, RuntimeMode, ServerProviderAuth,
-    ServerProviderAuthStatus, ServerProviderModel, ServerProviderState, ThreadId, ThreadKind,
-    TurnItemBody,
+    ApprovalDecision, ClientFrame, LogEvent, MachineRef, ProviderProbeResult, RequestKind,
+    RequestOpened, RequestOrigin, RequestOutcome, RuntimeMode, ServerProviderAuth,
+    ServerProviderAuthStatus, ServerProviderModel, ServerProviderState, ThreadId, TurnItemBody,
 };
 use goat2_host::api::{McpHost, WsHost};
 use goat2_host::core::{Host, HostOptions};
@@ -34,6 +33,10 @@ use goat2_host::store::LaneAStore;
 use goat2_host_diagnostics::test_support::seed_data_dir;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
+
+#[path = "support/start_thread.rs"]
+mod start_thread;
+use start_thread::start_thread;
 
 const ROTATED: &str = "rotated_logs:logs/stalls.ndjson.old";
 
@@ -154,31 +157,11 @@ impl Env {
     async fn thread(&self, key: &str, mode: RuntimeMode) -> (ThreadId, String) {
         let resp = self
             .host
-            .command(ClientFrame::StartThread {
-                additional_workspace_roots: None,
-                context_records: None,
-                interaction_mode: None,
-                attachments: None,
-                machine: None,
-                req_id: key.into(),
-                client_request_id: format!("start-{key}"),
-                kind: ThreadKind::User,
-                title: Some(format!("thread-{key}")),
-                bot_id: None,
-                parent: None,
-                side_chat_of: None,
-                model_selection: Some(ModelSelection {
-                    instance_id: "codex".into(),
-                    model: "gpt-6-astra".into(),
-                    options: None,
-                }),
-                runtime_mode: Some(mode),
-                cwd: Some(self.workspace_dir.display().to_string()),
-                text: Some("boot".into()),
-                mode: None,
-                workspace_strategy: None,
-                project_id: None,
-            })
+            .command(start_thread(&format!("start-{key}"), json!({
+                "title": format!("thread-{key}"), "cwd": self.workspace_dir.display().to_string(),
+                "modelSelection": {"instanceId": "codex", "model": "gpt-6-astra"},
+                "runtimeMode": mode, "text": "boot"
+            })))
             .await
             .unwrap();
         let tid = resp.thread_id.expect("threadId");

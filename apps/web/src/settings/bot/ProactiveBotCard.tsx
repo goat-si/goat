@@ -137,7 +137,6 @@ export function ProactiveBotCard({ editable }: ProactiveBotCardProps): ReactNode
 
   const effectiveStatus = status ?? liveStatus ?? null;
   const locked = !editable || saving || !loaded;
-  // Off means off: everything under the master switch is disabled, not only dimmed.
   const disabled = locked || !settings.enabled;
   // Native fields keep their full ink when disabled, so they are dimmed like the buttons beside them.
   const inputStyle = { ...compactInputStyle, opacity: disabled ? 0.5 : 1 };
@@ -146,7 +145,6 @@ export function ProactiveBotCard({ editable }: ProactiveBotCardProps): ReactNode
     settings.pausedUntilMs !== undefined && settings.pausedUntilMs > nowMs;
   const isPaused = settings.paused || isPausedUntil;
 
-  /** Whether the change was saved. */
   const commitSettings = async (change: ProactiveSettingsChange): Promise<boolean> => {
     if (locked) return false;
     setSaving(true);

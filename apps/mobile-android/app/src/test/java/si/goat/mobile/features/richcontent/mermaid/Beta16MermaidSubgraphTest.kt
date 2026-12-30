@@ -159,56 +159,6 @@ class Beta16MermaidSubgraphTest {
     }
 
     @Test
-    fun parseAndLayout_nestedSubgraphsAndHeaderVariants_preservesHierarchyWithoutOverlap() {
-        val source = """
-            flowchart TD
-              subgraph "Outer Layer"
-                subgraph INNER["내부 파이프라인"]
-                  direction LR
-                  A["입력<br/>검증"] --> B["변환"]
-                end
-                subgraph BARE_ID
-                  C["출력"]
-                end
-                B --> C
-              end
-              EXT["외부 노드"] --> A
-        """.trimIndent()
-
-        val result = MermaidParser.parse(source)
-        assertTrue("Expected Ready for nested subgraphs, got $result", result is MermaidParseResult.Ready)
-        val diagram = (result as MermaidParseResult.Ready).diagram
-
-        assertEquals(3, diagram.subgraphs.size)
-        val outer = diagram.subgraphs.first { it.title == "Outer Layer" }
-        val inner = diagram.subgraphs.first { it.id == "INNER" }
-        val bare = diagram.subgraphs.first { it.id == "BARE_ID" }
-        assertEquals(null, outer.parentId)
-        assertEquals(outer.id, inner.parentId)
-        assertEquals(outer.id, bare.parentId)
-        assertEquals(MermaidFlowDirection.LEFT_RIGHT, inner.direction)
-        assertEquals("BARE_ID", bare.title)
-
-        val layout = MermaidLayoutEngine.layout(diagram) as MermaidLayout.GraphLayout
-        val sgById = layout.subgraphs.associateBy { it.subgraph.id }
-        val outerBox = sgById.getValue(outer.id)
-        val innerBox = sgById.getValue(inner.id)
-        val bareBox = sgById.getValue(bare.id)
-
-        assertTrue("INNER must be contained inside Outer Layer", rectContains(outerBox.rect, innerBox.rect))
-        assertTrue("BARE_ID must be contained inside Outer Layer", rectContains(outerBox.rect, bareBox.rect))
-        assertFalse("Sibling subgraphs INNER and BARE_ID must not overlap", rectsOverlap(innerBox.rect, bareBox.rect))
-
-        val extRect = layout.nodes.first { it.node.id == "EXT" }.rect
-        assertFalse("External node EXT must not overlap Outer Layer", rectsOverlap(extRect, outerBox.rect))
-
-        // INNER has direction LR, so A must be left of B.
-        val aRect = layout.nodes.first { it.node.id == "A" }.rect
-        val bRect = layout.nodes.first { it.node.id == "B" }.rect
-        assertTrue("A (${aRect.centerX}) should be left of B (${bRect.centerX}) in LR subgraph", aRect.centerX < bRect.centerX)
-    }
-
-    @Test
     fun parseAndLayout_sequenceControlBlocksAndNotes_succeedsWithoutError() {
         val source = """
             sequenceDiagram

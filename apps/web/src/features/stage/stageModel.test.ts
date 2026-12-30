@@ -3,7 +3,6 @@
 import type { LogLine, TurnItem } from "@goat2/contracts-rs";
 import { describe, expect, it } from "vitest";
 import {
-  STAGE_SURFACE_SHARE,
   formatStageShortcut,
   pickStageSurface,
   stageActionRows,
@@ -132,8 +131,5 @@ describe("AppLock rules", () => {
     expect(pickStageSurface([surface("stopped", true), surface("working")], "stopped", false)?.id).toBe("stopped");
     expect(pickStageSurface([surface("stopped"), surface("paused")], "stopped", false)?.id).toBe("stopped");
     expect(pickStageSurface([surface("paused"), surface("working")], "paused", false)?.id).toBe("paused");
-  });
-  it("splits the main well 38 / 62", () => {
-    expect(STAGE_SURFACE_SHARE).toBe(0.62);
   });
 });

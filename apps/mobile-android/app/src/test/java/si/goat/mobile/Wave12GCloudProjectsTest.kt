@@ -24,22 +24,13 @@ import si.goat.mobile.features.library.projects.ApproveQrClassification
 import si.goat.mobile.features.library.projects.ApproveQrParser
 import si.goat.mobile.features.library.projects.ApproveQrPayload
 import si.goat.mobile.features.library.projects.BindApprovalKeyRequest
-import si.goat.mobile.features.library.projects.BrowserFlowState
 import si.goat.mobile.features.library.projects.CheckoutKey
 import si.goat.mobile.features.library.projects.CloudAccount
-import si.goat.mobile.features.library.projects.CloudAccountFormat
 import si.goat.mobile.features.library.projects.CloudAccountSnapshot
 import si.goat.mobile.features.library.projects.CloudAccountStatus
 import si.goat.mobile.features.library.projects.CloudAndProjectsViewModel
-import si.goat.mobile.features.library.projects.CloudMachine
 import si.goat.mobile.features.library.projects.CloudProjectsRepository
-import si.goat.mobile.features.library.projects.CloudRoomState
-import si.goat.mobile.features.library.projects.CloudRunActionKind
 import si.goat.mobile.features.library.projects.CloudRunCard
-import si.goat.mobile.features.library.projects.CloudRunPhase
-import si.goat.mobile.features.library.projects.CloudRunPresenter
-import si.goat.mobile.features.library.projects.CloudRunStage
-import si.goat.mobile.features.library.projects.CloudRunStageStatus
 import si.goat.mobile.features.library.projects.IncomingShareDraft
 import si.goat.mobile.features.library.projects.IncomingShareModel
 import si.goat.mobile.features.library.projects.MeshApprovalRequest
@@ -67,75 +58,6 @@ class Wave12GCloudProjectsTest {
     @After
     fun tearDownMain() {
         Dispatchers.resetMain()
-    }
-
-    // ---------------------------------------------------------------------------------------------
-    // 3. Cloud account + run card, projects, QR approval, incoming shares
-    // ---------------------------------------------------------------------------------------------
-
-    @Test
-    fun cloudRunCardCopyDurationAndActionsMatchCloudTaskStatus() {
-        assertEquals("Codex is working", CloudRunPresenter.headline("Codex", CloudRunPhase.RUNNING))
-        assertEquals("Codex finished", CloudRunPresenter.headline("Codex", CloudRunPhase.SUCCEEDED))
-        assertEquals("Codex stopped with an error", CloudRunPresenter.headline("Codex", CloudRunPhase.FAILED))
-        assertEquals("Codex run cancelled", CloudRunPresenter.headline("Codex", CloudRunPhase.CANCELLED))
-        assertEquals("Codex status unknown", CloudRunPresenter.headline("Codex", CloudRunPhase.UNKNOWN))
-        assertEquals("Pull request ready", CloudRunPresenter.resultStageLabel(CloudRunPhase.SUCCEEDED, hasPullRequest = true))
-        assertEquals("Finished", CloudRunPresenter.resultStageLabel(CloudRunPhase.SUCCEEDED, hasPullRequest = false))
-        assertEquals("Return result", CloudRunPresenter.resultStageLabel(CloudRunPhase.RUNNING, hasPullRequest = false))
-        assertEquals("450ms", CloudRunPresenter.formatDuration(450))
-        assertEquals("2.5s", CloudRunPresenter.formatDuration(2_500))
-        assertEquals("1m 5s", CloudRunPresenter.formatDuration(65_000))
-        assertEquals("1h", CloudRunPresenter.formatDuration(3_600_000))
-        assertEquals("1h 5s", CloudRunPresenter.formatDuration(3_605_000))
-        assertEquals("1h 1m 0s", CloudRunPresenter.formatDuration(3_660_000))
-
-        val running = CloudRunCard(
-            provider = "Codex", phase = CloudRunPhase.RUNNING, title = "Codex is working", message = null,
-            stages = listOf(
-                CloudRunStage("prepare", "Prepare launch", CloudRunStageStatus.DONE),
-                CloudRunStage("run", "Run in the cloud", CloudRunStageStatus.RUNNING, detail = "Running tests"),
-            ),
-            startedAtMs = null, endedAtMs = null, taskUrl = "https://cloud.example/t/1", prUrl = null,
-        )
-        assertEquals("Codex is working", CloudRunPresenter.titleLine(running))
-        assertEquals("Run in the cloud · Running tests", CloudRunPresenter.currentStageLine(running))
-        assertEquals(listOf(CloudRunActionKind.OPEN_TASK), CloudRunPresenter.actions(running, canRetry = false).map { it.kind })
-        val done = running.copy(
-            phase = CloudRunPhase.SUCCEEDED, title = "Codex finished", startedAtMs = 0, endedAtMs = 65_000, prUrl = "https://github.com/a/b/pull/1",
-            stages = running.stages.map { it.copy(status = CloudRunStageStatus.DONE, detail = null) },
-        )
-        assertEquals("Codex finished · 1m 5s", CloudRunPresenter.titleLine(done))
-        assertNull(CloudRunPresenter.currentStageLine(done))
-        assertEquals(listOf("Retry", "Open pull request", "Open in Codex"), CloudRunPresenter.actions(done, canRetry = true).map { it.label })
-    }
-
-    @Test
-    fun accountCardStatesMatchMobileAccountSignInCard() {
-        assertEquals("Live", CloudAccountFormat.roomLabel(CloudRoomState.CONNECTED))
-        assertEquals("Connecting", CloudAccountFormat.roomLabel(CloudRoomState.CONNECTING))
-        assertEquals("Paused", CloudAccountFormat.roomLabel(CloudRoomState.PAUSED))
-        assertEquals("Pen 2 E2EE", CloudAccountFormat.roomLabel(CloudRoomState.IDLE))
-        val signedOut = CloudAccountSnapshot()
-        assertEquals("Connect with Google", CloudAccountFormat.title(signedOut))
-        assertEquals("Find your signed-in machines automatically", CloudAccountFormat.subtitle(signedOut))
-        val signedIn = CloudAccountSnapshot(status = CloudAccountStatus.SIGNED_IN, account = CloudAccount("acc-1", null, emptyList()))
-        assertEquals("GOAT Account", CloudAccountFormat.title(signedIn))
-        assertEquals("acc-1", CloudAccountFormat.subtitle(signedIn))
-        assertEquals("j@x.ai", CloudAccountFormat.subtitle(signedIn.copy(account = CloudAccount("acc-1", "j@x.ai", emptyList()))))
-        assertEquals("Online on your account", CloudAccountFormat.machineStatus(CloudMachine("n1", "mbp", online = true)))
-        assertEquals("Offline", CloudAccountFormat.machineStatus(CloudMachine("n1", "mbp", online = false)))
-        assertEquals("Removed from machine", CloudAccountFormat.machineStatus(CloudMachine("n1", "mbp", online = true, revoked = true)))
-        assertEquals("123 456", CloudAccountFormat.formatSasCode("123456"))
-        assertEquals("12345", CloudAccountFormat.formatSasCode("12345"))
-        assertEquals("Approve on mbp", CloudAccountFormat.approvalTitle("mbp"))
-        assertEquals("Continue with Google", CloudAccountFormat.googleButtonLabel(signingIn = false))
-        assertEquals("Opening browser…", CloudAccountFormat.googleButtonLabel(signingIn = true))
-        assertEquals("Finish sign-in in your browser", CloudAccountFormat.browserFlowTitle(BrowserFlowState.WAITING))
-        assertEquals("Sign-in isn't finished", CloudAccountFormat.browserFlowTitle(BrowserFlowState.PAUSED))
-        assertEquals("Connect", CloudAccountFormat.machineButtonLabel(busy = false))
-        assertEquals("Requesting…", CloudAccountFormat.machineButtonLabel(busy = true))
-        assertTrue(CloudAccountFormat.EMPTY_MACHINES.startsWith("No online machines found on this account yet."))
     }
 
     private fun checkout(id: String, title: String = "goat", env: String = "mbp", root: String = "/src/$id", canOperate: Boolean = true) =

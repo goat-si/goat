@@ -1,7 +1,5 @@
 import { useLatestRef } from "../lib/useLatest.ts";
-// Machine-scoped HostSettings read/write helpers for GOAT 2 settings screens (P1 machine-scoped settings).
-// Handles single-local, single-remote (online/offline/removed), and "All environments" fan-out writes with
-// GOAT 1's partial-failure toast copy (useScopedSettings.ts:147-156 @916b5ccc1b2).
+// Partial failures across machines use GOAT 1's toast copy (useScopedSettings.ts:147-156 @916b5ccc1b2).
 import { useEffect, useState, type Dispatch, type SetStateAction } from "react";
 import type { HostSettings, HostSettingsReadIssue, MachineRef } from "@goat2/contracts-rs";
 import type { HostClient } from "../host/client.ts";
@@ -15,8 +13,7 @@ import { useWebLocale } from "../i18n/index.ts";
 import { localizeSettingsText } from "./settingsTextLocalizer.ts";
 import { emitSettingsScopeToast, type SettingsScopeToastFn } from "./settingsScopeToast.ts";
 
-// HostSettings::default() and the default text model live in @goat2/client (P3-1), shared with the phone. They are
-// re-exported here so settings screens and tests keep one import, and a new host field reaches web defaults with it.
+// Share host defaults with the phone so new settings reach both clients.
 export { DEFAULT_HOST_SETTINGS, DEFAULT_TEXT_GENERATION_MODEL_SELECTION } from "@goat2/client";
 
 export type ScopedSettingsFeedStatus = "loading" | "live" | "unavailable";
@@ -96,7 +93,6 @@ export async function saveScopedHostSettings(
   patch: HostSettingsUpdatePatch,
   notifyToast: SettingsScopeToastFn = emitSettingsScopeToast,
 ): Promise<ScopedHostSettingsSaveOutcome> {
-  // No provider mounted: act on the local connected host.
   if (!scopeCtx) {
     const result = await sendSettingsUpdate(client, patch);
     return result.ok ? { ok: true } : singleFailure(result.error, "Could not save this setting on the host.");
@@ -131,7 +127,6 @@ export async function saveScopedHostSettings(
   if (patch.defaultExecutionMachine !== undefined) {
     return { ok: false, error: localizeSettingsText("Choose one machine to change its default machine.") };
   }
-  // "All environments": fan out across every online machine (local without `machine`, remotes with `machine`).
   const targets = scope.onlineMachines;
   if (targets.length === 0) {
     const message = localizeSettingsText("Connect an environment to change its settings.");
@@ -190,9 +185,7 @@ export interface UseScopedHostSettingsFeedOptions {
   readonly localOnly?: boolean;
   /** Runs when the active client or target machine scope changes (before subscribing). */
   readonly onReset?: (client: HostClient | null) => void;
-  /** Runs whenever a live host settings frame arrives for the active scope. */
   readonly onLiveFrame?: (settings: HostSettings, client: HostClient) => void;
-  /** Runs when the active scope's settings subscription is refused. */
   readonly onRefused?: () => void;
 }
 
@@ -217,13 +210,8 @@ export interface ScopedHostSettingsFeedState {
   readonly savePatch: (patch: HostSettingsUpdatePatch) => Promise<ScopedHostSettingsSaveOutcome>;
 }
 
-/**
- * Subscribes to HostSettings for the active settings machine scope:
- * - Local or "All environments": watches the connected host's local settings feed (representative display).
- * - Single online remote machine: watches `client.watchMachineSettings(remoteMachine)` (capability-gated).
- * - Pending capability/fleet transition for an explicit remote selection: stays `"loading"` (never reads local).
- * - Offline or removed machine: reports `"unavailable"` with a plain reason and never falls back to local values.
- */
+/** Local settings represent “All environments”. An explicit remote scope never falls back to local
+ * values. Wait for capabilities and fleet resolution, then watch the remote or report it unavailable. */
 export function useScopedHostSettingsFeed(
   options?: UseScopedHostSettingsFeedOptions,
 ): ScopedHostSettingsFeedState {
@@ -387,7 +375,6 @@ export function useScopedHostSettingsFeed(
       };
     }
 
-    // Local machine or "All environments" representative feed: watch local HostClient.watchSettings.
     let refused = false;
     let latest: HostSettings | null = null;
     let inWatchInit = true;

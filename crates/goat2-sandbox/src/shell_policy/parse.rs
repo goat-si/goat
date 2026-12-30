@@ -1,9 +1,5 @@
-//! A strict parser for the part of the shell language every POSIX-like shell reads the same way.
-//!
-//! It finds each command a script starts, wherever it stands: in lists, pipes, groups, conditions, loops,
-//! substitutions and here-documents. It never guesses. What it does not know, or what bash, dash and zsh read
-//! differently, ends the parse with [Unreadable], and the caller treats the script as one it cannot judge.
-//! Every byte is looked at a bounded number of times.
+//! Parse common POSIX shell syntax, including substitutions and here-documents, with bounded work
+//! per byte. Unsupported syntax or disagreement between Bash, dash and zsh yields [Unreadable].
 
 mod words;
 
@@ -20,8 +16,7 @@ pub struct Unreadable(pub &'static str);
 
 type Read<T> = Result<T, Unreadable>;
 
-/// One word. "text" is what the shell passes on when "fixed" is true. Otherwise the word has a part that only
-/// the running shell knows, such as a variable or a file pattern, and "text" holds the rest of it.
+/// `text` holds the complete word when `fixed`, otherwise only the known portions.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Word {
     pub text: String,
@@ -617,8 +612,7 @@ impl Parser<'_> {
         Ok(true)
     }
 
-    /// The end mark of a here-document. Shells differ in how they read unusual ones, so it is a plain name, quoted as a
-    /// whole or not at all.
+    /// Require a plain delimiter, wholly quoted or unquoted, so shells agree.
     fn end_mark(&mut self, strip_tabs: bool) -> Read<Document> {
         let odd = Unreadable("the end mark of a here-document");
         let quote = self.peek().filter(|b| matches!(b, b'\'' | b'"'));

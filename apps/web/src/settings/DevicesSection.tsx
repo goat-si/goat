@@ -204,7 +204,6 @@ export function DevicesSection({ unavailable }: { readonly unavailable: ReactNod
   const [note, setNote] = useState<string | null>(null);
   // A clock only while a QR is shown (its countdown); the list's "Last seen" reads the time of the last render.
   const now = useSyncExternalStore(invite === null ? noSubscribe : everySecond, invite === null ? noTime : thisSecond);
-  // The phone that scanned this QR is waiting (or done): the QR has served its purpose.
   const scanned = invite !== null && (feed.pairings.some((p) => p.inviteId === invite.inviteId) || feed.ended.some((e) => e.inviteId === invite.inviteId));
   const left = invite === null ? null : remaining(invite.expiresAt, now);
   // The host said this QR's invite stopped pairing, or the QR was made before the connection the feed is on now.

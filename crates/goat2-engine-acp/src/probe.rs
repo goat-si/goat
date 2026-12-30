@@ -645,7 +645,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         use std::sync::Arc;
 
-        use goat2_contracts::{ProviderInstanceId, ServerProviderState, UsageWindowKind};
+        use goat2_contracts::{ProviderInstanceId, ServerProviderState};
         use goat2_engine_api::{ProbeOptions, ProbeUsageUpdate, ProviderTarget};
 
         let dir = tempfile::tempdir().unwrap();
@@ -734,16 +734,7 @@ done
         };
         assert_eq!(snap.provider_instance_id, ProviderInstanceId::new("aside"));
         assert_eq!(snap.status, None);
-        assert_eq!(snap.windows.len(), 1);
-        assert_eq!(snap.windows[0].id, "weekly");
-        assert_eq!(snap.windows[0].kind, UsageWindowKind::Weekly);
-        assert_eq!(snap.windows[0].label, "Pro Trial · Weekly");
-        assert_eq!(snap.windows[0].used_percent, 37.0);
-        assert_eq!(
-            snap.windows[0].resets_at.as_deref(),
-            Some("2026-12-30T00:00:00.000Z")
-        );
-        assert_eq!(snap.windows[0].window_duration_mins, Some(7 * 24 * 60));
+        assert!(snap.windows.is_empty());
         let credits = snap.credits.as_deref().expect("add-on credits snapshot");
         assert!(credits.has_credits);
         assert!(!credits.unlimited);

@@ -331,13 +331,10 @@ async fn an_acp_parents_thoughts_are_not_its_answer_in_progress() {
         assert!(t.fake.emit(&main, event));
     }
     // A later item: once its line is published the actor has taken the thought's delta.
-    assert!(t.fake.emit(
+    assert!(t.emit_item(
         &main,
-        EngineEvent::ItemCompleted {
-            turn_id: turn_id.clone(),
-            item: Box::new(assistant_item(&main, &ItemId::new("marker"), &turn_id, "")),
-            locator: None
-        }
+        &turn_id,
+        assistant_item(&main, &ItemId::new("marker"), &turn_id, "")
     ));
     line(&mut main_log, "item.completed").await;
 
@@ -427,14 +424,7 @@ async fn side_conversation_reads_live_messages_but_logs_the_typed_input() {
         ],
         explanation: None,
     };
-    assert!(t.fake.emit(
-        &main,
-        EngineEvent::ItemCompleted {
-            turn_id: turn_id.clone(),
-            item: Box::new(plan),
-            locator: None
-        }
-    ));
+    assert!(t.emit_item(&main, &turn_id, plan));
     line(&mut main_log, "item.completed").await;
     let pending = send(
         &t,
@@ -591,13 +581,10 @@ async fn a_live_answer_reusing_an_earlier_runs_item_id_is_still_quoted() {
     send(&t, &main, "main-1", "First request", InputMode::Followup).await;
     line(&mut main_log, "input.delivered").await;
     let turn_id = t.fake.active_turn(&main).unwrap();
-    assert!(t.fake.emit(
+    assert!(t.emit_item(
         &main,
-        EngineEvent::ItemCompleted {
-            turn_id: turn_id.clone(),
-            item: Box::new(assistant_item(&main, &reused, &turn_id, "FIRST ANSWER")),
-            locator: None
-        }
+        &turn_id,
+        assistant_item(&main, &reused, &turn_id, "FIRST ANSWER")
     ));
     assert!(t.fake.emit(
         &main,
@@ -618,13 +605,10 @@ async fn a_live_answer_reusing_an_earlier_runs_item_id_is_still_quoted() {
         "SECOND ANSWER",
     ));
     // A later item: once its line is published the actor has taken the delta.
-    assert!(t.fake.emit(
+    assert!(t.emit_item(
         &main,
-        EngineEvent::ItemCompleted {
-            turn_id: turn_id.clone(),
-            item: Box::new(assistant_item(&main, &ItemId::new("marker"), &turn_id, "")),
-            locator: None
-        }
+        &turn_id,
+        assistant_item(&main, &ItemId::new("marker"), &turn_id, "")
     ));
     line(&mut main_log, "item.completed").await;
 

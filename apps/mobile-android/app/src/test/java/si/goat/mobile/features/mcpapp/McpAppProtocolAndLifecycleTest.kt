@@ -1,7 +1,5 @@
 package si.goat.mobile.features.mcpapp
 
-import android.content.Context
-import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -35,13 +33,10 @@ import si.goat.mobile.features.devtools.mcpapp.MCP_APP_MAX_HEIGHT_DP
 import si.goat.mobile.features.devtools.mcpapp.MCP_APP_MIN_HEIGHT_DP
 import si.goat.mobile.features.devtools.mcpapp.McpAppDisplayMode
 import si.goat.mobile.features.devtools.mcpapp.McpAppFullscreenExitCoordinator
-import si.goat.mobile.features.devtools.mcpapp.McpAppInlineHeightCache
 import si.goat.mobile.features.devtools.mcpapp.McpAppInlinePresentationController
 import si.goat.mobile.features.devtools.mcpapp.McpAppProtocolHandler
-import si.goat.mobile.features.devtools.mcpapp.ResourcesMcpAppStrings
 import si.goat.mobile.features.devtools.mcpapp.clampMcpAppHeight
 import si.goat.mobile.features.devtools.mcpapp.mcpAppInlineHeight
-import si.goat.mobile.features.devtools.mcpapp.mcpAppOpenFullscreenText
 import si.goat.mobile.features.devtools.mcpapp.resolveMcpAppForFullscreen
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -58,7 +53,6 @@ class McpAppProtocolAndLifecycleTest {
     fun drainMainLooper() {
         org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(16))
     }
-
 
     private class FakeMcpAppHost(
         private val forkParentMap: Map<String, String> = emptyMap(),
@@ -509,18 +503,5 @@ class McpAppProtocolAndLifecycleTest {
         assertFalse(controller.isHostFocused)
         assertFalse(controller.tryEnterFullscreen(awaitingUser = false, userActivated = true))
         assertFalse(controller.presentedFullscreen)
-    }
-
-    @Test
-    fun inlineHeightCacheAndOpenFullscreenCopyMatchRn() {
-        McpAppInlineHeightCache.clear()
-        val key = McpAppInlineHeightCache.slotKey("env-1", "t-source", "item-1")
-        assertNull(McpAppInlineHeightCache.get(key))
-        McpAppInlineHeightCache.put(key, 260)
-        assertEquals(260, McpAppInlineHeightCache.get(key))
-        McpAppInlineHeightCache.clear()
-
-        val strings = ResourcesMcpAppStrings(ApplicationProvider.getApplicationContext<Context>().resources)
-        assertEquals("The Linear app is open full screen", mcpAppOpenFullscreenText("Linear", strings))
     }
 }

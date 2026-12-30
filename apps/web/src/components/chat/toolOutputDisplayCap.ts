@@ -6,11 +6,8 @@ const STRING_SEQUENCE_INTRODUCERS = "]PX_^";
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
 
-/**
- * Keep the tail, as command output follows the most recent lines. The tail starts at a whole UTF-8 character and
- * after any escape sequence the cut split, so no partial sequence renders as text. Native encoding of a 2 MiB
- * output measured 0.1-1.8 ms, faster than counting bytes in JavaScript, so the total is still encoded per update.
- */
+/** Keep the latest lines without splitting UTF-8 characters or escape sequences.
+ * Native encoding took 0.1–1.8 ms for 2 MiB, faster than counting bytes in JavaScript. */
 export function capToolOutput(input: string): { text: string; totalBytes: number; truncated: boolean } {
   if (input.length === 0) {
     return { text: input, totalBytes: 0, truncated: false };
@@ -30,7 +27,6 @@ export function capToolOutput(input: string): { text: string; totalBytes: number
   return { text: input.slice(cut), totalBytes: bytes.length, truncated: true };
 }
 
-/** Moves the cut past the rest of an escape sequence that started before it. */
 function afterSplitEscape(input: string, cut: number): number {
   for (let index = cut - 1; index >= Math.max(0, cut - ESCAPE_LOOKBACK); index--) {
     const code = input.charCodeAt(index);

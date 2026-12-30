@@ -1,0 +1,16 @@
+{
+  "secret": [
+    "비밀번호", "비밀 번호", "비밀번호 확인", "간편 비밀번호", "인증번호", "주민등록번호", "주민 번호", "카드번호", "카드 번호", "계좌번호", "보안카드", "보안 카드",
+    "보안문자", "보안코드", "유효기간", "생년월일", "암호", "패스워드", "패스코드", "패스 코드", "비번", "密码", "验证码", "身份证", "银行卡", "パスワード", "暗証番号",
+    "パスコード", "Pass", "Password", "Passphrase", "Passcode", "One-time code", "Enter your one time code",
+    "one_time_code", "one time passcode", "CVV", "CVC", "csc", "OTP", "OTP를", "TOTP", "2FA", "MFA", "SSN", "PIN code",
+    "Verification code", "Security code", "security-code", "API key", "Private key", "Credit card", "Card number"
+  ],
+  "namePart": [
+    "Token", "Secret", "client_secret", "userPasswd"
+  ],
+  "plain": [
+    "이름", "이메일", "검색어", "닉네임", "배송지 주소", "City", "search", "opinion", "Postcode", "Passenger", "Compass",
+    "Discard draft"
+  ]
+}

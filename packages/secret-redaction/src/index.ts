@@ -75,11 +75,6 @@ export function isSensitiveField(field: FieldAttributes): boolean {
   return false;
 }
 
-/** Whether a name (a field, header, JSON key or query parameter) names a credential. */
-export function isSecretName(name: string): boolean {
-  return secretName.test(name);
-}
-
 /** %XX escapes decoded only where they encode ASCII; anything else stays as written. */
 function decodePercentAscii(value: string): string {
   return value.replace(/%([0-7][0-9A-Fa-f])/g, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)));
@@ -280,5 +275,6 @@ export const REDACTION_REPLACEMENT = REPLACEMENT;
 
 export { checkBlockedEvaluateExpression, type EvaluateGuardVerdict } from "./evaluateGuard.ts";
 export * from "./pageWitness.ts";
-export { SENSITIVE_FIELD_LABEL_PATTERN } from "./sensitiveLabels.ts";
+export { SENSITIVE_CARD_PART_PATTERN, SENSITIVE_FIELD_LABEL_PATTERN, SENSITIVE_NAME_PART_PATTERN } from "./sensitiveLabels.ts";
 export { SENSITIVE_FIELD_PAGE_SOURCE } from "./pageFieldCheck.ts";
+export { networkRanges, sensitiveSurfaces } from "./surfaces.ts";

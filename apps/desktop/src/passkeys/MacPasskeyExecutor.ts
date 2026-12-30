@@ -31,9 +31,7 @@ export interface MacPasskeyExecutorOptions {
     args: readonly string[],
     options: { readonly env: NodeJS.ProcessEnv },
   ) => ChildProcess;
-  /** Grace window in ms between SIGTERM and SIGKILL when aborting a helper (defaults to 1500ms). */
   readonly killGraceMs?: number;
-  /** Watchdog timeout in ms for `--probe` execution (defaults to 5000ms). */
   readonly probeTimeoutMs?: number;
   readonly log?: (line: string) => void;
 }
@@ -82,11 +80,7 @@ function platformLabel(platform: NodeJS.Platform): string {
   return platform;
 }
 
-/**
- * Resolves the native macOS `AuthenticationServices` helper binary path when present.
- * Packaged builds only trust binaries inside the signed app bundle (`Contents/Helpers/` or
- * `Contents/Resources/bin/`) and ignore environment overrides.
- */
+// Packaged builds trust only the signed bundle and ignore helper path overrides.
 export function resolveMacPasskeyHelperPath(options: {
   readonly platform: NodeJS.Platform;
   readonly packaged: boolean;
@@ -117,11 +111,6 @@ export function resolveMacPasskeyHelperPath(options: {
   return null;
 }
 
-/**
- * Concrete macOS passkey executor backed by a signed/configured native `AuthenticationServices`
- * helper binary (`goat2-passkey-helper`). Fails closed when the platform is non-macOS or when the
- * native helper binary is unavailable; never fabricates WebAuthn credentials or signatures.
- */
 export class MacPasskeyExecutor implements MacNativePasskeyExecutor {
   readonly #probeResults = new Map<string, MacPasskeyProbeResult>();
   readonly #platform: NodeJS.Platform;
@@ -163,7 +152,6 @@ export class MacPasskeyExecutor implements MacNativePasskeyExecutor {
     });
   }
 
-  /** Check the bundled helper without starting a passkey ceremony. */
   async probe(signal?: AbortSignal): Promise<boolean> {
     if (signal?.aborted) throw mapAbortReason(signal.reason);
     const path = this.resolveHelperPath();
@@ -514,7 +502,6 @@ function sanitizeHelperDetailOrNull(raw: unknown): string | null {
     }
     stripped = next;
   }
-  // Fail closed to fallback if markup did not converge or left stray/unclosed angle brackets.
   if (!converged || stripped.includes("<") || stripped.includes(">")) return null;
   const withoutControls: string[] = [];
   for (const ch of stripped.replace(INVISIBLE_FORMAT_RE, "")) {

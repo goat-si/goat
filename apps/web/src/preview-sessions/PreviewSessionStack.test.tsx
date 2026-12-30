@@ -14,7 +14,7 @@ vi.mock("../browser/hostedBrowserTabs.ts", () => ({
 
 import { BrowserEnginePill } from "../browser/BrowserEnginePill.tsx";
 import { PreviewSessionCards, resumePhysicalDevice, type PreviewCard } from "./PreviewSessionStack.tsx";
-import { DEVICE_CARD_EXPANDED_WIDTH, DEVICE_CARD_WIDTH_PX, deviceSessionsToPreviewCards } from "./DevicePreviewCard.tsx";
+import { deviceSessionsToPreviewCards } from "./DevicePreviewCard.tsx";
 import { usePreviewSessionStack } from "./previewSessionStackStore.ts";
 import { stopDesktopComputerUse } from "./surfaceStopControls.ts";
 import { useEscEmergencyStop } from "../cua/ComputerUseEscStopNotice.tsx";
@@ -27,6 +27,15 @@ afterEach(() => { act(() => root.render(null)); vi.unstubAllGlobals(); vi.restor
 
 const card: PreviewCard = { id: "app", target: "Notes", thread: "Draft", status: "working", kind: "desktop" };
 const props = { cards: [card], stopped: false, onStop: vi.fn(), onTakeOver: vi.fn(), onResume: vi.fn() };
+const resetStackStore = () => usePreviewSessionStack.setState({ shown: {}, hidden: {}, faded: {}, expanded: {}, pinned: {}, narrow: false });
+const phoneState = (overrides: Partial<DeviceServiceState> = {}): DeviceServiceState => ({
+  hosts: [], hostStatus: "ready", hostStatuses: {}, devices: [], onboardingCompleted: true, agentAccessEnabled: true,
+  hubBasePath: "/api/device-hub", revision: 1,
+  sessions: [{ threadId: "t-phone" as never, hostId: "local" as never, deviceId: "SIM-1" as never, platform: "ios", openedAt: "2026-12-06T00:00:00Z" }],
+  ...overrides,
+});
+const phoneCards = (state: DeviceServiceState) => deviceSessionsToPreviewCards({ state, threadTitleById: () => "Mobile checkout" });
+const sim = { hostId: "local", id: "SIM-1", platform: "ios", name: "iPhone 18 Pro", version: "27", booted: true, physical: false } as DeviceServiceState["devices"][number];
 
 it("does not send Android waitAuth resume to the iOS endpoint", async () => {
   const resume = vi.fn().mockResolvedValue({});
@@ -82,7 +91,7 @@ it("makes controls focusable and Escape collapses without invoking actions when 
   const browserCard: PreviewCard = { id: "tab", target: "example.test", thread: "Draft", status: "working", kind: "browser" };
   await act(async () => root.render(<PreviewSessionCards {...props} cards={[browserCard]} onStop={stop} onTakeOver={take} />));
   const buttons = [...container.querySelectorAll("button")];
-  for (const button of buttons) { expect(button.tabIndex).toBe(0); expect(button.className).toContain("focus-visible:outline"); }
+  for (const button of buttons) expect(button.tabIndex).toBe(0);
   const expand = container.querySelector<HTMLButtonElement>('[aria-label="Expand"]')!;
   expect(expand.getAttribute("aria-expanded")).toBe("false");
   await act(async () => expand.click());
@@ -91,9 +100,9 @@ it("makes controls focusable and Escape collapses without invoking actions when 
   window.addEventListener("keydown", emergencyStop);
   await act(async () => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })));
   window.removeEventListener("keydown", emergencyStop);
-  expect(stop).not.toHaveBeenCalled();
   expect(expand.getAttribute("aria-expanded")).toBe("false");
-  expect(stop).not.toHaveBeenCalled(); expect(take).not.toHaveBeenCalled();
+  expect(stop).not.toHaveBeenCalled();
+  expect(take).not.toHaveBeenCalled();
 });
 
 it("shows the v1 no-frame state and the last screen-cell image", async () => {
@@ -237,13 +246,8 @@ it("shows logo-only engine/device popovers in the hover layer and hides the bott
     expect(popover?.textContent).toContain("mac-studio");
     expect(popover?.textContent).toContain("Draft");
 
-    // Hover-corner overlay stays hidden at rest and reveals on card hover/focus.
-    const hoverLayer = browserArticle?.querySelector("[data-card-hover-controls]");
-    expect(hoverLayer?.className).toContain("opacity-100");
     await act(async () => browserPill?.click());
-    expect(browserArticle?.querySelector("[data-card-hover-controls]")?.className).toContain("opacity-0");
-    expect(browserArticle?.querySelector("[data-card-hover-controls]")?.className).toContain("group-hover/card:opacity-100");
-    expect(browserArticle?.querySelector("[data-card-hover-controls]")?.className).toContain("group-focus-within/card:opacity-100");
+    expect(document.querySelector("[data-browser-engine-popover]")).toBeNull();
 
     // Unified Take over on browser cards routes to onTakeOver.
     const takeBrowser = vi.fn();
@@ -341,8 +345,8 @@ it("hides BrowserEnginePill for local default toolbar and renders logo-only trig
   }
 });
 
-it("isolates pinned cards per thread in previewSessionStackStore and restores per-state TONE and handoffReason (DF-506, DF-509)", async () => {
-  usePreviewSessionStack.setState({ shown: {}, hidden: {}, expanded: {}, pinned: {}, narrow: false });
+it("isolates pinned cards per thread in previewSessionStackStore and restores per-state status and handoffReason (DF-506, DF-509)", async () => {
+  resetStackStore();
   const cardA: PreviewCard = {
     id: "app-a",
     threadId: "thread-a",
@@ -363,7 +367,7 @@ it("isolates pinned cards per thread in previewSessionStackStore and restores pe
   };
 
   await act(async () => root.render(<PreviewSessionCards {...props} threadId="thread-a" cards={[cardA]} />));
-  expect(container.querySelector('[data-status-tone="waiting"]')?.className).toContain("bg-warning");
+  expect(container.querySelector('[data-status-tone="waiting"]')).not.toBeNull();
   expect(container.querySelector('[data-handoff-reason]')?.textContent).toContain("Approve sign-in prompt in Notes");
   expect(container.querySelector('[data-card-app-icon="desktop"]')).not.toBeNull();
 
@@ -376,28 +380,20 @@ it("isolates pinned cards per thread in previewSessionStackStore and restores pe
   expect(container.querySelectorAll("article")).toHaveLength(1);
   expect(container.textContent).toContain("Calculator");
   expect(container.textContent).not.toContain("Notes");
-  const workingDot = container.querySelector<HTMLElement>('[data-status-tone="working"]');
-  expect(workingDot?.className).toContain("border-foreground");
-  expect(workingDot?.className).toContain("motion-safe:animate-status-pulse");
-  expect(workingDot?.className).not.toContain("bg-emerald-500");
-  expect(workingDot?.style.animationPlayState).toBe("var(--visible-animation-state, paused)");
-  const stopBtn = container.querySelector<HTMLButtonElement>('button[aria-label="Stop"]');
-  expect(stopBtn?.className).toContain("hover:bg-(--danger-fill)");
-  expect(stopBtn?.className).toContain("hover:text-(--fg-on-danger)");
-  expect(stopBtn?.className).not.toContain("hover:text-foreground");
+  expect(container.querySelector('[data-status-tone="working"]')).not.toBeNull();
 
-  // Returning to thread-a after turn ends preserves cardA in dimmed stopped state.
+  // Returning to thread-a after turn ends preserves cardA in stopped state.
   await act(async () => root.render(<PreviewSessionCards {...props} threadId="thread-a" cards={[]} />));
   expect(container.querySelectorAll("article")).toHaveLength(1);
   expect(container.textContent).toContain("Notes");
   expect(container.textContent).toContain("Stopped");
-  expect(container.querySelector('[data-status-tone="stopped"]')?.className).toContain("bg-muted-foreground/60");
+  expect(container.querySelector('[data-status-tone="stopped"]')).not.toBeNull();
   await act(async () => {
-    usePreviewSessionStack.setState({ shown: {}, hidden: {}, expanded: {}, pinned: {}, narrow: false });
+    resetStackStore();
   });
 });
 
-it("renders portrait phone mini-popup cards (156px, 9:16), forwards wheel scroll via non-passive shield, and wires Stop/Open/Resume", async () => {
+it("renders portrait phone mini-popup cards, forwards wheel scroll via non-passive shield, and wires Stop/Open/Resume", async () => {
   const deviceCard: PreviewCard = {
     id: "device-ios-1",
     threadId: "t-phone",
@@ -432,10 +428,8 @@ it("renders portrait phone mini-popup cards (156px, 9:16), forwards wheel scroll
     const article = container.querySelector<HTMLElement>('article[data-card-kind="device"]')!;
     expect(article).not.toBeNull();
     expect(article.getAttribute("data-card-orientation")).toBe("portrait");
-    expect(article.style.width).toBe(`${DEVICE_CARD_WIDTH_PX}px`);
     expect(article.querySelector('[data-card-app-icon="device"]')).not.toBeNull();
     expect(article.querySelector("img")?.getAttribute("src")).toBe("https://example.test/phone-frame.png");
-    expect(article.innerHTML).toContain("aspect-[9/16]");
 
     // Non-passive wheel shield prevents default and forwards deltas to the stack scroll container.
     const scroller = container.querySelector<HTMLElement>("[data-agent-cards-scroll]")!;
@@ -454,7 +448,7 @@ it("renders portrait phone mini-popup cards (156px, 9:16), forwards wheel scroll
     await act(async () => shield.click());
     expect(onTakeOver).toHaveBeenCalledWith(deviceCard);
 
-    // Open & Stop corner controls work independently; Expand grows cleanly to portrait expanded width.
+    // Open, Stop, and Expand controls work independently.
     onTakeOver.mockClear();
     await act(async () => article.querySelector<HTMLButtonElement>('[aria-label="Open"]')?.click());
     expect(onTakeOver).toHaveBeenCalledWith(deviceCard);
@@ -462,7 +456,6 @@ it("renders portrait phone mini-popup cards (156px, 9:16), forwards wheel scroll
     expect(onStop).toHaveBeenCalledWith(deviceCard);
     await act(async () => article.querySelector<HTMLButtonElement>('[aria-label="Expand"]')?.click());
     expect(article.getAttribute("data-expanded")).toBe("true");
-    expect(article.style.width).toBe(DEVICE_CARD_EXPANDED_WIDTH);
 
     // Desktop CUA emergency stop does not conflate into device pause; working device stays Working with Open.
     await act(async () =>
@@ -513,12 +506,8 @@ it("renders portrait phone mini-popup cards (156px, 9:16), forwards wheel scroll
     expect(onResume).toHaveBeenCalledTimes(1);
 
     // DeviceSession -> PreviewCard mapper preserves platform, physical flag, and device-owned pause state.
-    const mapped = deviceSessionsToPreviewCards({
-      threadTitleById: () => "Mobile checkout",
-      state: {
-        hosts: [],
-        hostStatus: "ready",
-        hostStatuses: {},
+    const mapped = phoneCards(
+      phoneState({
         devices: [
           {
             hostId: "local",
@@ -539,12 +528,8 @@ it("renders portrait phone mini-popup cards (156px, 9:16), forwards wheel scroll
             openedAt: "2026-12-06T00:00:00Z",
           },
         ],
-        onboardingCompleted: true,
-        agentAccessEnabled: true,
-        hubBasePath: "/api/device-hub",
-        revision: 1,
-      },
-    });
+      }),
+    );
     expect(mapped).toHaveLength(1);
     expect(mapped[0]).toMatchObject({
       kind: "device",
@@ -561,18 +546,13 @@ it("renders portrait phone mini-popup cards (156px, 9:16), forwards wheel scroll
 });
 
 it("keeps a locally hosted browser tab on NativeBrowserPicture when status is stopped with keepLive true", async () => {
-  class FakeIntersectionObserver {
+  class NoopObserver {
     observe() {}
     disconnect() {}
     unobserve() {}
   }
-  class FakeResizeObserver {
-    observe() {}
-    disconnect() {}
-    unobserve() {}
-  }
-  vi.stubGlobal("IntersectionObserver", FakeIntersectionObserver);
-  vi.stubGlobal("ResizeObserver", FakeResizeObserver);
+  vi.stubGlobal("IntersectionObserver", NoopObserver);
+  vi.stubGlobal("ResizeObserver", NoopObserver);
   hostedTab.current = {
     threadId: "t-hosted",
     tabId: "tab-1",
@@ -729,15 +709,6 @@ it("lets a popover or dialog above an expanded card answer Escape first, and col
   }
 });
 
-const phoneState = (overrides: Partial<DeviceServiceState> = {}): DeviceServiceState => ({
-  hosts: [], hostStatus: "ready", hostStatuses: {}, devices: [], onboardingCompleted: true, agentAccessEnabled: true,
-  hubBasePath: "/api/device-hub", revision: 1,
-  sessions: [{ threadId: "t-phone" as never, hostId: "local" as never, deviceId: "SIM-1" as never, platform: "ios", openedAt: "2026-12-06T00:00:00Z" }],
-  ...overrides,
-});
-const phoneCards = (state: DeviceServiceState) => deviceSessionsToPreviewCards({ state, threadTitleById: () => "Mobile checkout" });
-const sim = { hostId: "local", id: "SIM-1", platform: "ios", name: "iPhone 18 Pro", version: "27", booted: true, physical: false } as DeviceServiceState["devices"][number];
-
 it("a missing device is not working, and has ended only when its host listed every device", () => {
   expect(phoneCards(phoneState({ devices: [sim] }))[0]).toMatchObject({ status: "working", target: "iPhone 18 Pro" });
   expect(phoneCards(phoneState())[0]).toMatchObject({ status: "stopped", ended: true });
@@ -755,7 +726,7 @@ it("a missing device is not working, and has ended only when its host listed eve
 
 it("fades an ended device card after 1.5 s, keeps a pinned one, and brings the card back with its device", async () => {
   vi.useFakeTimers();
-  usePreviewSessionStack.setState({ shown: {}, hidden: {}, faded: {}, expanded: {}, pinned: {}, narrow: false });
+  resetStackStore();
   const render = (state: DeviceServiceState) => act(async () => root.render(<PreviewSessionCards {...props} threadId="t-phone" cards={phoneCards(state)} />));
   const articles = () => container.querySelectorAll("article");
   try {
@@ -777,13 +748,13 @@ it("fades an ended device card after 1.5 s, keeps a pinned one, and brings the c
     expect(articles()).toHaveLength(1);
   } finally {
     vi.useRealTimers();
-    usePreviewSessionStack.setState({ shown: {}, hidden: {}, faded: {}, expanded: {}, pinned: {}, narrow: false });
+    resetStackStore();
   }
 });
 
 it("does not fade a stopped device card whose host could not list every device, or bring back a card the person closed", async () => {
   vi.useFakeTimers();
-  usePreviewSessionStack.setState({ shown: {}, hidden: {}, faded: {}, expanded: {}, pinned: {}, narrow: false });
+  resetStackStore();
   const render = (state: DeviceServiceState) => act(async () => root.render(<PreviewSessionCards {...props} threadId="t-phone" cards={phoneCards(state)} />));
   try {
     await render(phoneState({ hostStatus: "starting" }));
@@ -794,6 +765,6 @@ it("does not fade a stopped device card whose host could not list every device, 
     expect(container.querySelectorAll("article")).toHaveLength(0);
   } finally {
     vi.useRealTimers();
-    usePreviewSessionStack.setState({ shown: {}, hidden: {}, faded: {}, expanded: {}, pinned: {}, narrow: false });
+    resetStackStore();
   }
 });

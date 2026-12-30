@@ -1,10 +1,5 @@
 package si.goat.mobile.core.ffi
 
-import si.goat.mobile.features.threads.board.BoardChannel
-import si.goat.mobile.features.threads.board.BoardEvent
-import si.goat.mobile.features.threads.board.BoardMembership
-import si.goat.mobile.features.threads.board.BoardPlanView
-import si.goat.mobile.features.threads.board.BoardReceiptState
 import si.goat.mobile.features.usage.RustUsageQueueEnvelope
 
 internal data class RustFleetApplyOutcome(
@@ -26,46 +21,6 @@ internal interface RustFleetProjectorHandle : AutoCloseable {
     fun applyFrameJson(frameJson: String): RustFleetApplyOutcome
     fun reset()
     fun stats(): RustFleetProjectorStats
-    override fun close() = Unit
-}
-
-internal data class RustBoardScope(
-    val accountGeneration: Long,
-    val environmentId: String,
-    val machineId: String,
-    val boardId: String,
-    val epoch: String,
-)
-
-internal data class RustBoardApplyResult(
-    val revision: Long,
-    val applied: Boolean,
-    val ignoredReason: String? = null,
-)
-
-internal data class RustBoardPatch(
-    val boardId: String,
-    val epoch: String,
-    val revision: Long,
-    val highWaterSeq: Long,
-    val activeMemberCount: Int,
-    val readOnly: Boolean,
-    val tombstoned: Boolean,
-    val events: List<BoardEvent>,
-    val receipts: Map<String, BoardReceiptState>,
-    val members: List<BoardMembership>,
-    val channels: List<BoardChannel>,
-    val plan: BoardPlanView,
-)
-
-internal interface RustBoardProjectorHandle : AutoCloseable {
-    fun resetSnapshotJson(scope: RustBoardScope, snapshotJson: String): RustBoardPatch?
-    fun applyUpdateJson(scope: RustBoardScope, updateJson: String): RustBoardApplyResult?
-    fun drainPatch(scope: RustBoardScope, fromRevision: Long): RustBoardPatch?
-    fun markRead(scope: RustBoardScope, seq: Long): Boolean
-    fun removeScope(scope: RustBoardScope): Boolean
-    fun revision(scope: RustBoardScope): Long?
-    fun scopeCount(): Int
     override fun close() = Unit
 }
 
@@ -98,7 +53,6 @@ internal object DirectFleetBoardUsageUniFfi {
     const val IS_DIRECT_COMPILED: Boolean = false
 
     @Volatile internal var fleetProjectorFactoryOverride: (() -> RustFleetProjectorHandle)? = null
-    @Volatile internal var boardProjectorFactoryOverride: (() -> RustBoardProjectorHandle)? = null
     @Volatile internal var shellKvStoreFactoryOverride: ((NativeClientBridge) -> RustShellKvStore?)? = null
     @Volatile internal var threadBaselineStoreFactoryOverride: ((NativeClientBridge) -> RustThreadBaselineStore?)? = null
     @Volatile internal var usageProjectLedgerOverride: ((String, String, String, String, String, Long, String?) -> RustUsageQueueEnvelope?)? = null
@@ -106,7 +60,6 @@ internal object DirectFleetBoardUsageUniFfi {
 
     internal fun resetForTests() {
         fleetProjectorFactoryOverride = null
-        boardProjectorFactoryOverride = null
         shellKvStoreFactoryOverride = null
         threadBaselineStoreFactoryOverride = null
         usageProjectLedgerOverride = null
@@ -114,8 +67,6 @@ internal object DirectFleetBoardUsageUniFfi {
     }
 
     fun createFleetProjector(): RustFleetProjectorHandle? = fleetProjectorFactoryOverride?.invoke()
-
-    fun createBoardProjector(): RustBoardProjectorHandle? = boardProjectorFactoryOverride?.invoke()
 
     fun createShellKvStore(bridge: NativeClientBridge): RustShellKvStore? = shellKvStoreFactoryOverride?.invoke(bridge)
 

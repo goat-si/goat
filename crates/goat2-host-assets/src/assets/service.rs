@@ -164,20 +164,8 @@ impl AssetService {
     }
 
     pub(super) fn write_index(path: &Path, index: &Index) -> Result<(), AssetError> {
-        let tmp = path.with_extension(format!("json.tmp-{}", rand::random::<u32>()));
-        let bytes = serde_json::to_vec(index).map_err(|_| AssetError::Storage)?;
-        let written = (|| {
-            use std::io::Write;
-            let mut f = create_owner_only_file(&tmp)?;
-            f.write_all(&bytes)?;
-            f.sync_all()?;
-            std::fs::rename(&tmp, path)
-        })();
-        if written.is_err() {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(AssetError::Storage);
-        }
-        Ok(())
+        goat2_host_kit::durable_fs::write_json_atomic_private(path, index, false)
+            .map_err(|_| AssetError::Storage)
     }
 
     /// Why no thread write can succeed in this data folder now (the thread store's

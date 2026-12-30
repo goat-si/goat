@@ -37,6 +37,16 @@ const PAGES: Record<string, string> = {
     <div id="bar">Header</div>${list(3)}${COUNT_CLICKS}`,
   "/selection": `<!doctype html><input id="text" value="one two"><textarea id="area">one two</textarea>
     <input id="mail" type="email" value="one@two.kr"><input id="num" type="number" value="1234"><input id="day" type="date" value="2026-12-27">`,
+  "/typing": `<!doctype html><body style="margin:0"><input id="covered"><input id="other" style="position:fixed;z-index:1;top:200px">
+    <div id="modal" role="dialog" style="position:fixed;inset:0 0 auto;height:60px;background:#ccc"></div>
+    <div style="margin-top:80px"><input id="robbed" onfocus="other.focus()"><div id="robbedRich" contenteditable onfocus="other.focus()">rich</div></div>
+    <div style="position:relative"><input id="named" style="width:200px"><label for="named" style="position:absolute;left:0;top:0;width:200px;height:20px">Name</label></div>
+    <div class="CodeMirror" style="position:relative;height:60px;background:#eee" onmousedown="event.preventDefault(); requestAnimationFrame(() => clipped.focus())"><div style="overflow:hidden;position:relative;width:3px;height:0"><textarea id="clipped" style="position:absolute;width:30px;height:16px"></textarea></div></div>
+    <div class="monaco-editor" style="position:relative;height:60px"><textarea id="catcher" style="position:absolute;left:9px;top:9px;z-index:-1"></textarea>
+      <div style="height:60px" onmousedown="event.preventDefault(); catcher.focus()">code</div></div><div id="host"></div>
+    <script>host.attachShadow({ mode: "open" }).innerHTML = "<input id='deep'>"; window.edits = [];
+      modal.onmousedown = (e) => { e.preventDefault(); other.focus(); };
+      addEventListener("input", (e) => edits.push(e.composedPath()[0].id), true);</script>`,
   "/roots": `<!doctype html><style>body{margin:0}iframe{border:0;position:absolute;top:200px;left:100px}#boxed{top:400px}</style>
     <x-card id="host"></x-card><x-card id="sealed"></x-card>
     <iframe id="same" srcdoc="<button id='framed' onclick='parent.clicked.push(this.id)'>In a frame</button>"></iframe>
@@ -70,6 +80,13 @@ describe("Desktop actions on real Chrome", { skip: TEST_CHROME === undefined ? "
     }
     assert.equal((await tab.run("set_value", { target: css("#wrapper"), text: "by label" })).kind, "ok");
     assert.equal(await tab.evaluate("wrapped.value"), "by label");
+    await tab.open("/selection");
+    for (const [id, kept, text] of [["num", "1234", "12.5.1"], ["day", "2026-12-27", "27/12/2026"]] as const) {
+      assert.deepEqual(await tab.run("set_value", { target: css("#" + id), text }), { kind: "refused", reason: "field_mismatch" }, id);
+      assert.equal(await tab.evaluate(id + ".value"), kept);
+    }
+    assert.equal((await tab.run("set_value", { target: css("#num"), text: "12.5" })).kind, "ok");
+    assert.equal(await tab.evaluate("num.value"), "12.5");
   });
 
   it("set_value refuses a target that takes no text before it opens a lease, and never clicks it", async () => {
@@ -114,11 +131,31 @@ describe("Desktop actions on real Chrome", { skip: TEST_CHROME === undefined ? "
     });
   }
 
+  it("clicks a row under a bar that floats near an edge", async () => {
+    for (const style of ["top:16px;left:16px;right:16px", "top:16px;left:105px;right:auto;width:90px;height:50px", "position:sticky;top:40px;margin:0 100px"]) {
+      await tab.open("/header");
+      await tab.evaluate("bar.style.cssText = '" + style + "'; document.scrollingElement.scrollTop = 1200 - 25; 1");
+      const row = await tab.evaluate("(() => { const at = bar.getBoundingClientRect(); return document.elementsFromPoint(150, at.y + at.height / 2).find((el) => el.className === 'row')?.id; })()");
+      assert.equal((await tab.run("click", { target: css("#" + String(row)) })).kind, "ok", style);
+      assert.deepEqual(await tab.evaluate("clicked"), [row], style);
+    }
+  });
+
   it("types into a field that lies under the sticky bar", async () => {
     await tab.open("/header");
     await tab.evaluate("row30.outerHTML = '<input class=\"row\" id=\"field\">'; document.scrollingElement.scrollTop = 1200");
     assert.equal((await tab.run("set_value", { target: css("#field"), text: "typed" })).kind, "ok");
     assert.equal(await tab.evaluate("field.value"), "typed");
+  });
+
+  it("types only where the focusing click lands and the focus stays", async () => {
+    await tab.open("/typing");
+    for (const [id, reason] of [["covered", "occluded"], ["robbed", "focus_mismatch"], ["robbedRich", "focus_mismatch"]] as const) {
+      for (const op of ["type_text", "set_value"]) assert.deepEqual(await tab.run(op, { target: css(`#${id}`), text: "X" }), { kind: "refused", reason }, `${op} ${id}`);
+    }
+    assert.equal(tab.sent.some((each) => /insertText|KeyEvent/.test(each.method)), false);
+    for (const id of ["catcher", "clipped", "named", "deep"]) assert.equal((await tab.run("type_text", { target: css(`#${id}`), text: "X" })).kind, "ok", id);
+    assert.deepEqual(await tab.evaluate("edits"), ["catcher", "clipped", "named", "deep"]);
   });
 
   it("does not scroll a page behind a modal, and refuses when no scroll frees the target", async () => {

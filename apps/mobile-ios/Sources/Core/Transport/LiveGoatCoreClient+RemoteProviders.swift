@@ -596,7 +596,10 @@ extension LiveGoatCoreClient {
         }
         let cards = (try? bridge.queryShellCards(environmentID: logicalEnv, limit: 200)) ?? []
         if let card = cards.first(where: { $0.threadID == pureRawID }) {
-            let base = LiveGoatCoreClientProjections.projectThreadSummary(from: card, machineNameLookup: machineDisplayName(for:))
+            let catalog = frames.catalog
+            let base = LiveGoatCoreClientProjections.projectThreadSummary(
+                from: card, machineNameLookup: machineDisplayName(for:), environmentID: { catalog.transportEnvironmentID(forLocalNodeID: $0) ?? $0 }
+            )
             return base.copying(isPinned: fallbackPinned ?? base.isPinned, isArchived: fallbackArchived ?? base.isArchived)
         }
         let explicitName = remoteMachineName?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyFrameValue

@@ -1,6 +1,5 @@
 import { noteSentSecrets } from "../../composer/composerSecretUi.ts";
 import { useLatestRef } from "../../lib/useLatest.ts";
-// The link between a main thread's composer and its side chat (split from ThreadMode.tsx).
 import { useEffect, useState } from "react";
 import { useV1ThreadComposerState } from "../../surfaces.ts";
 import type { ThreadCard } from "../../host/wire.ts";
@@ -37,9 +36,7 @@ export function useMainComposerBridge({ card, pending = false, sideChatOf, dock,
   readonly mounted: { readonly current: boolean };
 }) {
   const t = useWebT();
-  // A main thread's composer publishes its follow-up path for its side chat's Send to main thread, with the reason it
-  // could not send a follow-up now: its Send answers an open question instead, a model change is still pending, or an
-  // open approval cannot be declined while the host is not connected.
+  // Tell the side chat why the main composer cannot send, including an approval it cannot decline while offline.
   const followUpBlocked = dock.active === "question" ? t("threadView.mainAnswerFirst")
     : modelPending ? t("threadView.mainModelPending")
     : dock.active === "approval" && snap.connection !== "open" ? t("threadView.mainApprovalOffline")
@@ -48,8 +45,7 @@ export function useMainComposerBridge({ card, pending = false, sideChatOf, dock,
   const cardRef = useLatestRef(card);
   // Ask's insert goes through the same path as typing (dock.onInput), so an open question's typed answer follows it.
   const typeRef = useLatestRef({ draft, onInput: dock.onInput, setQuote: composer.setQuotedMessage, asking: dock.active === "question", editing: editing !== null });
-  // The new-thread page publishes too (under NEW_THREAD_COMPOSER), so a Browser tab's Ask can start a thread about a page;
-  // it has no thread to follow up yet, so its send never goes out (only a real thread's composer is asked to send).
+  // Browser Ask can insert into a new draft before there is a thread to send follow-ups to.
   const publishes = card === null ? sideChatOf === undefined && !pending : !card.sideChatOf && sideChatOf === undefined;
   const publishKey = card ? threadKey(card.id, card.machine) : NEW_THREAD_COMPOSER;
   useEffect(() => {
@@ -72,7 +68,6 @@ export function useMainComposerBridge({ card, pending = false, sideChatOf, dock,
         return true;
       },
       focusAtEnd: () => inputRef.current?.focusAtEnd(),
-      // P3-B Ask: the text joins the draft and the composer takes focus with the caret at the end.
       insert: (text) => {
         const typed = typeRef.current;
         typed.onInput(draftWithInsert(typed.draft, text));
@@ -80,7 +75,6 @@ export function useMainComposerBridge({ card, pending = false, sideChatOf, dock,
           inputRef.current?.focusAtEnd();
         });
       },
-      // Wave B-2 "Edit from here": replaces the draft with the chosen message and focuses the composer.
       replaceDraft: (text) => {
         typeRef.current.onInput(text);
         requestAnimationFrame(() => {
@@ -89,9 +83,7 @@ export function useMainComposerBridge({ card, pending = false, sideChatOf, dock,
       },
     });
   }, [publishes, publishKey, followUpBlocked]);
-  // "Send to main thread" (owner, P3-T wp5b; v1 has none): the typed text goes to the main thread as one input, prefixed,
-  // through the main thread's own composer path (mainComposer.ts): its dock first, then its follow-up rule, through the
-  // same outbox. The button is disabled, with the main composer's reason, whenever that composer could not send.
+  // Route side-chat sends through the main composer so its dock, follow-up rules and outbox still apply.
   const mainComposer = useMainComposer(sideChatOf ? threadKey(sideChatOf.id, sideChatOf.machine) : null);
   const toMainBlocked = sideChatOf === undefined ? null : mainComposer === null ? t("threadView.mainNotOpen") : mainComposer.blocked;
   const [sendingToMain, setSendingToMain] = useState(false);

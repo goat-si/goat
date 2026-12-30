@@ -91,11 +91,23 @@ async function emitLines(transport: BotChatTestTransport, threadId: string, even
   await flush();
 }
 
+const SELECTION = { instanceId: "codex", model: "gpt-5" };
+
 /** A bot turn the policy refused before sending: the input, its run, the resend hold and run.finished.modelUnavailable. */
-function refusedRun(unavailable: Record<string, unknown>, text = "Summarize the PR") {
+function refusedRun(reason: string, inputIds = ["in-1"]) {
+  const unavailable = reason === "options_unsupported"
+    ? {
+        reason,
+        selection: { ...SELECTION, options: [{ id: "reasoningEffort", value: "xhigh" }] },
+        unsupportedOptions: ["reasoningEffort"],
+      }
+    : { reason, selection: SELECTION };
   return [
-    { type: "input.accepted", inputId: "in-1", from: { kind: "user" }, mode: "followup", text, clientRequestId: "c-original" },
-    { type: "run.started", runId: "r-1", inputIds: ["in-1"], generation: 1, engineRef: null },
+    {
+      type: "input.accepted", inputId: "in-1", from: { kind: "user" }, mode: "followup",
+      text: "Summarize the PR", clientRequestId: "c-original",
+    },
+    { type: "run.started", runId: "r-1", inputIds, generation: 1, engineRef: null },
     { type: "request.opened", requestId: "rq-1", runId: "r-1", itemId: null, kind: "resend", summary: "The model could not run here, so nothing was sent. Retry or drop?", context: null, options: null, recommended: null, item: null, origin: null, expiresAt: null, secret: null, handoff: null },
     { type: "run.finished", runId: "r-1", outcome: "failed", reason: "model refused", modelUnavailable: unavailable },
   ];
@@ -115,7 +127,9 @@ async function flush() {
   });
 }
 
-function mountBot(card: ThreadCard, props: Partial<Parameters<typeof BotChat>[0]> = {}) {
+type ChatProps = Partial<Parameters<typeof BotChat>[0]>;
+
+function mountBot(card: ThreadCard, props: ChatProps = {}) {
   const { transport, client } = connectedClient(card);
   const row = { ...botRow(card), ...(card.botId && card.botId !== "main" ? { botId: card.botId, role: "member" as const, name: "Scout" } : {}) };
   const view = mountWithHost(client, <BotChat bot={row} onOpenTask={() => {}} {...props} />);
@@ -132,15 +146,32 @@ function paste(textbox: HTMLElement, value: string) {
   });
 }
 
-const SELECTION = { instanceId: "codex", model: "gpt-5" };
+async function mountMain(events: ReadonlyArray<Record<string, unknown>>, props: ChatProps = {}) {
+  const view = mountBot(makeBotCard("t-bot-1"), props);
+  await hostStatus(view.transport, { botModelPolicy: true });
+  await emitLines(view.transport, "t-bot-1", events);
+  return view;
+}
+
+function mountScout(patch: Pick<Partial<ThreadCard>, "title"> = {}) {
+  const machine = { nodeId: "n-studio", name: "mac-studio" };
+  const view = mountBot(makeBotCard("t-scout", { botId: "scout", machine, ...patch }));
+  // Opening a remote chat first opens the machine's link.
+  answerOpens(view.transport);
+  return { ...view, machine };
+}
+
+function pressEnter(textbox: HTMLElement) {
+  act(() => {
+    textbox.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  });
+}
 
 describe("BotChat model dock (S5c-C2)", () => {
   it("Korean: the owner's copy for checking and the one-reply action", async () => {
     setWebLocaleForTest("ko");
     try {
-      const { transport, host } = mountBot(makeBotCard("t-bot-1"));
-      await hostStatus(transport, { botModelPolicy: true });
-      await emitLines(transport, "t-bot-1", refusedRun({ reason: "unknown", selection: SELECTION }));
+      const { host } = await mountMain(refusedRun("unknown"));
       expect(dock(host)?.querySelector("[data-model-dock-title]")?.textContent).toBe("연결과 모델 확인 중");
       expect(primary(host)?.textContent).toBe("다시 확인");
     } finally {
@@ -157,12 +188,10 @@ describe("BotChat model dock (S5c-C2)", () => {
     await loadWebLocale(lang);
     setWebLocaleForTest(lang);
     try {
-      const { transport, host } = mountBot(makeBotCard("t-bot-1"));
-      await hostStatus(transport, { botModelPolicy: true });
-      await emitLines(transport, "t-bot-1", refusedRun({ reason: "unknown", selection: SELECTION }));
+      const { transport, host } = await mountMain(refusedRun("unknown"));
       expect(dock(host)?.querySelector("[data-model-dock-title]")?.textContent).toBe(checkingTitle);
       expect(primary(host)?.textContent).toBe(checkAgain);
-      await emitLines(transport, "t-bot-1", refusedRun({ reason: "unauthenticated", selection: SELECTION }));
+      await emitLines(transport, "t-bot-1", refusedRun("unauthenticated"));
       expect(dock(host)?.querySelector("[data-model-dock-title]")?.textContent).toBe(signedOutTitle);
       expect(primary(host)?.textContent).toBe(signIn);
     } finally {
@@ -171,18 +200,15 @@ describe("BotChat model dock (S5c-C2)", () => {
   });
 
   it.each([
-    ["unauthenticated", "alert", "codex is signed out", "Sign in", null],
-    ["not_installed", "alert", "codex isn't installed on this machine", "Setup guide", null],
-    ["model_unavailable", "alert", "gpt-5 isn't available right now", "View available models", null],
-    ["worker_only_model", "alert", "Model unavailable on chat machine", "Choose chat model", null],
-    ["offline", "alert", "codex isn't reachable on this machine", "Check again", null],
-    ["unknown", "status", "Checking connection and model", "Check again", null],
-    ["cross_provider_unsupported", "alert", "This host can't answer one reply on another provider yet", "Bot settings", null],
-  ])("%s: one verified cause with its one action, and nothing changes the bot or its thread", async (reason, role, title, label) => {
-    const card = makeBotCard("t-bot-1");
-    const { transport, host } = mountBot(card, { onOpenBotSettings: vi.fn() });
-    await hostStatus(transport, { botModelPolicy: true });
-    await emitLines(transport, "t-bot-1", refusedRun({ reason, selection: SELECTION }));
+    ["unauthenticated", "alert", "codex is signed out", "Sign in"],
+    ["not_installed", "alert", "codex isn't installed on this machine", "Setup guide"],
+    ["model_unavailable", "alert", "gpt-5 isn't available right now", "View available models"],
+    ["worker_only_model", "alert", "Model unavailable on chat machine", "Choose chat model"],
+    ["offline", "alert", "codex isn't reachable on this machine", "Check again"],
+    ["unknown", "status", "Checking connection and model", "Check again"],
+    ["cross_provider_unsupported", "alert", "This host can't answer one reply on another provider yet", "Bot settings"],
+  ] as const)("%s: one verified cause with its one action, and nothing changes the bot or its thread", async (reason, role, title, label) => {
+    const { transport, host } = await mountMain(refusedRun(reason), { onOpenBotSettings: vi.fn() });
     const d = dock(host);
     expect(d).not.toBeNull();
     expect(d?.getAttribute("data-variant")).toBe(reason);
@@ -196,21 +222,13 @@ describe("BotChat model dock (S5c-C2)", () => {
 
   it("Sign in opens the provider's settings with the bot to return to", async () => {
     const onOpenProviderSettings = vi.fn();
-    const { transport, host } = mountBot(makeBotCard("t-bot-1"), { onOpenProviderSettings });
-    await hostStatus(transport, { botModelPolicy: true });
-    await emitLines(transport, "t-bot-1", refusedRun({ reason: "unauthenticated", selection: SELECTION }));
+    const { host } = await mountMain(refusedRun("unauthenticated"), { onOpenProviderSettings });
     act(() => primary(host)?.click());
     expect(onOpenProviderSettings).toHaveBeenCalledWith("codex");
   });
 
   it("Use for this reply drops the held input and sends it once with send_input.modelOverride under a new clientRequestId", async () => {
-    const { transport, host } = mountBot(makeBotCard("t-bot-1"));
-    await hostStatus(transport, { botModelPolicy: true });
-    await emitLines(transport, "t-bot-1", refusedRun({
-      reason: "options_unsupported",
-      selection: { instanceId: "codex", model: "gpt-5", options: [{ id: "reasoningEffort", value: "xhigh" }] },
-      unsupportedOptions: ["reasoningEffort"],
-    }));
+    const { transport, host } = await mountMain(refusedRun("options_unsupported"));
     expect(dock(host)?.querySelector("[data-model-dock-title]")?.textContent).toBe("gpt-5 doesn't support reasoningEffort");
     expect(primary(host)?.textContent).toBe("Use for this reply");
     expect(secondary(host)?.textContent).toBe("View available models");
@@ -229,19 +247,13 @@ describe("BotChat model dock (S5c-C2)", () => {
   });
 
   it("a held input whose line is not loaded keeps the hold: no one-reply resend of a subset", async () => {
-    const { transport, host } = mountBot(makeBotCard("t-bot-1"));
-    await hostStatus(transport, { botModelPolicy: true });
-    const lines: Array<Record<string, unknown>> = refusedRun({ reason: "options_unsupported", selection: { ...SELECTION, options: [{ id: "reasoningEffort", value: "xhigh" }] }, unsupportedOptions: ["reasoningEffort"] });
-    lines[1] = { ...lines[1], inputIds: ["in-1", "in-older-page"] };
-    await emitLines(transport, "t-bot-1", lines);
+    const { host } = await mountMain(refusedRun("options_unsupported", ["in-1", "in-older-page"]));
     expect(primary(host)?.textContent).toBe("View available models");
     expect(host.textContent).not.toContain("Use for this reply");
   });
 
   it("a refused send still in the outbox with an unverified model gets Check again, which sends it anew", async () => {
-    const { transport, host } = mountBot(makeBotCard("t-bot-1"));
-    await hostStatus(transport, { botModelPolicy: true });
-    await emitLines(transport, "t-bot-1", []);
+    const { transport, host } = await mountMain([]);
     const textbox = host.querySelector<HTMLElement>('[role="textbox"][aria-label="Message GOAT"]');
     paste(textbox!, "Status?");
     await act(async () => {
@@ -264,7 +276,7 @@ describe("BotChat model dock (S5c-C2)", () => {
   it("without host_status.botModelPolicy the dock never offers a one-reply model and sends no modelOverride", async () => {
     const { transport, host } = mountBot(makeBotCard("t-bot-1"));
     await hostStatus(transport, {});
-    await emitLines(transport, "t-bot-1", refusedRun({ reason: "options_unsupported", selection: { ...SELECTION, options: [{ id: "reasoningEffort", value: "xhigh" }] }, unsupportedOptions: ["reasoningEffort"] }));
+    await emitLines(transport, "t-bot-1", refusedRun("options_unsupported"));
     expect(primary(host)?.textContent).toBe("View available models");
     expect(host.textContent).not.toContain("Use for this reply");
     act(() => primary(host)?.click());
@@ -278,9 +290,7 @@ describe("BotChat model dock (S5c-C2)", () => {
     await loadWebLocale("ko");
     setWebLocaleForTest("ko");
     try {
-      const machine = { nodeId: "n-studio", name: "mac-studio" };
-      const { transport, host } = mountBot(makeBotCard("t-scout", { botId: "scout", title: "Scout", machine } as Partial<ThreadCard>));
-      answerOpens(transport);
+      const { transport, host, machine } = mountScout({ title: "Scout" });
       await hostStatus(transport, { botModelPolicy: true });
       const fleetSub = transport.sent.find((f) => f.type === "subscribe_fleet") as { subId: string };
       const lastSeenAt = new Date(2026, 10, 30, 15, 5).toISOString();
@@ -294,11 +304,7 @@ describe("BotChat model dock (S5c-C2)", () => {
   });
 
   it("B3: a member bot's pinned machine offline shows the machine, its last check and Reconnect machine; the draft is held", async () => {
-    const machine = { nodeId: "n-studio", name: "mac-studio" };
-    const card = makeBotCard("t-scout", { botId: "scout", title: "Scout", machine } as Partial<ThreadCard>);
-    const { transport, host } = mountBot(card);
-    // Opening the chat of a bot on another machine opens that machine's link once, like any remote thread.
-    answerOpens(transport);
+    const { transport, host, machine } = mountScout({ title: "Scout" });
     await hostStatus(transport, { botModelPolicy: true });
     const fleetSub = transport.sent.find((f) => f.type === "subscribe_fleet");
     expect(fleetSub).toBeDefined();
@@ -312,9 +318,7 @@ describe("BotChat model dock (S5c-C2)", () => {
     expect(host.textContent).not.toMatch(/move|migrat/i);
     const textbox = host.querySelector<HTMLElement>('[role="textbox"][aria-label="Message Scout"]');
     paste(textbox!, "Hold on");
-    act(() => {
-      textbox!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
-    });
+    pressEnter(textbox!);
     expect(transport.sent.some((f) => f.type === "send_input")).toBe(false);
     expect(textbox!.textContent).toContain("Hold on");
     act(() => primary(host)?.click());
@@ -324,26 +328,20 @@ describe("BotChat model dock (S5c-C2)", () => {
     expect(checking?.getAttribute("data-variant")).toBe("checking");
     expect(checking?.getAttribute("role")).toBe("status");
     expect(checking?.querySelector("[data-model-dock-title]")?.textContent).toBe("Checking connection and model");
-    act(() => {
-      textbox!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
-    });
+    pressEnter(textbox!);
     expect(transport.sent.some((f) => f.type === "send_input")).toBe(false);
     expect(textbox!.textContent).toContain("Hold on");
     expect(host.textContent).not.toMatch(/send(s)? (it )?(automatically|when it reconnects)/i);
   });
 
   it("a machine with no fleet word yet is not guessed offline", async () => {
-    const machine = { nodeId: "n-studio", name: "mac-studio" };
-    const { transport, host } = mountBot(makeBotCard("t-scout", { botId: "scout", machine } as Partial<ThreadCard>));
-    answerOpens(transport);
+    const { host } = mountScout();
     await flush();
     expect(dock(host)).toBeNull();
   });
 
   it("#4778: a pinned machine switched Off here says switched off, points at Settings > Machines and offers no Reconnect", async () => {
-    const machine = { nodeId: "n-studio", name: "mac-studio" };
-    const { transport, host } = mountBot(makeBotCard("t-scout", { botId: "scout", title: "Scout", machine } as Partial<ThreadCard>));
-    answerOpens(transport);
+    const { transport, host, machine } = mountScout({ title: "Scout" });
     const opensBefore = transport.sent.filter((f) => f.type === "open_machine").length;
     await hostStatus(transport, { botModelPolicy: true });
     const fleetSub = transport.sent.find((f) => f.type === "subscribe_fleet") as { subId: string };
@@ -360,9 +358,7 @@ describe("BotChat model dock (S5c-C2)", () => {
     // The draft stays in the box: nothing goes out to a machine switched Off.
     const textbox = host.querySelector<HTMLElement>('[role="textbox"][aria-label="Message Scout"]');
     paste(textbox!, "Hold on");
-    act(() => {
-      textbox!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
-    });
+    pressEnter(textbox!);
     // The person's Enter neither sends nor dials the machine (only the view's own open on mount went out).
     expect(transport.sent.some((f) => f.type === "send_input")).toBe(false);
     expect(transport.sent.filter((f) => f.type === "open_machine")).toHaveLength(opensBefore);
@@ -371,10 +367,10 @@ describe("BotChat model dock (S5c-C2)", () => {
 });
 
 describe("reply execution caption (S5c-C2)", () => {
-  const accepted = (execution: Record<string, unknown>) => [
+  const accepted = (execution?: Record<string, unknown>) => [
     { type: "input.accepted", inputId: "in-1", from: { kind: "user" }, mode: "followup", text: "hi", clientRequestId: "c1" },
     { type: "run.started", runId: "r-1", inputIds: ["in-1"], generation: 1, engineRef: null },
-    { type: "run.accepted", runId: "r-1", engineTurnRef: "turn-1", actualExecution: execution },
+    { type: "run.accepted", runId: "r-1", engineTurnRef: "turn-1", ...(execution ? { actualExecution: execution } : {}) },
     { type: "item.completed", runId: "r-1", engineLocator: null, item: makeItem("t-bot-1", "r-1", "m-1", AT(4), { type: "assistant_message", messageId: "m-1", text: "Done.", streaming: false }) },
     { type: "run.finished", runId: "r-1", outcome: "completed" },
   ];
@@ -403,7 +399,7 @@ describe("reply execution caption (S5c-C2)", () => {
 
   it("a host without the policy writes no actualExecution and no caption shows", async () => {
     const { transport, host } = mountBot(makeBotCard("t-bot-1"));
-    await emitLines(transport, "t-bot-1", accepted(undefined as never).map((l) => (l.type === "run.accepted" ? { type: "run.accepted", runId: "r-1", engineTurnRef: "turn-1" } : l)));
+    await emitLines(transport, "t-bot-1", accepted());
     expect(host.textContent).toContain("Done.");
     expect(host.querySelector("[data-reply-execution]")).toBeNull();
   });

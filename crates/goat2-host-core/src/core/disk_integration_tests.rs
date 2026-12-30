@@ -5,17 +5,9 @@ use goat2_fleet::probe::DiskVolumeKey;
 fn saturated_disk_tracking_respects_disabled_hard_policy() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path();
-    let store: Arc<dyn crate::store::ThreadStore> =
-        Arc::new(crate::store::LaneAStore::open(path).unwrap().0);
-    let mut opts = HostOptions::new_with_pressure_rollout(
-        path.to_owned(),
-        1,
-        "ui-token".into(),
-        path.display().to_string(),
-        false,
-    );
+    let mut opts = pressure_options(path, false);
     opts.disk_reader = Some(Arc::new(|_| Some((1 << 30, 1024 << 30))));
-    let host = host_with_options(opts, store, path);
+    let host = host_with_options(opts);
     let now = std::time::SystemTime::now();
     let interval = Duration::from_secs(60);
     for n in 0..16 {
@@ -123,17 +115,9 @@ fn saturated_disk_tracking_holds_and_recovers_when_enabled() {
 fn default_policy_does_not_hard_hold_first_critical_sample() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path();
-    let store: Arc<dyn crate::store::ThreadStore> =
-        Arc::new(crate::store::LaneAStore::open(path).unwrap().0);
-    let mut opts = HostOptions::new_with_pressure_rollout(
-        path.to_owned(),
-        1,
-        "ui-token".into(),
-        path.display().to_string(),
-        false,
-    );
+    let mut opts = pressure_options(path, false);
     opts.pressure_settings.critical_recover = Duration::from_secs(7);
-    let host = host_with_options(opts, store, path);
+    let host = host_with_options(opts);
     assert!(!host.disk_preflight_enabled());
     assert!(!host.adaptive_resource_sampling_enabled());
     assert_eq!(
@@ -169,17 +153,9 @@ fn default_policy_does_not_hard_hold_first_critical_sample() {
 fn injected_disk_reader_does_not_enable_hard_resource_admission() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path();
-    let store: Arc<dyn crate::store::ThreadStore> =
-        Arc::new(crate::store::LaneAStore::open(path).unwrap().0);
-    let mut opts = HostOptions::new_with_pressure_rollout(
-        path.to_owned(),
-        1,
-        "ui-token".into(),
-        path.display().to_string(),
-        false,
-    );
+    let mut opts = pressure_options(path, false);
     opts.disk_reader = Some(Arc::new(|_| Some((500 << 30, 1024 << 30))));
-    let host = host_with_options(opts, store, path);
+    let host = host_with_options(opts);
     assert!(host.disk_preflight_enabled());
     assert!(!host.adaptive_resource_sampling_enabled());
     host.pressure_reading(&crate::pressure::Sample {
@@ -232,18 +208,10 @@ fn first_measured_critical_sample_closes_gate_and_reports_reason() {
 async fn first_resource_sample_wait_publishes_hard_hold_before_release() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().to_owned();
-    let store: Arc<dyn crate::store::ThreadStore> =
-        Arc::new(crate::store::LaneAStore::open(&path).unwrap().0);
-    let mut opts = HostOptions::new_with_pressure_rollout(
-        path.clone(),
-        1,
-        "ui-token".into(),
-        path.display().to_string(),
-        false,
-    );
+    let mut opts = pressure_options(&path, false);
     opts.pressure_settings.hard_admission_enabled = true;
     opts.disk_reader = Some(Arc::new(|_| Some((500 << 30, 1024 << 30))));
-    let host = host_with_options(opts, store, &path);
+    let host = host_with_options(opts);
     let waiting = {
         let host = host.clone();
         tokio::spawn(async move { host.check_start_disk_with_resource_gate(&path, true).await })
@@ -278,22 +246,14 @@ async fn first_resource_sample_wait_times_out_for_retry() {
 async fn hard_latch_wakes_idle_disk_monitor_and_keeps_fast_cadence() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().to_owned();
-    let store: Arc<dyn crate::store::ThreadStore> =
-        Arc::new(crate::store::LaneAStore::open(&path).unwrap().0);
-    let mut opts = HostOptions::new_with_pressure_rollout(
-        path.clone(),
-        1,
-        "ui-token".into(),
-        path.display().to_string(),
-        false,
-    );
+    let mut opts = pressure_options(&path, false);
     opts.pressure_settings.hard_admission_enabled = true;
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     opts.disk_reader = Some(Arc::new(move |_| {
         let _ = tx.send(());
         Some((500 << 30, 1024 << 30))
     }));
-    let host = host_with_options(opts, store, &path);
+    let host = host_with_options(opts);
     let mut updates = host.watch_pressure();
     host.spawn_disk_monitor(tokio::time::Instant::now());
     rx.recv().await.unwrap();
@@ -321,15 +281,7 @@ async fn hard_latch_wakes_idle_disk_monitor_and_keeps_fast_cadence() {
 async fn overflow_onset_wakes_the_idle_disk_monitor_for_one_pass() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().to_owned();
-    let store: Arc<dyn crate::store::ThreadStore> =
-        Arc::new(crate::store::LaneAStore::open(&home).unwrap().0);
-    let mut opts = HostOptions::new_with_pressure_rollout(
-        home.clone(),
-        1,
-        "ui-token".into(),
-        home.display().to_string(),
-        false,
-    );
+    let mut opts = pressure_options(&home, false);
     opts.pressure_settings.hard_admission_enabled = true;
     let total = 200_u64 << 30;
     let critical = home.join("critical");
@@ -346,7 +298,7 @@ async fn overflow_onset_wakes_the_idle_disk_monitor_for_one_pass() {
             (20 << 30, total)
         })
     }));
-    let host = host_with_options(opts, store, &home);
+    let host = host_with_options(opts);
     host.spawn_disk_monitor(tokio::time::Instant::now());
     assert_eq!(rx.recv().await.unwrap(), home, "the monitor's first pass");
     // The paused clock moves only once every task is idle: the monitor is parked.
@@ -380,41 +332,42 @@ async fn overflow_onset_wakes_the_idle_disk_monitor_for_one_pass() {
     assert_eq!(passes, 1, "one overflow onset reads each volume once");
 }
 
-fn host(path: &std::path::Path) -> Host {
-    let store: Arc<dyn crate::store::ThreadStore> =
-        Arc::new(crate::store::LaneAStore::open(path).unwrap().0);
-    let opts = HostOptions::new_with_pressure_rollout(
+fn pressure_options(path: &std::path::Path, rollout: bool) -> HostOptions {
+    HostOptions::new_with_pressure_rollout(
         path.to_owned(),
         1,
         "ui-token".into(),
         path.display().to_string(),
-        true,
-    );
+        rollout,
+    )
+}
+
+fn host(path: &std::path::Path) -> Host {
+    host_with_options(pressure_options(path, true))
+}
+
+fn host_with_options(opts: HostOptions) -> Host {
+    let store = crate::store::LaneAStore::open(&opts.data_dir).unwrap().0;
+    let stall = crate::stall::StallRecorder::open(&opts.data_dir).unwrap();
     Host::open(
         opts,
-        store,
-        Arc::new(crate::engine::fake::FakeEngine::new(
-            crate::engine::fake::FakeScript::default(),
-        )),
-        crate::stall::StallRecorder::open(path).unwrap(),
+        Arc::new(store),
+        Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
+        stall,
     )
     .unwrap()
 }
 
-fn host_with_options(
-    opts: HostOptions,
-    store: Arc<dyn crate::store::ThreadStore>,
-    path: &std::path::Path,
-) -> Host {
-    Host::open(
-        opts,
-        store,
-        Arc::new(crate::engine::fake::FakeEngine::new(
-            crate::engine::fake::FakeScript::default(),
-        )),
-        crate::stall::StallRecorder::open(path).unwrap(),
-    )
-    .unwrap()
+fn fill_elevated_volumes(host: &Host, now: std::time::SystemTime) {
+    for n in 0..16 {
+        host.apply_disk_read_at(
+            &host.inner.opts.data_dir.join(format!("v{n}")),
+            Some((DiskVolumeKey::Device(n), 40 << 30, 1024 << 30)),
+            Duration::from_secs(60),
+            now,
+            None,
+        );
+    }
 }
 
 fn feed(
@@ -594,30 +547,23 @@ fn full_elevated_table_does_not_discard_critical_cwd() {
     let host = host(dir.path());
     let interval = Duration::from_secs(60);
     let start = std::time::SystemTime::now();
-    let total = 1024_u64 << 30;
+    let read = |path: &std::path::Path, device, free, seconds| {
+        host.apply_disk_read_at(
+            path,
+            Some((DiskVolumeKey::Device(device), free, 1024 << 30)),
+            interval,
+            start + Duration::from_secs(seconds),
+            None,
+        );
+    };
     for seconds in [0, 60, 120, 180, 240] {
-        for n in 0..16 {
-            let path = dir.path().join(format!("v{n}"));
-            host.apply_disk_read_at(
-                &path,
-                Some((DiskVolumeKey::Device(n), 40 << 30, total)),
-                interval,
-                start + Duration::from_secs(seconds),
-                None,
-            );
-        }
+        fill_elevated_volumes(&host, start + Duration::from_secs(seconds));
     }
     assert_eq!(host.pressure().disk_level, crate::pressure::Level::Elevated);
     let maintenance = host.inner.sched.hold_new_runs();
     let critical = dir.path().join("critical");
     for seconds in [250, 310, 370, 430, 490] {
-        host.apply_disk_read_at(
-            &critical,
-            Some((DiskVolumeKey::Device(99), 1 << 30, total)),
-            interval,
-            start + Duration::from_secs(seconds),
-            None,
-        );
+        read(&critical, 99, 1 << 30, seconds);
     }
     assert_eq!(host.pressure().disk_level, crate::pressure::Level::Critical);
     assert!(host.disk_overflow_active());
@@ -629,23 +575,11 @@ fn full_elevated_table_does_not_discard_critical_cwd() {
         crate::pressure::Level::Critical
     );
     let other = dir.path().join("another-critical");
-    host.apply_disk_read_at(
-        &other,
-        Some((DiskVolumeKey::Device(100), 1 << 30, total)),
-        interval,
-        start + Duration::from_secs(500),
-        None,
-    );
+    read(&other, 100, 1 << 30, 500);
     assert!(host.disk_overflow_active());
     assert_eq!(host.inner.pressure.disk_volumes.lock().unwrap().len(), 16);
     let alias = dir.path().join("same-device");
-    host.apply_disk_read_at(
-        &alias,
-        Some((DiskVolumeKey::Device(99), 1 << 30, total)),
-        interval,
-        start + Duration::from_secs(505),
-        None,
-    );
+    read(&alias, 99, 1 << 30, 505);
     assert_eq!(
         host.inner
             .pressure
@@ -663,13 +597,7 @@ fn full_elevated_table_does_not_discard_critical_cwd() {
             .iter()
             .any(|r| r.message.contains("tracking is full"))
     );
-    host.apply_disk_read_at(
-        &critical,
-        Some((DiskVolumeKey::Device(101), 500 << 30, total)),
-        interval,
-        start + Duration::from_secs(508),
-        None,
-    );
+    read(&critical, 101, 500 << 30, 508);
     assert!(host.disk_overflow_active());
     host.apply_disk_read_at(
         &critical,
@@ -680,13 +608,7 @@ fn full_elevated_table_does_not_discard_critical_cwd() {
     );
     assert!(host.disk_overflow_active());
     for seconds in [520, 580, 640, 700, 760, 820, 880] {
-        host.apply_disk_read_at(
-            &critical,
-            Some((DiskVolumeKey::Device(99), 500 << 30, total)),
-            interval,
-            start + Duration::from_secs(seconds),
-            None,
-        );
+        read(&critical, 99, 500 << 30, seconds);
     }
     assert!(!host.disk_overflow_active());
     assert!(!host.new_run_pressure_held());
@@ -700,13 +622,7 @@ fn full_elevated_table_does_not_discard_critical_cwd() {
         host.inner.pressure.monitor.snapshot().disk_level,
         crate::pressure::Level::Elevated
     );
-    host.apply_disk_read_at(
-        &other,
-        Some((DiskVolumeKey::Device(100), 1 << 30, total)),
-        interval,
-        start + Duration::from_secs(900),
-        None,
-    );
+    read(&other, 100, 1 << 30, 900);
     assert!(host.disk_overflow_active());
     assert!(!host.admits_new_run());
 }
@@ -719,16 +635,7 @@ async fn overflow_reads_share_the_bounded_service_and_recover() {
     let start = std::time::SystemTime::now();
     let total = 1024_u64 << 30;
     for seconds in [0, 60, 120, 180] {
-        for n in 0..16 {
-            let path = dir.path().join(format!("v{n}"));
-            host.apply_disk_read_at(
-                &path,
-                Some((DiskVolumeKey::Device(n), 40 << 30, total)),
-                interval,
-                start + Duration::from_secs(seconds),
-                None,
-            );
-        }
+        fill_elevated_volumes(&host, start + Duration::from_secs(seconds));
     }
     let healthy = Arc::new(AtomicBool::new(false));
     let probe_healthy = healthy.clone();
@@ -804,16 +711,7 @@ fn full_table_does_not_hold_for_unknown_elevated_or_stale_reading() {
     let interval = Duration::from_secs(60);
     let now = std::time::SystemTime::now();
     let total = 1024_u64 << 30;
-    for n in 0..16 {
-        let path = dir.path().join(format!("v{n}"));
-        host.apply_disk_read_at(
-            &path,
-            Some((DiskVolumeKey::Device(n), 40 << 30, total)),
-            interval,
-            now,
-            None,
-        );
-    }
+    fill_elevated_volumes(&host, now);
     let path = dir.path().join("unknown");
     host.apply_disk_read_at(&path, None, interval, now, None);
     assert!(!host.disk_overflow_active());
@@ -851,8 +749,6 @@ fn full_table_does_not_hold_for_unknown_elevated_or_stale_reading() {
 async fn stale_floor_retries_and_never_admits_an_unchecked_critical_cwd() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().to_owned();
-    let store: Arc<dyn crate::store::ThreadStore> =
-        Arc::new(crate::store::LaneAStore::open(&home).unwrap().0);
     let mut opts = HostOptions::new(
         home.clone(),
         1,
@@ -871,27 +767,8 @@ async fn stale_floor_retries_and_never_admits_an_unchecked_critical_cwd() {
             1024 << 30,
         ))
     }));
-    let host = Host::open(
-        opts,
-        store,
-        Arc::new(crate::engine::fake::FakeEngine::new(
-            crate::engine::fake::FakeScript::default(),
-        )),
-        crate::stall::StallRecorder::open(&home).unwrap(),
-    )
-    .unwrap();
-    let now = std::time::SystemTime::now();
-    let interval = Duration::from_secs(60);
-    for n in 0..16 {
-        let path = home.join(format!("v{n}"));
-        host.apply_disk_read_at(
-            &path,
-            Some((DiskVolumeKey::Device(n), 40 << 30, 1024 << 30)),
-            interval,
-            now,
-            None,
-        );
-    }
+    let host = host_with_options(opts);
+    fill_elevated_volumes(&host, std::time::SystemTime::now());
     let target = home.join("target");
     host.set_disk_sequence_floor_for_test(u64::MAX - 1);
     assert!(!host.check_start_disk(&target).await);
@@ -905,8 +782,6 @@ async fn critical_cwd_is_applied_while_home_read_is_hung() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().to_owned();
     let target = home.join("critical");
-    let store: Arc<dyn crate::store::ThreadStore> =
-        Arc::new(crate::store::LaneAStore::open(&home).unwrap().0);
     let mut opts = HostOptions::new(
         home.clone(),
         1,
@@ -930,19 +805,8 @@ async fn critical_cwd_is_applied_while_home_read_is_hung() {
             Some((1 << 30, 1024 << 30))
         }
     }));
-    let host = host_with_options(opts, store, &home);
-    let now = std::time::SystemTime::now();
-    let interval = Duration::from_secs(60);
-    for n in 0..16 {
-        let path = home.join(format!("v{n}"));
-        host.apply_disk_read_at(
-            &path,
-            Some((DiskVolumeKey::Device(n), 40 << 30, 1024 << 30)),
-            interval,
-            now,
-            None,
-        );
-    }
+    let host = host_with_options(opts);
+    fill_elevated_volumes(&host, std::time::SystemTime::now());
     let worker = {
         let host = host.clone();
         let target = target.clone();
@@ -978,42 +842,17 @@ fn failed_alias_read_cannot_supersede_valid_critical_reading() {
     let now = std::time::SystemTime::now();
     let a = dir.path().join("a");
     let b = dir.path().join("b");
-    let total = 1024_u64 << 30;
-    let key = DiskVolumeKey::Device(42);
-    assert!(host.apply_disk_read_at(
-        &a,
-        Some((key.clone(), 500 << 30, total)),
-        interval,
-        now,
-        Some(1)
-    ));
-    assert!(host.apply_disk_read_at(
-        &b,
-        Some((key.clone(), 500 << 30, total)),
-        interval,
-        now,
-        Some(2)
-    ));
+    let sample = |free| Some((DiskVolumeKey::Device(42), free, 1024 << 30));
+    assert!(host.apply_disk_read_at(&a, sample(500 << 30), interval, now, Some(1)));
+    assert!(host.apply_disk_read_at(&b, sample(500 << 30), interval, now, Some(2)));
     assert!(host.apply_disk_read_at(&b, None, interval, now, Some(4)));
-    assert!(host.apply_disk_read_at(
-        &a,
-        Some((key.clone(), 1 << 30, total)),
-        interval,
-        now,
-        Some(3)
-    ));
+    assert!(host.apply_disk_read_at(&a, sample(1 << 30), interval, now, Some(3)));
     assert_eq!(
         host.latest_fleet_reading().unwrap().disk_available_bytes,
         Some(1 << 30)
     );
-    assert!(host.apply_disk_read_at(
-        &b,
-        Some((key.clone(), 500 << 30, total)),
-        interval,
-        now,
-        Some(5)
-    ));
-    assert!(host.apply_disk_read_at(&a, Some((key, 1 << 30, total)), interval, now, Some(3)));
+    assert!(host.apply_disk_read_at(&b, sample(500 << 30), interval, now, Some(5)));
+    assert!(host.apply_disk_read_at(&a, sample(1 << 30), interval, now, Some(3)));
     assert_eq!(
         host.latest_fleet_reading().unwrap().disk_available_bytes,
         Some(500 << 30)
@@ -1030,39 +869,24 @@ fn unknown_alias_resets_recovery_without_discarding_late_valid_samples() {
     let key = DiskVolumeKey::Device(42);
     let sample = |free| Some((key.clone(), free, 1024 << 30));
     host.apply_disk_read_at(&b, sample(1 << 30), interval, now, Some(1));
-    host.apply_disk_read_at(
-        &a,
-        sample(500 << 30),
-        interval,
-        now + Duration::from_secs(30),
-        Some(2),
-    );
+    let recovered = |path: &std::path::Path, seconds, sequence| {
+        host.apply_disk_read_at(
+            path,
+            sample(500 << 30),
+            interval,
+            now + Duration::from_secs(seconds),
+            Some(sequence),
+        );
+    };
+    recovered(&a, 30, 2);
     host.apply_disk_read_at(&b, None, interval, now + Duration::from_secs(60), Some(4));
-    host.apply_disk_read_at(
-        &a,
-        sample(500 << 30),
-        interval,
-        now + Duration::from_secs(61),
-        Some(3),
-    );
-    host.apply_disk_read_at(
-        &a,
-        sample(500 << 30),
-        interval,
-        now + Duration::from_secs(121),
-        Some(5),
-    );
+    recovered(&a, 61, 3);
+    recovered(&a, 121, 5);
     assert!(
         host.new_run_pressure_held(),
         "missing alias reading resets recovery"
     );
-    host.apply_disk_read_at(
-        &a,
-        sample(500 << 30),
-        interval,
-        now + Duration::from_secs(151),
-        Some(6),
-    );
+    recovered(&a, 151, 6);
     assert!(!host.new_run_pressure_held());
 }
 
@@ -1073,16 +897,7 @@ fn unknown_overflow_read_does_not_supersede_later_arriving_valid_sample() {
     let interval = Duration::from_secs(60);
     let now = std::time::SystemTime::now();
     let total = 1024_u64 << 30;
-    for n in 0..16 {
-        let path = dir.path().join(format!("v{n}"));
-        host.apply_disk_read_at(
-            &path,
-            Some((DiskVolumeKey::Device(n), 40 << 30, total)),
-            interval,
-            now,
-            None,
-        );
-    }
+    fill_elevated_volumes(&host, now);
     let path = dir.path().join("overflow");
     let key = DiskVolumeKey::Device(99);
     host.apply_disk_read_at(
@@ -1108,52 +923,28 @@ fn unknown_known_overflow_alias_resets_evidence() {
     let interval = Duration::from_secs(60);
     let now = std::time::SystemTime::now();
     let total = 1024_u64 << 30;
-    for n in 0..16 {
-        let path = dir.path().join(format!("v{n}"));
-        host.apply_disk_read_at(
-            &path,
-            Some((DiskVolumeKey::Device(n), 40 << 30, total)),
-            interval,
-            now,
-            None,
-        );
-    }
+    fill_elevated_volumes(&host, now);
     let a = dir.path().join("overflow-a");
     let b = dir.path().join("overflow-b");
     let sample = |free| Some((DiskVolumeKey::Device(99), free, total));
     host.apply_disk_read_at(&a, sample(1 << 30), interval, now, Some(1));
-    host.apply_disk_read_at(
-        &b,
-        sample(500 << 30),
-        interval,
-        now + Duration::from_secs(30),
-        Some(2),
-    );
+    let recovered = |path: &std::path::Path, seconds, sequence| {
+        host.apply_disk_read_at(
+            path,
+            sample(500 << 30),
+            interval,
+            now + Duration::from_secs(seconds),
+            Some(sequence),
+        );
+    };
+    recovered(&b, 30, 2);
     host.apply_disk_read_at(&b, None, interval, now + Duration::from_secs(60), Some(4));
-    host.apply_disk_read_at(
-        &a,
-        sample(500 << 30),
-        interval,
-        now + Duration::from_secs(61),
-        Some(3),
-    );
-    host.apply_disk_read_at(
-        &a,
-        sample(500 << 30),
-        interval,
-        now + Duration::from_secs(121),
-        Some(5),
-    );
+    recovered(&a, 61, 3);
+    recovered(&a, 121, 5);
     assert!(
         host.disk_overflow_active(),
         "missing alias reading resets recovery"
     );
-    host.apply_disk_read_at(
-        &a,
-        sample(500 << 30),
-        interval,
-        now + Duration::from_secs(151),
-        Some(6),
-    );
+    recovered(&a, 151, 6);
     assert!(!host.disk_overflow_active());
 }

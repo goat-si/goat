@@ -1,5 +1,3 @@
-// L4 host adapter for Declarative GenUI Interactive Cards (PRD Part 6).
-// Connects L3 features/genui to localized copy, clipboard, workspace file panel, and follow-up dispatch.
 import "../i18n/groups/genui.ts";
 import type { ReactNode } from "react";
 import type { GenUiResolvedIntent } from "@goat2/client/genui";

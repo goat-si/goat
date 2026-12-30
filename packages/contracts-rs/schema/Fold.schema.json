@@ -1253,6 +1253,24 @@
       ],
       "type": "object"
     },
+    "HandoffNeed": {
+      "anyOf": [
+        {
+          "enum": [
+            "captcha",
+            "auth_wall",
+            "oauth",
+            "two_factor",
+            "payment",
+            "custom"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "HandoffStatus": {
       "anyOf": [
         {
@@ -2650,6 +2668,17 @@
           },
           "pattern": "^[\t\n\u000b\f\r    -     　﻿]*[^\t\n\u000b\f\r    -     　﻿](?:[^\r\n  ]*[^\t\n\u000b\f\r    -     　﻿])?[\t\n\u000b\f\r    -     　﻿]*$",
           "type": "string"
+        },
+        "need": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HandoffNeed"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Absent when the host does not know it, and on requests written before this field."
         },
         "target": {
           "$ref": "#/$defs/HandoffTarget"

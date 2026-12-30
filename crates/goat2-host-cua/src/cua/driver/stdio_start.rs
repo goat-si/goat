@@ -132,7 +132,11 @@ impl CuaDriver {
                 .envs(env.iter().map(|(k, v)| (k, v)))
                 .current_dir(&launch.state_dir)
                 .kill_on_drop(true);
-            let builder = TokioChildProcess::builder(command).stderr(Stdio::piped());
+            // rmcp's own job would replace the creation flags above and resume the driver before
+            // it is in GOAT's job, which already ends the whole tree.
+            let builder = TokioChildProcess::builder(command)
+                .stderr(Stdio::piped())
+                .process_tree_cleanup(false);
             let (transport, stderr) = spawn_locked(|| builder.spawn()).map_err(|e| {
                 CuaError::Start(format!(
                     "startup_phase=spawn: {}: {e}",
@@ -196,8 +200,8 @@ impl CuaDriver {
                 Err(error) => {
                     if let Some(job) = win_lifecycle.as_ref() {
                         job.terminate_job();
-                        // #4090. An initialization EOF precedes any tool dispatch. Reuse
-                        // the caller's deadline and only replace a confirmed-empty job.
+                        // Initialization EOF precedes dispatch. Retry within the same deadline
+                        // only after confirming the job is empty.
                         if retry_eof
                             && matches!(
                                 error,

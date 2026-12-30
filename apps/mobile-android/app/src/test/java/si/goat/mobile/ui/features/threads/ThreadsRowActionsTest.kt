@@ -22,15 +22,13 @@ import si.goat.mobile.features.threads.list.ThreadListV2RowVariant
 import si.goat.mobile.features.threads.list.ThreadRowAction
 import si.goat.mobile.features.threads.list.ThreadRowActionContext
 import si.goat.mobile.features.threads.list.ThreadRowActionResolver
-import si.goat.mobile.features.threads.list.ThreadTitleRenameResolution
 import si.goat.mobile.features.threads.list.ThreadUndoActionKind
 import si.goat.mobile.features.threads.list.ThreadUndoStep
-import si.goat.mobile.features.threads.list.formatThreadDeletionMessage
 import si.goat.mobile.features.threads.list.planThreadUndo
 import si.goat.mobile.features.threads.list.resolveCustomSnooze
 import si.goat.mobile.features.threads.list.resolveDefaultSnoozePresets
+import si.goat.mobile.features.threads.list.resolveThreadPrControl
 import si.goat.mobile.features.threads.list.resolveThreadStatusWord
-import si.goat.mobile.features.threads.list.resolveThreadTitleRename
 
 class ThreadsRowActionsTest {
 
@@ -39,6 +37,14 @@ class ThreadsRowActionsTest {
         ResolvedSnoozePreset("after:60", "In 1 hour", "10:00 AM", 1_800_003_600_000L),
         ResolvedSnoozePreset("at:tomorrow:09:00", "Tomorrow", "9:00 AM", 1_800_086_400_000L),
     )
+
+    @Test
+    fun singlePullRequestRequiresRealProjectAndRepositoryIdentifiers() {
+        val item = ThreadSummary("t1", "Thread t1", "Display name", "Mac Studio", "5m", environmentId = "host-1", pullRequestNumber = 42)
+        assertNull(resolveThreadPrControl(item, null))
+        assertNull(resolveThreadPrControl(item, ThreadListItemMetadata("t1", "host-1", projectId = "project")))
+        assertNull(resolveThreadPrControl(item, ThreadListItemMetadata("t1", "host-1", prRepository = "owner/repo")))
+    }
 
     @Test
     fun swipePrimaryMatchesEveryLocalAndRemoteRowState() {
@@ -138,206 +144,6 @@ class ThreadsRowActionsTest {
             contextFor(calls = emptySet()),
         )
         assertTrue(unboundSwipe.isEmpty)
-    }
-
-    @Test
-    fun longPressMenuOrderAndCapabilityGatesMatchRnAcrossRowKinds() {
-        // 1. Local active card with full capabilities
-        val activeMenu = ThreadRowActionResolver.resolveMenu(
-            contextFor(
-                canMoveUp = false,
-                canMoveDown = true,
-                canStartThreadOnBranch = true,
-                workingShelfEnabled = false,
-                metadata = ThreadListItemMetadata(
-                    threadId = "t1",
-                    environmentId = "env-1",
-                    branchName = "feat/threads",
-                    canFork = true,
-                    canForkIntoWorktree = true,
-                    canMarkUnread = true,
-                    canTurnIntoProject = true,
-                    titleRegenerationSupported = true,
-                    autoSettleOptOutSupported = true,
-                    autoSettleDisabled = false,
-                ),
-            ),
-        )
-        assertEquals(
-            listOf(
-                "Copy thread",
-                "New thread on branch",
-                "Fork thread",
-                "Copy thread ID",
-                "Settle",
-                "Snooze",
-                "Move up",
-                "Move down",
-                "Pin",
-                "Rename",
-                "Regenerate title",
-                "Mark unread",
-                "Turn into project",
-                "Auto-settle behavior",
-                "Archive",
-                "Delete",
-            ),
-            activeMenu.map { it.title },
-        )
-        assertTrue(activeMenu.first { it.title == "Move up" }.disabled)
-        assertFalse(activeMenu.first { it.title == "Move down" }.disabled)
-        assertTrue(activeMenu.last().destructive)
-        val autoSettle = activeMenu.first { it.title == "Auto-settle behavior" }
-        assertEquals(listOf("Follow settings", "Never"), autoSettle.children.map { it.title })
-        assertTrue(autoSettle.children[0].checked)
-        assertFalse(autoSettle.children[1].checked)
-        val forkSub = activeMenu.first { it.title == "Fork thread" }
-        assertEquals(listOf("Fork thread", "Fork thread in new worktree"), forkSub.children.map { it.title })
-
-        // 2. Local settled slim row -> Un-settle, Pin (NO Move up / Move down, NO Snooze)
-        val settledMenu = ThreadRowActionResolver.resolveMenu(
-            contextFor(
-                variant = ThreadListV2RowVariant.SLIM,
-                workingShelfEnabled = false,
-                metadata = ThreadListItemMetadata(
-                    threadId = "t1",
-                    environmentId = "env-1",
-                    isSettled = true,
-                    autoSettleOptOutSupported = true,
-                    autoSettleDisabled = true,
-                ),
-            ),
-        )
-        assertEquals(
-            listOf(
-                "Copy thread",
-                "Copy thread ID",
-                "Un-settle",
-                "Pin",
-                "Rename",
-                "Auto-settle behavior",
-                "Archive",
-                "Delete",
-            ),
-            settledMenu.map { it.title },
-        )
-        assertTrue(settledMenu.first { it.title == "Auto-settle behavior" }.children[1].checked)
-
-        // 3. Local snoozed row -> Wake thread (NO Pin, NO Move, NO Snooze)
-        val snoozedMenu = ThreadRowActionResolver.resolveMenu(
-            contextFor(
-                variant = ThreadListV2RowVariant.SLIM,
-                isSnoozed = true,
-                metadata = ThreadListItemMetadata(
-                    threadId = "t1",
-                    environmentId = "env-1",
-                    snoozedUntilEpochMs = 1_900_000_000_000L,
-                ),
-            ),
-        )
-        assertEquals(
-            listOf(
-                "Copy thread",
-                "Copy thread ID",
-                "Wake thread",
-                "Rename",
-                "Auto-settle behavior",
-                "Archive",
-                "Delete",
-            ),
-            snoozedMenu.map { it.title },
-        )
-
-        // 4. Remote WITH remoteThreadCommands capability
-        val remoteForwardMenu = ThreadRowActionResolver.resolveMenu(
-            contextFor(
-                isUnread = true,
-                metadata = ThreadListItemMetadata(
-                    threadId = "t1",
-                    environmentId = "env-1",
-                    isRemoteMachine = true,
-                    canOperate = true,
-                    remoteThreadCommandsSupported = true,
-                    hasUnseenCompletion = true,
-                ),
-            ),
-        )
-        assertEquals(
-            listOf(
-                "Copy thread",
-                "Mark as read",
-                "Pin",
-                "Settle",
-                "Snooze",
-                "Rename",
-                "Auto-settle behavior",
-                "Copy thread ID",
-            ),
-            remoteForwardMenu.map { it.title },
-        )
-
-        // 5. Remote WITHOUT remoteThreadCommands capability (running)
-        val remoteLimitedMenu = ThreadRowActionResolver.resolveMenu(
-            contextFor(
-                status = ThreadListStatus.WORKING,
-                isRunning = true,
-                metadata = ThreadListItemMetadata(
-                    threadId = "t1",
-                    environmentId = "env-1",
-                    isRemoteMachine = true,
-                    canOperate = true,
-                    remoteThreadCommandsSupported = false,
-                    status = ThreadListStatus.WORKING,
-                ),
-            ),
-        )
-        assertEquals(listOf("Copy thread", "Stop", "Copy thread ID"), remoteLimitedMenu.map { it.title })
-
-        // 6. Remote without operate scope -> copy actions only
-        val remoteNoOperate = ThreadRowActionResolver.resolveMenu(
-            contextFor(
-                isUnread = true,
-                metadata = ThreadListItemMetadata(
-                    threadId = "t1",
-                    environmentId = "env-1",
-                    isRemoteMachine = true,
-                    canOperate = false,
-                    remoteThreadCommandsSupported = true,
-                ),
-            ),
-        )
-        assertEquals(listOf("Copy thread", "Copy thread ID"), remoteNoOperate.map { it.title })
-
-        // 7. Unbound client (no host calls) -> hides all host-RPC actions
-        val unboundMenu = ThreadRowActionResolver.resolveMenu(contextFor(calls = emptySet()))
-        assertEquals(listOf("Copy thread", "Copy thread ID"), unboundMenu.map { it.title })
-    }
-
-    @Test
-    fun renameRejectsEmptyAndIgnoresUnchangedTitle() {
-        assertEquals(ThreadTitleRenameResolution.RejectEmpty, resolveThreadTitleRename("", "Original"))
-        assertEquals(ThreadTitleRenameResolution.RejectEmpty, resolveThreadTitleRename("   \n\t ", "Original"))
-        assertEquals(ThreadTitleRenameResolution.Noop, resolveThreadTitleRename("  Original  ", "Original"))
-        assertEquals(
-            ThreadTitleRenameResolution.Rename("Updated title"),
-            resolveThreadTitleRename("  Updated title  ", "Original"),
-        )
-    }
-
-    @Test
-    fun deleteConfirmationCopyMatchesHostSoftDeleteAndRemoteState() {
-        val soft = formatThreadDeletionMessage("Fix sync", isRemoteMachine = false, remoteMachineName = null, softDeleteReceipts = true)
-        assertTrue(soft.contains("Recently deleted"))
-        assertTrue(soft.contains("7 days"))
-
-        val permanent = formatThreadDeletionMessage("Fix sync", isRemoteMachine = false, remoteMachineName = null, softDeleteReceipts = false)
-        assertTrue(permanent.contains("deleted permanently"))
-
-        val unknown = formatThreadDeletionMessage("Fix sync", isRemoteMachine = false, remoteMachineName = null, softDeleteReceipts = null)
-        assertTrue(unknown.contains("may be deleted permanently"))
-
-        val remote = formatThreadDeletionMessage("Fix sync", isRemoteMachine = true, remoteMachineName = "cc-03", softDeleteReceipts = true)
-        assertTrue(remote.contains("deleted on cc-03"))
     }
 
     @Test

@@ -33,7 +33,6 @@ pub const BYOK_PROVIDERS_PATH: &str = "/api/speech/live/providers";
 pub const BYOK_SETTINGS_PATH: &str = "/api/speech/live/settings";
 pub const BYOK_TTS_PATH: &str = "/api/speech/live/tts";
 
-pub const DEFAULT_ELEVENLABS_VOICE_ID: &str = "JBFqnCBsd6RMkjVDRZzb";
 pub const DEFAULT_OPENAI_VOICE_ID: &str = "marin";
 pub const DEFAULT_GEMINI_VOICE_ID: &str = "Kore";
 pub const DEFAULT_XAI_VOICE_ID: &str = "eve";
@@ -178,7 +177,7 @@ impl ByokProvider {
 
     pub const fn default_voice(self) -> &'static str {
         match self {
-            Self::Elevenlabs => DEFAULT_ELEVENLABS_VOICE_ID,
+            Self::Elevenlabs => "",
             Self::Openai => DEFAULT_OPENAI_VOICE_ID,
             Self::Gemini => DEFAULT_GEMINI_VOICE_ID,
             Self::Xai => DEFAULT_XAI_VOICE_ID,
@@ -219,16 +218,7 @@ impl ByokProvider {
             category: Some(category.to_owned()),
         };
         match self {
-            Self::Elevenlabs => vec![
-                mk("JBFqnCBsd6RMkjVDRZzb", "George", "premade"),
-                mk("21m00Tcm4TlvDq8ikWAM", "Rachel", "premade"),
-                mk("EXAVITQu4vr4xnSDxMaL", "Sarah", "premade"),
-                mk("TX3LPaxmHKxFdv7VOQHJ", "Liam", "premade"),
-                mk("pNInz6obpgDQGcFmaJgB", "Adam", "premade"),
-                mk("Xb7hH8MSUJpSbSDYk0k2", "Alice", "premade"),
-                mk("cgSgspJ2msm6clMCkdW9", "Jessica", "premade"),
-                mk("cjVigY5qzO86Huf0OWal", "Eric", "premade"),
-            ],
+            Self::Elevenlabs => Vec::new(),
             Self::Openai => [
                 ("marin", "Marin"),
                 ("alloy", "Alloy"),
@@ -297,6 +287,12 @@ impl ByokProvider {
                 return Err(LiveVoiceDomainError::invalid_input(
                     "voice",
                     "voice identifier contains disallowed characters",
+                ));
+            }
+            None if self == Self::Elevenlabs && kind == ByokDirectEndpointKind::Tts => {
+                return Err(LiveVoiceDomainError::invalid_input(
+                    "voice",
+                    "Load and select an ElevenLabs voice in Live Voice settings or enter a voice ID.",
                 ));
             }
             None => self.default_voice(),

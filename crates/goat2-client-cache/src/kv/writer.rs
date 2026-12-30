@@ -38,7 +38,6 @@ pub(crate) enum ConnRole {
     Reader,
 }
 
-/// A sibling SQLite connection counted from open until `sqlite3_close` succeeds.
 pub(crate) struct CountedSiblingConn {
     conn: Option<Connection>,
     counters: Arc<SiblingCounters>,
@@ -186,9 +185,7 @@ impl SiblingWriterHandle {
         Arc::clone(&self.cancel)
     }
 
-    /// Bounded close matching `conversations.sqlite` (`writer.rs:108`): runs `TRUNCATE` checkpoint
-    /// only while time remains before `deadline`; once `deadline` elapses, cancels and interrupts
-    /// the writer connection until it closes so iOS suspension never blocks unboundedly (`0xdead10cc`).
+    /// Allow TRUNCATE until the deadline, then cancel and interrupt repeatedly until close.
     pub(crate) fn close(mut self, checkpoint: bool, deadline: Instant) -> Option<CheckpointResult> {
         let (reply, result) = mpsc::sync_channel(1);
         let ckpt = if self
@@ -265,8 +262,7 @@ fn run_writer(
                 let res = if cancel.is_cancelled() {
                     Err(CacheError::Interrupted)
                 } else {
-                    // Before the checkpoint, which then cuts the file to its new length. Busy or
-                    // interrupted leaves the free pages for the next trim.
+                    // Vacuum before truncating. Retry on the next trim after contention or interruption.
                     let _ = incremental_vacuum(conn.conn());
                     let _ = truncate_checkpoint(&conn, shared);
                     conn.conn()
@@ -288,8 +284,7 @@ fn run_writer(
     }
 }
 
-/// Hands free pages back to the file system, one page per step. Does nothing for a file made before
-/// `auto_vacuum = INCREMENTAL` was set.
+/// Recover one page per step on files created with incremental vacuum enabled.
 fn incremental_vacuum(conn: &Connection) -> rusqlite::Result<()> {
     let mut stmt = conn.prepare("PRAGMA incremental_vacuum")?;
     let mut rows = stmt.query([])?;
@@ -441,8 +436,7 @@ fn wal_bytes(wal: &Path) -> u64 {
 }
 
 impl SiblingDbEngine {
-    /// Writes a sealed, account/pairing-fenced volatile KV entry with TTL (defaults to 7 days)
-    /// inside a single `BEGIN IMMEDIATE` transaction on the `0xdead10cc`-safe writer thread.
+    /// Store a volatile entry sealed to its account, pairing and environment for seven days by default.
     #[allow(clippy::too_many_arguments)] // -- mirrors explicit generation/class/KV args on SiblingShellStore
     pub fn kv_set_with_ttl(
         &self,
@@ -460,8 +454,7 @@ impl SiblingDbEngine {
         })
     }
 
-    /// Reads and verifies a sealed KV entry (TTL + account/pairing/environment fence) on a pooled
-    /// `query_only` reader connection. Fails closed (`Ok(None)`) on expiry or fence mismatch.
+    /// Return `Ok(None)` on expiry or account, pairing or environment mismatch.
     pub fn kv_get_valid(
         &self,
         generation: u64,
@@ -476,8 +469,7 @@ impl SiblingDbEngine {
         })
     }
 
-    /// Purges all volatile environment-scoped KV entries for `environment_id` (optionally scoped
-    /// to one non-protected `namespace`) inside one writer transaction.
+    /// Purge volatile entries for one environment in one or all unprotected namespaces atomically.
     pub fn kv_purge_environment_prefix(
         &self,
         generation: u64,

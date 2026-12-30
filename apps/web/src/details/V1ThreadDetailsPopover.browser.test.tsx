@@ -25,6 +25,11 @@ import { localMachineLabel } from "../environment";
 import { setGoat2Navigator } from "../npm-shims/tanstack-react-router";
 
 const fixture = thread_card__example as unknown as ThreadCard;
+const project = project__example as unknown as WireProject;
+const popover = () => document.querySelector<HTMLElement>('[data-thread-details-panel="popover"]');
+const inlinePanel = () => document.querySelector<HTMLElement>('[data-thread-details-panel="inline"]');
+const quota = () => document.querySelector<HTMLElement>('[data-thread-details-panel="popover"] [data-telemetry-quota]');
+
 const cleanups: Array<() => void> = [];
 afterEach(() => {
   for (const cleanup of cleanups.splice(0)) cleanup();
@@ -70,17 +75,27 @@ function providerWithUsage(status?: "stale" | "unavailable", override?: Partial<
   };
 }
 
-async function mount(projectId: string | null, width: number, cwd?: string, providers?: HostProviderPort, agents: ReactNode = <div>Agents slot</div>, workspace?: ThreadCard["workspace"], effectiveCwd?: string) {
-  await page.viewport(width, 700);
+function panelRoot(card: ThreadCard) {
   const container = document.createElement("div");
   container.style.cssText = "display:flex;flex-direction:column;height:100dvh;width:100%;position:relative";
   document.body.append(container);
   const root = createRoot(container);
-  const card = { ...fixture, projectId, ...(effectiveCwd === undefined ? {} : { effectiveCwd }), ...(workspace === undefined ? {} : { workspace }), ...(cwd === undefined ? {} : { engine: { ...fixture.engine, cwd } }) } as ThreadCard;
   const ref = rightPanelThreadRef(card.id);
   useRightPanelStore.getState().setThreadPanelOpen(ref, "inline", false);
   useRightPanelStore.getState().setThreadPanelOpen(ref, "popover", false);
   cleanups.push(() => { root.unmount(); useRightPanelStore.getState().removeThread(ref); container.remove(); });
+  return async (content: ReactNode) => {
+    root.render(content);
+    const button = () => container.querySelector<HTMLButtonElement>('[aria-label="Toggle thread details panel"]');
+    await expect.poll(button).not.toBeNull();
+    return button()!;
+  };
+}
+
+async function mount(projectId: string | null, width: number, cwd?: string, providers?: HostProviderPort, agents: ReactNode = <div>Agents slot</div>, workspace?: ThreadCard["workspace"], effectiveCwd?: string) {
+  await page.viewport(width, 700);
+  const card = { ...fixture, projectId, ...(effectiveCwd === undefined ? {} : { effectiveCwd }), ...(workspace === undefined ? {} : { workspace }), ...(cwd === undefined ? {} : { engine: { ...fixture.engine, cwd } }) } as ThreadCard;
+  const render = panelRoot(card);
   const details = <V1StartedThreadDetailsProvider>
     <div data-chat-header="" style={{ alignItems: "center", display: "flex", flexShrink: 0, height: 40, justifyContent: "flex-end", paddingRight: 13 }}>
       <button type="button" data-testid="header-outside">Header</button>
@@ -94,10 +109,13 @@ async function mount(projectId: string | null, width: number, cwd?: string, prov
     </V1StartedThreadCanvas>
     <button type="button" data-testid="sidebar-outside" style={{ left: 0, position: "absolute", top: 100 }}>Sidebar</button>
   </V1StartedThreadDetailsProvider>;
-  root.render(providers ? <ProvidersProvider port={providers}>{details}</ProvidersProvider> : details);
-  const button = () => container.querySelector<HTMLButtonElement>('[aria-label="Toggle thread details panel"]');
-  await expect.poll(button).not.toBeNull();
-  return button()!;
+  return render(providers ? <ProvidersProvider port={providers}>{details}</ProvidersProvider> : details);
+}
+
+async function openDetails(...args: Parameters<typeof mount>) {
+  const button = await mount(...args);
+  await userEvent.click(button);
+  return button;
 }
 
 it("does not read pull requests while the details popover is closed", async () => {
@@ -118,7 +136,7 @@ it("opens GOAT 1's 280px panel popover under the button for No project, and clos
       button.addEventListener("click", () => {
         const start = performance.now();
         const check = () => {
-          const popup = document.querySelector<HTMLElement>('[data-thread-details-panel="popover"]');
+          const popup = popover();
           if (popup && popup.getBoundingClientRect().width > 0) resolve(performance.now() - start);
           else requestAnimationFrame(check);
         };
@@ -126,7 +144,7 @@ it("opens GOAT 1's 280px panel popover under the button for No project, and clos
       }, { once: true });
     });
     await userEvent.click(button);
-    await expect.poll(() => document.querySelector('[data-thread-details-panel="popover"]')).not.toBeNull();
+    await expect.poll(popover).not.toBeNull();
     return visibleTime;
   };
   const times: number[] = [];
@@ -135,12 +153,12 @@ it("opens GOAT 1's 280px panel popover under the button for No project, and clos
     if (attempt < 2) {
       await userEvent.click(button);
       await expect.poll(() => button.getAttribute("aria-pressed")).toBe("false");
-      await expect.poll(() => document.querySelector('[data-thread-details-panel="popover"]')).toBeNull();
+      await expect.poll(popover).toBeNull();
     }
   }
   console.log("thread details click to visible (ms): " + times.map((time) => time.toFixed(1)).join(", "));
   expect(Math.min(...times)).toBeLessThan(100);
-  const popup = document.querySelector<HTMLElement>('[data-thread-details-panel="popover"]')!;
+  const popup = popover()!;
   await expect.poll(() => Math.round(popup.getBoundingClientRect().width)).toBe(280);
   const box = popup.getBoundingClientRect();
   expect(box.top).toBeGreaterThanOrEqual(button.getBoundingClientRect().bottom);
@@ -162,38 +180,33 @@ it("opens GOAT 1's 280px panel popover under the button for No project, and clos
 });
 
 it("mounts before project and forge feeds are ready, then recovers through refusal to live data", async () => {
-  const project = project__example as unknown as WireProject;
   const calls: string[] = [];
   const port = createTestForgePort({ enabled: true });
   installForgePort(createTestForgePort({ enabled: false }));
   setGoat2HostProjects([]);
-  const button = await mount(project.id, 600, "/engine/cwd", undefined, undefined, { ...fixture.workspace, mode: "worktree", worktreePath: "/actual/worktree" } as ThreadCard["workspace"], "/actual/worktree");
-  await userEvent.click(button);
-  const popup = () => document.querySelector<HTMLElement>('[data-thread-details-panel="popover"]')!;
-  await expect.poll(() => popup()?.textContent).toContain("/actual/worktree");
-  expect(popup().textContent).toContain("Project details unavailable");
+  await openDetails(project.id, 600, "/engine/cwd", undefined, undefined, { ...fixture.workspace, mode: "worktree", worktreePath: "/actual/worktree" } as ThreadCard["workspace"], "/actual/worktree");
+  await expect.poll(() => popover()?.textContent).toContain("/actual/worktree");
+  expect(popover()!.textContent).toContain("Project details unavailable");
   expect(calls).toEqual([]);
   setGoat2HostProjects([], "Project feed refused");
-  await expect.poll(() => popup().textContent).toContain("Project feed refused");
-  expect(popup().textContent).toContain("Project details unavailable: Project feed refused");
-  expect(popup().querySelector('[data-thread-panel-run-context]')).toBeNull();
+  await expect.poll(() => popover()!.textContent).toContain("Project feed refused");
+  expect(popover()!.textContent).toContain("Project details unavailable: Project feed refused");
+  expect(popover()!.querySelector('[data-thread-panel-run-context]')).toBeNull();
   setGoat2HostProjects([project]);
   installForgePort({ ...port, getGitStatus: async (input) => { calls.push(input.cwd); return port.getGitStatus(input); } });
   expect(listedProjects().map((item) => item.id)).toContain(project.id);
   await expect.poll(() => calls).toContain("/actual/worktree");
   expect(calls).not.toContain("/engine/cwd");
-  await expect.poll(() => popup().textContent).not.toContain("Project details unavailable");
-  await expect.poll(() => popup().querySelector('[data-thread-panel-run-context]')).not.toBeNull();
+  await expect.poll(() => popover()!.textContent).not.toContain("Project details unavailable");
+  await expect.poll(() => popover()!.querySelector('[data-thread-panel-run-context]')).not.toBeNull();
 });
 
 it("reports an unavailable workspace folder for an empty path", async () => {
-  const button = await mount("missing", 600, "");
-  await userEvent.click(button);
-  await expect.poll(() => document.querySelector('[data-thread-details-panel="popover"]')?.textContent).toContain("Workspace folder unavailable");
+  await openDetails("missing", 600, "");
+  await expect.poll(() => popover()?.textContent).toContain("Workspace folder unavailable");
 });
 
 it.each(["nonrepo", "disabled", "retry"])("keeps resolved Workspace in %s state", async (mode) => {
-  const project = project__example as unknown as WireProject;
   setGoat2HostProjects([project]);
   const base = createTestForgePort({ enabled: mode !== "disabled" });
   let calls = 0;
@@ -203,12 +216,10 @@ it.each(["nonrepo", "disabled", "retry"])("keeps resolved Workspace in %s state"
     const status = await base.getGitStatus(input);
     return mode === "nonrepo" ? { ...status, isRepo: false } : status;
   } });
-  const button = await mount(project.id, 600, project.workspaceRoot);
-  await userEvent.click(button);
-  const popup = () => document.querySelector<HTMLElement>('[data-thread-details-panel="popover"]')!;
-  const version = () => popup().querySelector<HTMLElement>('[aria-label="Version Control"]')!;
-  await expect.poll(() => popup().querySelector('[data-thread-panel-run-context]')).not.toBeNull();
-  await expect.poll(() => popup().querySelector(`[aria-label="Run context: ${localMachineLabel()}, Local"]`)).not.toBeNull();
+  await openDetails(project.id, 600, project.workspaceRoot);
+  const version = () => popover()!.querySelector<HTMLElement>('[aria-label="Version Control"]')!;
+  await expect.poll(() => popover()!.querySelector('[data-thread-panel-run-context]')).not.toBeNull();
+  await expect.poll(() => popover()!.querySelector(`[aria-label="Run context: ${localMachineLabel()}, Local"]`)).not.toBeNull();
   await expect.poll(() => version()?.textContent).toContain(mode === "nonrepo" ? "Initialize Git" : mode === "disabled" ? "Version control unavailable" : "Git read refused");
   // Outside a repository the only git control is GOAT 1's Initialize Git row (v1 GitActionsControl.tsx:928-941); a linked
   // PR still shows (v1 ThreadDetailsPanel.tsx:226-231 @ 916b5ccc1b2).
@@ -246,7 +257,6 @@ it("reads draft Git status by project cwd without sending its nonexistent thread
 });
 
 it("wraps a long workspace error at full and compact density through remount and Retry", async () => {
-  const project = project__example as unknown as WireProject;
   setGoat2HostProjects([project]);
   const base = createTestForgePort({ enabled: true });
   const error = "cwd is outside known workspaces because the original project folder has been moved elsewhere";
@@ -257,12 +267,10 @@ it("wraps a long workspace error at full and compact density through remount and
     if (!recovered) throw new Error(error);
     return base.getGitStatus(input);
   } });
-  const button = await mount(project.id, 1280, project.workspaceRoot, undefined, <div style={{ height: 250 }}>Agents slot</div>);
-  await userEvent.click(button);
-  const panel = () => document.querySelector<HTMLElement>('[data-thread-details-panel="inline"]')!;
-  const section = () => panel().querySelector<HTMLElement>('[aria-label="Version Control"]')!;
+  const button = await openDetails(project.id, 1280, project.workspaceRoot, undefined, <div style={{ height: 250 }}>Agents slot</div>);
+  const section = () => inlinePanel()!.querySelector<HTMLElement>('[aria-label="Version Control"]')!;
   const checkLayout = async (density: string) => {
-    await expect.poll(() => panel()?.getAttribute("data-density")).toBe(density);
+    await expect.poll(() => inlinePanel()?.getAttribute("data-density")).toBe(density);
     await expect.poll(() => section()?.querySelector('[role="alert"]')?.textContent).toContain(error);
     const alert = section().querySelector<HTMLElement>('[role="alert"]')!;
     const message = alert.querySelector<HTMLElement>("span")!;
@@ -282,7 +290,7 @@ it("wraps a long workspace error at full and compact density through remount and
   await page.viewport(1280, 420);
   await checkLayout("compact");
   await userEvent.click(button);
-  await expect.poll(() => document.querySelector('[data-thread-details-panel="inline"]')).toBeNull();
+  await expect.poll(inlinePanel).toBeNull();
   const beforeRemount = calls;
   await userEvent.click(button);
   await expect.poll(() => calls).toBeGreaterThan(beforeRemount);
@@ -296,7 +304,6 @@ it("wraps a long workspace error at full and compact density through remount and
 });
 
 it("explains an unavailable workspace and opens that project's settings", async () => {
-  const project = project__example as unknown as WireProject;
   setGoat2HostProjects([project]);
   const base = createTestForgePort({ enabled: true });
   let calls = 0;
@@ -304,8 +311,7 @@ it("explains an unavailable workspace and opens that project's settings", async 
   let destination: unknown;
   setGoat2Navigator((options) => { destination = options; });
   cleanups.push(() => setGoat2Navigator(() => {}));
-  const button = await mount(project.id, 1280, project.workspaceRoot);
-  await userEvent.click(button);
+  await openDetails(project.id, 1280, project.workspaceRoot);
   await expect.poll(() => document.querySelector('[role="alert"]')?.textContent).toContain("Workspace folder is unavailable");
   const beforeRetry = calls;
   await userEvent.click([...document.querySelectorAll<HTMLButtonElement>('button')].find((item) => item.textContent === "Retry")!);
@@ -318,7 +324,6 @@ it("explains an unavailable workspace and opens that project's settings", async 
 });
 
 it("invalidates the previous thread and cwd while ignoring a late Git response", async () => {
-  const project = project__example as unknown as WireProject;
   setGoat2HostProjects([project]);
   const base = createTestForgePort({ enabled: true });
   const status = await base.getGitStatus({ cwd: "/first", includePr: true });
@@ -351,61 +356,54 @@ it("invalidates the previous thread and cwd while ignoring a late Git response",
 });
 
 it("keeps wide inline details open for outside and right-panel actions, and closes only from its toggle", async () => {
-  const button = await mount(null, 1280);
-  await userEvent.click(button);
-  const inline = () => document.querySelector<HTMLElement>('[data-thread-details-panel="inline"]');
-  await expect.poll(inline).not.toBeNull();
-  expect(document.querySelector('[data-thread-details-panel="popover"]')).toBeNull();
+  const button = await openDetails(null, 1280);
+  await expect.poll(inlinePanel).not.toBeNull();
+  expect(popover()).toBeNull();
   for (const id of ["timeline-outside", "composer-outside", "sidebar-outside", "header-outside"]) {
     await userEvent.click(document.querySelector<HTMLElement>(`[data-testid="${id}"]`)!);
-    expect(inline()).not.toBeNull();
+    expect(inlinePanel()).not.toBeNull();
     expect(button.getAttribute("aria-pressed")).toBe("true");
   }
   useRightPanelStore.getState().openAgents(rightPanelThreadRef(fixture.id));
-  await expect.poll(inline).not.toBeNull();
+  await expect.poll(inlinePanel).not.toBeNull();
   expect(button.getAttribute("aria-pressed")).toBe("true");
   await userEvent.click(button);
-  await expect.poll(inline).toBeNull();
+  await expect.poll(inlinePanel).toBeNull();
 });
 
 it("moves between wide inline and narrow popup without duplicating or stranding the card", async () => {
-  const button = await mount(null, 1280);
-  await userEvent.click(button);
-  await expect.poll(() => document.querySelector('[data-thread-details-panel="inline"]')).not.toBeNull();
+  await openDetails(null, 1280);
+  await expect.poll(inlinePanel).not.toBeNull();
   await page.viewport(600, 700);
-  await expect.poll(() => document.querySelector('[data-thread-details-panel="inline"]')).toBeNull();
-  expect(document.querySelector('[data-thread-details-panel="popover"]')).toBeNull();
+  await expect.poll(inlinePanel).toBeNull();
+  expect(popover()).toBeNull();
   await userEvent.click(document.querySelector<HTMLButtonElement>('[aria-label="Toggle thread details panel"]')!);
-  await expect.poll(() => document.querySelector('[data-thread-details-panel="popover"]')).not.toBeNull();
+  await expect.poll(popover).not.toBeNull();
   await page.viewport(1280, 700);
-  await expect.poll(() => document.querySelector('[data-thread-details-panel="inline"]')).not.toBeNull();
-  expect(document.querySelector('[data-thread-details-panel="popover"]')).toBeNull();
+  await expect.poll(inlinePanel).not.toBeNull();
+  expect(popover()).toBeNull();
   expect(document.querySelectorAll("[data-thread-details-panel]")).toHaveLength(1);
 });
 
 it("uses full, compact and essential density from the real canvas height", async () => {
-  const project = project__example as unknown as WireProject;
   setGoat2HostProjects([project]);
   const providers = providerPort([providerWithUsage()]);
-  const button = await mount(project.id, 1280, undefined, providers.port, <div style={{ height: 250 }}>Agents slot</div>);
-  await userEvent.click(button);
-  const panel = () => document.querySelector<HTMLElement>('[data-thread-details-panel="inline"]');
-  await expect.poll(() => panel()?.getAttribute("data-density")).toBe("full");
-  expect(panel()?.textContent).toContain("Agents slot");
+  await openDetails(project.id, 1280, undefined, providers.port, <div style={{ height: 250 }}>Agents slot</div>);
+  await expect.poll(() => inlinePanel()?.getAttribute("data-density")).toBe("full");
+  expect(inlinePanel()?.textContent).toContain("Agents slot");
   await page.viewport(1280, 420);
-  await expect.poll(() => panel()?.getAttribute("data-density")).toBe("compact");
-  expect(panel()?.textContent).not.toContain("Agents slot");
-  expect(panel()?.querySelector('[aria-label="Version Control"]')).not.toBeNull();
+  await expect.poll(() => inlinePanel()?.getAttribute("data-density")).toBe("compact");
+  expect(inlinePanel()?.textContent).not.toContain("Agents slot");
+  expect(inlinePanel()?.querySelector('[aria-label="Version Control"]')).not.toBeNull();
   await page.viewport(1280, 230);
-  await expect.poll(() => panel()?.getAttribute("data-density")).toBe("essential");
-  expect(panel()?.querySelector('[aria-label="Version Control"]')).not.toBeNull();
-  expect(panel()?.querySelector('[aria-label="Usage limits"]')).toBeNull();
+  await expect.poll(() => inlinePanel()?.getAttribute("data-density")).toBe("essential");
+  expect(inlinePanel()?.querySelector('[aria-label="Version Control"]')).not.toBeNull();
+  expect(inlinePanel()?.querySelector('[aria-label="Usage limits"]')).toBeNull();
 });
 
 it("shows live provider usage and hides it whenever the real feed is disconnected or refused", async () => {
   const providers = providerPort([providerWithUsage()]);
-  const button = await mount(null, 600, undefined, providers.port);
-  await userEvent.click(button);
+  await openDetails(null, 600, undefined, providers.port);
   const limits = () => document.querySelector<HTMLElement>('[data-thread-details-panel="popover"] [aria-label="Usage limits"]');
   await expect.poll(limits).not.toBeNull();
   const quotaCapsule = () => limits()?.querySelector<HTMLElement>("[data-telemetry-quota]") ?? null;
@@ -430,23 +428,20 @@ it.each([
   ["windowless", providerWithUsage(undefined, { windows: [] })],
 ])("omits %s usage instead of presenting it as current", async (_label, entry) => {
   const providers = providerPort([entry]);
-  const button = await mount(null, 600, undefined, providers.port);
-  await userEvent.click(button);
-  const popup = () => document.querySelector<HTMLElement>('[data-thread-details-panel="popover"]');
-  await expect.poll(popup).not.toBeNull();
-  await expect.poll(() => popup()?.querySelector('[aria-label="Usage limits"]')).toBeNull();
+  await openDetails(null, 600, undefined, providers.port);
+  await expect.poll(popover).not.toBeNull();
+  await expect.poll(() => popover()?.querySelector('[aria-label="Usage limits"]')).toBeNull();
 });
 
 it("offers Version Control for a project even at narrow widths and closes on outside click", async () => {
-  const button = await mount("project-1", 600, "/actual/folder");
-  await userEvent.click(button);
+  const button = await openDetails("project-1", 600, "/actual/folder");
   await expect.poll(() => document.querySelector('[data-thread-details-panel="popover"] [aria-label="Version Control"]')).not.toBeNull();
-  const popup = document.querySelector<HTMLElement>('[data-thread-details-panel="popover"]')!;
+  const popup = popover()!;
   expect(popup.textContent).toContain("/actual/folder");
   expect(popup.textContent).toContain("Project details unavailable");
   expect(popup.querySelector('[aria-label="Loading workspace"]')).toBeNull();
   expect(popup.querySelector('[aria-label="Loading version control"]')).toBeNull();
-  expect(document.querySelector('[data-thread-details-panel="inline"]')).toBeNull();
+  expect(inlinePanel()).toBeNull();
   await userEvent.click(document.body, { position: { x: 5, y: 500 } });
   await expect.poll(() => button.getAttribute("aria-pressed")).toBe("false");
 });
@@ -456,8 +451,7 @@ it("finds a started thread's project by its folder, as cards carry no projectId 
   const goat = project__example as unknown as WireProject;
   const inner = { ...goat, id: "prj_inner", title: "inner", workspaceRoot: goat.workspaceRoot + "/apps" } as WireProject;
   setGoat2HostProjects([goat, inner]);
-  const button = await mount(null, 600, goat.workspaceRoot + "/apps/web");
-  await userEvent.click(button);
+  const button = await openDetails(null, 600, goat.workspaceRoot + "/apps/web");
   const section = () => document.querySelector<HTMLElement>('[data-thread-details-panel="popover"] [aria-label="Version Control"]');
   await expect.poll(section).not.toBeNull();
   // The project is found (no loading row), and it is the deepest folder holding the cwd.
@@ -475,10 +469,9 @@ it("finds a started thread's project by its folder, as cards carry no projectId 
 it("offers Version Control for a thread whose folder is in no host project", async () => {
   const port = createTestForgePort({ enabled: true });
   installForgePort({ ...port, getGitStatus: async (input) => ({ ...await port.getGitStatus(input), pr: PR_OPEN }) });
-  setGoat2HostProjects([project__example as unknown as WireProject]);
-  const button = await mount(null, 600, "/Users/me/elsewhere");
-  await userEvent.click(button);
-  await expect.poll(() => document.querySelector('[data-thread-details-panel="popover"]')).not.toBeNull();
+  setGoat2HostProjects([project]);
+  await openDetails(null, 600, "/Users/me/elsewhere");
+  await expect.poll(popover).not.toBeNull();
   expect(document.querySelector('[data-thread-details-panel="popover"] [aria-label="Version Control"]')).not.toBeNull();
   await expect.poll(() => document.querySelector('[data-thread-details-panel="popover"] [data-changes-action]')).not.toBeNull();
   await expect.poll(() => document.querySelector('[data-thread-details-panel="popover"] [data-git-pr-row]')).not.toBeNull();
@@ -491,15 +484,14 @@ it("right-aligns flush inside [data-chat-header] and auto-closes when the right 
   const button = await mount(null, 600);
   const header = button.closest<HTMLElement>("[data-chat-header]")!;
   await userEvent.click(button);
-  const popup = () => document.querySelector<HTMLElement>('[data-thread-details-panel="popover"]');
-  await expect.poll(popup).not.toBeNull();
+  await expect.poll(popover).not.toBeNull();
   const headerRect = header.getBoundingClientRect();
-  const popupRect = popup()!.getBoundingClientRect();
+  const popupRect = popover()!.getBoundingClientRect();
   // Anchored to [data-chat-header] with align="end" and alignOffset=12: right edge sits ~12px inside header right.
   expect(headerRect.right - popupRect.right).toBeGreaterThanOrEqual(8);
   expect(headerRect.right - popupRect.right).toBeLessThanOrEqual(18);
   useRightPanelStore.getState().openAgents(rightPanelThreadRef(fixture.id));
-  await expect.poll(popup).toBeNull();
+  await expect.poll(popover).toBeNull();
 });
 
 function antigravityEntry(
@@ -531,24 +523,25 @@ function antigravityEntry(
   };
 }
 
-async function mountWithCardAndFleet(input: {
-  readonly card: ThreadCard;
-  readonly providers: HostProviderPort;
-  readonly fleetFeed?: FleetUsageFeed;
-}) {
+function usageCard(id: string, instanceId: string, machine?: FleetMachineUsage["machine"]) {
+  return {
+    ...fixture,
+    id,
+    ...(machine ? { machine } : {}),
+    engine: {
+      ...fixture.engine,
+      providerInstanceId: instanceId,
+      modelSelection: { instanceId, model: "gemini-4-neon" },
+    },
+  } as ThreadCard;
+}
+
+async function openUsage(card: ThreadCard, entries: ServerProviderEntry[], feed?: FleetUsageFeed) {
+  const { port } = providerPort(entries);
   await page.viewport(600, 700);
-  const container = document.createElement("div");
-  container.style.cssText = "display:flex;flex-direction:column;height:100dvh;width:100%;position:relative";
-  document.body.append(container);
-  const root = createRoot(container);
-  const { card } = input;
-  const ref = rightPanelThreadRef(card.id);
-  useRightPanelStore.getState().setThreadPanelOpen(ref, "inline", false);
-  useRightPanelStore.getState().setThreadPanelOpen(ref, "popover", false);
-  cleanups.push(() => { root.unmount(); useRightPanelStore.getState().removeThread(ref); container.remove(); });
+  const render = panelRoot(card);
   const fakeClient = new HostClient(new OfflineTransport(), { outbox: memoryStorage(), cache: null, demo: null });
-  if (input.fleetFeed) {
-    const feed = input.fleetFeed;
+  if (feed) {
     fakeClient.watchFleetUsage = (cb: (f: FleetUsageFeed) => void) => {
       cb(feed);
       return () => {};
@@ -563,69 +556,40 @@ async function mountWithCardAndFleet(input: {
       <div style={{ flex: 1 }} />
     </V1StartedThreadCanvas>
   </V1StartedThreadDetailsProvider>;
-  root.render(
+  const button = await render(
     <HostProvider value={{ client: fakeClient, now: () => new Date("2026-12-13T12:00:00.000Z"), desktop: false, build: null }}>
-      <ProvidersProvider port={input.providers}>{details}</ProvidersProvider>
+      <ProvidersProvider port={port}>{details}</ProvidersProvider>
     </HostProvider>,
   );
-  const button = () => container.querySelector<HTMLButtonElement>('[aria-label="Toggle thread details panel"]');
-  await expect.poll(button).not.toBeNull();
-  return button()!;
+  await userEvent.click(button);
 }
 
 it("shows a local secondary account's own usage limits with its account label, and never falls back to the primary account", async () => {
   const primary = antigravityEntry("antigravity", "Primary Google", 24, { accountLabel: "pr***@example.com" });
   const secondary = antigravityEntry("antigravity-work", "Work Google", 6, { accountLabel: "wo***@example.com" });
-  const secondaryCard = {
-    ...fixture,
-    id: "thr-local-secondary",
-    engine: {
-      ...fixture.engine,
-      providerInstanceId: "antigravity-work",
-      modelSelection: { instanceId: "antigravity-work", model: "gemini-4-neon" },
-    },
-  } as ThreadCard;
-
-  const button = await mountWithCardAndFleet({
-    card: secondaryCard,
-    providers: providerPort([primary, secondary]).port,
-  });
-  await userEvent.click(button);
-  const quotaCapsule = () => document.querySelector<HTMLElement>('[data-thread-details-panel="popover"] [data-telemetry-quota]');
-  await expect.poll(quotaCapsule).not.toBeNull();
+  const secondaryCard = usageCard("thr-local-secondary", "antigravity-work");
+  await openUsage(secondaryCard, [primary, secondary]);
+  await expect.poll(quota).not.toBeNull();
   // Secondary has 94% of its Gemini week left; primary has 76%, which must never appear, like the Claude and GPT windows.
-  expect(quotaCapsule()?.textContent).toContain("94%");
-  expect(quotaCapsule()?.textContent).not.toContain("90%");
-  expect(quotaCapsule()?.textContent).not.toContain("76%");
-  expect(quotaCapsule()?.textContent).not.toContain("72%");
-  await userEvent.hover(quotaCapsule()!);
+  expect(quota()?.textContent).toContain("94%");
+  expect(quota()?.textContent).not.toContain("90%");
+  expect(quota()?.textContent).not.toContain("76%");
+  expect(quota()?.textContent).not.toContain("72%");
+  await userEvent.hover(quota()!);
   await expect.poll(() => document.querySelector("[data-telemetry-quota-account]")?.textContent ?? "").toContain("Work Google");
 
   // Clean up and verify an unfetched secondary account shows NO quota (never primary's 76%).
   for (const cleanup of cleanups.splice(0)) cleanup();
   const secondaryUnfetched = antigravityEntry("antigravity-work", "Work Google", 0, { omitUsage: true });
-  const button2 = await mountWithCardAndFleet({
-    card: secondaryCard,
-    providers: providerPort([primary, secondaryUnfetched]).port,
-  });
-  await userEvent.click(button2);
-  await expect.poll(() => document.querySelector('[data-thread-details-panel="popover"]')).not.toBeNull();
-  expect(document.querySelector('[data-thread-details-panel="popover"] [data-telemetry-quota]')).toBeNull();
+  await openUsage(secondaryCard, [primary, secondaryUnfetched]);
+  await expect.poll(popover).not.toBeNull();
+  expect(quota()).toBeNull();
 });
 
 it("shows a remote peer thread's own machine account usage limits from fleetUsage and never leaks the local primary account", async () => {
   const localPrimary = antigravityEntry("antigravity", "Local Primary", 24);
   const remoteMachine = { nodeId: "node-studio", name: "Mac Studio" };
-  const remoteCard = {
-    ...fixture,
-    id: "thr-remote-ag",
-    machine: remoteMachine,
-    engine: {
-      ...fixture.engine,
-      providerInstanceId: "antigravity",
-      modelSelection: { instanceId: "antigravity", model: "gemini-4-neon" },
-    },
-  } as ThreadCard;
+  const remoteCard = usageCard("thr-remote-ag", "antigravity", remoteMachine);
   const remoteFleetRow: FleetMachineUsage = {
     machine: remoteMachine,
     state: "online",
@@ -648,28 +612,17 @@ it("shows a remote peer thread's own machine account usage limits from fleetUsag
     ],
   };
 
-  const button = await mountWithCardAndFleet({
-    card: remoteCard,
-    providers: providerPort([localPrimary]).port,
-    fleetFeed: { supported: true, live: true, machines: [remoteFleetRow], refusal: null },
-  });
-  await userEvent.click(button);
-  const quotaCapsule = () => document.querySelector<HTMLElement>('[data-thread-details-panel="popover"] [data-telemetry-quota]');
-  await expect.poll(quotaCapsule).not.toBeNull();
-  expect(quotaCapsule()?.textContent).toContain("90%");
-  expect(quotaCapsule()?.textContent).not.toContain("76%");
-  expect(quotaCapsule()?.textContent).not.toContain("72%");
-  await userEvent.hover(quotaCapsule()!);
+  await openUsage(remoteCard, [localPrimary], { supported: true, live: true, machines: [remoteFleetRow], refusal: null });
+  await expect.poll(quota).not.toBeNull();
+  expect(quota()?.textContent).toContain("90%");
+  expect(quota()?.textContent).not.toContain("76%");
+  expect(quota()?.textContent).not.toContain("72%");
+  await userEvent.hover(quota()!);
   await expect.poll(() => document.querySelector("[data-telemetry-quota-account]")?.textContent ?? "").toContain("Mac Studio · Studio Account");
 
   // Unsupported fleet feed must fail closed and NEVER fall back to local primary's 76%.
   for (const cleanup of cleanups.splice(0)) cleanup();
-  const button2 = await mountWithCardAndFleet({
-    card: remoteCard,
-    providers: providerPort([localPrimary]).port,
-    fleetFeed: { supported: false, live: false, machines: [], refusal: null },
-  });
-  await userEvent.click(button2);
-  await expect.poll(() => document.querySelector('[data-thread-details-panel="popover"]')).not.toBeNull();
-  expect(document.querySelector('[data-thread-details-panel="popover"] [data-telemetry-quota]')).toBeNull();
+  await openUsage(remoteCard, [localPrimary], { supported: false, live: false, machines: [], refusal: null });
+  await expect.poll(popover).not.toBeNull();
+  expect(quota()).toBeNull();
 });

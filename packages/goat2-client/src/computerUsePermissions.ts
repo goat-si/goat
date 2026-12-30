@@ -1,6 +1,4 @@
-// GOAT 1 CuaGrantSteps.tsx:27-80 @ 916b5ccc1b2: refresh only while visible and mounted.
-// The computer_use_permissions reply check and the shared host_status capability feed, used by Web
-// (apps/web/src/host/computerUsePermissions.ts adds its console report) and Mobile.
+// Refresh only while visible and mounted.
 import {
   hostStatusBotModelPolicy,
   type ClientFrame,
@@ -13,8 +11,7 @@ import {
 import { extractRemoteHostCapabilities } from "./remoteCaps.ts";
 import type { CommandResult } from "./wire.ts";
 
-// Lane C's generated contract (C5-38, goat2 80285478915) plus CUA helper additive fields (562d6fb8fc6).
-// Its enums are open, so the reply is still checked field by field below: a malformed or newer host
+// The generated enums are open, so the reply is still checked field by field below: a malformed or newer host
 // never reads as granted, and optional additive fields reject null or mismatched wire types.
 export type { ComputerUseDriverInstall, ComputerUseHelperSource, ComputerUsePermissions };
 
@@ -93,7 +90,7 @@ export async function installComputerUseDriver(
 export type ComputerUsePermissionsReport = (message: string, detail: { readonly reqId: string } | undefined) => void;
 
 /**
- * Sent only while host_status.computerUsePermissions is true (P3-U's host handler sets it). A malformed reply
+ * Sent only while host_status.computerUsePermissions is true. A malformed reply
  * is reported through `report` and reads as null (never granted); a refused command throws.
  */
 export async function readComputerUsePermissions(

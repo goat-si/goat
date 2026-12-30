@@ -44,7 +44,9 @@ internal fun ThreadsScreenRow(
     val metadata = remember(listMetadata, scope.hostAccess, entry.thread.environmentId) {
         listMetadata?.withHostAccess(scope.hostAccess.accessFor(entry.thread.environmentId))
     }
-    val remoteDeleteArchive = scope.hostAccess.accessFor(entry.thread.environmentId)?.remoteDeleteArchive == true
+    val access = scope.hostAccess.accessFor(entry.thread.environmentId)
+    val remoteDeleteArchive = access?.remoteDeleteArchive == true
+    val remoteSideChatFork = access?.remoteSideChatFork == true
     val canMoveToProject = scope.hostRpc != null && ThreadProjectMove.isOffered(entry.thread, metadata, scope.hostAccess)
     val snoozePresets = scope.snoozePresetsFor(entry.thread.environmentId)
     val isMenuOpen = state.rowActions.openMenuRowKey == entry.key
@@ -62,6 +64,7 @@ internal fun ThreadsScreenRow(
         scope.hostRpc,
         scope.canArrange,
         remoteDeleteArchive,
+        remoteSideChatFork,
         canMoveToProject,
         rowGroups,
     ) {
@@ -79,6 +82,7 @@ internal fun ThreadsScreenRow(
             canMoveToProject = canMoveToProject,
             canArrange = scope.canArrange,
             remoteDeleteArchive = remoteDeleteArchive,
+            remoteSideChatFork = remoteSideChatFork,
             groups = rowGroups,
         )
     }

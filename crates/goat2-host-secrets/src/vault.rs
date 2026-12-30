@@ -405,6 +405,7 @@ impl ManagedSecretsVault {
                 rotated_at: None,
                 last_used_at: None,
                 allow_cross_machine_auto_transfer: false,
+                vault: None,
             };
             let before = index.clone();
             index.entries.push(entry.clone());

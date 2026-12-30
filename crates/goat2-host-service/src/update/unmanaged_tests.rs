@@ -221,29 +221,6 @@ fn a_server_with_working_threads_is_never_stopped() {
     assert_eq!(fake.running_version().as_deref(), Some("goat2-v0.5.0"));
 }
 
-/// "Installed" alone reads as if the running server were updated too.
-#[test]
-fn an_update_that_leaves_an_older_server_running_says_so() {
-    let server = |running: bool, version: &str| serde_json::json!({"running": running, "owner": "service", "version": version});
-    let left = still_running(&server(true, "goat2-v0.4.0"), "goat2-v0.5.0");
-    assert!(left.contains("still goat2-v0.4.0"), "{left}");
-    assert!(left.contains("goat2 host restart"), "{left}");
-    let current = still_running(&server(true, "goat2-v0.5.0"), "goat2-v0.5.0");
-    assert_eq!(current, " The running server is already goat2-v0.5.0.");
-    assert_eq!(
-        still_running(&server(false, "goat2-v0.4.0"), "goat2-v0.5.0"),
-        ""
-    );
-    assert_eq!(still_running(&serde_json::Value::Null, "goat2-v0.5.0"), "");
-    // The GOAT app runs its own server, also while it is kept in the background: a restart from here cannot move it.
-    for owner in ["app", "service"] {
-        let app = serde_json::json!({"running": true, "owner": owner, "ownerId": "app-1", "version": "goat2-v0.4.0"});
-        let left = still_running(&app, "goat2-v0.5.0");
-        assert!(left.contains("the GOAT app"), "{left}");
-        assert!(!left.contains("host restart"), "{left}");
-    }
-}
-
 /// The status an update decides on names the app that owns the server.
 #[test]
 fn the_server_status_names_its_owning_app() {

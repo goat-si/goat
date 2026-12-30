@@ -1,4 +1,3 @@
-// Command palette entry for Cmd+K inline Diff opening (PRD Part 6).
 import type { ScopedThreadRef } from "@goat2/contracts";
 import { FileSearchIcon } from "../components/solar";
 import { ITEM_ICON_CLASS, type CommandPaletteActionItem } from "../components/CommandPalette.logic";

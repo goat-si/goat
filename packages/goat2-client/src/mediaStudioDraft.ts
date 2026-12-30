@@ -1,6 +1,3 @@
-// Media Studio prompt draft shared by Web and Mobile: what the prompt bar holds (mode, prompt, model, shape, tier,
-// quality, format, count, references), how a library item fills it (Edit, Reuse, Use as reference) and how it becomes
-// a validated request for the thread-less studio routes. Option rules live in mediaStudioDraftOptions.ts.
 import type {
   MediaCapabilitiesResponse,
   MediaLibraryItem,
@@ -18,7 +15,6 @@ import {
 import type { MediaStudioGenerateRequest } from "./mediaStudioStore.ts";
 import { isMediaPixelSize, mediaModelOutputFormats, mediaStudioEffectiveOptions, mediaStudioShapes, withRememberedMediaStudioOptions, type MediaStudioOptionsMemory } from "./mediaStudioDraftOptions.ts";
 
-// The option rules' public surface, named so a removed rule fails here: the web studio and mobile read these.
 export {
   defaultMediaStudioFormat,
   defaultMediaStudioQuality,
@@ -58,31 +54,21 @@ export type MediaStudioMode = "image" | "edit" | "video";
 export const MEDIA_STUDIO_MODES: ReadonlyArray<MediaStudioMode> = ["image", "video", "edit"];
 
 export interface MediaStudioReference {
-  /** Host path accepted as a reference / mask / first-frame input (a library item's inputPath or an upload's path). */
   readonly path: string;
-  /** Host-relative or local preview URL for the thumbnail chip. */
   readonly previewUrl?: string | null | undefined;
-  /** Library item the reference came from. */
   readonly itemId?: string | null | undefined;
 }
 
 export interface MediaStudioDraft {
   readonly mode: MediaStudioMode;
   readonly prompt: string;
-  /** Chosen provider route paired with `modelId`; null uses the default configured model. */
   readonly provider: string | null;
-  /** Chosen model id; null uses the default for the mode (first configured). */
   readonly modelId: string | null;
   readonly aspectRatio: string | null;
-  /** Output tier (1K, 2K, 720p); null starts on the cheaper tier the model offers. Mobile may still hold a pixel size or "auto". */
   readonly resolution: string | null;
-  /** Rendering effort (low, medium, high) when the model offers it; null uses the model's default. */
   readonly quality: string | null;
-  /** png, jpeg or webp when the model offers a choice; null uses PNG, else the model's first. */
   readonly outputFormat: string | null;
-  /** Ask for a transparent background (images on models that support it; never with JPEG). */
   readonly transparentBackground: boolean;
-  /** Parallel image requests (1-4); videos always run one. */
   readonly count: number;
   readonly durationSeconds: number | null;
   readonly references: ReadonlyArray<MediaStudioReference>;
@@ -113,11 +99,7 @@ export function mediaStudioOperation(mode: MediaStudioMode): MediaOperation {
   return mode === "video" ? "generate_video" : mode === "edit" ? "edit_image" : "generate_image";
 }
 
-/**
- * The configured model the draft runs on using composite `(provider, modelId)` identity.
- * Never silently falls back from an explicit unconfigured/stale selection to a different provider;
- * when no model is explicitly selected (`modelId === null`), returns the first configured model.
- */
+// Resolves composite (provider, modelId); never falls back across providers for an explicit stale selection.
 export function resolveMediaStudioModel(
   capabilities: MediaCapabilitiesResponse | null | undefined,
   draft: Pick<MediaStudioDraft, "mode" | "modelId"> & { readonly provider?: string | null | undefined },
@@ -136,7 +118,6 @@ export function resolveMediaStudioModel(
   return matches.length === 1 ? (matches[0] ?? null) : null;
 }
 
-/** Shapes the model offers (mediaStudioShapes), in the studio's order first; an empty list means the model picks. */
 export function mediaStudioRatios(model: MediaModelCapability | null, preferred: ReadonlyArray<string>): string[] {
   if (!model) return [...preferred];
   const shapes = mediaStudioShapes(model);
@@ -146,10 +127,6 @@ export function mediaStudioRatios(model: MediaModelCapability | null, preferred:
   return ordered;
 }
 
-/**
- * Switching mode keeps the prompt and references. With `memory` the new mode gets back the options it last used;
- * without it (or with nothing remembered) it drops the options the new mode's model may not take.
- */
 export function withMediaStudioMode(draft: MediaStudioDraft, mode: MediaStudioMode, memory?: MediaStudioOptionsMemory): MediaStudioDraft {
   if (draft.mode === mode) return draft;
   const base: MediaStudioDraft = { ...draft, mode, provider: null, modelId: null, resolution: null, durationSeconds: null, maskPath: mode === "edit" ? draft.maskPath : null };
@@ -158,12 +135,7 @@ export function withMediaStudioMode(draft: MediaStudioDraft, mode: MediaStudioMo
 
 export type MediaStudioItemIntent = "edit" | "reuse" | "reference";
 
-/**
- * How a library item fills the draft: Edit starts an edit from it, Reuse copies its settings, Reference adds it.
- * `itemModel` (the item's model, when the platform knows it) keeps Reuse from restoring a recorded file format that
- * model does not offer: the host records the real file format, so a PNG from a model without a format choice is not
- * the person's pick.
- */
+// `itemModel` prevents Reuse from restoring a host-recorded file format that the model does not expose as a choice.
 export function mediaStudioDraftFromItem(
   draft: MediaStudioDraft,
   item: MediaLibraryItem,
@@ -179,8 +151,6 @@ export function mediaStudioDraftFromItem(
     return { ...draft, references: [...draft.references, reference] };
   }
   const mode: MediaStudioMode = item.kind === "video" ? "video" : item.operation === "edit_image" ? "edit" : "image";
-  // Every option the item recorded comes back; one it lacks (an older item) keeps the draft's value, as before.
-  // A recorded pixel size or "auto" is left to the restored shape, which decides the size on those models.
   const resolution = item.resolution ? (isMediaPixelSize(item.resolution) || item.resolution.trim().toLowerCase() === "auto" ? null : item.resolution) : draft.resolution;
   const seconds = item.kind === "video" && typeof item.durationMs === "number" && item.durationMs > 0 ? Math.round(item.durationMs / 1000) : null;
   return {
@@ -221,7 +191,6 @@ export type MediaStudioBuildResult =
   | { readonly ok: true; readonly request: MediaStudioGenerateRequest; readonly count: number }
   | { readonly ok: false; readonly issue: MediaValidationIssue | { readonly code: "no_model" | "needs_source"; readonly field: string; readonly message: string } };
 
-/** The validated request for the draft, or the first issue (UIs translate issue.code). */
 export function buildMediaStudioRequest(draft: MediaStudioDraft, model: MediaModelCapability | null): MediaStudioBuildResult {
   if (!model) return { ok: false, issue: { code: "no_model", field: "model", message: "No model is available." } };
   const prompt = draft.prompt.trim();

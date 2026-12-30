@@ -123,9 +123,13 @@ class ComputerUseTargetsStore {
         }
       });
     }
-    if (this.unsubConnection || typeof this.client.subscribe !== "function") return;
+    const subscribeConn =
+      typeof (this.client as { subscribeConnection?: (cb: () => void) => () => void }).subscribeConnection === "function"
+        ? (this.client as { subscribeConnection: (cb: () => void) => () => void }).subscribeConnection
+        : this.client.subscribe;
+    if (this.unsubConnection || typeof subscribeConn !== "function") return;
     this.lastConnection = readConnection(this.client);
-    this.unsubConnection = this.client.subscribe(() => {
+    this.unsubConnection = subscribeConn(() => {
       const next = readConnection(this.client);
       const prev = this.lastConnection;
       this.lastConnection = next;
@@ -297,9 +301,4 @@ export function useComputerUseTargetsFeed(
 
 export function __resetComputerUseTargetsFeedForTests(): void {
   stores.clear();
-}
-
-/** The list kept for a thread, if any. */
-export function computerUseTargetsFeedForTest(client: HostClient, threadId: string | null): ComputerUseTargetsStore | undefined {
-  return stores.peek(client, threadId ?? "");
 }

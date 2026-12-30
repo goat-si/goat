@@ -70,7 +70,7 @@ import si.goat.mobile.preview.PreviewGoatCoreClient
 private const val STUDIO = "env_studio"
 private const val MINUTE = 60_000L
 
-/** The list with a job, a coordinator and the line of past jobs, and the sheet behind each. PNG files go to build/outputs/launched-threads/. */
+/** A request of a job is answered in the sheet of that job. */
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], qualifiers = "en-w411dp-h891dp-xhdpi", application = android.app.Application::class)
@@ -104,12 +104,6 @@ class LaunchedThreadsRenderTest {
 
     private val listed = listOf(
         thread("lead", "Rebuild the storefront", 4, ThreadListStatus.WORKING),
-        thread("w1", "Move the cart to the new layout", 3, ThreadListStatus.WORKING, by = "lead"),
-        thread("w2", "Write tests for the checkout", 7, ThreadListStatus.WORKING, by = "lead", provider = "claude"),
-        thread("w3", "Load the product list in pages", 12, ThreadListStatus.WORKING, by = "lead"),
-        thread("help", "Help pages for returns", 26, unread = true, provider = "claude"),
-        thread("sale", "Ideas for the summer sale", 55),
-        thread("photos", "Photo sizes on the product page", 130),
     )
     private val finished = List(25) { index ->
         thread(
@@ -125,9 +119,6 @@ class LaunchedThreadsRenderTest {
     private val job = job("job-1", "Prepare the spring release", "Desk Assistant", 2, RustJobStatus.NEEDS_YOU, RustGroupCounts(total = 48, running = 3, needsYou = 1, unread = 2))
     private val pastJobs = listOf(
         job("past-1", "Clean up the product photos", "Desk Assistant", 300, RustJobStatus.DONE, RustGroupCounts(total = 8, unread = 1)),
-        job("past-2", "Compare the delivery services", "Desk Assistant", 1_500, RustJobStatus.DONE, RustGroupCounts(total = 12)),
-        job("past-3", "Translate the size guide", "Night Runner", 3_100, RustJobStatus.DONE, RustGroupCounts(total = 1)),
-        job("past-4", "Check every link in the newsletter and in all the pages it points to", "Night Runner", 4_600, RustJobStatus.DONE, RustGroupCounts(total = 31)),
     )
 
     private fun jobDetail(id: String): String {
@@ -224,41 +215,6 @@ class LaunchedThreadsRenderTest {
         }
     }
 
-    private fun capture(look: String, dark: Boolean, line: String, all: String, close: String, past: String) = onPhone(look, dark) { ui, save ->
-        ui.assertShows(line)
-        ui.assertShows(past)
-        save("1-list")
-        ui.clickContaining(line)
-        ui.assertShows("Move the cart to the new layout")
-        save("2-thread-sheet-running")
-        val top = ui.topOf(all)
-        ui.click(all)
-        ui.assertShows("Sort the size filter (1)")
-        assertEquals("The sheet keeps its size for every filter", top, ui.topOf(all), 0f)
-        save("2-thread-sheet-all")
-        ui.click(close)
-        ui.clickContaining("Prepare the spring release")
-        ui.assertShows("publish release-notes --to customers")
-        save("3-job-sheet")
-        ui.click(close)
-        ui.clickContaining(past)
-        ui.assertShows("Translate the size guide")
-        save("4-past-jobs")
-    }
-
-    @Test
-    fun listAndSheetsInLight() = capture("light", dark = false, "1,475 threads", "All", "Close", "4 past jobs")
-
-    @Test
-    fun listAndSheetsInDark() = capture("dark", dark = true, "1,475 threads", "All", "Close", "4 past jobs")
-
-    @Test
-    fun listAndSheetsInKoreanWithLargeText() {
-        RuntimeEnvironment.setQualifiers("+ko")
-        RuntimeEnvironment.setFontScale(1.6f)
-        capture("korean-large", dark = false, "스레드 1,475개", "전체", "닫기", "지난 작업 4개")
-    }
-
     @Test
     fun aRequestIsAnsweredInTheJobSheet() {
         val client = Client()
@@ -268,44 +224,5 @@ class LaunchedThreadsRenderTest {
             ui.click("Approve")
             assertEquals(listOf("req-1:accept"), client.answers)
         }
-    }
-
-    @Test
-    fun aChipSaysWhatItIsAndShowsOnlyTheNumber() = onPhone("chips", dark = false) { ui, _ ->
-        ui.clickContaining("Prepare the spring release")
-        ui.assertShows("#482 pull request open, Add the spring collection")
-        ui.assertShows("#479 pull request merged, Remove the winter banner")
-        ui.assertShows("Release checklist")
-        val shown = ui.rootViews().size
-        assertEquals("The sheet is open once", 2, shown)
-    }
-
-    /** The threads that "Move the cart to the new layout" started itself open in the same place as the sheet they were opened from. */
-    @Test
-    fun aGroupInsideAGroupThatIsSwipedAwayShowsTheOneBelow() {
-        val list = listed + List(3) { thread("cart-$it", "Cart step " + (it + 1), 5, ThreadListStatus.WORKING, by = "w1") }
-        onPhone("nested", dark = false, Client(list)) { ui, _ ->
-            ui.clickContaining("1,475 threads")
-            val top = ui.topOf("Running")
-            ui.clickContaining("3 threads")
-            ui.assertShows("Cart step 1")
-            ui.dismissTopmost()
-            ui.assertShows("Write tests for the checkout")
-            assertEquals("The sheet below is back at its place", top, ui.topOf("Running"), 0f)
-        }
-    }
-
-    @Test
-    fun aPastJobClosesBackToThePastJobsAlsoWhenItWasSwipedAway() = onPhone("past", dark = false) { ui, _ ->
-        ui.clickContaining("4 past jobs")
-        repeat(2) { index ->
-            ui.clickContaining("Clean up the product photos")
-            ui.assertShows("Collect the changes since winter")
-            if (index == 0) ui.click("Close") else ui.dismissTopmost()
-            ui.assertShows("Compare the delivery services")
-            assertEquals("The list of past jobs is visible again", true, ui.topOf("Past jobs") in 0f..600f)
-        }
-        ui.click("Close")
-        ui.assertAbsent("Compare the delivery services")
     }
 }

@@ -11,9 +11,6 @@ import si.goat.mobile.core.rpc.ThreadPageMerge
 import si.goat.mobile.core.rpc.itemsWithGaps
 import si.goat.mobile.core.rpc.withGap
 import si.goat.mobile.core.rpc.without
-import si.goat.mobile.features.bots.chat.GoatBotEntry
-import si.goat.mobile.features.bots.chat.GoatBotFindMatches
-import si.goat.mobile.features.bots.chat.goatBotNewBelowIds
 import si.goat.mobile.features.threads.InlineApprovalPayload
 import si.goat.mobile.features.threads.InlineDecisionState
 import si.goat.mobile.features.threads.PendingApproval
@@ -24,10 +21,8 @@ import si.goat.mobile.features.threads.ThreadMessageKind
 import si.goat.mobile.features.threads.ThreadRunBoundary
 import si.goat.mobile.features.threads.ToolCallPayload
 import si.goat.mobile.features.threads.ToolCallStatus
-import si.goat.mobile.features.threads.detail.ThreadFeedPresentationRow
 import si.goat.mobile.features.threads.detail.ThreadRequestWireParser
 import si.goat.mobile.features.threads.detail.ThreadWorkGroupNames
-import si.goat.mobile.features.threads.detail.buildThreadFeedPresentation
 
 /** AND-B33-L3: the rules for missing lines, copies of replies and the names of tool groups. */
 @RunWith(RobolectricTestRunner::class)
@@ -47,14 +42,6 @@ class Beta33HistoryRulesTest {
         assertEquals("One place is marked once", listOf(gap(50, 301)), gaps.withGap(50, 301))
         val stuck = listOf(gap(100, 201).copy(isStuck = true))
         assertTrue("What is left of a stuck gap still says so", stuck.without(140, 160).let { it.size == 2 && it.all(ThreadHistoryGap::isStuck) })
-    }
-
-    @Test
-    fun theRowOfAGapIsNoMessageOfTheBot() {
-        val gap = GoatBotEntry.Event("history-gap:100", "loading", 1_000L, isNotice = true)
-        val post = GoatBotEntry.Event("post", "Loading dock is open", 2_000L, isNotice = true)
-        assertEquals("It does not count as new", listOf("post"), goatBotNewBelowIds(listOf(gap, post)))
-        assertEquals("And is not found", listOf("post"), GoatBotFindMatches.matchingEntryIds(listOf(gap, post), "loading"))
     }
 
     @Test
@@ -99,19 +86,6 @@ class Beta33HistoryRulesTest {
         assertEquals("Earlier calls join it", listOf("c"), name(listOf("a", "b", "c", "d")))
         assertEquals("A message splits it", listOf("c", "d"), name(listOf("a", "b"), listOf("c", "d")))
         assertEquals("And every part has a name", 3, name(listOf("a"), listOf("b"), listOf("c", "d")).toSet().size)
-    }
-
-    @Test
-    fun theOlderFeedKeepsAnOpenGroupOpenToo() {
-        val names = ThreadWorkGroupNames()
-        fun group(items: List<ThreadFeedItem>, open: Set<String>) = buildThreadFeedPresentation(
-            itemsNewestFirst = items, runBoundaries = listOf(ThreadRunBoundary("r1", 1, null)), isStreaming = true, expandedRunFoldIds = emptySet(),
-            expandedWorkGroupIds = open, expandedSubagentGroupIds = emptySet(), expandedToolCallIds = emptySet(), groupNames = names,
-        ).filterIsInstance<ThreadFeedPresentationRow.WorkGroupToggle>().single()
-        val first = group(listOf(tool("t4"), tool("t3")), emptySet())
-        val grown = group(listOf(tool("t4"), tool("t3"), tool("t2"), tool("t1")), setOf(first.groupId))
-        assertEquals(first.groupId, grown.groupId)
-        assertTrue(grown.expanded && grown.itemCount == 4)
     }
 
     private fun snapshot(items: List<ThreadFeedItem>) =

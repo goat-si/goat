@@ -1,13 +1,7 @@
-// Pull request refresh revisions (C-3b feed, C-4 forge port): shared by the forge port and the PR state seam.
-// watchPullRequestRefreshRevision calls onMove each time the host's refresh epoch moves; OwedRefreshes is v1
-// client-runtime prMethods.ts refreshStates/takeRefresh/restoreRefresh (each reference refreshes once per move).
 import type { HostClient } from "../host/client.ts";
 
-/**
- * Calls `onMove` each time the host's pull request refresh revision moves after the first value this watch saw. The
- * client holds one feed subscription however many watches there are, and only while the host advertises it
- * (host_status.threadPrTracking); a host without it never calls `onMove`.
- */
+// The client shares one subscription while the host advertises threadPrTracking.
+// Notify only on advances after this watch's initial revision.
 export function watchPullRequestRefreshRevision(
   client: Pick<HostClient, "watchPullRequestRefreshes"> | null | undefined,
   onMove: () => void,

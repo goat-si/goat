@@ -1,356 +1,21 @@
-//! Actor methods: Accepting new input: message policy, durable acceptance and the capability ceiling.
+//! Actor methods: Accepting new input: admission flow, runtime-mode guards, and queue/steer handoff.
 
+use super::resolve::err_refusal;
 use super::*;
 use goat2_host_kit::media_turn::input_summary;
 use goat2_host_ports::bot::hub_files;
-use goat2_host_ports::thread_rules::accepted_input;
+
+#[path = "accept/policy.rs"]
+mod policy;
+
+fn caller_inactive_refusal() -> Refusal {
+    Refusal::passing(
+        Reason::NoActiveRun,
+        "the calling run is no longer active, so nothing was written",
+    )
+}
 
 impl Actor {
-    pub(super) fn prior_input(&self, key: &str) -> Result<Option<InputAccepted>, Refusal> {
-        let lines = self
-            .host
-            .store()
-            .read_after(&self.id, 0)
-            .map_err(|_| Refusal::new(Reason::Internal, "cannot verify input history"))?;
-        Ok(accepted_input(lines, |i| i.client_request_id == key))
-    }
-
-    #[inline(never)]
-    pub(super) async fn accept_approved(
-        &mut self,
-        delivery: Box<ApprovedDelivery>,
-    ) -> Result<InputAck, Refusal> {
-        let ApprovedDelivery {
-            input,
-            pending,
-            grant,
-        } = *delivery;
-        if !crate::bot::escalation::consume_grant(&grant, &pending.digest) {
-            return Err(Refusal::new(
-                Reason::NotAllowed,
-                "the approval grant is invalid or already consumed",
-            ));
-        }
-        if let Some(prior) = self.prior_input(&input.client_request_id)? {
-            return Ok(InputAck::prior(prior.input_id));
-        }
-        self.check_tui_free().await?;
-        self.accept_with_ceiling(
-            input,
-            Vec::new(),
-            false,
-            Some(pending.recipient_mode()),
-            None,
-            Some(pending.as_ref()),
-        )
-        .await
-    }
-
-    #[inline(never)]
-    pub(super) fn validate_message_policy(
-        &self,
-        input: &NewInput,
-        card: &ThreadCard,
-        sender_id: &ThreadId,
-        approved: Option<&crate::bot::escalation::Pending>,
-        verified_non_scheduled_run: Option<&RunId>,
-    ) -> Result<(), Refusal> {
-        let sender = self
-            .host
-            .inner
-            .store
-            .card(sender_id)
-            .ok_or_else(|| Refusal::new(Reason::NotAllowed, "calling thread not found"))?;
-        let real_run_id = input
-            .caller_run
-            .as_ref()
-            .map(|run| run.run_id.clone())
-            .or_else(|| self.host.runtime_of(sender_id).and_then(|rt| rt.active_run));
-        let mut sender_caps =
-            crate::bot::capabilities::effective_thread_capabilities(&self.host, sender_id);
-        if approved.is_none()
-            && sender_caps != goat2_contracts::bot::BotSessionCapabilities::PERSONAL_CAPABILITIES
-            && let (Some(actual), Some(verified)) =
-                (real_run_id.as_ref(), verified_non_scheduled_run)
-            && actual == verified
-            && crate::bot::capabilities::owner_interactive_remote_launch_cross_thread_sync(
-                &self.host, sender_id, actual, true,
-            )
-        {
-            sender_caps = goat2_contracts::bot::BotSessionCapabilities::PERSONAL_CAPABILITIES;
-        }
-        let recipient_caps =
-            crate::bot::capabilities::effective_thread_capabilities(&self.host, &self.id);
-        let sender_bot = resolve_owning_bot(&self.host, &sender);
-        let recipient_bot = resolve_owning_bot(&self.host, card);
-        let run_id = approved
-            .map(|p| p.run.clone())
-            .or(real_run_id)
-            .unwrap_or_else(|| RunId::new("admission"));
-        let verdict = crate::bot::capabilities::evaluate_message_escalation(
-            &sender,
-            card,
-            &run_id,
-            &input.text,
-            sender_caps,
-            recipient_caps,
-            sender_bot.as_ref(),
-            recipient_bot.as_ref(),
-            self.host.supplied_card_in_plan_mode(&sender),
-            approved.is_some(),
-        );
-        let runtime_escalated =
-            crate::bot::routing::exceeds(&sender.engine.runtime_mode, &card.engine.runtime_mode);
-        if approved.is_some_and(|pending| {
-            !crate::bot::escalation::approval_matches(
-                &self.host,
-                pending,
-                sender_id,
-                &self.id,
-                &input.text,
-                &verdict,
-            )
-        }) {
-            return Err(Refusal::new(
-                Reason::NotAllowed,
-                "approved message or policy has changed",
-            ));
-        }
-        if runtime_escalated && approved.is_none() {
-            return Err(Refusal::new(
-                Reason::RuntimeModeEscalationDenied,
-                "recipient runtime mode exceeds the sender's current mode",
-            ));
-        }
-        match verdict {
-            crate::bot::capabilities::EscalationVerdict::Allow => {}
-            crate::bot::capabilities::EscalationVerdict::HardBlock { reason, message } => {
-                let code = if reason == "read_only_worker_parent_only" {
-                    Reason::ReadOnlyWorkerParentOnly
-                } else {
-                    Reason::CrossContextCapabilityDenied
-                };
-                return Err(Refusal::new(code, message));
-            }
-            crate::bot::capabilities::EscalationVerdict::NeedsHumanApproval(_)
-                if approved.is_some() => {}
-            crate::bot::capabilities::EscalationVerdict::NeedsHumanApproval(_) => {
-                return Err(Refusal::new(
-                    Reason::CrossContextCapabilityDenied,
-                    "message escalation requires human approval",
-                ));
-            }
-        }
-        let direct_parent = sender.kind == ThreadKind::Worker
-            && sender
-                .parent
-                .as_ref()
-                .is_some_and(|parent| parent.thread_id == card.id);
-        if !sender_caps.chats && !direct_parent {
-            return Err(Refusal::new(
-                Reason::CapabilityDenied,
-                "message capability was denied at admission",
-            ));
-        }
-        Ok(())
-    }
-
-    pub(super) async fn write_accepted_async(
-        &self,
-        pre: &[LogEvent],
-        accepted: &InputAccepted,
-        automatic: bool,
-        title_candidate: bool,
-        runtime_mode_ceiling: Option<&goat2_contracts::RuntimeMode>,
-        on_refused: OnRefused,
-    ) -> Result<(), Refusal> {
-        if self.is_fenced() {
-            return Err(fenced_refusal());
-        }
-        let pr_watch = automatic && accepted.client_request_id.starts_with("pr-watch:");
-        // Lock DAG: pr_watch_lock -> async_publish_order(id) -> title_running -> publish_order(id).
-        let _watch_guard =
-            if pr_watch {
-                Some(
-                    self.host.inner.forge.try_lock_pr_watch().map_err(|_| {
-                        Refusal::new(Reason::NotAvailable, crate::core::pr_watch::BUSY)
-                    })?,
-                )
-            } else {
-                None
-            };
-        let title_request = title_candidate.then(|| {
-            (
-                RequestId::new(format!("title_{}", uuid::Uuid::new_v4().simple())),
-                crate::thread_actions::format_ms(crate::thread_actions::now_ms()),
-            )
-        });
-        let guard = self.host.async_publish_order(&self.id).lock_owned().await;
-        let (host, id, pre, accepted_owned, ceiling, title_req) = (
-            self.host.clone(),
-            self.id.clone(),
-            pre.to_vec(),
-            accepted.clone(),
-            runtime_mode_ceiling.cloned(),
-            title_request.clone(),
-        );
-        let outcome = goat2_host_ports::core::queue_revision::run_blocking_with_deadline(
-            guard,
-            "write_accepted",
-            move || {
-                if pr_watch {
-                    match crate::core::pr_watch::pending_wake(
-                        &host,
-                        &id,
-                        &accepted_owned.client_request_id,
-                    ) {
-                        Ok(true) => {}
-                        Ok(false) => {
-                            return Ok(Err(Refusal::new(
-                                Reason::NotAllowed,
-                                "pull request watch has ended",
-                            )));
-                        }
-                        Err(_) => {
-                            return Ok(Err(Refusal::new(
-                                Reason::Internal,
-                                "could not read pull request watches",
-                            )));
-                        }
-                    }
-                }
-                let mut title_jobs = title_req
-                    .as_ref()
-                    .map(|_| {
-                        host.inner
-                            .text_jobs
-                            .title_running
-                            .lock()
-                            .expect("title jobs")
-                    })
-                    .filter(|running| !running.contains(&id));
-                let (
-                    mut title_started,
-                    mut refused_watch,
-                    mut refused_archived,
-                    mut refused_request_closed,
-                ) = (None, false, false, false);
-                let mut refused_ceiling: Option<goat2_contracts::RuntimeMode> = None;
-                let appended = host.append_decided_blocking(&id, |card| {
-                    if let Some(c) = &ceiling
-                        && crate::bot::routing::exceeds(c, &card.engine.runtime_mode)
-                    {
-                        refused_ceiling = Some(card.engine.runtime_mode.clone());
-                        return Vec::new();
-                    }
-                    if ceiling.is_some() && card.archived_at.is_some() {
-                        refused_archived = true;
-                        return Vec::new();
-                    }
-                    if pr_watch && !crate::core::pr_watch::eligible(Some(card)) {
-                        refused_watch = true;
-                        return Vec::new();
-                    }
-                    // Re-verify under the thread's write lock that any request resolved in `pre`
-                    // is still open (closes the reverse TOCTOU race against `handoff.withdraw`).
-                    let pre_resolves: Vec<&RequestId> = pre
-                        .iter()
-                        .filter_map(|event| match event {
-                            LogEvent::RequestResolved(r) => Some(&r.request_id),
-                            _ => None,
-                        })
-                        .collect();
-                    if !pre_resolves.is_empty() {
-                        let still_open = host.inner.store.fold(&id).is_some_and(|fold| {
-                            pre_resolves
-                                .iter()
-                                .all(|rid| fold.open_requests.iter().any(|r| &r.request_id == *rid))
-                        });
-                        if !still_open {
-                            refused_request_closed = true;
-                            return Vec::new();
-                        }
-                    }
-                    let mut events = pre.clone();
-                    if let Some(change) = crate::thread_actions::on_input_accepted(
-                        card,
-                        automatic,
-                        crate::thread_actions::now_ms(),
-                    ) {
-                        events.push(LogEvent::ThreadChanged(Box::new(change)));
-                    }
-                    events.push(LogEvent::InputAccepted(accepted_owned.clone()));
-                    title_started = None;
-                    if let (Some(_), Some((request_id, now))) = (&title_jobs, &title_req)
-                        && let Some(change) = crate::thread_actions::title::initial_title_request(
-                            card,
-                            &accepted_owned,
-                            request_id,
-                            now,
-                        )
-                    {
-                        title_started = change
-                            .title_regeneration
-                            .is_some()
-                            .then(|| card.title.clone());
-                        events.push(LogEvent::ThreadChanged(Box::new(change)));
-                    }
-                    events
-                })?;
-                let Some(appended) = appended else {
-                    let refusal = if let Some(actual) = refused_ceiling {
-                        Refusal::new(
-                            Reason::RuntimeModeEscalationDenied,
-                            format!(
-                                "Thread {} runs in {} mode, above caller ceiling {}.",
-                                id,
-                                actual.as_str(),
-                                ceiling.as_ref().map_or("unknown", |c| c.as_str())
-                            ),
-                        )
-                    } else if refused_archived {
-                        Refusal::new(Reason::NotAllowed, "the thread is archived")
-                    } else if refused_watch {
-                        Refusal::new(
-                            Reason::NotAllowed,
-                            "pull request watch target is archived or done",
-                        )
-                    } else if refused_request_closed {
-                        Refusal::new(Reason::RequestNotFound, "request is not open")
-                    } else {
-                        Refusal::new(Reason::Internal, "nothing to write")
-                    };
-                    return Ok(Err(refusal));
-                };
-                let spawned = match (title_jobs.take(), title_started) {
-                    (Some(mut running), Some(start_title)) => {
-                        running.insert(id.clone());
-                        Some(start_title)
-                    }
-                    _ => None,
-                };
-                Ok(Ok((appended, spawned)))
-            },
-        )
-        .await;
-        let (appended, spawned_title) = match outcome {
-            Ok(Ok(ok)) => ok,
-            Ok(Err(refusal)) => return Err(refusal),
-            Err(err) => return Err(self.write_failed(&err, on_refused)),
-        };
-        if let (Some((request_id, _)), Some(start_title)) = (title_request, spawned_title) {
-            let start_seq = appended.lines.last().map_or(0, |l| l.seq);
-            self.host.spawn_initial_title(
-                &self.id,
-                request_id,
-                start_title,
-                input_summary(accepted),
-                start_seq,
-            );
-        }
-        Ok(())
-    }
-
     /// Accept a usage-limit retry input under a deterministic `retry_input_id` (persisted on
     /// `QueuedInput.input_id` so partial-admission holds and single-run replay grouping survive
     /// checkpoints, compaction and restarts). Timer-driven auto-resume passes `automatic = true`
@@ -445,10 +110,7 @@ impl Actor {
                 .as_ref()
                 .is_some_and(|caller| caller.thread_id == self.id)
             {
-                return Err(Refusal::passing(
-                    Reason::NoActiveRun,
-                    "the calling run is no longer active, so nothing was written",
-                ));
+                return Err(caller_inactive_refusal());
             }
             return Err(fenced_refusal());
         }
@@ -491,10 +153,7 @@ impl Actor {
             None
         };
         let card = self
-            .host
-            .inner
-            .store
-            .card(&self.id)
+            .card()
             .ok_or_else(|| Refusal::new(Reason::ThreadNotFound, "thread not found"))?;
         if capability_fence.is_some()
             && let Some(sender_id) = input.sender_thread_id.as_ref()
@@ -519,21 +178,13 @@ impl Actor {
         if let Some(refused) = brain_refusal() {
             return Err(refused);
         }
-        if let Some(ref ceiling) = runtime_mode_ceiling
-            && let Some(above) = [Some(&card.engine.runtime_mode), self.turn_runtime_mode()]
+        if let Some(ref ceiling) = runtime_mode_ceiling {
+            for mode in [Some(&card.engine.runtime_mode), self.turn_runtime_mode()]
                 .into_iter()
                 .flatten()
-                .find(|mode| crate::bot::routing::exceeds(ceiling, mode))
-        {
-            return Err(Refusal::new(
-                Reason::RuntimeModeEscalationDenied,
-                format!(
-                    "Thread {} runs in {} mode, above caller ceiling {}.",
-                    self.id,
-                    above.as_str(),
-                    ceiling.as_str()
-                ),
-            ));
+            {
+                super::resolve::check_runtime_mode_ceiling(&self.id, mode, ceiling)?;
+            }
         }
         // A Plan thread hands instructions only to threads in Plan (GOAT 1 resolveInteractionMode on
         // thread.send, OrchestratorMcpService.ts:3427). Checked under this thread's own admission, so
@@ -551,13 +202,13 @@ impl Actor {
                         .is_some_and(|parent| parent.thread_id == self.id)
             })
         {
-            return Err(Refusal::new(
+            return err_refusal(
                 Reason::InteractionModeEscalationDenied,
                 format!(
                     "Thread {} is not in Plan mode, so a thread in Plan mode cannot send it instructions.",
                     self.id
                 ),
-            ));
+            );
         }
         // Only a parent, launcher or person undoes a person's Stop (GOAT 1
         // ThreadManagementService.ts:1261, docs/lanes/MCP-T3.md section 1).
@@ -568,10 +219,7 @@ impl Actor {
             || (input.sender_thread_id.as_ref())
                 .is_some_and(|sender| !self.host.is_owned_child_or_launch(sender, &card));
         if foreign && (self.held || matches!(&self.phase, Phase::Running(run) if run.stopping)) {
-            return Err(Refusal::new(
-                Reason::NotAllowed,
-                "a person stopped this thread",
-            ));
+            return err_refusal(Reason::NotAllowed, "a person stopped this thread");
         }
         if input.from.is_human()
             && let Some(reason) = unsupported_plan_reason_now(&self.host, &card)
@@ -581,10 +229,10 @@ impl Actor {
         if !input.context_records.is_empty()
             && !super::ContextRecordGate::of(&self.host, &self.id).admits(&input)
         {
-            return Err(Refusal::new(
+            return err_refusal(
                 Reason::NotAllowed,
                 "This thread cannot receive personal context.",
-            ));
+            );
         }
         let hub = card.kind == ThreadKind::Bot && self.host.hub_managed();
         if let Some(why) = hub_files::refusal(hub, input.attachments.iter().map(|f| f.size_bytes)) {
@@ -619,27 +267,20 @@ impl Actor {
         };
         // Native Codex compaction runs as its own turn (v1 Orchestrator.ts:4192-4202).
         // Record the follow-up mode before admission so it survives restarts and queue edits.
-        if mode == InputMode::Steer
-            && matches!(self.phase, Phase::Running(_))
-            && self.is_codex_compact(
-                &input.text,
-                input.attachments.is_empty(),
-                input.context_records.is_empty(),
-            )
-        {
-            mode = InputMode::Followup;
-        }
         // When a bot provider switch is queued behind an active run, queue new user messages
         // as follow-ups rather than steering them into the old provider's finishing turn.
-        if self.deferred_bot_switch.is_some()
-            && matches!(input.from, InputSource::User)
-            && mode == InputMode::Steer
-        {
-            mode = InputMode::Followup;
-        }
         // A one-reply model override starts its own run on that model: never steered into a
         // running turn, which runs on the thread's model.
-        if input.model_override.is_some() && mode == InputMode::Steer {
+        if mode == InputMode::Steer
+            && ((matches!(self.phase, Phase::Running(_))
+                && self.is_codex_compact(
+                    &input.text,
+                    input.attachments.is_empty(),
+                    input.context_records.is_empty(),
+                ))
+                || (self.deferred_bot_switch.is_some() && matches!(input.from, InputSource::User))
+                || input.model_override.is_some())
+        {
             mode = InputMode::Followup;
         }
         let releases_hold = super::writes::releases_hold(&input, &pre, automatic);
@@ -697,16 +338,11 @@ impl Actor {
                     .and_then(serde_json::from_value::<InputAccepted>)
                     .is_err())
         {
-            return Err(Refusal::new(
-                Reason::UnknownOutcome,
-                "invalid checked merge input",
-            ));
+            return err_refusal(Reason::UnknownOutcome, "invalid checked merge input");
         }
         // The log takes no line over its limit: refused here, before the child registration below
         // touches the child's report or the parent's log (the same check as the store's).
-        if serde_json::to_vec(&LogEvent::InputAccepted(accepted.clone())).map_or(true, |line| {
-            line.len() > goat2_contracts::limits::BLOB_THRESHOLD_BYTES
-        }) {
+        if super::resolve::event_exceeds_blob_limit(&LogEvent::InputAccepted(accepted.clone())) {
             return Err(Refusal::passing(
                 Reason::PayloadTooLarge,
                 "the message with its attachments and context is larger than 64 KB",
@@ -726,6 +362,12 @@ impl Actor {
             return Err(persistence::stale());
         }
         let mut reset_child_report = false;
+        let clear_report_event = || {
+            LogEvent::ThreadChanged(Box::new(goat2_contracts::ThreadChanged {
+                report: Some(None),
+                ..Default::default()
+            }))
+        };
         if accepted.from.is_human()
             && matches!(self.phase, Phase::Idle)
             && let Some(parent) = &card.parent
@@ -741,7 +383,7 @@ impl Actor {
                 && !parent_fold.running_child_ids.contains(&self.id)
             {
                 wrote_before = true;
-                let child_fold = self.host.inner.store.fold(&self.id);
+                let child_fold = self.fold();
                 let accepted_inputs_before = child_fold.as_ref().map(|fold| fold.counters.inputs);
                 if child_fold.is_some_and(|fold| fold.report.is_some()) {
                     if resume.is_some() {
@@ -749,12 +391,7 @@ impl Actor {
                         // the input instead of advancing the child's log before admission.
                         reset_child_report = true;
                     } else {
-                        self.write(vec![LogEvent::ThreadChanged(Box::new(
-                            goat2_contracts::ThreadChanged {
-                                report: Some(None),
-                                ..Default::default()
-                            },
-                        ))])?;
+                        self.write(vec![clear_report_event()])?;
                     }
                 }
                 self.host
@@ -789,21 +426,9 @@ impl Actor {
         let build = |card: &ThreadCard| {
             let mut events = pre.clone();
             if reset_child_report {
-                events.push(LogEvent::ThreadChanged(Box::new(
-                    goat2_contracts::ThreadChanged {
-                        report: Some(None),
-                        ..Default::default()
-                    },
-                )));
+                events.push(clear_report_event());
             }
-            if let Some(change) = crate::thread_actions::on_input_accepted(
-                card,
-                automatic,
-                crate::thread_actions::now_ms(),
-            ) {
-                events.push(LogEvent::ThreadChanged(Box::new(change)));
-            }
-            events.push(LogEvent::InputAccepted(accepted.clone()));
+            policy::push_accepted_events(&mut events, card, automatic, accepted.clone());
             events
         };
         if let Some(boundary) = &input.target_boundary {
@@ -879,10 +504,7 @@ impl Actor {
             }
             let appended = appended.ok_or_else(|| {
                 if caller_ended {
-                    return Refusal::passing(
-                        Reason::NoActiveRun,
-                        "the calling run is no longer active, so nothing was written",
-                    );
+                    return caller_inactive_refusal();
                 }
                 if archived {
                     return Refusal::new(Reason::NotAllowed, "merge target is archived");
@@ -902,17 +524,17 @@ impl Actor {
                 != 1
             {
                 self.trip_fence();
-                return Err(Refusal::new(
+                return err_refusal(
                     Reason::UnknownOutcome,
                     "checked input admission returned inconsistent metadata",
-                ));
+                );
             }
         } else {
             if accepted.kind == Some(InputKind::MergeBack) {
-                return Err(Refusal::new(
+                return err_refusal(
                     Reason::UnknownOutcome,
                     "merge input requires a checked target boundary",
-                ));
+                );
             }
             // Only a person's first message triggers an automatic title; merge-back is System.
             let title_candidate = accepted.from.is_human()
@@ -927,10 +549,7 @@ impl Actor {
                 .as_ref()
                 .is_some_and(|caller| !self.caller_live(caller))
             {
-                return Err(Refusal::passing(
-                    Reason::NoActiveRun,
-                    "the calling run is no longer active, so nothing was written",
-                ));
+                return Err(caller_inactive_refusal());
             }
             // A plain input's line is the command's first effect: a line the store refuses fails
             // the send and leaves the thread writable. Lines written with it (a child's report, a
@@ -945,10 +564,7 @@ impl Actor {
                 && accepted.client_request_id.starts_with("bot-wait:")
                 && !crate::bot::waits::wake_fence_valid(&self.host, &self.id)
             {
-                return Err(Refusal::new(
-                    Reason::NotAvailable,
-                    "wait wake brain fence expired",
-                ));
+                return err_refusal(Reason::NotAvailable, "wait wake brain fence expired");
             }
             let origin_tid = accepted.sender_thread_id.as_ref().or(match &accepted.from {
                 InputSource::Child { thread_id } => Some(thread_id),

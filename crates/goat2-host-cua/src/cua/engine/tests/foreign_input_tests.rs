@@ -1,3 +1,138 @@
+// A fully covered window that stops reacting: detection, the one recovery, and the refusal.
+
+#[cfg(unix)]
+struct FreezeRig {
+    dir: tempfile::TempDir,
+    engine: CuaAppEngine,
+    desk: Arc<Desk>,
+    button: Value,
+}
+
+#[cfg(unix)]
+impl FreezeRig {
+    /// cover_width 500 hides the whole window. The picture changes once dir/thawed exists;
+    /// bring_to_front creates it when thaws is true.
+    async fn start(cover_width: u32, thaws: bool) -> Self {
+        let dir = tempfile::Builder::new()
+            .prefix("cua-freeze-")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let log = dir.path().join("calls.jsonl");
+        let thawed = dir.path().join("thawed");
+        let thaw = if thaws { "True" } else { "False" };
+        let extra = format!(
+            r#"
+        import base64
+        thawed = {thawed:?}
+        picture = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=")
+        if name == "list_windows":
+            box = lambda w: {{"x":0,"y":0,"width":w,"height":400}}
+            send({{"jsonrpc":"2.0","id":req_id,"result":ok_result({{"windows":[
+                {{"pid":42,"window_id":7,"title":"Doc","layer":0,"z_index":1,"is_on_screen":True,"bounds":box(500)}},
+                {{"pid":43,"window_id":8,"title":"Cover","layer":0,"z_index":2,"is_on_screen":True,"bounds":box({cover_width})}},
+            ]}})}})
+            handled = True
+        elif name == "get_window_state" and args.get("display_only"):
+            png = picture + (b"B" if os.path.exists(thawed) else b"")
+            send({{"jsonrpc":"2.0","id":req_id,"result":ok_result({{"pid":42,"window_id":7,"display_only":True,"screenshot_width":1,"screenshot_height":1,"window_bounds":{{"x":0,"y":0,"width":500,"height":400}}}},
+                [{{"type":"text","text":"ok"}},{{"type":"image","mimeType":"image/png","data":base64.b64encode(png).decode()}}])}})
+            handled = True
+        elif name == "get_window_state" and os.path.exists(thawed + "-gone"):
+            send({{"jsonrpc":"2.0","id":req_id,"result":err_result({{"code":"window_not_found"}})}})
+            handled = True
+        elif name == "get_window_state" and os.path.exists(thawed + "-slow"):
+            # The host gave up by then, so nobody reads an answer.
+            getattr(time, "sleep")(3)  # slow read intentionally exceeds capture deadline
+            handled = True
+        elif name == "get_window_state":
+            # Like the pinned driver, each read retires the tokens of the one before.
+            reads = globals().get("reads", 0) + 1
+            globals()["reads"] = reads
+            send({{"jsonrpc":"2.0","id":req_id,"result":ok_result({{
+                "pid":42,"window_id":7,"window_title":"Doc",
+                "window_bounds":{{"x":0,"y":0,"width":500,"height":400}},
+                "screenshot_width":1,"screenshot_height":1,
+                # Off macOS a pixel click needs the driver's proof of where this capture's window was.
+                "window_basis":{{"snapshot_id":f"basis-{{reads}}","capture_width":1,"capture_height":1,"pid":42,"window_id":7}},
+                "tree_markdown":'- [0] AXWindow "Doc"\n  - [1] AXButton "Save"',
+                "elements_complete":False,"observation_incomplete_reasons":[{{"kind":"unknown","detail":"not_asserted"}}],"snapshot_id":"snap-1",
+                "elements":[
+                    {{"element_index":0,"element_token":f"t0-{{reads}}","role":"AXWindow","label":"Doc","frame":{{"x":0,"y":0,"w":500,"h":400}}}},
+                    {{"element_index":1,"element_token":f"t1-{{reads}}","parent_index":0,"role":"AXButton","label":"Save","identifier":"save","actions":["AXPress"],"frame":{{"x":20,"y":20,"w":80,"h":30}}}}
+                ]
+            }}, [{{"type":"image","mimeType":"image/png","data":base64.b64encode(picture).decode()}}] if args.get("include_screenshot") else None)}})
+            handled = True
+        elif name == "click" and args.get("element_token") not in (None, "t1-%d" % globals()["reads"]):
+            send({{"jsonrpc":"2.0","id":req_id,"result":err_result({{"code":"stale_element_token","effect":"refused"}})}})
+            handled = True
+        elif name == "click":
+            send({{"jsonrpc":"2.0","id":req_id,"result":ok_result({{"effect":"confirmed"}})}})
+            handled = True
+        elif name == "bring_to_front":
+            if {thaw}:
+                open(thawed, "w").close()
+            send({{"jsonrpc":"2.0","id":req_id,"result":ok_result({{"effect":"confirmed","activated":True}})}})
+            handled = True
+"#
+        );
+        let script = fake_mcp_driver_script(super::super::pin::DRIVER_VERSION, None, &log, &extra);
+        let executable = write_fake_mcp_executable(dir.path(), "freeze-driver", &script);
+        let launch = DriverLaunch {
+            executable,
+            state_dir: dir.path().join("cua"),
+            helper: None,
+        };
+        let desk = Arc::new(Desk::default());
+        *desk.answer.lock().unwrap() = Some(AppAnswer::AlwaysAllow);
+        let engine = CuaAppEngine::new(Some(launch), None, desk.clone());
+        wait_fake_driver_startup(
+            &log,
+            engine.call(
+                startup_ctx(),
+                AppMethod::BindApp,
+                json!({"bundle_id": "com.apple.TextEdit", "window_id": 7}),
+            ),
+        )
+        .await
+        .expect("bind");
+        let seen = engine
+            .call(startup_ctx_from(bound_ctx()), AppMethod::GetWindowState, json!({}))
+            .await
+            .expect("observe");
+        let button = seen.value["elements"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["index"] == 1)
+            .unwrap()["ref"]
+            .clone();
+        Self {
+            dir,
+            engine,
+            desk,
+            button,
+        }
+    }
+
+    async fn click(&self) -> Result<AppReply, AppError> {
+        self.engine
+            .call(
+                startup_ctx_from(bound_ctx()),
+                AppMethod::Click,
+                json!({"elementRef": self.button}),
+            )
+            .await
+    }
+
+    fn sent(&self, tool: &str) -> usize {
+        std::fs::read_to_string(self.dir.path().join("calls.jsonl"))
+            .unwrap()
+            .lines()
+            .filter(|line| serde_json::from_str::<Value>(line).unwrap()["tool"] == tool)
+            .count()
+    }
+}
+
 // Another thread, or a person in the live view, uses an app between this thread's look at it and
 // its next input.
 

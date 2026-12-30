@@ -169,6 +169,7 @@ import type { ScreenTabRef } from "./ScreenTabRef.ts";
 import type { ScreenTabReset } from "./ScreenTabReset.ts";
 import type { SealedSecretEnvelope } from "./SealedSecretEnvelope.ts";
 import type { SearchQuery } from "./SearchQuery.ts";
+import type { SecretMetadataPatch } from "./SecretMetadataPatch.ts";
 import type { SecretPlaintext } from "./SecretPlaintext.ts";
 import type { SecretProvidersRequest } from "./SecretProvidersRequest.ts";
 import type { SecretRequestAnswer } from "./SecretRequestAnswer.ts";
@@ -191,6 +192,7 @@ import type { ThreadId } from "./ThreadId.ts";
 import type { ThreadKindKnown } from "./ThreadKindKnown.ts";
 import type { ThreadSearchRole } from "./ThreadSearchRole.ts";
 import type { ThreadSearchScope } from "./ThreadSearchScope.ts";
+import type { VaultSecretField } from "./VaultSecretField.ts";
 import type { VcsRefKind } from "./VcsRefKind.ts";
 import type { WorkspaceFileRange } from "./WorkspaceFileRange.ts";
 import type { WorkspaceRestoreMode } from "./WorkspaceRestoreMode.ts";
@@ -768,7 +770,15 @@ machine?: MachineRef, requestId: RequestId, action: RemoteVaultAction, } | { "ty
 /**
  * Another Pen-linked machine whose accounts are meant.
  */
-machine?: MachineRef, request: SecretProvidersRequest, } | { "type": "upsert_mcp_server", reqId: string, clientRequestId: string, name: string, server: McpServerInput,
+machine?: MachineRef, request: SecretProvidersRequest, } | { "type": "update_secret_metadata", reqId: string, clientRequestId: string, id: string, patch: SecretMetadataPatch, } | { "type": "reveal_secret_field", reqId: string, clientRequestId: string, id: string, field: VaultSecretField, } | { "type": "vault_totp_code", reqId: string, clientRequestId: string, id: string, } | { "type": "hold_composer_secret", reqId: string, clientRequestId: string, threadId: ThreadId, value: SecretPlaintext, } | { "type": "list_vault_audit", reqId: string, clientRequestId: string,
+/**
+ * Only this item.
+ */
+id?: string, cursor?: string, } | { "type": "lock_vault", reqId: string, clientRequestId: string, } | { "type": "unlock_vault", reqId: string, clientRequestId: string,
+/**
+ * Absent when the system's own prompt unlocks it.
+ */
+passphrase?: SecretPlaintext, } | { "type": "scrub_thread_secret", reqId: string, clientRequestId: string, threadId: ThreadId, value: SecretPlaintext, } | { "type": "upsert_mcp_server", reqId: string, clientRequestId: string, name: string, server: McpServerInput,
 /**
  * Add or change this MCP server on another Pen-linked machine (only sent when
  * `host_status.remoteMcpEdit` is true): that machine stores it; the secret values travel

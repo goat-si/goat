@@ -20,6 +20,7 @@ import {
   REATTACH_BACKOFF_MS,
   REATTACH_DEADLINE_MS,
   isForeignExtensionConflictError,
+  newAttachedTabRuntime,
   type AttachedTabRuntime,
   type DebuggerChromeApi,
   type DebuggerManagerCallbacks,
@@ -42,8 +43,10 @@ import { SYSTEM_CLOCK, type ClockAdapter } from "./nativePort.ts";
 import {
   BridgeOperationError,
   toErrorMessage,
+  type CommandEffect,
   type DetachReason,
 } from "./protocol.ts";
+import { TabCommandQueue, answerDialog } from "./tabCommandQueue.ts";
 import type { UrlGuard } from "./urlGuard.ts";
 import type { VaultPermissionGate } from "./vaultPermissionGate.ts";
 
@@ -76,7 +79,7 @@ export class DebuggerManager {
   private readonly withheldTabs = new Set<number>();
   private readonly withheldUrlByTab = new Map<number, string>();
   private readonly surfaceGenerations = new Map<number, number>();
-  private readonly tabQueues = new Map<number, Promise<void>>();
+  private readonly queue: TabCommandQueue;
   private readonly tabEpochs = new Map<number, number>();
   private readonly reattachWaiters = new Map<
     number,
@@ -97,6 +100,7 @@ export class DebuggerManager {
     this.humanYield = humanYield;
     this.callbacks = callbacks;
     this.clock = clock;
+    this.queue = new TabCommandQueue(clock);
     this.vaultGate = vaultGate;
   }
 
@@ -172,17 +176,6 @@ export class DebuggerManager {
     return this.attachedTabs.get(tabId)?.pendingDialogs ?? [];
   }
 
-  setTabPinnedForSession(tabId: number, pinned: boolean): void {
-    const runtime = this.attachedTabs.get(tabId);
-    if (!runtime) return;
-    runtime.pinned = pinned;
-    if (pinned) {
-      this.clearIdleTimer(runtime);
-    } else {
-      this.resetIdleTimer(runtime);
-    }
-  }
-
   resetTabControlStateAfterHandBack(tabId: number): void {
     this.grantUserReconsent(tabId);
   }
@@ -212,31 +205,48 @@ export class DebuggerManager {
     if (this.api.isDrivenTab?.(tabId) !== true) {
       return;
     }
-    await this.enqueueTabOp(tabId, () =>
+    await this.queue.run(tabId, () =>
       handleTabUrlChangedLocked(this.commandContext(), tabId, tab, mimeType),
     );
   }
 
   async attachTab(tabId: number): Promise<{ readonly externalTabId: number; readonly surfaceGeneration: number }> {
-    return this.enqueueTabOp(tabId, () => attachTabLockedHelper(this.commandContext(), tabId));
+    return this.queue.run(tabId, () => attachTabLockedHelper(this.commandContext(), tabId));
   }
 
   async detachTab(tabId: number): Promise<void> {
-    await this.enqueueTabOp(tabId, async () => {
-      this.vaultGate?.revokeForTab(tabId);
+    // The commands of a page that asks something wait for the answer, and letting go of it must not wait for them.
+    if (this.getPendingDialogs(tabId).length > 0) {
+      this.queue.dropTabCommands(tabId);
+      return this.detachLocked(tabId);
+    }
+    await this.queue.run(tabId, () => this.detachLocked(tabId));
+  }
+
+  private async detachLocked(tabId: number): Promise<void> {
+    this.vaultGate?.revokeForTab(tabId);
+    if (!this.attachedTabs.has(tabId)) return;
+    if (this.getPendingDialogs(tabId).length === 0) await this.humanYield.removeOverlay(tabId);
+    this.purgePerTabMaps(tabId);
+    if (this.tabStates.get(tabId) === "attached") {
+      this.tabStates.set(tabId, "detached_idle");
+    }
+    // The tab may already be detached or closed.
+    await this.api.detach({ tabId }).catch(() => {});
+    this.notifyAttachedChanged();
+  }
+
+  /** An open question keeps the tab, because nobody could answer it otherwise. */
+  private async releaseTab(tabId: number): Promise<void> {
+    const kept = (): boolean => {
       const runtime = this.attachedTabs.get(tabId);
-      if (!runtime) return;
-      await this.humanYield.removeOverlay(tabId).catch(() => {});
-      this.purgePerTabMaps(tabId);
-      if (this.tabStates.get(tabId) === "attached") {
-        this.tabStates.set(tabId, "detached_idle");
-      }
-      try {
-        await this.api.detach({ tabId });
-      } catch {
-        // Tab may already be detached or closed.
-      }
-      this.notifyAttachedChanged();
+      if (runtime === undefined || runtime.pendingDialogs.length === 0) return false;
+      this.resetIdleTimer(runtime);
+      return true;
+    };
+    if (kept()) return;
+    await this.queue.run(tabId, async () => {
+      if (!kept()) await this.detachLocked(tabId);
     });
   }
 
@@ -246,13 +256,12 @@ export class DebuggerManager {
   }
 
   async notifyTurnEnded(tabIds?: readonly number[]): Promise<void> {
-    const candidates = tabIds ?? this.getAttachedTabIds();
-    for (const tabId of candidates) {
-      const runtime = this.attachedTabs.get(tabId);
-      if (runtime && !runtime.pinned) {
-        await this.detachTab(tabId);
-      }
-    }
+    await Promise.all((tabIds ?? this.getAttachedTabIds()).map((tabId) => this.releaseTab(tabId)));
+  }
+
+  /** The host went away: nothing it still waited for may run later. */
+  dropHostCommands(): void {
+    this.queue.dropHostCommands();
   }
 
   async sendCommand(
@@ -261,8 +270,12 @@ export class DebuggerManager {
     params?: Record<string, unknown>,
     sessionId?: string,
     effectiveBudgetMs?: number,
+    effect?: CommandEffect,
   ): Promise<Record<string, unknown>> {
-    return this.enqueueTabOp(tabId, () =>
+    if (method === "Page.handleJavaScriptDialog") {
+      return answerDialog(this.commandContext(), tabId, params, sessionId);
+    }
+    return this.queue.run(tabId, (assertWanted) =>
       executeSendCommandLocked(
         this.commandContext(),
         tabId,
@@ -270,7 +283,10 @@ export class DebuggerManager {
         params,
         sessionId,
         effectiveBudgetMs,
+        effect,
+        assertWanted,
       ),
+      effectiveBudgetMs,
     );
   }
 
@@ -328,16 +344,7 @@ export class DebuggerManager {
       });
     }
 
-    const runtime: AttachedTabRuntime = {
-      tabId,
-      childSessions: new Map(),
-      isolatedWorlds: new Map(),
-      pendingDialogs: [],
-      idleTimer: null,
-      pinned: false,
-      mainFrameId: null,
-      hostEnabledNetwork: false,
-    };
+    const runtime = newAttachedTabRuntime(tabId);
     const epoch = this.bumpTabEpoch(tabId);
     this.attachedTabs.set(tabId, runtime);
     this.tabStates.set(tabId, "attached");
@@ -424,6 +431,7 @@ export class DebuggerManager {
 
   private commandContext(): CommandExecContext {
     return {
+      clock: this.clock,
       api: this.api,
       urlGuard: this.urlGuard,
       humanYield: this.humanYield,
@@ -462,7 +470,7 @@ export class DebuggerManager {
       markTabWithheld: (id, url) => this.markTabWithheld(id, url),
       enterWithheldFromEvent: (id, url) => {
         this.markTabWithheld(id, url);
-        void this.enqueueTabOp(id, () => this.enterWithheldLocked(id, url));
+        void this.queue.run(id, () => this.enterWithheldLocked(id, url));
       },
       revokeVaultForTab: (id) => this.vaultGate?.revokeForTab(id),
       revokeVaultForTabExceptUrl: (id, url) => this.revokeVaultForTabExceptUrl(id, url),
@@ -475,7 +483,7 @@ export class DebuggerManager {
       resetIdleTimer: (runtime) => this.resetIdleTimer(runtime),
       setTabState: (id, state) => this.tabStates.set(id, state),
       notifyAttachedChanged: () => this.notifyAttachedChanged(),
-      enqueueTabOp: (id, op) => this.enqueueTabOp(id, op),
+      enqueueTabOp: (id, op) => this.queue.run(id, op),
       sleepMs: (ms) => this.sleepMs(ms),
     };
   }
@@ -505,10 +513,9 @@ export class DebuggerManager {
 
   private resetIdleTimer(runtime: AttachedTabRuntime): void {
     this.clearIdleTimer(runtime);
-    if (runtime.pinned) return;
     runtime.idleTimer = this.clock.setTimeout(() => {
       runtime.idleTimer = null;
-      void this.detachTab(runtime.tabId);
+      void this.releaseTab(runtime.tabId);
     }, IDLE_DETACH_MS);
   }
 
@@ -521,22 +528,6 @@ export class DebuggerManager {
 
   private notifyAttachedChanged(): void {
     this.callbacks.onAttachedTabsChanged?.(this.getAttachedTabIds());
-  }
-
-  private enqueueTabOp<T>(tabId: number, op: () => Promise<T>): Promise<T> {
-    const prev = this.tabQueues.get(tabId) ?? Promise.resolve();
-    const next = prev.then(op, op);
-    const settled = next.then(
-      () => undefined,
-      () => undefined,
-    );
-    this.tabQueues.set(tabId, settled);
-    void settled.finally(() => {
-      if (this.tabQueues.get(tabId) === settled) {
-        this.tabQueues.delete(tabId);
-      }
-    });
-    return next;
   }
 
   private tabEpoch(tabId: number): number {

@@ -5,8 +5,6 @@
 
 use std::collections::BTreeMap;
 
-use serde::{Deserialize, Serialize};
-
 use crate::activity::{
     ActivityError, DEFAULT_STREAM_COALESCE_MS, MAX_ACTIVITY_ITEMS, MAX_OPEN_THREAD_SESSIONS,
     OFFSCREEN_BACKPRESSURE_MS,
@@ -14,8 +12,11 @@ use crate::activity::{
 use crate::contracts::{ClientSurface, CoreContractError};
 use crate::cursor::{byte_at_unit, utf16_len};
 
-/// Maximum buffered delta bytes per session before forcing an immediate flush.
-pub const MAX_SESSION_BUFFER_BYTES: usize = 64 * 1024;
+pub use super::session_types::{
+    MAX_SESSION_BUFFER_BYTES, MemoryEvictionReport, SessionCoalesceDecision, SessionDeltaMeta,
+    SessionDeltaPacket, TaggedDeltaInput, TaggedEnqueueOutcome, TaggedSessionDeltaPacket,
+    ThreadSessionStats,
+};
 
 const MAX_ENV_EPOCH_ENTRIES: usize = 256;
 
@@ -25,105 +26,25 @@ struct SessionKey {
     thread_id: String,
 }
 
-/// Metadata atomically bound to buffered deltas inside [`ThreadSessionCoalescer`] so text and its
-/// item/stream-kind/epoch identity can never diverge across split locks.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SessionDeltaMeta {
-    pub item_id: String,
-    pub first_offset_utf16: u64,
-    pub next_expected_offset_utf16: u64,
-    pub stream_kind: Option<String>,
-    pub stream_epoch: u64,
-    pub is_final: bool,
-}
-
-/// Coalesced delta packet returned together with its atomic [`SessionDeltaMeta`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TaggedSessionDeltaPacket {
-    pub packet: SessionDeltaPacket,
-    pub meta: SessionDeltaMeta,
-}
-
-/// Input for [`ThreadSessionCoalescer::enqueue_tagged_delta`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TaggedDeltaInput {
-    pub environment_id: String,
-    pub thread_id: String,
-    pub item_id: String,
-    pub offset_utf16: u64,
-    pub text: String,
-    pub stream_kind: Option<String>,
-    pub stream_epoch: u64,
-    pub is_final: bool,
-    pub replace: bool,
-}
-
-/// Outcome of one atomic [`ThreadSessionCoalescer::enqueue_tagged_delta`] call.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct TaggedEnqueueOutcome {
-    /// Previous item's buffered deltas flushed atomically when `item_id` changed.
-    pub switched_out: Option<TaggedSessionDeltaPacket>,
-    /// Current item's buffered deltas flushed immediately (e.g., byte cap, window elapsed, or `is_final`).
-    pub flushed: Option<TaggedSessionDeltaPacket>,
-    /// True when the incoming chunk was rejected because `stream_epoch` was already fenced out.
-    pub rejected_stale_epoch: bool,
-}
-
 #[derive(Debug, Clone)]
 struct OpenSession {
     buffered_deltas: Vec<String>,
     buffered_bytes: usize,
     first_buffered_at_ms: Option<u64>,
     last_touched_at_ms: u64,
+    last_flushed_at_ms: Option<u64>,
     meta: Option<SessionDeltaMeta>,
     /// High-water mark `(item_id, stream_epoch, next_expected_offset_utf16)` retained across
     /// flushes so post-flush duplicate or overlapping chunks never corrupt text.
     last_watermark: Option<(String, u64, u64)>,
 }
 
-/// Coalesced batch of deltas ready to forward to a thread session UI surface.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SessionDeltaPacket {
-    pub environment_id: String,
-    pub thread_id: String,
-    pub deltas: Vec<String>,
-    pub total_bytes: u64,
-    pub coalesce_window_ms: u64,
-}
-
-/// Decision returned when pushing a streaming delta into [`ThreadSessionCoalescer`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SessionCoalesceDecision {
-    pub flushed: Option<SessionDeltaPacket>,
-    pub next_flush_at_ms: Option<u64>,
-    pub effective_window_ms: u64,
-}
-
-/// Report returned when evicting offscreen thread sessions under OS memory pressure.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MemoryEvictionReport {
-    pub evicted_thread_ids: Vec<String>,
-    pub retained_session_count: u32,
-    pub freed_buffered_bytes: u64,
-}
-
-/// Telemetry counters for [`ThreadSessionCoalescer`].
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ThreadSessionStats {
-    pub open_sessions: u32,
-    pub deltas_in: u64,
-    pub packets_flushed: u64,
-    pub memory_evictions: u64,
-}
-
 /// Pure deterministic thread session OPT-7 coalescer & memory pressure manager.
 #[derive(Debug)]
 pub struct ThreadSessionCoalescer {
     active_surface: ClientSurface,
+    idle_fast_path: bool,
+    tagged_foreground_window_ms: u64,
     sessions: BTreeMap<SessionKey, OpenSession>,
     touch_seq: u64,
     min_session_epochs: BTreeMap<SessionKey, (u64, u64)>,
@@ -141,9 +62,15 @@ impl Default for ThreadSessionCoalescer {
 }
 
 impl ThreadSessionCoalescer {
+    /// Single-frame (~60 Hz) foreground streaming window used when upstream transport batching
+    /// (`CoalescedFrameBatcher`) is active so two 48 ms coalescing windows never stack.
+    pub const STREAMING_FOREGROUND_WINDOW_MS: u64 = 16;
+
     pub fn new() -> Self {
         Self {
             active_surface: ClientSurface::Workspace,
+            idle_fast_path: false,
+            tagged_foreground_window_ms: DEFAULT_STREAM_COALESCE_MS,
             sessions: BTreeMap::new(),
             touch_seq: 0,
             min_session_epochs: BTreeMap::new(),
@@ -153,6 +80,23 @@ impl ThreadSessionCoalescer {
             packets_flushed: 0,
             memory_evictions: 0,
         }
+    }
+
+    /// Foreground idle fast path: flushes the first tagged delta of a quiet foreground session
+    /// immediately and anchors burst deadlines to `last_flushed_at_ms + window_ms`.
+    pub fn with_idle_fast_path() -> Self {
+        Self {
+            idle_fast_path: true,
+            ..Self::new()
+        }
+    }
+
+    /// Configures the foreground coalescing window for tagged live-stream deltas (preserving
+    /// `OFFSCREEN_BACKPRESSURE_MS` for offscreen threads and `DEFAULT_STREAM_COALESCE_MS` for
+    /// untagged legacy `enqueue_delta` callers).
+    pub fn with_streaming_window_ms(mut self, window_ms: u64) -> Self {
+        self.tagged_foreground_window_ms = window_ms.min(OFFSCREEN_BACKPRESSURE_MS);
+        self
     }
 
     fn next_touch(&mut self) -> u64 {
@@ -235,6 +179,7 @@ impl ThreadSessionCoalescer {
                 buffered_bytes: 0,
                 first_buffered_at_ms: None,
                 last_touched_at_ms: now_ms,
+                last_flushed_at_ms: None,
                 meta: None,
                 last_watermark: None,
             },
@@ -259,6 +204,14 @@ impl ThreadSessionCoalescer {
         }
     }
 
+    fn tagged_window_ms(&self, environment_id: &str, thread_id: &str) -> u64 {
+        if self.is_foreground_session(environment_id, thread_id) {
+            self.tagged_foreground_window_ms
+        } else {
+            OFFSCREEN_BACKPRESSURE_MS
+        }
+    }
+
     /// Buffer a streaming delta for an open session; flushes immediately if the per-session
     /// byte cap is reached or the coalescing window has already elapsed.
     pub fn enqueue_delta(
@@ -272,7 +225,9 @@ impl ThreadSessionCoalescer {
             environment_id: environment_id.to_owned(),
             thread_id: thread_id.to_owned(),
         };
+        let is_fg = self.is_foreground_session(environment_id, thread_id);
         let window_ms = self.coalesce_window_ms(environment_id, thread_id);
+        let idle_fast_path = self.idle_fast_path;
         let Some(session) = self.sessions.get_mut(&key) else {
             return Err(ActivityError::SessionNotOpen {
                 thread_id: thread_id.to_owned(),
@@ -285,9 +240,16 @@ impl ThreadSessionCoalescer {
         session.buffered_bytes = session.buffered_bytes.saturating_add(delta.len());
         session.buffered_deltas.push(delta);
 
-        let deadline = first_at.saturating_add(window_ms);
+        let deadline = effective_deadline_ms(
+            idle_fast_path,
+            is_fg,
+            first_at,
+            session.last_flushed_at_ms,
+            window_ms,
+        );
         if session.buffered_bytes >= MAX_SESSION_BUFFER_BYTES || now_ms >= deadline {
             let packet = drain_session_packet(&key, session, window_ms);
+            session.last_flushed_at_ms = Some(now_ms);
             self.packets_flushed = self.packets_flushed.saturating_add(1);
             Ok(SessionCoalesceDecision {
                 flushed: Some(packet),
@@ -306,21 +268,21 @@ impl ThreadSessionCoalescer {
     /// Flush every open session whose OPT-7 coalescing window has expired at `now_ms`.
     pub fn flush_due(&mut self, now_ms: u64) -> Vec<SessionDeltaPacket> {
         let mut flushed = Vec::new();
-        let active_surface = self.active_surface.clone();
+        let (active_surface, idle_fast_path) = (self.active_surface.clone(), self.idle_fast_path);
         for (key, session) in &mut self.sessions {
-            let Some(first_at) = session.first_buffered_at_ms else {
+            let Some(window_ms) = due_window_ms(
+                &active_surface,
+                idle_fast_path,
+                DEFAULT_STREAM_COALESCE_MS,
+                key,
+                session,
+                now_ms,
+            ) else {
                 continue;
             };
-            let window_ms =
-                if is_surface_match(&active_surface, &key.environment_id, &key.thread_id) {
-                    DEFAULT_STREAM_COALESCE_MS
-                } else {
-                    OFFSCREEN_BACKPRESSURE_MS
-                };
-            if now_ms >= first_at.saturating_add(window_ms) {
-                flushed.push(drain_session_packet(key, session, window_ms));
-                self.packets_flushed = self.packets_flushed.saturating_add(1);
-            }
+            flushed.push(drain_session_packet(key, session, window_ms));
+            session.last_flushed_at_ms = Some(now_ms);
+            self.packets_flushed = self.packets_flushed.saturating_add(1);
         }
         flushed
     }
@@ -389,13 +351,16 @@ impl ThreadSessionCoalescer {
                     buffered_bytes: 0,
                     first_buffered_at_ms: None,
                     last_touched_at_ms: now_ms,
+                    last_flushed_at_ms: None,
                     meta: None,
                     last_watermark: None,
                 },
             );
         }
 
-        let window_ms = self.coalesce_window_ms(&input.environment_id, &input.thread_id);
+        let is_fg = self.is_foreground_session(&input.environment_id, &input.thread_id);
+        let window_ms = self.tagged_window_ms(&input.environment_id, &input.thread_id);
+        let idle_fast_path = self.idle_fast_path;
         let Some(session) = self.sessions.get_mut(&key) else {
             return Ok(TaggedEnqueueOutcome::default());
         };
@@ -420,6 +385,7 @@ impl ThreadSessionCoalescer {
                 Some(existing) if existing.item_id != input.item_id => {
                     outcome.switched_out = drain_tagged_packet(&key, session, window_ms);
                     if outcome.switched_out.is_some() {
+                        session.last_flushed_at_ms = Some(now_ms);
                         self.packets_flushed = self.packets_flushed.saturating_add(1);
                     }
                     session.last_watermark = None;
@@ -471,11 +437,13 @@ impl ThreadSessionCoalescer {
                     }
                     outcome.flushed = drain_tagged_packet(&key, session, window_ms);
                     if outcome.flushed.is_some() {
+                        session.last_flushed_at_ms = Some(now_ms);
                         self.packets_flushed = self.packets_flushed.saturating_add(1);
                     }
                 } else {
                     outcome.switched_out = drain_tagged_packet(&key, session, window_ms);
                     if outcome.switched_out.is_some() {
+                        session.last_flushed_at_ms = Some(now_ms);
                         self.packets_flushed = self.packets_flushed.saturating_add(1);
                     }
                 }
@@ -497,6 +465,7 @@ impl ThreadSessionCoalescer {
                         }
                         outcome.flushed = drain_tagged_packet(&key, session, window_ms);
                         if outcome.flushed.is_some() {
+                            session.last_flushed_at_ms = Some(now_ms);
                             self.packets_flushed = self.packets_flushed.saturating_add(1);
                         }
                     } else {
@@ -517,6 +486,7 @@ impl ThreadSessionCoalescer {
                                 is_final: true,
                             },
                         });
+                        session.last_flushed_at_ms = Some(now_ms);
                         self.packets_flushed = self.packets_flushed.saturating_add(1);
                     }
                 }
@@ -555,6 +525,7 @@ impl ThreadSessionCoalescer {
                     if session.first_buffered_at_ms.is_some() {
                         outcome.switched_out = drain_tagged_packet(&key, session, window_ms);
                         if outcome.switched_out.is_some() {
+                            session.last_flushed_at_ms = Some(now_ms);
                             self.packets_flushed = self.packets_flushed.saturating_add(1);
                         }
                     }
@@ -566,6 +537,7 @@ impl ThreadSessionCoalescer {
                 if session.first_buffered_at_ms.is_some() {
                     outcome.switched_out = drain_tagged_packet(&key, session, window_ms);
                     if outcome.switched_out.is_some() {
+                        session.last_flushed_at_ms = Some(now_ms);
                         self.packets_flushed = self.packets_flushed.saturating_add(1);
                     }
                 }
@@ -577,6 +549,7 @@ impl ThreadSessionCoalescer {
         let effective_units = utf16_len(&effective_text);
         let next_expected = effective_offset.saturating_add(effective_units);
         self.deltas_in = self.deltas_in.saturating_add(1);
+        let was_empty = session.first_buffered_at_ms.is_none();
         let first_at = *session.first_buffered_at_ms.get_or_insert(now_ms);
         session.buffered_bytes = session.buffered_bytes.saturating_add(effective_text.len());
         session.buffered_deltas.push(effective_text);
@@ -598,13 +571,23 @@ impl ThreadSessionCoalescer {
         }
         session.last_watermark = Some((input.item_id, input.stream_epoch, next_expected));
 
-        let deadline = first_at.saturating_add(window_ms);
+        let (deadline, idle_now) = session_flush_schedule(
+            idle_fast_path,
+            is_fg,
+            was_empty,
+            first_at,
+            session.last_flushed_at_ms,
+            now_ms,
+            window_ms,
+        );
         if input.is_final
+            || idle_now
             || session.buffered_bytes >= MAX_SESSION_BUFFER_BYTES
             || now_ms >= deadline
         {
             outcome.flushed = drain_tagged_packet(&key, session, window_ms);
             if outcome.flushed.is_some() {
+                session.last_flushed_at_ms = Some(now_ms);
                 self.packets_flushed = self.packets_flushed.saturating_add(1);
             }
         }
@@ -614,24 +597,28 @@ impl ThreadSessionCoalescer {
     /// Flush every due session whose buffered deltas carry atomic [`SessionDeltaMeta`].
     pub fn flush_due_tagged(&mut self, now_ms: u64) -> Vec<TaggedSessionDeltaPacket> {
         let mut flushed = Vec::new();
-        let active_surface = self.active_surface.clone();
+        let (active_surface, idle_fast_path, fg_window) = (
+            self.active_surface.clone(),
+            self.idle_fast_path,
+            self.tagged_foreground_window_ms,
+        );
         for (key, session) in &mut self.sessions {
-            let Some(first_at) = session.first_buffered_at_ms else {
+            let Some(window_ms) = due_window_ms(
+                &active_surface,
+                idle_fast_path,
+                fg_window,
+                key,
+                session,
+                now_ms,
+            ) else {
                 continue;
             };
-            let window_ms =
-                if is_surface_match(&active_surface, &key.environment_id, &key.thread_id) {
-                    DEFAULT_STREAM_COALESCE_MS
-                } else {
-                    OFFSCREEN_BACKPRESSURE_MS
-                };
-            if now_ms >= first_at.saturating_add(window_ms) {
-                if let Some(tagged) = drain_tagged_packet(key, session, window_ms) {
-                    flushed.push(tagged);
-                    self.packets_flushed = self.packets_flushed.saturating_add(1);
-                } else {
-                    clear_session_buffer(session);
-                }
+            if let Some(tagged) = drain_tagged_packet(key, session, window_ms) {
+                session.last_flushed_at_ms = Some(now_ms);
+                flushed.push(tagged);
+                self.packets_flushed = self.packets_flushed.saturating_add(1);
+            } else {
+                clear_session_buffer(session);
             }
         }
         flushed
@@ -654,7 +641,7 @@ impl ThreadSessionCoalescer {
         if let Some(fence) = fence_epoch {
             self.record_session_min_epoch(key.clone(), fence);
         }
-        let window_ms = self.coalesce_window_ms(environment_id, thread_id);
+        let window_ms = self.tagged_window_ms(environment_id, thread_id);
         let session = self.sessions.get_mut(&key)?;
         session.first_buffered_at_ms?;
         let matches = match session.meta.as_ref() {
@@ -690,24 +677,11 @@ impl ThreadSessionCoalescer {
             thread_id: thread_id.to_owned(),
         };
         self.record_session_min_epoch(key.clone(), epoch);
-        if let Some(session) = self.sessions.get_mut(&key) {
-            if session
-                .last_watermark
-                .as_ref()
-                .is_some_and(|(_, wm_epoch, _)| *wm_epoch < epoch)
-            {
-                session.last_watermark = None;
-            }
-            let stale = session
-                .meta
-                .as_ref()
-                .is_none_or(|meta| meta.stream_epoch < epoch);
-            if stale {
-                clear_session_buffer(session);
-                if close_if_stale {
-                    self.sessions.remove(&key);
-                }
-            }
+        if let Some(session) = self.sessions.get_mut(&key)
+            && fence_open_session(session, epoch)
+            && close_if_stale
+        {
+            self.sessions.remove(&key);
         }
     }
 
@@ -716,9 +690,7 @@ impl ThreadSessionCoalescer {
         let touch = self.next_touch();
         if let Some((entry_touch, existing)) = self.env_min_epochs.get_mut(environment_id) {
             *entry_touch = touch;
-            if epoch > *existing {
-                *existing = epoch;
-            }
+            *existing = (*existing).max(epoch);
         } else {
             if self.env_min_epochs.len() >= MAX_ENV_EPOCH_ENTRIES
                 && let Some(oldest) = self
@@ -736,46 +708,18 @@ impl ThreadSessionCoalescer {
             .retain(|k, (_, e)| !(k.environment_id == environment_id && *e < epoch));
         for (key, session) in &mut self.sessions {
             if key.environment_id == environment_id {
-                if session
-                    .last_watermark
-                    .as_ref()
-                    .is_some_and(|(_, wm_epoch, _)| *wm_epoch < epoch)
-                {
-                    session.last_watermark = None;
-                }
-                if session
-                    .meta
-                    .as_ref()
-                    .is_none_or(|meta| meta.stream_epoch < epoch)
-                {
-                    clear_session_buffer(session);
-                }
+                fence_open_session(session, epoch);
             }
         }
     }
 
     /// Fence every session globally at `epoch`, discarding buffered deltas from `< epoch`.
     pub fn fence_global_epoch(&mut self, epoch: u64) {
-        if epoch > self.global_min_epoch {
-            self.global_min_epoch = epoch;
-        }
+        self.global_min_epoch = self.global_min_epoch.max(epoch);
         self.min_session_epochs.retain(|_, (_, e)| *e >= epoch);
         self.env_min_epochs.retain(|_, (_, e)| *e >= epoch);
         for session in self.sessions.values_mut() {
-            if session
-                .last_watermark
-                .as_ref()
-                .is_some_and(|(_, wm_epoch, _)| *wm_epoch < epoch)
-            {
-                session.last_watermark = None;
-            }
-            if session
-                .meta
-                .as_ref()
-                .is_none_or(|meta| meta.stream_epoch < epoch)
-            {
-                clear_session_buffer(session);
-            }
+            fence_open_session(session, epoch);
         }
     }
 
@@ -785,8 +729,19 @@ impl ThreadSessionCoalescer {
             .iter()
             .filter_map(|(key, session)| {
                 let first_at = session.first_buffered_at_ms?;
-                let window_ms = self.coalesce_window_ms(&key.environment_id, &key.thread_id);
-                Some(first_at.saturating_add(window_ms))
+                let is_fg = self.is_foreground_session(&key.environment_id, &key.thread_id);
+                let window_ms = if session.meta.is_some() {
+                    self.tagged_window_ms(&key.environment_id, &key.thread_id)
+                } else {
+                    self.coalesce_window_ms(&key.environment_id, &key.thread_id)
+                };
+                Some(effective_deadline_ms(
+                    self.idle_fast_path,
+                    is_fg,
+                    first_at,
+                    session.last_flushed_at_ms,
+                    window_ms,
+                ))
             })
             .min()
     }
@@ -834,6 +789,63 @@ impl ThreadSessionCoalescer {
     }
 }
 
+fn effective_deadline_ms(
+    idle_fast_path: bool,
+    is_fg: bool,
+    first_at: u64,
+    last_flushed_at: Option<u64>,
+    window_ms: u64,
+) -> u64 {
+    let base = first_at.saturating_add(window_ms);
+    match last_flushed_at.filter(|_| idle_fast_path && is_fg) {
+        Some(last) => last.saturating_add(window_ms).min(base),
+        None => base,
+    }
+}
+
+fn session_flush_schedule(
+    idle_fast_path: bool,
+    is_fg: bool,
+    was_empty: bool,
+    first_at: u64,
+    last_flushed_at: Option<u64>,
+    now_ms: u64,
+    window_ms: u64,
+) -> (u64, bool) {
+    let deadline =
+        effective_deadline_ms(idle_fast_path, is_fg, first_at, last_flushed_at, window_ms);
+    let idle_now = idle_fast_path
+        && is_fg
+        && was_empty
+        && last_flushed_at.is_none_or(|last| now_ms.saturating_sub(last) >= window_ms);
+    (deadline, idle_now)
+}
+
+fn due_window_ms(
+    active_surface: &ClientSurface,
+    idle_fast_path: bool,
+    fg_window_ms: u64,
+    key: &SessionKey,
+    session: &OpenSession,
+    now_ms: u64,
+) -> Option<u64> {
+    let first_at = session.first_buffered_at_ms?;
+    let is_fg = is_surface_match(active_surface, &key.environment_id, &key.thread_id);
+    let window_ms = if is_fg {
+        fg_window_ms
+    } else {
+        OFFSCREEN_BACKPRESSURE_MS
+    };
+    let deadline = effective_deadline_ms(
+        idle_fast_path,
+        is_fg,
+        first_at,
+        session.last_flushed_at_ms,
+        window_ms,
+    );
+    (now_ms >= deadline).then_some(window_ms)
+}
+
 fn is_surface_match(surface: &ClientSurface, environment_id: &str, thread_id: &str) -> bool {
     match surface {
         ClientSurface::Thread {
@@ -874,6 +886,24 @@ fn buffered_ends_with(deltas: &[String], suffix: &str) -> bool {
         remaining = &remaining[..split];
     }
     remaining.is_empty()
+}
+
+fn fence_open_session(session: &mut OpenSession, epoch: u64) -> bool {
+    if session
+        .last_watermark
+        .as_ref()
+        .is_some_and(|(_, wm_epoch, _)| *wm_epoch < epoch)
+    {
+        session.last_watermark = None;
+    }
+    let stale = session
+        .meta
+        .as_ref()
+        .is_none_or(|meta| meta.stream_epoch < epoch);
+    if stale {
+        clear_session_buffer(session);
+    }
+    stale
 }
 
 fn clear_session_buffer(session: &mut OpenSession) {

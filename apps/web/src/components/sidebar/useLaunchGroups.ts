@@ -1,3 +1,4 @@
+import { subscribeToSet } from "../../lib/subscribeToSet.ts";
 import { scopeThreadRef, scopedThreadKey } from "@goat2/client/scoped-refs";
 import * as Schema from "effect/Schema";
 import { useEffect, useSyncExternalStore } from "react";
@@ -28,12 +29,7 @@ function setSession(next: LaunchGroupSession) {
   session = next;
   for (const listener of sessionListeners) listener();
 }
-const subscribeSession = (listener: () => void) => {
-  sessionListeners.add(listener);
-  return () => {
-    sessionListeners.delete(listener);
-  };
-};
+const subscribeSession = subscribeToSet(sessionListeners);
 const readSession = () => session;
 
 /** Tests start each case from a fresh session. */
@@ -56,10 +52,7 @@ export interface LaunchGroups<T> {
   readonly renderedOrder: (rootKeys: readonly string[]) => readonly string[];
 }
 
-/**
- * Expansion per launcher row, remembered across sessions. Opening a folded thread expands every
- * group on its path; collapsing one of those while it is open holds until the route changes.
- */
+/** Opening a thread expands its path, but a manual collapse holds until the route changes. */
 export function useLaunchGroups<T extends LaunchFoldThread>(
   fold: Pick<LaunchFold<T>, "childrenByParentKey" | "parentKeyByKey">,
   routeThreadKey: string | null,

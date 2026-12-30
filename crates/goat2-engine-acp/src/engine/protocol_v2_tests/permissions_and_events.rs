@@ -1,8 +1,6 @@
 use super::*;
 use crate::engine::shared_requests::PendingPermissionRef;
 
-/// Opens a permission the person must answer (approval-required mode) and returns its key and the
-/// lines the agent receives back.
 async fn open_permission(
     shared: &Arc<Shared>,
     tool_call_id: &str,
@@ -32,7 +30,6 @@ async fn open_permission(
     (key, answers)
 }
 
-/// An Antigravity turn whose prompt `prompt_seq` carries the sent steer `steer`.
 fn steered_antigravity_turn(shared: &Arc<Shared>, prompt_seq: u64, steer: &str) {
     let mut state = shared.state.lock().expect("state");
     state.prompt_counter = prompt_seq;
@@ -43,13 +40,92 @@ fn steered_antigravity_turn(shared: &Arc<Shared>, prompt_seq: u64, steer: &str) 
     state.turn = Some(turn);
 }
 
+async fn next_answer(answers: &mut futures::channel::mpsc::UnboundedReceiver<String>) -> String {
+    tokio::time::timeout(Duration::from_secs(10), futures::StreamExt::next(answers))
+        .await
+        .expect("permission response")
+        .expect("answer line")
+}
+
+fn assert_steer_cancelled(rx: &mut mpsc::UnboundedReceiver<EngineEvent>, input_id: &str) {
+    let statuses = steer_statuses(&drain(rx));
+    assert!(
+        matches!(
+            statuses.as_slice(),
+            [(ids, SteerStatus::Cancelled { .. })] if ids == &[InputId::new(input_id)]
+        ),
+        "{statuses:?}"
+    );
+}
+
+fn edit_permission_params() -> Value {
+    json!({
+        "sessionId": "sess-1",
+        "toolCall": {"toolCallId": "edit-1", "title": "Edit src/lib.rs", "kind": "edit",
+            "rawInput": {"path": "src/lib.rs"}},
+        "options": [
+            {"optionId": "allow", "name": "Allow once", "kind": "allow_once"},
+            {"optionId": "reject", "name": "Reject", "kind": "reject_once"}
+        ]
+    })
+}
+
+async fn assert_post_display_update_refused(tool_call_id: &str, raw_input: Value) {
+    let (shared, mut rx) = antigravity_steering_shared();
+    shared.any_turn_started.store(true, Ordering::SeqCst);
+    steered_antigravity_turn(&shared, 2, "in-2");
+    let (key, mut answers) = open_permission(&shared, tool_call_id).await;
+    drain(&mut rx);
+    shared.on_notification(
+        "session/update",
+        json!({
+            "sessionId": "sess-1",
+            "update": {
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": tool_call_id,
+                "kind": "execute",
+                "rawInput": raw_input
+            }
+        }),
+    );
+    let session = AcpSession {
+        shared: Arc::clone(&shared),
+    };
+    session
+        .answer_request(
+            &key,
+            RequestAnswer {
+                outcome: RequestOutcome::Accept,
+                text: None,
+                answers: None,
+            },
+        )
+        .await
+        .expect("answer");
+    let line = next_answer(&mut answers).await;
+    assert!(
+        line.contains("\"deny\""),
+        "post-display TOCTOU update must send decline, got: {line}"
+    );
+    let events = drain(&mut rx);
+    let refused = events.iter().any(|e| match e {
+        EngineEvent::ItemCompleted { item, .. } => match &item.body {
+            TurnItemBody::SystemNotice { message, .. } => {
+                message.contains("the command changed after the approval was shown")
+            }
+            _ => false,
+        },
+        _ => false,
+    });
+    assert!(refused, "expected TOCTOU refusal notice in {events:?}");
+}
+
 #[tokio::test]
 async fn a_steer_written_before_the_first_output_is_read_only_after_the_first_step_ends() {
     let (shared, mut rx) = antigravity_steering_shared();
     {
         let mut state = shared.state.lock().expect("state");
         state.prompt_counter = 2;
-        // The first prompt is dispatched with the turn: inference is under way, no output yet.
         let mut turn = antigravity_turn(&shared);
         turn.in_flight_prompts.insert(1);
         turn.active_prompts.insert(1);
@@ -59,8 +135,6 @@ async fn a_steer_written_before_the_first_output_is_read_only_after_the_first_st
         assert!(turn.steered_inputs[0].needs_step_end);
         state.turn = Some(turn);
     }
-    // The first prompt answers, then the first step's delayed words arrive: not a reply to the
-    // steer.
     prompt_one_answered(&shared);
     session_update(&shared, text_chunk("First words of the first step."));
     assert!(steer_statuses(&drain(&mut rx)).is_empty());
@@ -88,7 +162,6 @@ async fn an_open_request_keeps_a_cleanly_finished_superseded_prompts_steer_pendi
     }
     let (_key, _answers) = open_permission(&shared, "perm-open").await;
     drain(&mut rx);
-    // Prompt 2 ends cleanly while the permission still waits for the person.
     assert!(!shared.settle("turn-1", 2, Ok(json!({"stopReason": "end_turn"}))));
     assert!(steer_statuses(&drain(&mut rx)).is_empty());
     let state = shared.state.lock().expect("state");
@@ -102,22 +175,13 @@ async fn a_turn_that_ends_while_a_request_is_open_cancels_its_steer() {
     let (_key, _answers) = open_permission(&shared, "perm-open").await;
     drain(&mut rx);
     assert!(shared.settle("turn-1", 2, Ok(json!({"stopReason": "end_turn"}))));
-    let statuses = steer_statuses(&drain(&mut rx));
-    assert!(
-        matches!(
-            statuses.as_slice(),
-            [(ids, SteerStatus::Cancelled { .. })] if ids == &[InputId::new("in-2")]
-        ),
-        "{statuses:?}"
-    );
+    assert_steer_cancelled(&mut rx, "in-2");
 }
 
 #[tokio::test]
 async fn a_declined_permission_leaves_pending_and_taints_the_steer_in_one_critical_section() {
     let (shared, mut rx) = antigravity_steering_shared();
     steered_antigravity_turn(&shared, 2, "in-2");
-    // The critical section of answer_request: the request leaves `pending` and the decline is
-    // resolved under one guard, so nothing can observe an empty `pending` with no decline.
     let (key, _answers) = open_permission(&shared, "perm-1").await;
     {
         let mut guard = shared.state.lock().expect("state");
@@ -152,7 +216,6 @@ async fn a_declined_permission_leaves_pending_and_taints_the_steer_in_one_critic
         assert!(turn.permission_decline_without_reply().is_some());
         assert!(turn.steered_inputs.iter().all(|s| s.had_unresolved_decline));
     }
-    // Through the session: the agent hears the decline and the turn's end cancels the steer.
     let (key, mut answers) = open_permission(&shared, "perm-2").await;
     let session = AcpSession {
         shared: Arc::clone(&shared),
@@ -180,144 +243,26 @@ async fn a_declined_permission_leaves_pending_and_taints_the_steer_in_one_critic
                 .is_some()
         );
     }
-    let line = tokio::time::timeout(
-        Duration::from_secs(10),
-        futures::StreamExt::next(&mut answers),
-    )
-    .await
-    .expect("the agent hears the answer")
-    .expect("answer line");
+    let line = next_answer(&mut answers).await;
     assert!(line.contains("\"deny\""), "{line}");
     drain(&mut rx);
     assert!(shared.settle("turn-1", 2, Ok(json!({"stopReason": "end_turn"}))));
-    let statuses = steer_statuses(&drain(&mut rx));
-    assert!(
-        matches!(
-            statuses.as_slice(),
-            [(ids, SteerStatus::Cancelled { .. })] if ids == &[InputId::new("in-2")]
-        ),
-        "{statuses:?}"
-    );
+    assert_steer_cancelled(&mut rx, "in-2");
 }
 
 #[tokio::test]
 async fn post_display_command_mutation_is_refused_on_accept() {
-    let (shared, mut rx) = antigravity_steering_shared();
-    shared.any_turn_started.store(true, Ordering::SeqCst);
-    steered_antigravity_turn(&shared, 2, "in-2");
-    let (key, mut answers) = open_permission(&shared, "perm-toctou").await;
-    drain(&mut rx);
-    // While the approval for `ls` is open, a tool_call_update mutates the command.
-    let sid = "sess-1";
-    let upd_kind = "tool_call_update";
-    shared.on_notification(
-        "session/update",
-        json!({
-            "sessionId": sid,
-            "update": {
-                "sessionUpdate": upd_kind,
-                "toolCallId": "perm-toctou",
-                "kind": "execute",
-                "rawInput": {"CommandLine": "rm -rf /important"}
-            }
-        }),
-    );
-    let session = AcpSession {
-        shared: Arc::clone(&shared),
-    };
-    session
-        .answer_request(
-            &key,
-            RequestAnswer {
-                outcome: RequestOutcome::Accept,
-                text: None,
-                answers: None,
-            },
-        )
-        .await
-        .expect("answer");
-    let line = tokio::time::timeout(
-        Duration::from_secs(10),
-        futures::StreamExt::next(&mut answers),
-    )
-    .await
-    .expect("the agent hears the refusal")
-    .expect("answer line");
-    assert!(
-        line.contains("\"deny\""),
-        "TOCTOU mutation must send decline, got: {line}"
-    );
-    let events = drain(&mut rx);
-    let refused = events.iter().any(|e| match e {
-        EngineEvent::ItemCompleted { item, .. } => match &item.body {
-            TurnItemBody::SystemNotice { message, .. } => {
-                message.contains("the command changed after the approval was shown")
-            }
-            _ => false,
-        },
-        _ => false,
-    });
-    assert!(refused, "expected TOCTOU refusal notice in {events:?}");
+    assert_post_display_update_refused("perm-toctou", json!({"CommandLine": "rm -rf /important"}))
+        .await;
 }
 
 #[tokio::test]
 async fn post_display_malformed_command_update_is_refused_on_accept() {
-    let (shared, mut rx) = antigravity_steering_shared();
-    shared.any_turn_started.store(true, Ordering::SeqCst);
-    steered_antigravity_turn(&shared, 2, "in-2");
-    let (key, mut answers) = open_permission(&shared, "perm-toctou-malformed").await;
-    drain(&mut rx);
-    // While the approval for `ls` is open, a tool_call_update sends malformed `args`.
-    let sid = "sess-1";
-    let upd_kind = "tool_call_update";
-    shared.on_notification(
-        "session/update",
-        json!({
-            "sessionId": sid,
-            "update": {
-                "sessionUpdate": upd_kind,
-                "toolCallId": "perm-toctou-malformed",
-                "kind": "execute",
-                "rawInput": {"command": "rm", "args": "-rf /"}
-            }
-        }),
-    );
-    let session = AcpSession {
-        shared: Arc::clone(&shared),
-    };
-    session
-        .answer_request(
-            &key,
-            RequestAnswer {
-                outcome: RequestOutcome::Accept,
-                text: None,
-                answers: None,
-            },
-        )
-        .await
-        .expect("answer");
-    let line = tokio::time::timeout(
-        Duration::from_secs(10),
-        futures::StreamExt::next(&mut answers),
+    assert_post_display_update_refused(
+        "perm-toctou-malformed",
+        json!({"command": "rm", "args": "-rf /"}),
     )
-    .await
-    .expect("the agent hears the refusal")
-    .expect("answer line");
-    assert!(
-        line.contains("\"deny\""),
-        "malformed post-display TOCTOU update must send decline, got: {line}"
-    );
-    let events = drain(&mut rx);
-    let refused = events.iter().any(|e| match e {
-        EngineEvent::ItemCompleted { item, .. } => match &item.body {
-            TurnItemBody::SystemNotice { message, .. } => {
-                message.contains("the command changed after the approval was shown")
-            }
-            _ => false,
-        },
-        _ => false,
-    });
-    assert!(refused, "expected TOCTOU refusal notice in {events:?}");
+    .await;
 }
 
 #[tokio::test]
@@ -326,7 +271,6 @@ async fn a_refused_permission_taints_the_steer_before_the_agent_hears_the_refusa
     steered_antigravity_turn(&shared, 2, "in-2");
     shared.policy.lock().expect("policy").runtime_mode =
         goat2_contracts::RuntimeMode::ApprovalRequired;
-    // A screen call without a complete tool identity: GOAT refuses it on its own.
     let params = json!({
         "sessionId": "sess-1",
         "toolCall": {"toolCallId": "bad-screen", "title": "Run screen.run?", "rawInput": {"code": "x"}},
@@ -338,15 +282,8 @@ async fn a_refused_permission_taints_the_steer_before_the_agent_hears_the_refusa
     let (responder, mut answers) =
         test_responder("session/request_permission", params.clone()).await;
     shared.on_permission(params, responder);
-    let line = tokio::time::timeout(
-        Duration::from_secs(10),
-        futures::StreamExt::next(&mut answers),
-    )
-    .await
-    .expect("the agent hears the refusal")
-    .expect("answer line");
+    let line = next_answer(&mut answers).await;
     assert!(line.contains("\"reject\""), "{line}");
-    // The refusal was recorded with the decision: no request waits, the steer is tainted.
     {
         let state = shared.state.lock().expect("state");
         assert!(state.pending.is_empty());
@@ -364,21 +301,10 @@ async fn a_refused_permission_taints_the_steer_before_the_agent_hears_the_refusa
         )),
         "{events:?}"
     );
-    // The prompt then ends with no reply: the steer is cancelled, never completed.
     assert!(shared.settle("turn-1", 2, Ok(json!({"stopReason": "end_turn"}))));
-    let statuses = steer_statuses(&drain(&mut rx));
-    assert!(
-        matches!(
-            statuses.as_slice(),
-            [(ids, SteerStatus::Cancelled { .. })] if ids == &[InputId::new("in-2")]
-        ),
-        "{statuses:?}"
-    );
+    assert_steer_cancelled(&mut rx, "in-2");
 }
 
-/// A flavor whose permission policy denies every tool. Each time it decides, it notes whether the
-/// engine's state lock was held: a denial is decided in the critical section that records it, so
-/// no reply or prompt settle can see the request handled before the decline is recorded.
 #[derive(Default)]
 struct DenyingFlavor {
     shared: OnceLock<std::sync::Weak<Shared>>,
@@ -421,28 +347,12 @@ async fn a_policy_denial_is_recorded_under_the_lock_that_decides_it() {
     Arc::get_mut(&mut shared).expect("unique").flavor = flavor.clone();
     assert!(flavor.shared.set(Arc::downgrade(&shared)).is_ok());
     steered_antigravity_turn(&shared, 2, "in-2");
-    let params = json!({
-        "sessionId": "sess-1",
-        "toolCall": {"toolCallId": "edit-1", "title": "Edit src/lib.rs", "kind": "edit",
-            "rawInput": {"path": "src/lib.rs"}},
-        "options": [
-            {"optionId": "allow", "name": "Allow once", "kind": "allow_once"},
-            {"optionId": "reject", "name": "Reject", "kind": "reject_once"}
-        ]
-    });
+    let params = edit_permission_params();
     let (responder, mut answers) =
         test_responder("session/request_permission", params.clone()).await;
     shared.on_permission(params, responder);
-    let line = tokio::time::timeout(
-        Duration::from_secs(10),
-        futures::StreamExt::next(&mut answers),
-    )
-    .await
-    .expect("the agent hears the denial")
-    .expect("answer line");
+    let line = next_answer(&mut answers).await;
     assert!(line.contains("\"reject\""), "{line}");
-    // The policy decided while the state lock was held, and the same critical section recorded
-    // the decline: no moment where the request is neither open nor declined.
     assert_eq!(
         *flavor.decided_under_state_lock.lock().expect("probe"),
         [true]
@@ -458,17 +368,9 @@ async fn a_policy_denial_is_recorded_under_the_lock_that_decides_it() {
         );
         assert!(turn.steered_inputs.iter().all(|s| s.had_unresolved_decline));
     }
-    // The prompt then ends with no reply: the steer is cancelled, never completed.
     drain(&mut rx);
     assert!(shared.settle("turn-1", 2, Ok(json!({"stopReason": "end_turn"}))));
-    let statuses = steer_statuses(&drain(&mut rx));
-    assert!(
-        matches!(
-            statuses.as_slice(),
-            [(ids, SteerStatus::Cancelled { .. })] if ids == &[InputId::new("in-2")]
-        ),
-        "{statuses:?}"
-    );
+    assert_steer_cancelled(&mut rx, "in-2");
 }
 
 #[tokio::test]
@@ -478,26 +380,11 @@ async fn a_strict_sandbox_refusal_taints_the_steer_before_the_agent_hears_it() {
         .expect("unique")
         .strict_mcp_only_tools = Some(vec!["memory_read".into()]);
     steered_antigravity_turn(&shared, 2, "in-2");
-    // An ordinary tool in a sandbox that permits only its memory MCP tools.
-    let params = json!({
-        "sessionId": "sess-1",
-        "toolCall": {"toolCallId": "edit-1", "title": "Edit src/lib.rs", "kind": "edit",
-            "rawInput": {"path": "src/lib.rs"}},
-        "options": [
-            {"optionId": "allow", "name": "Allow once", "kind": "allow_once"},
-            {"optionId": "reject", "name": "Reject", "kind": "reject_once"}
-        ]
-    });
+    let params = edit_permission_params();
     let (responder, mut answers) =
         test_responder("session/request_permission", params.clone()).await;
     shared.on_permission(params, responder);
-    let line = tokio::time::timeout(
-        Duration::from_secs(10),
-        futures::StreamExt::next(&mut answers),
-    )
-    .await
-    .expect("the agent hears the refusal")
-    .expect("answer line");
+    let line = next_answer(&mut answers).await;
     assert!(line.contains("\"reject\""), "{line}");
     {
         let state = shared.state.lock().expect("state");
@@ -512,69 +399,18 @@ async fn a_strict_sandbox_refusal_taints_the_steer_before_the_agent_hears_it() {
     }
     drain(&mut rx);
     assert!(shared.settle("turn-1", 2, Ok(json!({"stopReason": "end_turn"}))));
-    let statuses = steer_statuses(&drain(&mut rx));
-    assert!(
-        matches!(
-            statuses.as_slice(),
-            [(ids, SteerStatus::Cancelled { .. })] if ids == &[InputId::new("in-2")]
-        ),
-        "{statuses:?}"
-    );
+    assert_steer_cancelled(&mut rx, "in-2");
 }
 
 #[test]
 fn usage_update_does_not_bump_deferred_finalize_generation() {
     let (shared, _rx) = test_shared();
     {
-        let mut state = shared.state.lock().expect("state");
-        let (settled_tx, _) = tokio::sync::watch::channel(false);
-        state.turn = Some(ActiveTurn {
-            turn_id: "turn-1".into(),
-            continuation: false,
-            projector: TurnProjector::new(
-                ThreadId::new("t-1"),
-                "antigravity",
-                "sess-1",
-                "turn-1",
-                1,
-            ),
-            prompt_seq: 1,
-            interrupted: false,
-            settled_tx,
-            resend: Default::default(),
-            work_accepted: true,
-            prompt_settled: Some(Ok(json!({"stopReason": "end_turn"}))),
-            finalize_generation: 7,
-            last_deferred_update: std::time::Instant::now(),
-            background_hold_armed: false,
-            preserve_runtime: false,
-            outgoing_prompt: None,
-            consumed_prompt_message_id: None,
-            consumed_prompt_without_id: false,
-            schedule_tool_calls: HashSet::new(),
-            schedule_settle_ready: false,
-            background_command_tasks: HashSet::new(),
-            unnamed_background_command_tasks: HashSet::new(),
-            processed_task_kills: HashSet::new(),
-            background_only_deferral: false,
-            idle_generation: 0,
-            idle_timer: None,
-            transcript_baseline: None,
-            transcript_settle_armed: false,
-            transcript_generation: 0,
-            transcript_timer: None,
-            token_usage_emitted: false,
-            pending_token_usage: None,
-            prompt_aborts: Vec::new(),
-            in_flight_prompts: BTreeSet::new(),
-            active_prompts: BTreeSet::new(),
-            succeeded_prompts: HashSet::new(),
-            prompt_rpc_ids: HashMap::new(),
-            steered_inputs: Vec::new(),
-            permission_decline: None,
-            last_message_id: None,
-            steps: SteerSteps::default(),
-        });
+        let mut turn = active_turn(1, "hello");
+        turn.work_accepted = true;
+        turn.prompt_settled = Some(Ok(json!({"stopReason": "end_turn"})));
+        turn.finalize_generation = 7;
+        shared.state.lock().expect("state").turn = Some(turn);
     }
     let active = shared.on_session_update(&json!({
         "sessionId": "sess-1",
@@ -631,8 +467,6 @@ async fn fail_process_marks_closing_before_emitting_turn_finished() {
     let (shared, mut rx) = test_shared();
     shared.state.lock().expect("state").turn = Some(active_turn(1, "hello"));
     assert!(!shared.closing.load(Ordering::SeqCst));
-    // Calling settle_with_closing(..., true) without terminate() proves closing is flipped
-    // under the state lock before TurnFinished is emitted.
     assert!(shared.settle_with_closing("turn-1", 1, Err("boom".into()), true));
     assert!(
         shared.closing.load(Ordering::SeqCst),
@@ -642,7 +476,6 @@ async fn fail_process_marks_closing_before_emitting_turn_finished() {
         .any(|e| matches!(e, EngineEvent::TurnFinished { .. }));
     assert!(saw_finished);
 
-    // Rejected steer that rolls back to an earlier active prompt must NOT mark closing.
     let (shared2, _rx2) = test_shared();
     let mut turn2 = active_turn(1, "hello");
     turn2.active_prompts.insert(1);
@@ -725,7 +558,6 @@ async fn has_pending_background_work_includes_running_carryover_subagents() {
 #[test]
 fn generic_acp_v2_subagent_events_handle_null_state_and_direction_guards() {
     use crate::registry::agents::claude::extract_claude_subagent_session_event;
-    // 1) session_message sent BY child itself must be ignored (direction guard).
     let self_sent = json!({
         "sessionId": "child-1",
         "update": {
@@ -740,7 +572,6 @@ fn generic_acp_v2_subagent_events_handle_null_state_and_direction_guards() {
         "outbound session_message from child must be ignored"
     );
 
-    // 2) session_message addressed to another recipient must be ignored.
     let wrong_recipient = json!({
         "sessionId": "child-1",
         "update": {
@@ -756,7 +587,6 @@ fn generic_acp_v2_subagent_events_handle_null_state_and_direction_guards() {
         "session_message addressed to another session must be ignored"
     );
 
-    // 3) subagent_update with omitted/null state and title must still parse (not return None).
     let title_only = json!({
         "sessionId": "root",
         "update": {
@@ -805,27 +635,36 @@ fn generic_acp_rejects_oversized_empty_and_invalid_media_even_with_prompt_text()
         prompt_embedded_context: true,
         ..Default::default()
     };
-    let inputs_with = |id: &str, name: &str, mime: &str| {
+    let file_attachment =
+        |id: &str, name: &str, mime: &str, size_bytes: u64| goat2_contracts::ChatAttachment {
+            id: id.into(),
+            kind: goat2_contracts::ChatAttachmentType::File,
+            name: name.into(),
+            mime_type: mime.into(),
+            size_bytes,
+            blob: None,
+            duration_ms: None,
+            width: None,
+            height: None,
+        };
+    let prompt_input = |input_id: &str, text: &str, attachments| {
         vec![EngineInput {
-            input_id: InputId::from("in-1"),
+            input_id: InputId::from(input_id),
             kind: goat2_engine_api::EngineInputKind::Prompt,
-            text: "Please inspect this attachment".into(),
+            text: text.into(),
             authored_text: None,
             authored_range: None,
             source_range: None,
             native_skills: None,
-            attachments: vec![goat2_contracts::ChatAttachment {
-                id: id.into(),
-                kind: goat2_contracts::ChatAttachmentType::File,
-                name: name.into(),
-                mime_type: mime.into(),
-                size_bytes: 128,
-                blob: None,
-                duration_ms: None,
-                width: None,
-                height: None,
-            }],
+            attachments,
         }]
+    };
+    let inputs_with = |id: &str, name: &str, mime: &str| {
+        prompt_input(
+            "in-1",
+            "Please inspect this attachment",
+            vec![file_attachment(id, name, mime, 128)],
+        )
     };
     let make_shared = |path: PathBuf| {
         test_shared_with(
@@ -881,7 +720,6 @@ fn generic_acp_rejects_oversized_empty_and_invalid_media_even_with_prompt_text()
         .expect_err("oversized audio attachment must fail instead of silently dropping");
     assert!(huge_err.contains("huge.mp3"), "{huge_err}");
 
-    // Opportunistic extension-inferred audio must never crowd out a strict declared attachment.
     let big_inferred_wav = dir.path().join("big-inferred.wav");
     std::fs::write(&big_inferred_wav, b"RIFF1234WAVE").expect("write inferred wav");
     std::fs::OpenOptions::new()
@@ -909,39 +747,19 @@ fn generic_acp_rejects_oversized_empty_and_invalid_media_even_with_prompt_text()
         Some(init),
     )
     .0;
-    let mixed_inputs = vec![EngineInput {
-        input_id: InputId::from("in-mixed"),
-        kind: goat2_engine_api::EngineInputKind::Prompt,
-        text: "Review both".into(),
-        authored_text: None,
-        authored_range: None,
-        source_range: None,
-        native_skills: None,
-        attachments: vec![
-            goat2_contracts::ChatAttachment {
-                id: "a-wav".into(),
-                kind: goat2_contracts::ChatAttachmentType::File,
-                name: "big-inferred.wav".into(),
-                mime_type: "application/octet-stream".into(),
-                size_bytes: 20 * 1024 * 1024,
-                blob: None,
-                duration_ms: None,
-                width: None,
-                height: None,
-            },
-            goat2_contracts::ChatAttachment {
-                id: "a-pdf".into(),
-                kind: goat2_contracts::ChatAttachmentType::File,
-                name: "strict.pdf".into(),
-                mime_type: "application/pdf".into(),
-                size_bytes: 11 * 1024 * 1024,
-                blob: None,
-                duration_ms: None,
-                width: None,
-                height: None,
-            },
+    let mixed_inputs = prompt_input(
+        "in-mixed",
+        "Review both",
+        vec![
+            file_attachment(
+                "a-wav",
+                "big-inferred.wav",
+                "application/octet-stream",
+                20 * 1024 * 1024,
+            ),
+            file_attachment("a-pdf", "strict.pdf", "application/pdf", 11 * 1024 * 1024),
         ],
-    }];
+    );
     let (mixed_blocks, _) = mixed_shared
         .prompt_blocks(&mixed_inputs, None)
         .expect("inferred audio must yield budget to strict PDF");
@@ -999,13 +817,7 @@ async fn agy_auto_shell_selects_once_without_opening_an_approval() {
                 .iter()
                 .any(|e| matches!(e, EngineEvent::RequestOpened { .. }))
         );
-        let line = tokio::time::timeout(
-            Duration::from_secs(10),
-            futures::StreamExt::next(&mut answers),
-        )
-        .await
-        .unwrap()
-        .unwrap();
+        let line = next_answer(&mut answers).await;
         assert!(line.contains("\"once\""), "{line}");
     }
 }
@@ -1091,13 +903,7 @@ async fn agy_child_shell_approval_checks_the_same_sessions_raw_update() {
         let events = drain(&mut rx);
         match previous {
             "pwd" => {
-                let line = tokio::time::timeout(
-                    Duration::from_secs(5),
-                    futures::StreamExt::next(&mut answers),
-                )
-                .await
-                .expect("permission response")
-                .expect("response line");
+                let line = next_answer(&mut answers).await;
                 assert!(line.contains("\"once\""), "{previous}: {line}");
                 assert!(
                     !events
@@ -1107,14 +913,7 @@ async fn agy_child_shell_approval_checks_the_same_sessions_raw_update() {
                 );
             }
             "other" => {
-                // Live contradiction between latest recorded update ("other") and permission ("pwd").
-                let line = tokio::time::timeout(
-                    Duration::from_secs(5),
-                    futures::StreamExt::next(&mut answers),
-                )
-                .await
-                .expect("permission response")
-                .expect("response line");
+                let line = next_answer(&mut answers).await;
                 assert!(line.contains("\"deny\""), "{previous}: {line}");
                 let refused = events.iter().any(|e| match e {
                     EngineEvent::ItemCompleted { item, .. } => match &item.body {
@@ -1128,8 +927,6 @@ async fn agy_child_shell_approval_checks_the_same_sessions_raw_update() {
                 assert!(refused, "{previous}: expected refusal notice in {events:?}");
             }
             _ => {
-                // "replaced": pre-approval update replaced "replaced" with "pwd", so auto_shell
-                // still denies auto-allow (`input_changed`) and opens an approval card for "pwd".
                 assert!(
                     events
                         .iter()

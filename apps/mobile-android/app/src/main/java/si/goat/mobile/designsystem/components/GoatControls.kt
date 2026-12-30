@@ -49,14 +49,6 @@ private val ButtonIconSize: Dp = 14.dp
 private val IconButtonGlyphSize: Dp = 18.dp
 private val ChipTrailingIconSize: Dp = 11.dp
 
-/**
- * Neutral-ink primary capsule button.
- *
- * Mirrors iOS `GoatPrimaryButton` (`GoatChromeComponents.swift:173-240`) and
- * `GoatChromeStyleResolver.primaryButton` (`GoatChromeComponents.swift:66-82`).
- * Android deviations: enforces the 48dp touch floor (iOS uses 44pt), uses platform ripple press
- * feedback, and maps iOS `rowSelected` disabled fill to `colors.navSelectedIndicator`.
- */
 @Composable
 fun GoatPrimaryButton(
     text: String,
@@ -65,7 +57,6 @@ fun GoatPrimaryButton(
     icon: ImageVector? = null,
     enabled: Boolean = true,
     fullWidth: Boolean = false,
-    /** More than one for words that must stay whole at the largest text. */
     maxLines: Int = 1,
 ) {
     val colors = GoatTheme.colors
@@ -88,13 +79,6 @@ fun GoatPrimaryButton(
     )
 }
 
-/**
- * Bordered neutral secondary capsule button (or destructive red ink when [destructive] is true).
- *
- * Mirrors iOS `GoatSecondaryButton` (`GoatChromeComponents.swift:243-314`) and
- * `GoatChromeStyleResolver.secondaryButton` (`GoatChromeComponents.swift:84-101`).
- * Android deviations: enforces the 48dp touch floor (iOS uses 44pt) and uses platform ripple.
- */
 @Composable
 fun GoatSecondaryButton(
     text: String,
@@ -127,12 +111,6 @@ fun GoatSecondaryButton(
     )
 }
 
-/**
- * Borderless recessed capsule action button for secondary actions inside bordered cards.
- *
- * Mirrors iOS `GoatCardActionButton` (`WorkspaceCardPrimitives.swift:168-217`).
- * Android deviations: enforces the 48dp touch floor (iOS uses 44pt) and uses platform ripple.
- */
 @Composable
 fun GoatPillButton(
     text: String,
@@ -142,7 +120,6 @@ fun GoatPillButton(
     enabled: Boolean = true,
     destructive: Boolean = false,
     fullWidth: Boolean = false,
-    /** More than one for words that must stay whole at the largest text. */
     maxLines: Int = 1,
 ) {
     val colors = GoatTheme.colors
@@ -164,15 +141,6 @@ fun GoatPillButton(
     )
 }
 
-/**
- * Circular monochrome icon button (bordered by default, or borderless for use inside cards).
- *
- * Mirrors iOS `GoatIconButton` (`GoatChromeComponents.swift:317-375`, resolver `:103-120`) when
- * [bordered] is true, and `GoatCardIconButton` (`WorkspaceCardPrimitives.swift:220-254`) when
- * [bordered] is false.
- * Android deviations: 48dp circle touch target (iOS uses 44pt), 18dp Material icon optical size,
- * and platform ripple press state.
- */
 @Composable
 fun GoatIconButton(
     icon: ImageVector,
@@ -222,14 +190,6 @@ fun GoatIconButton(
     }
 }
 
-/**
- * Compact pill chip supporting opaque card, selected primary, and translucent floating-glass styles.
- *
- * Mirrors iOS `RNCompactChip` (`WorkspaceCardPrimitives.swift:32-99`).
- * Android deviations: hosts the 32dp visual pill inside a 48dp minimum touch target when clickable
- * (iOS uses 44pt), uses platform ripple press feedback, exposes `selected` in TalkBack semantics,
- * and renders [glass] via [goatFloatingSurface] without backdrop blur.
- */
 @Composable
 fun GoatChip(
     label: String,
@@ -250,13 +210,11 @@ fun GoatChip(
         .then(
             if (onClick != null) {
                 Modifier
-                    // Only an actionable chip has a selection state; a static chip announces none.
                     .semantics { this.selected = selected }
                     .sizeIn(
                         minWidth = GoatLayout.MinTouchTarget,
                         minHeight = GoatLayout.MinTouchTarget,
                     )
-                    // Keep the press ripple inside the chip's rounded outline.
                     .clip(shape)
                     .clickable(
                         enabled = enabled,
@@ -315,16 +273,6 @@ fun GoatChip(
     }
 }
 
-/**
- * Recessed horizontal segmented control with an opaque raised active segment.
- *
- * Mirrors iOS `LibraryTabView.librarySegmentedControl` (`LibraryTabView.swift:105-134`):
- * `groupedCard` track clipped to 12dp ([GoatRadius.SegmentedTrack]) and `card` active segment
- * clipped to 8dp ([GoatRadius.Segment]).
- * Android deviations: grows each segment pill from 36pt to 40dp ([GoatLayout.SegmentMinHeight])
- * inside a full 48dp-tall selectable slot so every segment meets the 48dp touch floor, exposes
- * `selectableGroup()` and [Role.Tab] for TalkBack, and uses platform ripple press state.
- */
 @Composable
 fun GoatSegmentedControl(
     options: List<String>,
@@ -337,7 +285,6 @@ fun GoatSegmentedControl(
     val segmentShape = RoundedCornerShape(GoatRadius.Segment)
 
     BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
-        // Equal segments while each keeps the 48dp floor; below that the track scrolls sideways.
         val count = options.size.coerceAtLeast(1)
         val share = (maxWidth - GoatLayout.SegmentedPadding * (count + 1)) / count
         val overflows = share < GoatLayout.MinTouchTarget

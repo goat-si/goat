@@ -1,6 +1,3 @@
-// @goat2/client/motion is mobile's motion entry until apps/mobile adopts @goat2/motion (the L1 client may not import the
-// L2-leaf motion package, scripts/frontend-layers.json). This pins the subset mobile still reads to @goat2/motion.
-import * as client from "@goat2/client/motion";
 import * as motion from "@goat2/motion";
 import { describe, expect, it } from "vitest";
 
@@ -24,12 +21,16 @@ function ownerSequence(create: typeof motion.createWorkShimmerArbiter): Array<nu
   return owners;
 }
 
-describe("@goat2/client/motion stays pinned to @goat2/motion", () => {
-  it("has the same tokens", () => {
-    expect(client.MOTION_TOKENS).toEqual(motion.MOTION_TOKENS);
+describe("@goat2/motion", () => {
+  it("keeps the mobile shimmer cadence", () => {
+    expect(motion.MOTION_TOKENS.governance).toMatchObject({
+      mobileShimmerSweepMs: 1_350,
+      mobileShimmerPauseMs: 1_450,
+      mobileShimmerSteps: 12,
+    });
   });
 
-  it("arbitrates shimmers the same way", () => {
-    expect(ownerSequence(client.createWorkShimmerArbiter)).toEqual(ownerSequence(motion.createWorkShimmerArbiter));
+  it("restores the next shimmer owner after each release", () => {
+    expect(ownerSequence(motion.createWorkShimmerArbiter)).toEqual([1, 2, 2, 4, 2, 3, 1, null]);
   });
 });

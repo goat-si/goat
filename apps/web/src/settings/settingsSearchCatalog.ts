@@ -1,10 +1,7 @@
-// Additional General subsection and non-General Settings page search entry specs.
-// Kept decoupled from settingsSearch.ts so entry catalogs stay well under the file-line budget.
 import type { SettingsSearchEntrySpec } from "./settingsSearch.ts";
 import { COMPOSER_SETTINGS_SEARCH_SPECS } from "./settingsSearchComposer.ts";
 
 export const GENERAL_SUBSECTION_SEARCH_SPECS: ReadonlyArray<SettingsSearchEntrySpec> = [
-  // Screen sharing
   {
     id: "general-privacy-mask",
     titleKey: "settings.general.reading.privacyMaskTitle",
@@ -16,7 +13,6 @@ export const GENERAL_SUBSECTION_SEARCH_SPECS: ReadonlyArray<SettingsSearchEntryS
     scope: "device",
     keywords: ["privacy", "mask", "screen share", "redact", "hide", "email", "token", "path", "ip", "presentation", "프라이버시", "화면 공유"],
   },
-  // Reading & accessibility
   {
     id: "general-math-rendering",
     titleKey: "settings.general.reading.mathTitle",
@@ -51,7 +47,6 @@ export const GENERAL_SUBSECTION_SEARCH_SPECS: ReadonlyArray<SettingsSearchEntryS
     keywords: ["animation", "motion", "drawer", "panel", "slide", "instant", "duration", "ms"],
   },
 
-  // Diff
   {
     id: "general-diff-layout",
     titleKey: "settings.general.diff.layoutTitle",
@@ -97,7 +92,6 @@ export const GENERAL_SUBSECTION_SEARCH_SPECS: ReadonlyArray<SettingsSearchEntryS
     keywords: ["diff", "tests", "spec", "filter", "hide", "changes"],
   },
 
-  // Sidebar & navigation
   {
     id: "general-sidebar-project-grouping",
     titleKey: "settings.general.sidebar.groupingTitle",
@@ -143,7 +137,6 @@ export const GENERAL_SUBSECTION_SEARCH_SPECS: ReadonlyArray<SettingsSearchEntryS
     keywords: ["sidebar", "rail", "navigation", "destinations", "reset", "order", "hidden"],
   },
 
-  // Links & browser
   {
     id: "general-browser-link-target",
     titleKey: "settings.general.browser.linkTargetTitle",
@@ -222,10 +215,8 @@ export const GENERAL_SUBSECTION_SEARCH_SPECS: ReadonlyArray<SettingsSearchEntryS
     keywords: ["browser", "recording", "mouse", "clicks", "pointer", "overlay"],
   },
 
-  // Composer
   ...COMPOSER_SETTINGS_SEARCH_SPECS,
 
-  // Snooze & Usage limits
   {
     id: "general-snooze-options",
     titleKey: "settings.general.snooze.optionsTitle",
@@ -260,7 +251,6 @@ export const GENERAL_SUBSECTION_SEARCH_SPECS: ReadonlyArray<SettingsSearchEntryS
     keywords: ["usage limits", "rate limit", "snooze", "quota", "thread behavior"],
   },
 
-  // Text generation
   {
     id: "general-text-generation-model",
     titleKey: "settings.general.textGeneration.modelTitle",
@@ -284,7 +274,6 @@ export const GENERAL_SUBSECTION_SEARCH_SPECS: ReadonlyArray<SettingsSearchEntryS
     keywords: ["title", "prompt", "instructions", "naming", "text generation"],
   },
 
-  // Confirmations
   {
     id: "general-unpin-confirmation",
     titleKey: "settings.general.confirmations.unpinTitle",
@@ -341,7 +330,6 @@ export const GENERAL_SUBSECTION_SEARCH_SPECS: ReadonlyArray<SettingsSearchEntryS
     keywords: ["confirm", "quit", "exit", "cmd+q", "hold", "double-click"],
   },
 
-  // Related settings & host status
   {
     id: "general-pr-watch-status",
     titleKey: "settings.general.related.prTitle",

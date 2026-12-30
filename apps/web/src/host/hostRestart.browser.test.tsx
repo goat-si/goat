@@ -53,6 +53,12 @@ function mount(node: ReactNode) {
   return { div, client: () => value.localSession!.getSnapshot().client };
 }
 
+async function mountWorkspace(ui: Partial<UiState>) {
+  const app = mount(<App ui={new UiStore(ui, null)} scene={null} />);
+  await expect.poll(() => app.client().getSnapshot().state.cardsCaughtUp, { timeout: 15_000 }).toBe(true);
+  return app;
+}
+
 it.each<[string, Partial<UiState>, string, typeof REMOTE | null]>([
   ["a thread", { mode: "threads", threadId: "t-copy" }, "t-copy", null],
   ["a thread on another machine", { mode: "threads", threadId: threadKey("t-copy", REMOTE) }, "t-copy", REMOTE],
@@ -62,10 +68,8 @@ it.each<[string, Partial<UiState>, string, typeof REMOTE | null]>([
   if (machine) host.world.threads[threadId]!.card = { ...host.world.threads[threadId]!.card, machine };
   host.start();
   await preloadWorkspaceRoute(ui as UiState);
-  const store = new UiStore(ui, null);
-  const app = mount(<App ui={store} scene={null} />);
+  const app = await mountWorkspace(ui);
   const target = { ...(ui.botId ? { botId: ui.botId } : {}), threadId, ...(machine ? { machine } : {}) };
-  await expect.poll(() => app.client().getSnapshot().state.cardsCaughtUp, { timeout: 15_000 }).toBe(true);
   // The person is in the chat: a window that never drew it would show the start screen while the host is away.
   await expect.poll(() => app.div.querySelector('[contenteditable="true"], textarea'), { timeout: 30_000 }).not.toBeNull();
   // The process dies with the message read and not yet in its log.
@@ -94,7 +98,12 @@ it.each<[string, Partial<UiState>, string, typeof REMOTE | null]>([
   expect(new Set(ids).size).toBe(1);
 });
 
-it("brings a draft's files back after a host restart and uploads them to the new host, for the same account only", async () => {
+function restart() {
+  host.stop();
+  host.start();
+}
+
+async function mountUploads() {
   host.uploads = true;
   let uploads: ComposerUploads | undefined;
   let owner = "";
@@ -109,77 +118,76 @@ it("brings a draft's files back after a host restart and uploads them to the new
   host.start();
   mount(<Composer />);
   await expect.poll(() => uploads?.available, { timeout: 10_000 }).toBe(true);
-  uploads!.add([new File(["first"], "first.txt", { type: "text/plain" })]);
-  await expect.poll(() => uploads!.items.map((item) => [item.name, item.status])).toEqual([["first.txt", "ready"]]);
+  return {
+    shown,
+    owner: () => owner,
+    uploads: () => uploads!,
+    addText: (name: string, text: string) => uploads!.add([new File([text], name, { type: "text/plain" })]),
+    names: () => uploads!.items.map((item) => [item.name, item.status]),
+    settled: (before: string) => expect.poll(
+      () => owner !== before && !owner.startsWith("volatile:") && uploads!.available,
+      { timeout: 10_000 },
+    ).toBe(true),
+  };
+}
+
+it("brings a draft's files back after a host restart and uploads them to the new host, for the same account only", async () => {
+  const { shown, owner, uploads, addText, names, settled } = await mountUploads();
+  addText("first.txt", "first");
+  await expect.poll(names).toEqual([["first.txt", "ready"]]);
   // Written a moment before the host goes: the next client must not read the draft before this write is there.
-  uploads!.add([new File([new Uint8Array(4_000_000)], "second.bin")]);
-  const before = owner;
-  host.stop();
-  host.start();
-  await expect.poll(() => owner !== before && !owner.startsWith("volatile:"), { timeout: 10_000 }).toBe(true);
-  await expect.poll(() => uploads!.items.map((item) => [item.name, item.status]), { timeout: 15_000 }).toEqual([["first.txt", "ready"], ["second.bin", "ready"]]);
+  uploads().add([new File([new Uint8Array(4_000_000)], "second.bin")]);
+  const before = owner();
+  restart();
+  await expect.poll(() => owner() !== before && !owner().startsWith("volatile:"), { timeout: 10_000 }).toBe(true);
+  await expect.poll(names, { timeout: 15_000 }).toEqual([["first.txt", "ready"], ["second.bin", "ready"]]);
   await flushDraftPersistence();
 
   // Staged while nobody was confirmed: beside the earlier files once the same account answers, never with them before.
   host.account = "network-error";
-  host.stop();
-  host.start();
-  await expect.poll(() => owner.startsWith("volatile:") && uploads!.available, { timeout: 10_000 }).toBe(true);
-  expect(uploads!.items).toEqual([]);
-  uploads!.add([new File(["third"], "third.txt", { type: "text/plain" })]);
-  await expect.poll(() => uploads!.items.map((item) => [item.name, item.status])).toEqual([["third.txt", "ready"]]);
+  restart();
+  await expect.poll(() => owner().startsWith("volatile:") && uploads().available, { timeout: 10_000 }).toBe(true);
+  expect(uploads().items).toEqual([]);
+  addText("third.txt", "third");
+  await expect.poll(names).toEqual([["third.txt", "ready"]]);
   host.account = "owner";
   await refreshCloudAccountStatus();
-  await expect.poll(() => uploads!.items.map((item) => [item.name, item.status]), { timeout: 15_000 })
+  await expect.poll(names, { timeout: 15_000 })
     .toEqual([["first.txt", "ready"], ["second.bin", "ready"], ["third.txt", "ready"]]);
   await flushDraftPersistence();
 
-  const last = owner;
+  const last = owner();
   const earlier = new Set(shown.keys());
   host.account = "someone-else";
-  host.stop();
-  host.start();
-  await expect.poll(() => owner !== last && !owner.startsWith("volatile:") && uploads!.available, { timeout: 10_000 }).toBe(true);
+  restart();
+  await settled(last);
   // Their own file went through the same store and an upload: nothing of the owner's came in meanwhile.
-  uploads!.add([new File(["theirs"], "theirs.txt", { type: "text/plain" })]);
-  await expect.poll(() => uploads!.items.map((item) => [item.name, item.status])).toEqual([["theirs.txt", "ready"]]);
+  addText("theirs.txt", "theirs");
+  await expect.poll(names).toEqual([["theirs.txt", "ready"]]);
   await flushDraftPersistence();
   // No render for any client since the switch, confirmed or not, showed one of the owner's files.
   expect([...shown].filter(([scope]) => !earlier.has(scope)).flatMap(([, names]) => [...names])).toEqual(["theirs.txt"]);
   await __releaseComposerAttachmentDraftsForTests();
 });
 it("keeps the files of someone who uses the app without signing in, apart from an account's", async () => {
-  host.uploads = true;
   host.account = null;
-  let uploads: ComposerUploads | undefined;
-  let owner = "";
-  function Composer() {
-    uploads = useComposerAttachmentUploads({ threadId: "t-copy" });
-    owner = useClient().storageScope ?? "";
-    return null;
-  }
-  const names = () => uploads!.items.map((item) => [item.name, item.status]);
-  const settled = (before: string) => expect.poll(() => owner !== before && !owner.startsWith("volatile:") && uploads!.available, { timeout: 10_000 }).toBe(true);
-  host.start();
-  mount(<Composer />);
-  await expect.poll(() => uploads?.available, { timeout: 10_000 }).toBe(true);
+  const { owner, addText, names, settled } = await mountUploads();
   skipCloudAuthGateLocally();
   await settled("");
-  uploads!.add([new File(["signed out"], "signed-out.txt", { type: "text/plain" })]);
+  addText("signed-out.txt", "signed out");
   await expect.poll(names).toEqual([["signed-out.txt", "ready"]]);
-  let before = owner;
-  host.stop();
-  host.start();
+  let before = owner();
+  restart();
   await settled(before);
   await expect.poll(names, { timeout: 15_000 }).toEqual([["signed-out.txt", "ready"]]);
-  before = owner;
+  before = owner();
   host.account = "someone";
   await refreshCloudAccountStatus();
   await settled(before);
-  uploads!.add([new File(["theirs"], "account.txt", { type: "text/plain" })]);
+  addText("account.txt", "theirs");
   await expect.poll(names).toEqual([["account.txt", "ready"]]);
   await flushDraftPersistence();
-  before = owner;
+  before = owner();
   host.account = null;
   await refreshCloudAccountStatus();
   skipCloudAuthGateLocally();
@@ -211,6 +219,11 @@ it("hands the next client a file whose write is not on disk yet", async () => {
 
 /** Text whose draft is over the size that moves it to IndexedDB. */
 const long = (label: string) => (label + " ").repeat(2_000).trim();
+function resetDraftPage(...options: Parameters<typeof __resetComposerDraftStoreForTests>) {
+  __resetComposerDraftStoreForTests(...options);
+  resetKeptRequestDocksForTests();
+}
+
 const STORED = "goat2:composer-drafts:v1";
 const spilled = () => (localStorage.getItem(STORED) ?? "").split('"spill"').length - 1;
 
@@ -236,12 +249,10 @@ async function restartedClients(owner: string, removeItem?: () => void) {
 }
 
 it("puts back a long message set aside for a question answered elsewhere, never the answer, while its record still loads", async () => {
-  __resetComposerDraftStoreForTests({ clearStorage: true });
-  resetKeptRequestDocksForTests();
+  resetDraftPage({ clearStorage: true });
   const thread = host.world.threads["t-copy"]!;
   const at = "2026-11-28T06:41:00.000Z";
   const add = (line: object) => { thread.lines.push({ v: 1, seq: thread.lines.length + 1, at, ...line } as never); thread.card = { ...thread.card, appliedSeq: thread.lines.length }; };
-  const restart = () => { host.stop(); host.start(); };
   let shown = { open: 0, text: "", asking: false, disabled: false, key: "" };
   let input: (text: string) => void = () => {};
   let show: (next: boolean) => void = () => {};
@@ -287,8 +298,7 @@ it("puts back a long message set aside for a question answered elsewhere, never 
     flushSync(() => show(false));
     __resetComposerDraftStoreForTests({ clearStorage: true });
     localStorage.setItem(STORED, disk);
-    __resetComposerDraftStoreForTests();
-    resetKeptRequestDocksForTests();
+    resetDraftPage();
     flushSync(() => show(true));
   };
   // While the question is open: it opens again with its answer, and the message still waits.
@@ -330,12 +340,10 @@ it.each<[string, Partial<UiState>, string, string, string, { botId: string; name
   ["a bot chat, addressed to another bot", { mode: "bots", botId: "scout" }, "bot:scout", "t-scout", "the staging cache", { botId: "reviewer", name: "Reviewer" }],
 ])("sends nothing from %s while the record of its question loads", async (_name, ui, draft, threadId, text, botTarget) => {
   await page.viewport(1280, 800);
-  __resetComposerDraftStoreForTests({ clearStorage: true });
-  resetKeptRequestDocksForTests();
+  resetDraftPage({ clearStorage: true });
   host.start();
   await preloadWorkspaceRoute(ui as UiState);
-  let app = mount(<App ui={new UiStore(ui, null)} scene={null} />);
-  await expect.poll(() => app.client().getSnapshot().state.cardsCaughtUp, { timeout: 15_000 }).toBe(true);
+  let app = await mountWorkspace(ui);
   // The app quit while a question held the composer: the draft is its answer, the message waits in the long record.
   const { key, draftKey } = dockKeys(app.client(), [undefined, threadId]);
   const composer = composerDraftKeyForThread(draft);
@@ -346,10 +354,8 @@ it.each<[string, Partial<UiState>, string, string, string, { botId: string; name
   await expect.poll(spilled, { timeout: 10_000 }).toBe(1);
   await expect.poll(() => localStorage.getItem(STORED)).toContain(text);
   const read = vi.spyOn(IDBObjectStore.prototype, "get").mockImplementation(() => ({}) as IDBRequest);
-  __resetComposerDraftStoreForTests();
-  resetKeptRequestDocksForTests();
-  app = mount(<App ui={new UiStore(ui, null)} scene={null} />);
-  await expect.poll(() => app.client().getSnapshot().state.cardsCaughtUp, { timeout: 15_000 }).toBe(true);
+  resetDraftPage();
+  app = await mountWorkspace(ui);
   const send = () => [...app.div.querySelectorAll("button")].find((button) => /^send/i.test(button.getAttribute("aria-label") ?? "") && !button.disabled);
   await expect.poll(() => send() !== undefined, { timeout: 10_000 }).toBe(true);
   const asked = vi.spyOn(app.client(), "sendMessage");
@@ -362,20 +368,18 @@ it.each<[string, Partial<UiState>, string, string, string, { botId: string; name
 });
 
 it("leaves a set-aside message the disk did not give back for a later start, also when this one sets another aside", async () => {
-  const page_ = () => { __resetComposerDraftStoreForTests(); resetKeptRequestDocksForTests(); };
-  __resetComposerDraftStoreForTests({ clearStorage: true });
-  resetKeptRequestDocksForTests();
+  resetDraftPage({ clearStorage: true });
   const [key, draftKey, message] = ["dock-unread", "owner-unread:dock:t-copy", long("set aside")];
   keepDock(key, { drafts: {}, indexes: {}, message, shownMode: "q" }, draftKey, null);
   await expect.poll(spilled, { timeout: 10_000 }).toBe(1);
   const get = vi.spyOn(IDBObjectStore.prototype, "get").mockImplementation(() => { throw new DOMException("failed", "UnknownError"); });
-  page_();
+  resetDraftPage();
   await expect.poll(() => composerDraftLoading(draftKey)).toBe(false);
   expect(keptDock(key, draftKey)?.message ?? null).toBeNull();
   keepDock(key, { drafts: {}, indexes: {}, message: "another", shownMode: "q" }, draftKey, null);
   expect(keptDock(key, draftKey)?.message).toBe("another");
   get.mockRestore();
-  page_();
+  resetDraftPage();
   await expect.poll(() => composerDraftLoading(draftKey)).toBe(false);
   expect(keptDock(key, draftKey)?.message).toBe(message);
 });

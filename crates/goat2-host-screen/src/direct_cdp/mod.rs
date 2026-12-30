@@ -76,7 +76,8 @@ mod ops_wait_contract_tests;
 pub mod origin_grants;
 pub(crate) mod outcome;
 pub mod paint_guard;
-pub(crate) mod pdf_text;
+#[cfg(test)]
+mod pdf_text_tests;
 pub(crate) mod pierce;
 pub(crate) mod png_mask;
 pub(crate) mod popup;
@@ -102,6 +103,7 @@ mod review_r5_tests;
 mod review_r7_tests;
 #[cfg(test)]
 mod review_r9_tests;
+pub(crate) mod script_effect;
 pub(crate) mod scripts;
 #[cfg(test)]
 mod security_fetch_webauthn_tests;

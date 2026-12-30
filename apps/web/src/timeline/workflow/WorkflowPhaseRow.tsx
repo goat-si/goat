@@ -6,7 +6,6 @@ import { workflowCountParts, workflowMarkText } from "./workflowPresentation.ts"
 import { WorkflowAgentRow } from "./WorkflowAgentRow.tsx";
 import type { WorkflowDisclosure } from "./workflowDisclosure.ts";
 
-/** Done, running, failed and stopped agents as parts of one bar. The rest of it is still to start. */
 function PhaseStrip({ phase }: { readonly phase: WorkflowPhaseView }) {
   const { counts } = phase;
   if (counts.total === 0) return null;
@@ -65,10 +64,7 @@ function PhaseFailures({ phase }: { readonly phase: WorkflowPhaseView }) {
   );
 }
 
-/**
- * One phase: its name, counts and bar, and its agents while it runs. It opens when it starts and closes when it ends,
- * until the person opens or closes it.
- */
+/** A manual toggle overrides automatic expansion on start and collapse on completion. */
 export function WorkflowPhaseRow({ phase, id, runActive, solo, disclosure, agentStarts, onOpenAgent }: {
   readonly phase: WorkflowPhaseView;
   readonly id: string;

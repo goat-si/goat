@@ -1,22 +1,15 @@
-//! Which `grok` program and `GROK_HOME` Media Studio runs, and its install and sign-in probe.
-//!
-//! Media Studio follows GOAT's Grok provider (`goat2_engine_acp::agents::grok_slots`): when the
-//! default `grok` instance's active slot (`<data_dir>/auth/grok-unified`, or
-//! `<data_dir>/auth/grok-legacy-sub` when "Use legacy Grok subscription" is on) holds a sign-in,
-//! every probe and generation pins `GROK_HOME` to that slot (with the provider's env hygiene and
-//! Private Inference variables). Otherwise it falls back to the CLI's own home (an inherited
-//! `GROK_HOME`, else `~/.grok`), so a terminal `grok login` keeps working.
-//!
-//! The probe runs `grok models`, the same non-interactive check the provider uses: it prints the
-//! login state and model slugs without starting an agent turn. `grok whoami` is not a `grok`
-//! subcommand; the CLI took it as a prompt, ran a turn and left a session in `~/.grok/sessions`
-//! (#6207), so it is never run.
+//! Pin probes and generation to the default provider's signed-in Grok slot,
+//! including legacy subscriptions and Private Inference settings. Otherwise use the CLI's own login.
+//! Probe with `grok models` because the CLI treats `whoami` as a prompt and starts a turn.
+//! Never read token contents or log account emails during the probe.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use goat2_contracts::MediaCliAuthState;
+use goat2_contracts::{
+    MediaCliAuthState, MediaKind, MediaModelCapability, MediaOperation, MediaRouteKind,
+};
 use goat2_engine_acp::agents::grok_slots::{
     GROK_AUTH_PATH_ENV, GROK_HOME_ENV, GROK_PRIVATE_ENDPOINT_ENV, GROK_PRIVATE_INFERENCE_ENV,
     GrokAuthSlot, GrokSlotStore, SCRUBBED_ENV_NAMES, persisted_slot_config, scrub_and_pin_env_map,
@@ -26,21 +19,46 @@ use goat2_engine_api::process::{
     is_host_identity_env_key, is_mcp_auth_env_key, is_provider_auth_env_key,
     unrelated_provider_auth_env_keys,
 };
+use serde_json::{Map, Value};
 
 use crate::byos::grok_cli::{GROK_STRIPPED_ENV_PREFIXES, GROK_STRIPPED_ENV_VARS};
-use crate::byos::{ByosCliRunner, CliCommandSpec};
+use crate::byos::{ByosCliRunner, CliCommandSpec, contains_http_status_code};
+use crate::error::MediaGenError;
+use crate::inputs::read_confined_file_under_root;
+use crate::providers::ProviderMediaOutput;
 
-/// The Grok provider instance whose sign-in Media Studio uses.
 pub const GROK_MEDIA_INSTANCE_ID: &str = "grok";
 /// Whole budget for the `grok models` probe, a recheck included (inside the 2.4s probe budget).
 const GROK_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
-/// A recheck is only worth starting with at least this much of the budget left.
 const GROK_RECHECK_MIN: Duration = Duration::from_millis(250);
 const GROK_DISABLE_AUTOUPDATER_ENV: &str = "GROK_DISABLE_AUTOUPDATER";
+const GROK_SANDBOX_FLAGS: &[&str] = &[
+    "--sandbox",
+    "enabled",
+    "--permission-mode",
+    "acceptEdits",
+    "--disable-web-search",
+    "--no-subagents",
+    "--no-memory",
+    "--no-plan",
+    "--max-turns",
+    "4",
+    "--deny",
+    "Shell(*)",
+    "--disallowed-tools",
+    "Shell,Execute,Delete,Task",
+    "--output-format",
+    "stream-json",
+    "-p",
+];
 /// The provider credentials a `grok` child may inherit (as the Grok provider's own launch).
 const GROK_ALLOWED_AUTH_ENV: &[&str] = &["XAI_API_KEY", "GROK_API_KEY"];
 
-/// Where the `grok` CLI keeps the account Media Studio runs with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GrokMediaKind {
+    Image,
+    Video,
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GrokHomeSource {
     /// GOAT's isolated slot home of the default Grok provider instance.
@@ -65,15 +83,12 @@ pub struct GrokCliLaunch {
 }
 
 impl GrokCliLaunch {
-    /// Resolve the launch for the default Grok instance under `data_dir`. `cli_home` overrides
-    /// the CLI's own home used without a signed-in slot (None: inherited `GROK_HOME`, else
-    /// `~/.grok`).
+    /// Without a signed-in slot, `cli_home` overrides the CLI's default home.
     pub fn resolve(data_dir: &Path, cli_home: Option<&Path>) -> Self {
         let config = persisted_slot_config(data_dir, GROK_MEDIA_INSTANCE_ID).unwrap_or_default();
         let store = GrokSlotStore::under_data_dir(data_dir);
         let status = store.slot_status(config.active_slot, GROK_MEDIA_INSTANCE_ID);
-        // The slot is handed to the CLI only as the provider would use it: a real, owner-only
-        // home (`ensure_slot_home`) whose `auth.json`, if any, is no symlink.
+        // Require a private slot home and reject symlinks at auth.json.
         let slot_usable = status.signed_in
             && !std::fs::symlink_metadata(&status.auth_path)
                 .is_ok_and(|meta| meta.file_type().is_symlink())
@@ -105,7 +120,6 @@ impl GrokCliLaunch {
                     && status.xai_signed_in,
             };
         }
-        // An explicit CLI home is the one the CLI runs with; otherwise the CLI picks its own.
         let mut env_set = BTreeMap::new();
         let mut env_remove = Vec::new();
         if let Some(home) = cli_home {
@@ -129,21 +143,17 @@ impl GrokCliLaunch {
         }
     }
 
-    /// The effective `GROK_HOME` for this launch: the pinned slot/CLI home, else inherited
-    /// `GROK_HOME`, else `~/.grok`.
+    /// Prefer the pinned home, then inherited `GROK_HOME`, then `~/.grok`.
     pub(crate) fn effective_grok_home(&self) -> Option<PathBuf> {
         self.grok_home.clone().or_else(cli_default_home)
     }
 
-    /// The `sessions` subdirectory under this launch's effective `GROK_HOME` where `grok` CLI
-    /// (>= 1.0.116) may save generated media outputs.
+    /// Grok may save media under the active home's `sessions` directory.
     pub(crate) fn sessions_dir(&self) -> Option<PathBuf> {
         self.effective_grok_home().map(|home| home.join("sessions"))
     }
 
-    /// A bounded, non-interactive `grok` invocation with this launch's program and environment
-    /// over the provider-wide proxy scrubbing. Like the Grok provider's launch, the child keeps no
-    /// inherited host identity, MCP credentials or other providers' keys (only xAI / Grok keys).
+    /// Strip proxy overrides, host identity, MCP credentials and other providers' keys.
     pub(crate) fn command(
         &self,
         args: Vec<String>,
@@ -192,9 +202,39 @@ impl GrokCliLaunch {
             timeout,
         }
     }
+
+    /// Build a sandboxed `grok -p` command for non-interactive media generation inside `workdir`.
+    pub(crate) async fn sandboxed_prompt_command(
+        &self,
+        runner: &dyn ByosCliRunner,
+        workdir: &Path,
+        prompt: String,
+        timeout: Duration,
+    ) -> CliCommandSpec {
+        let mut args = vec!["--cwd".to_owned(), workdir.display().to_string()];
+        if let Some(model) = resolve_model(runner, self).await {
+            args.extend(["-m".to_owned(), model]);
+        }
+        args.extend(GROK_SANDBOX_FLAGS.iter().map(|s| (*s).to_owned()));
+        args.push(prompt);
+        self.command(args, Some(workdir.to_path_buf()), timeout)
+    }
+
+    pub(crate) fn read_reported_media(
+        &self,
+        workdir: &Path,
+        reported_path: &str,
+        max_bytes: usize,
+        sniff: fn(&[u8]) -> Option<&'static str>,
+    ) -> Option<(Vec<u8>, &'static str)> {
+        read_reported_media_under_root(workdir, reported_path, max_bytes, sniff).or_else(|| {
+            self.sessions_dir().as_deref().and_then(|root| {
+                read_reported_media_under_root(root, reported_path, max_bytes, sniff)
+            })
+        })
+    }
 }
 
-/// The CLI's own home: a non-empty inherited `GROK_HOME`, else `~/.grok`.
 fn cli_default_home() -> Option<PathBuf> {
     std::env::var_os(GROK_HOME_ENV)
         .filter(|v| !v.is_empty())
@@ -208,12 +248,8 @@ fn auth_file_present(home: &Path) -> bool {
         .is_ok_and(|meta| meta.file_type().is_file() && meta.len() > 0)
 }
 
-/// Whether the `grok` CLI Media Studio would run is installed and signed in.
-///
-/// `grok models` decides when it answers; a "not logged in" answer is checked once more while
-/// the budget lasts, because an expired access token prints it and is then refreshed by that same
-/// process (as the provider's own probe does). Without an answer (timeout, failure, unknown
-/// output) the sign-in found on disk decides.
+/// A negative probe may refresh an expired token. Recheck once within budget
+/// if credentials exist. Honor legacy xAI sign-in and use disk state on inconclusive probes.
 pub async fn probe(runner: &dyn ByosCliRunner, launch: &GrokCliLaunch) -> MediaCliAuthState {
     if runner.which(&launch.program).is_none() {
         return MediaCliAuthState::NotInstalled;
@@ -237,7 +273,6 @@ pub async fn probe(runner: &dyn ByosCliRunner, launch: &GrokCliLaunch) -> MediaC
     }
 }
 
-/// Run `grok models` once: Some(login state) from a clean exit that states it, else None.
 async fn models_login_state(
     runner: &dyn ByosCliRunner,
     launch: &GrokCliLaunch,
@@ -260,10 +295,8 @@ fn is_safe_grok_model_slug(slug: &str) -> bool {
         && !slug.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
-/// Discover a valid model slug from `grok models` instead of hardcoding `-m auto` (which `grok`
-/// 1.0.116+ rejects with `unknown model id`). Prefers `"auto"` only if the CLI explicitly lists
-/// it, else the `(default)` model, else the first listed model. Returns `None` if `grok models`
-/// fails or prints no models, in which case callers omit `-m` so `grok` uses its own default.
+/// Use `auto` only if listed, then prefer the marked default or first model.
+/// Omit `-m` if discovery fails so Grok chooses its default.
 pub(crate) async fn resolve_model(
     runner: &dyn ByosCliRunner,
     launch: &GrokCliLaunch,
@@ -293,9 +326,7 @@ pub(crate) async fn resolve_model(
     candidates.into_iter().next().map(|m| m.slug)
 }
 
-/// Extract the most actionable error snippet from CLI stderr/stdout after secret redaction.
-/// Prefers the last `Error:` / `Fatal:` line over leading `warning:` lines so truncation never
-/// hides the actual failure reason behind warnings.
+/// Prefer the last redacted error so leading warnings cannot crowd it out.
 pub(crate) fn extract_primary_error_snippet(raw: &str, max_chars: usize) -> String {
     let safe = goat2_secret_redaction::redact_text(raw);
     let lines: Vec<&str> = safe
@@ -319,6 +350,364 @@ pub(crate) fn extract_primary_error_snippet(raw: &str, max_chars: usize) -> Stri
         .copied()
         .unwrap_or_else(|| safe.trim());
     chosen.chars().take(max_chars).collect()
+}
+
+/// Walk NDJSON events from `grok --output-format stream-json`, extracting top-level `error` /
+/// `result` errors and dispatching each event and `tool_call` payload to caller callbacks.
+pub(crate) fn visit_grok_stream_events(
+    stdout: &str,
+    mut on_event: impl FnMut(&Value),
+    mut on_tool_call: impl FnMut(&Map<String, Value>),
+) -> (Option<String>, bool) {
+    let mut result_error = None;
+    let mut saw_json_events = false;
+    for line in stdout.lines() {
+        let trimmed = line.trim();
+        if !trimmed.starts_with('{') {
+            continue;
+        }
+        let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
+            continue;
+        };
+        saw_json_events = true;
+        on_event(&val);
+        match val.get("type").and_then(Value::as_str) {
+            Some("error") => {
+                if let Some(msg) = val
+                    .get("error")
+                    .and_then(|e| {
+                        e.as_str()
+                            .or_else(|| e.get("message").and_then(Value::as_str))
+                    })
+                    .or_else(|| val.get("message").and_then(Value::as_str))
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    result_error = Some(msg.to_owned());
+                }
+            }
+            Some("result") => {
+                if val.get("is_error").and_then(Value::as_bool) == Some(true)
+                    && let Some(msg) = val
+                        .get("result")
+                        .or_else(|| val.get("error"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                {
+                    result_error = Some(msg.to_owned());
+                }
+            }
+            Some("tool_call") => {
+                if let Some(tc) = val.get("tool_call").and_then(Value::as_object) {
+                    on_tool_call(tc);
+                }
+            }
+            _ => {}
+        }
+    }
+    (result_error, saw_json_events)
+}
+
+/// Probe a tool result object and its common nested containers (`success`, `output`, `result`,
+/// `video`, and `<container>.video`).
+pub(crate) fn find_in_result_containers<T>(
+    result: &Map<String, Value>,
+    f: impl Fn(&Map<String, Value>) -> Option<T>,
+) -> Option<T> {
+    if let Some(v) = f(result) {
+        return Some(v);
+    }
+    for container in ["success", "output", "result", "video"] {
+        if let Some(obj) = result.get(container).and_then(Value::as_object) {
+            if let Some(v) = f(obj) {
+                return Some(v);
+            }
+            if let Some(video_obj) = obj.get("video").and_then(Value::as_object)
+                && let Some(v) = f(video_obj)
+            {
+                return Some(v);
+            }
+        }
+    }
+    None
+}
+
+pub(crate) fn extract_str_from_result(
+    result: &Map<String, Value>,
+    keys: &[&str],
+) -> Option<String> {
+    find_in_result_containers(result, |obj| {
+        keys.iter().find_map(|key| {
+            obj.get(*key)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        })
+    })
+}
+
+pub(crate) fn extract_error_from_result(result: &Map<String, Value>) -> Option<String> {
+    let err = result.get("error")?;
+    if let Some(s) = err.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+        return Some(s.to_owned());
+    }
+    if let Some(obj) = err.as_object()
+        && let Some(msg) = obj
+            .get("message")
+            .or_else(|| obj.get("error"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    {
+        return Some(msg.to_owned());
+    }
+    if let Some(arr) = err.as_array() {
+        let mut parts = Vec::new();
+        for item in arr {
+            if let Some(text) = item
+                .get("content")
+                .and_then(|c| c.get("text"))
+                .and_then(Value::as_str)
+                .or_else(|| item.get("text").and_then(Value::as_str))
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                parts.push(text.to_owned());
+            }
+        }
+        if !parts.is_empty() {
+            return Some(parts.join(" "));
+        }
+    }
+    None
+}
+
+pub(crate) fn is_safe_output_segment(seg: &str) -> bool {
+    !seg.is_empty()
+        && seg.len() <= 255
+        && seg != "."
+        && seg != ".."
+        && !seg.starts_with('.')
+        && !seg.contains('/')
+        && !seg.contains('\\')
+        && !seg.bytes().any(|b| b == 0 || b < 0x20)
+}
+
+pub(crate) fn is_non_symlink_dir(path: &Path) -> bool {
+    std::fs::symlink_metadata(path)
+        .is_ok_and(|meta| meta.file_type().is_dir() && !meta.file_type().is_symlink())
+}
+
+pub(crate) fn rel_posix(workdir: &Path, path: &Path) -> Option<String> {
+    let rel = path.strip_prefix(workdir).ok()?;
+    let joined = rel
+        .components()
+        .filter_map(|c| c.as_os_str().to_str())
+        .collect::<Vec<_>>()
+        .join("/");
+    (!joined.is_empty()).then_some(joined)
+}
+
+pub(crate) fn read_reported_media_under_root(
+    root: &Path,
+    reported_path: &str,
+    max_bytes: usize,
+    sniff: fn(&[u8]) -> Option<&'static str>,
+) -> Option<(Vec<u8>, &'static str)> {
+    if !is_non_symlink_dir(root) {
+        return None;
+    }
+    let candidate = Path::new(reported_path);
+    let rel = if candidate.is_absolute() {
+        let canon_root = std::fs::canonicalize(root).ok()?;
+        candidate
+            .strip_prefix(root)
+            .or_else(|_| candidate.strip_prefix(&canon_root))
+            .ok()?
+    } else {
+        candidate
+    };
+    let mut segments = Vec::new();
+    for comp in rel.components() {
+        match comp {
+            std::path::Component::Normal(seg) => {
+                let s = seg.to_str()?;
+                if !is_safe_output_segment(s) {
+                    return None;
+                }
+                segments.push(s.to_owned());
+            }
+            std::path::Component::CurDir => {}
+            _ => return None,
+        }
+    }
+    if segments.is_empty() {
+        return None;
+    }
+    let bytes = read_confined_file_under_root(root, &segments, max_bytes).ok()?;
+    let mime = sniff(&bytes)?;
+    Some((bytes, mime))
+}
+
+/// Classify errors strictly from structured error channels (`tool_error`, `result_error`,
+/// `stderr`, or plain non-JSON `stdout`), avoiding false positives on `stream-json` metadata or
+/// echoed user prompts.
+pub(crate) fn classify_grok_media_error(
+    kind: GrokMediaKind,
+    stderr: &str,
+    stdout: &str,
+    tool_error: Option<&str>,
+    result_error: Option<&str>,
+    saw_json_events: bool,
+) -> MediaGenError {
+    let (noun, tool_name) = match kind {
+        GrokMediaKind::Image => ("image", "GenerateImage"),
+        GrokMediaKind::Video => ("video", "GenerateVideo"),
+    };
+    let plain_stdout = if saw_json_events { "" } else { stdout };
+    let combined = format!(
+        "{}\n{}\n{}\n{}",
+        tool_error.unwrap_or_default(),
+        result_error.unwrap_or_default(),
+        stderr,
+        plain_stdout
+    );
+    let lower = combined.to_ascii_lowercase();
+    if lower.contains("not logged in")
+        || lower.contains("unauthorized")
+        || lower.contains("login required")
+        || lower.contains("authentication")
+        || lower.contains("unauthenticated")
+    {
+        return MediaGenError::AuthMissing(
+            "Grok CLI is not signed in. Run `grok login` and try again.".into(),
+        );
+    }
+    if contains_http_status_code(&lower, "429")
+        || lower.contains("too many requests")
+        || lower.contains("out of usage")
+        || lower.contains("usage limit")
+        || lower.contains("increase your limit")
+        || lower.contains("quota")
+        || lower.contains("rate limit")
+        || lower.contains("rate_limit")
+        || lower.contains("resource_exhausted")
+    {
+        return MediaGenError::QuotaExceeded(
+            "Grok CLI quota or usage limit was exceeded. Check `grok usage`, try again later, or choose another provider."
+                .into(),
+        );
+    }
+    let safety_blocked = lower.contains("safety")
+        || lower.contains("moderation")
+        || match kind {
+            GrokMediaKind::Image => lower.contains("content_policy"),
+            GrokMediaKind::Video => lower.contains("content policy"),
+        };
+    if safety_blocked {
+        return MediaGenError::SafetyBlocked(format!(
+            "Grok CLI declined the {noun} request under content policy."
+        ));
+    }
+    if kind == GrokMediaKind::Video {
+        if lower.contains("not available for this account")
+            || lower.contains("access required")
+            || lower.contains("disabled in private inference")
+            || lower.contains("this grok build cannot make them")
+        {
+            return MediaGenError::UnsupportedCapability(
+                "Grok CLI video generation is not enabled for this Grok account or build. Check your Grok subscription or choose another provider."
+                    .into(),
+            );
+        }
+        if contains_http_status_code(&lower, "504") || lower.contains("timed out") {
+            return MediaGenError::Timeout(
+                "Grok CLI video generation timed out upstream. Check `grok usage` before retrying."
+                    .into(),
+            );
+        }
+    }
+    if let Some(err) = tool_error.map(str::trim).filter(|s| !s.is_empty()) {
+        let safe = goat2_secret_redaction::redact_text(err);
+        let snippet: String = safe.chars().take(200).collect();
+        return MediaGenError::Provider(format!(
+            "Grok CLI upstream {tool_name} tool returned an error ({snippet}). Check `grok usage` / subscription availability or try another provider."
+        ));
+    }
+    if let Some(err) = result_error.map(str::trim).filter(|s| !s.is_empty()) {
+        let safe = goat2_secret_redaction::redact_text(err);
+        let snippet: String = safe.chars().take(240).collect();
+        return MediaGenError::Provider(format!("Grok CLI {noun} generation failed: {snippet}"));
+    }
+    let default_msg = match kind {
+        GrokMediaKind::Image => "Grok CLI completed without producing a generated image file.",
+        GrokMediaKind::Video => "Grok CLI completed without producing a generated video file.",
+    };
+    let raw = if !stderr.trim().is_empty() {
+        stderr.trim()
+    } else if !plain_stdout.trim().is_empty() {
+        plain_stdout.trim()
+    } else {
+        default_msg
+    };
+    let snippet = extract_primary_error_snippet(raw, 200);
+    MediaGenError::Provider(format!("Grok CLI {noun} generation failed: {snippet}"))
+}
+
+pub(crate) fn media_output(
+    bytes: Vec<u8>,
+    mime: &str,
+    duration_ms: Option<u32>,
+) -> ProviderMediaOutput {
+    ProviderMediaOutput {
+        bytes,
+        mime_hint: mime.to_owned(),
+        revised_prompt: None,
+        duration_ms,
+        has_audio: None,
+    }
+}
+
+pub(crate) fn base_capability(
+    model_id: &str,
+    display_name: &str,
+    kind: MediaKind,
+    operations: Vec<MediaOperation>,
+    configured: bool,
+    max_reference_images: u8,
+    aspect_ratios: &[&str],
+) -> MediaModelCapability {
+    MediaModelCapability {
+        output_formats: Vec::new(),
+        qualities: Vec::new(),
+        output_sizes: Vec::new(),
+        output_sizes_approximate: false,
+        provider: crate::byos::grok_cli::GROK_CLI_PROVIDER.to_owned(),
+        model_id: model_id.to_owned(),
+        display_name: display_name.to_owned(),
+        kind,
+        operations,
+        configured,
+        route_kind: Some(MediaRouteKind::ByosCli),
+        route_detail: Some("grok CLI".to_owned()),
+        required_secret_name: None,
+        max_reference_images,
+        supports_transparent_background: false,
+        supports_mask: false,
+        supports_svg: false,
+        supports_first_frame: false,
+        supports_last_frame: false,
+        max_keyframes: 0,
+        supports_audio: false,
+        supports_video_edit: false,
+        supports_video_extend: false,
+        aspect_ratios: aspect_ratios.iter().map(|s| (*s).to_owned()).collect(),
+        resolutions: Vec::new(),
+        durations_seconds: Vec::new(),
+        r2v_max_resolution: None,
+    }
 }
 
 #[cfg(test)]

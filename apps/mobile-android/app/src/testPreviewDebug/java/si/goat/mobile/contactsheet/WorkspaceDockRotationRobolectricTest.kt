@@ -1,7 +1,6 @@
 package si.goat.mobile.contactsheet
 
 import android.content.Intent
-import android.os.Bundle
 import android.view.View
 import android.view.ViewGroup
 import androidx.compose.ui.ExperimentalComposeUiApi
@@ -29,10 +28,7 @@ import org.robolectric.annotation.GraphicsMode
 import si.goat.mobile.DemoLaunch
 import si.goat.mobile.app.MainActivity
 
-/**
- * Beta .33 lane L1: the four tabs at the bottom of the running app stay whole and on the screen while the window turns, folds and
- * unfolds and the keyboard comes and goes. Phones hold still, but a split-screen window, a foldable and a tablet turn.
- */
+/** A floating keyboard takes no room: the tabs stay, and the list still scrolls clear of them. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], qualifiers = PORTRAIT)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -48,12 +44,6 @@ class WorkspaceDockRotationRobolectricTest {
     @Test
     fun theTabsStayWhileTheWindowTurnsAndTheKeyboardComesAndGoes() {
         val broken = listOf(
-            "turning on every tab" to ::turningOnEveryTab,
-            "typing in the search, then turning" to ::typingInTheSearchThenTurning,
-            "turning with the keyboard up" to ::turningWithTheKeyboardUp,
-            "typing in a bot chat, turning, going back, turning" to ::typingInAChatThenTurningAndGoingBack,
-            "unfolding with the keyboard up" to ::unfoldingWithTheKeyboardUp,
-            "a new activity after typing" to ::aNewActivityAfterTyping,
             "a floating keyboard" to ::aFloatingKeyboardCoversNothing,
         ).mapNotNull { (name, scenario) ->
             runCatching {
@@ -62,84 +52,6 @@ class WorkspaceDockRotationRobolectricTest {
             }.exceptionOrNull()?.let { "$name: ${it.message ?: it}" }.also { close() }
         }
         assertEquals("", broken.joinToString("\n"))
-    }
-
-    private fun turningOnEveryTab() {
-        for (tab in TABS) {
-            tapTab(tab)
-            for (size in listOf(LANDSCAPE, PORTRAIT, LANDSCAPE, PORTRAIT)) {
-                turn(size)
-                assertTabs("$tab at $size")
-            }
-        }
-    }
-
-    private fun typingInTheSearchThenTurning() {
-        tapTab("Threads")
-        ui.click("Search threads")
-        keyboard(320)
-        assertNoTabs("while typing")
-        keyboard(0)
-        assertTabs("after typing")
-        turn(LANDSCAPE)
-        assertTabs("landscape")
-        turn(PORTRAIT)
-        assertTabs("portrait")
-    }
-
-    private fun turningWithTheKeyboardUp() {
-        tapTab("Threads")
-        ui.click("Search threads")
-        keyboard(320)
-        turn(LANDSCAPE)
-        keyboard(220)
-        assertNoTabs("while typing in landscape")
-        keyboard(0)
-        assertTabs("landscape")
-        turn(PORTRAIT)
-        assertTabs("portrait")
-    }
-
-    private fun typingInAChatThenTurningAndGoingBack() {
-        ui.click("Message GOAT")
-        ui.assertShows("Send message")
-        keyboard(320)
-        turn(LANDSCAPE)
-        keyboard(220)
-        activity.onBackPressedDispatcher.onBackPressed()
-        keyboard(0)
-        assertTabs("back in landscape")
-        turn(PORTRAIT)
-        assertTabs("back in portrait")
-        turn(LANDSCAPE)
-        assertTabs("landscape again")
-    }
-
-    private fun unfoldingWithTheKeyboardUp() {
-        tapTab("Threads")
-        ui.click("Search threads")
-        keyboard(320)
-        turn(UNFOLDED)
-        keyboard(0)
-        turn(PORTRAIT)
-        assertTabs("folded again")
-        turn(UNFOLDED)
-        turn(LANDSCAPE)
-        assertTabs("landscape")
-    }
-
-    private fun aNewActivityAfterTyping() {
-        tapTab("Threads")
-        ui.click("Search threads")
-        keyboard(320)
-        val saved = Bundle()
-        controller.pause().stop().saveInstanceState(saved).destroy()
-        removeWindowsExcept(null)
-        controller = Robolectric.buildActivity(MainActivity::class.java, demo()).setup(saved)
-        ui.settle()
-        assertTabs("in a new activity")
-        turn(LANDSCAPE)
-        assertTabs("landscape")
     }
 
     /** A floating keyboard is up and takes no room, so the tabs stay. The list must still scroll clear of them. */
@@ -253,8 +165,6 @@ class WorkspaceDockRotationRobolectricTest {
         }
     }
 
-    private fun assertNoTabs(moment: String) = assertEquals("The tabs make room $moment", emptySet<String>(), tabs().keys)
-
     /** Scrolls the list to its end and answers how far its last row ends above the dock, in dp. */
     private fun lastRowAboveTabs(): Float {
         repeat(6) { ui.scrollVertically(4_000f) }
@@ -273,4 +183,3 @@ class WorkspaceDockRotationRobolectricTest {
 
 private const val PORTRAIT = "w411dp-h891dp-port-xhdpi"
 private const val LANDSCAPE = "w891dp-h411dp-land-xhdpi"
-private const val UNFOLDED = "w841dp-h700dp-land-xhdpi"

@@ -1,9 +1,7 @@
-// Where the boxes measured in the frames of a tab are on its picture (CaptureRedaction.ts redactPng).
 import type { FrameRecord } from "./captureRedactionFrame.ts";
 import type { CaptureRefusalDiagnostic, PreviewCaptureRedactionError } from "./ManagerErrors.ts";
 import type { RedactCssRect } from "./pngRedaction.ts";
 
-/** Every box to paint, in the CSS pixels of the top frame's layout viewport. */
 export const topViewportRects = (
   frames: ReadonlyMap<string, FrameRecord>,
   refuse: (rule: CaptureRefusalDiagnostic["rule"], message: string, frame: FrameRecord) => PreviewCaptureRedactionError,
@@ -67,11 +65,7 @@ export const topViewportRects = (
   return translated;
 };
 
-/**
- * The part of the layout viewport a picture shows, or undefined when that is all of it. A pinch zoomed page shows only
- * its visual viewport. innerWidth is the width at the smallest scale, scrollbars included, so zooming in divides it and
- * zooming out does not change it. A cut is given in points of the view, which the zoom enlarges.
- */
+// Zooming out leaves innerWidth unchanged. Crop coordinates still need the actual pinch scale.
 export const shownArea = (
   top: Pick<FrameRecord, "pinch" | "viewportWidth" | "viewportHeight"> | undefined,
   cut: RedactCssRect | undefined,

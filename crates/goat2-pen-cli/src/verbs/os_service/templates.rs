@@ -1,10 +1,4 @@
-//! The OS service definitions `up` installs and the names they go under, byte for byte as Go writes them
-//! (pen/internal/cli/service.go render/fill, service_task.go renderTask/utf16File/taskName, pen/internal/state/names.go
-//! LaunchdLabel/SystemdUnit/TaskPrefix). The templates are copies of pen/install/{pen.service,si.goat.pen.plist,
-//! pen-task.xml} (a test pins them equal while Go's exist), so Phase 4c can delete pen/ without touching them.
-//!
-//! It also reads an installed definition back: the program it starts decides whether the service is this
-//! implementation's ([Owner::Rust], a goat2-pen-rust of this channel) or anything else's ([Owner::Go]).
+//! Render Go-compatible service definitions and identify ownership by executable.
 
 use std::path::Path;
 
@@ -12,14 +6,12 @@ use goat2_pen_proto::wire::ChannelTag;
 
 use crate::pq_flag::quote;
 
-// The unit and the plist end with a blank line in Go's files; the copies end at their last line (git's whitespace
-// check) and get the blank line back here, so what is written stays Go's bytes.
+// Restore the trailing blank line for byte parity with the Go unit and plist.
 pub(super) const SERVICE_UNIT: &str = concat!(include_str!("../../../install/pen.service"), "\n");
 pub(super) const LAUNCHD_PLIST: &str =
     concat!(include_str!("../../../install/si.goat.pen.plist"), "\n");
 pub(super) const TASK_XML: &str = include_str!("../../../install/pen-task.xml");
 
-/// The launchd job: si.goat.goat2.pen or si.goat.goat2.dev.pen.
 pub(super) fn launchd_label(ch: ChannelTag) -> &'static str {
     match ch {
         ChannelTag::Release => "si.goat.goat2.pen",
@@ -27,7 +19,6 @@ pub(super) fn launchd_label(ch: ChannelTag) -> &'static str {
     }
 }
 
-/// The systemd user unit: goat2-pen.service or goat2-dev-pen.service.
 pub(super) fn systemd_unit(ch: ChannelTag) -> &'static str {
     match ch {
         ChannelTag::Release => "goat2-pen.service",
@@ -35,7 +26,6 @@ pub(super) fn systemd_unit(ch: ChannelTag) -> &'static str {
     }
 }
 
-/// The Windows logon task's prefix: goat2-pen- or goat2-dev-pen-.
 fn task_prefix(ch: ChannelTag) -> &'static str {
     match ch {
         ChannelTag::Release => "goat2-pen-",
@@ -51,17 +41,13 @@ pub(super) fn rust_binary(ch: ChannelTag) -> &'static str {
     }
 }
 
-/// Whose service an installed definition is, by the program it starts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::verbs) enum Owner {
-    /// It starts this channel's goat2-pen-rust: this implementation installed it.
     Rust,
-    /// It starts anything else (Go's goat2-pen, a hand edit, or a program this build cannot read): stopped by `down`, never
-    /// removed, and replaced only by an `up` that installs a service.
+    /// Foreign or unreadable. `down` may stop it, but only a service install may replace it.
     Go,
 }
 
-/// The owner of a definition that starts `program` (None: it names no program this build can read).
 pub(super) fn owner_of(ch: ChannelTag, program: Option<&str>) -> Owner {
     let Some(program) = program else {
         return Owner::Go;
@@ -80,9 +66,7 @@ pub(super) fn owner_of(ch: ChannelTag, program: Option<&str>) -> Owner {
     }
 }
 
-/// `fill`: a service template with this executable and the home folder, escaped for the file it goes into (XML text in
-/// the plist, systemd's quoted word in the unit). A path with control characters, bytes that are not UTF-8 or (in a
-/// unit) `$` cannot be written exactly and is refused.
+/// Reject paths that cannot round-trip through XML or systemd, including `$` in units.
 pub(super) fn fill(
     tmpl: &str,
     plist: bool,
@@ -114,7 +98,6 @@ pub(super) fn fill(
     Ok(tmpl.replace("%h/.local/bin/goat2-pen", &systemd_word(exe_s)))
 }
 
-/// Go's `xml.EscapeText`.
 pub(super) fn xml_text(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
@@ -134,7 +117,6 @@ pub(super) fn xml_text(s: &str) -> String {
     out
 }
 
-/// Go's `isInCharacterRange`.
 fn in_xml_range(c: char) -> bool {
     let r = c as u32;
     matches!(r, 0x09 | 0x0a | 0x0d | 0x20..=0xd7ff | 0xe000..=0xfffd | 0x1_0000..=0x10_ffff)
@@ -150,8 +132,7 @@ pub(super) fn systemd_word(s: &str) -> String {
     )
 }
 
-/// `renderTask`: the logon task definition. Task Scheduler expands %VAR% in the action's path with no escape, so a
-/// path with % (or control characters, or bytes that are not UTF-8) is refused.
+/// Task Scheduler expands %VAR% without an escape, so reject paths containing %.
 pub(super) fn render_task(exe: &Path, account: &str) -> Result<String, String> {
     let exe_s = exe.to_str().filter(|s| {
         !s.chars()
@@ -184,8 +165,7 @@ fn go_lower(s: &str) -> String {
         .collect()
 }
 
-/// `taskName`: goat2-pen-<short name>-<hash> (goat2-dev-pen- for Dev): task names are machine-wide, and the hash of
-/// the full account keeps two accounts with the same short name apart.
+/// Task names are machine-wide. Hash the full account to distinguish identical short names.
 pub(super) fn task_name(ch: ChannelTag, account: &str) -> String {
     use sha2::Digest as _;
     let short = &account[account.rfind('\\').map_or(0, |i| i + 1)..];
@@ -236,7 +216,6 @@ fn xml_unescape(s: &str) -> Option<String> {
     Some(out)
 }
 
-/// The text of the first `<tag>…</tag>` at or after `from` in `xml`.
 fn element_text(xml: &str, from: usize, tag: &str) -> Option<String> {
     let open = format!("<{tag}>");
     let start = from + xml.get(from..)?.find(&open)? + open.len();
@@ -251,8 +230,7 @@ pub(super) fn plist_program(plist: &str) -> Option<String> {
     element_text(plist, array, "string")
 }
 
-/// The program a systemd unit's ExecStart= starts: a double-quoted word as [systemd_word] writes it, or a bare word
-/// with %h for the home folder (pen/install/pen.service).
+/// Read quoted ExecStart paths and legacy bare paths containing %h.
 pub(super) fn unit_program(unit: &str, home: &Path) -> Option<String> {
     let line = unit.lines().find_map(|l| l.strip_prefix("ExecStart="))?;
     if let Some(quoted) = line.strip_prefix('"') {
@@ -276,8 +254,7 @@ pub(super) fn unit_program(unit: &str, home: &Path) -> Option<String> {
     Some(word.replace("%h", home.to_str()?).replace("%%", "%"))
 }
 
-/// The program a task definition's action starts (`schtasks /Query /XML` output).
-/// NULs are dropped (schtasks may print UTF-16), and a quoted or padded path is read as the path.
+/// Handle UTF-16 NULs, padding and quotes in schtasks XML output.
 pub(super) fn task_program(xml: &str) -> Option<String> {
     let command = element_text(&xml.replace('\0', ""), 0, "Command")?;
     let command = command.trim();

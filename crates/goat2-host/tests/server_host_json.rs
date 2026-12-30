@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use goat2_host::config::{EngineChoice, HostConfig, HostOwner};
+use goat2_host::config::{HostConfig, HostOwner};
 use goat2_host::server::*;
 use goat2_host::store::LaneAStore;
 use goat2_host_kit::data_dir::prepare_data_dir;
@@ -12,20 +12,19 @@ use goat2_host_service::host_process::{local_request, private_staging_dir};
 use goat2_host_testkit::private_tempdir;
 use serde_json::json;
 
+#[path = "support/fake_config.rs"]
+mod fake_config;
+#[path = "support/thread_created.rs"]
+mod thread_created;
+use fake_config::fake_config;
+use thread_created::thread_created;
+
 fn fake_cfg(dir: &Path, port: u16) -> HostConfig {
     HostConfig {
-        data_dir: dir.to_path_buf(),
         port,
-        ui_token: None,
-        engine: EngineChoice::Fake,
-        codex_bin: None,
-        claude_bin: None,
-        grok_bin: None,
-        fx_bin: None,
-        antigravity_bin: None,
-        exit_on_stdin_close: false,
         owner: HostOwner::App,
-        owner_id: None,
+        ui_token: None,
+        ..fake_config(dir)
     }
 }
 
@@ -77,10 +76,7 @@ async fn a_restart_waits_for_a_runtime_task_that_drops_the_previous_host() {
 /// open detached from the dropped start settled it and its report was lost).
 #[tokio::test]
 async fn a_start_dropped_while_it_waits_for_the_lock_leaves_the_settling_to_the_next_open() {
-    use goat2_contracts::{
-        EngineConfig, FollowUpMode, LogEvent, RunId, RunStarted, ThreadCreated, ThreadId,
-        ThreadKind,
-    };
+    use goat2_contracts::{EngineConfig, LogEvent, RunId, RunStarted, ThreadCreated, ThreadId};
     use goat2_host::store::ThreadStore;
     let dir = private_tempdir();
     let (held, _) = LaneAStore::open(dir.path()).unwrap();
@@ -93,23 +89,8 @@ async fn a_start_dropped_while_it_waits_for_the_lock_leaves_the_settling_to_the_
     held.create(
         &id,
         ThreadCreated {
-            capability_ceiling: None,
-            kind: ThreadKind::User,
-            title: "left running".into(),
-            project_id: None,
-            bot_id: None,
-            parent: None,
-            launched_by: None,
-            side_chat_of: None,
-            forked_from: None,
-            engine_ref: None,
-            workspace: None,
-            client_request_id: None,
-            request_hash: None,
             engine,
-            follow_up_mode: FollowUpMode::Steer,
-            bot_work_kind: None,
-            google_workspace_connectors: None,
+            ..thread_created("left running")
         },
     )
     .unwrap();

@@ -1,7 +1,4 @@
-// Settings › Devices (first-class page in System): physical iOS & Android devices, simulators/emulators,
-// live preview & agent device access (DeviceSettingsScreen), plus paired mobile devices & QR pairing (DevicesSection).
-// Device config belongs to the host this app is connected to, so the page edits that machine; another machine picked
-// in the scope selector gets a notice until device settings reach other machines.
+// Phone setup and pairing belong to the connected host, so hide them when another machine is selected.
 import { Suspense, useState, type CSSProperties } from "react";
 import { LazyRouteBoundary, LazyRouteLoaded } from "../components/LazyRouteBoundary.tsx";
 import { DeviceSettingsScreen, V1Boundary, type V1DeviceSettingsTarget } from "../surfaces.ts";

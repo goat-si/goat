@@ -312,17 +312,18 @@ internal fun GoatBotStepsAbove(
                             .padding(start = 12.dp, top = 2.dp, bottom = 4.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
+                        val isKo = java.util.Locale.getDefault().language.equals("ko", ignoreCase = true)
                         if (line.earlier) {
                             Text(
-                                text = "Earlier work, not listed",
+                                text = if (isKo) "이전 작업은 표시되지 않음" else "Earlier work, not listed",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.foregroundMuted,
                             )
                         }
                         line.steps.forEach { step ->
                             val stepText = when (step.state) {
-                                GoatBotActivityStepState.RUNNING -> "${step.label} · running"
-                                GoatBotActivityStepState.FAILED -> "${step.label} · failed"
+                                GoatBotActivityStepState.RUNNING -> "${step.label} · ${if (isKo) "실행 중" else "running"}"
+                                GoatBotActivityStepState.FAILED -> "${step.label} · ${if (isKo) "실패" else "failed"}"
                                 GoatBotActivityStepState.DONE -> step.label
                             }
                             Text(

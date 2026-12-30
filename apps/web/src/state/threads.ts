@@ -47,7 +47,6 @@ export const threadEnvironment: {
   readonly loadEarlierHistory: AtomCommand<any, { readonly _tag: "error" }, Error>;
   readonly respondToApproval: AtomCommand<RespondInput<{ readonly decision: string }>, void, Error>;
   readonly respondToUserInput: AtomCommand<RespondInput<{ readonly answers: Readonly<Record<string, unknown>> }>, void, Error>;
-  // Lane F (BranchToolbar): session stop and branch metadata acknowledgment for a started thread.
   readonly stopSession: AtomCommand<{ readonly environmentId: EnvironmentId; readonly input: unknown }, void, Error>;
   readonly updateMetadata: AtomCommand<{ readonly environmentId: EnvironmentId; readonly input: unknown }, void, Error>;
   // G20 (CommandPaletteThreadItems): records a palette search pick visit; GOAT 2 tracks read baselines locally.

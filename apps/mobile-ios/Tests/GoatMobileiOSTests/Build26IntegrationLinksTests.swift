@@ -154,14 +154,7 @@ final class Build26IntegrationLinksTests: XCTestCase {
         XCTAssertEqual(workspace.navigator.path.last?.threadRef?.environmentId, "env-3")
     }
 
-    private struct LinkProbe: View {
-        @Environment(\.openURL) private var openURL
-        let capture: (OpenURLAction) -> Void
-        var body: some View {
-            capture(openURL)
-            return Color.black.frame(width: 4, height: 4)
-        }
-    }
+    private typealias LinkProbe = Build26ForgeLinksTests.LinkProbe
 
     /// Taps a link in content that has the app's root openers around it.
     private func tap(_ link: String, in workspace: WorkspaceViewModel, _ wrap: (LinkProbe) -> some View) throws {

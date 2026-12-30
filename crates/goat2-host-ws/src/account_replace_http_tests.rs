@@ -25,24 +25,9 @@ struct Machine {
 
 #[async_trait]
 impl crate::api::WsHost for Machine {
-    fn watch_attention(&self) -> tokio::sync::watch::Receiver<u64> {
-        tokio::sync::watch::channel(0).1
-    }
-    fn watch_host_status(&self) -> tokio::sync::watch::Receiver<u64> {
-        tokio::sync::watch::channel(0).1
-    }
+    crate::empty_status_feeds!();
     fn watch_settings(&self) -> tokio::sync::watch::Receiver<goat2_contracts::HostSettings> {
         tokio::sync::watch::channel(goat2_contracts::HostSettings::default()).1
-    }
-    fn watch_project_clones(
-        &self,
-    ) -> tokio::sync::watch::Receiver<Vec<goat2_contracts::ProjectCloneSnapshot>> {
-        tokio::sync::watch::channel(Vec::new()).1
-    }
-    fn watch_projects(
-        &self,
-    ) -> Result<tokio::sync::watch::Receiver<Vec<goat2_contracts::Project>>, String> {
-        Ok(tokio::sync::watch::channel(Vec::new()).1)
     }
     fn ui_token(&self) -> String {
         "tok".into()
@@ -53,35 +38,8 @@ impl crate::api::WsHost for Machine {
     fn bots(&self) -> Vec<goat2_contracts::BotProfile> {
         Vec::new()
     }
-    fn watch_cards(&self) -> tokio::sync::broadcast::Receiver<crate::api::CardUpdate> {
-        tokio::sync::broadcast::channel(1).1
-    }
-    fn watch_thread(
-        &self,
-        _: &goat2_contracts::ThreadId,
-    ) -> (
-        tokio::sync::broadcast::Receiver<crate::api::ThreadLive>,
-        Vec<crate::api::StreamingItem>,
-    ) {
-        (tokio::sync::broadcast::channel(1).1, Vec::new())
-    }
-    fn live_streams(
-        &self,
-        _: &goat2_contracts::ThreadId,
-        _: &[u64],
-    ) -> std::collections::HashSet<u64> {
-        std::collections::HashSet::new()
-    }
-    fn running_items(&self, _: &goat2_contracts::ThreadId) -> Vec<Arc<goat2_contracts::TurnItem>> {
-        Vec::new()
-    }
-    fn item_is_running(
-        &self,
-        _: &goat2_contracts::ThreadId,
-        _: &Arc<goat2_contracts::TurnItem>,
-    ) -> bool {
-        false
-    }
+    crate::empty_thread_feeds!();
+    crate::no_running_items!();
     fn this_machine(&self) -> Option<MachineRef> {
         Some(MachineRef {
             node_id: "laptop-c".into(),

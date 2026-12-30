@@ -119,22 +119,7 @@ impl ClientFrame {
             | Self::OpenProjectFolder {
                 client_request_id, ..
             }
-            | Self::AnswerSecretRequest {
-                client_request_id, ..
-            }
-            | Self::OpenSecretIntake {
-                client_request_id, ..
-            }
-            | Self::AnswerSecretEnvelope {
-                client_request_id, ..
-            }
-            | Self::RemoteVault {
-                client_request_id, ..
-            }
             | Self::MachineCheck {
-                client_request_id, ..
-            }
-            | Self::SecretProviders {
                 client_request_id, ..
             }
             | Self::ProjectServerList {
@@ -150,18 +135,6 @@ impl ClientFrame {
                 client_request_id, ..
             }
             | Self::ProjectServerStopAll {
-                client_request_id, ..
-            }
-            | Self::ListSecrets {
-                client_request_id, ..
-            }
-            | Self::CreateSecret {
-                client_request_id, ..
-            }
-            | Self::RotateSecret {
-                client_request_id, ..
-            }
-            | Self::RevokeSecret {
                 client_request_id, ..
             }
             | Self::SlackChannel {
@@ -971,7 +944,7 @@ impl ClientFrame {
             | Self::BoardAction {
                 client_request_id, ..
             } => Some(client_request_id),
-            _ => None,
+            other => other.secret_client_request_id(),
         }
     }
 }

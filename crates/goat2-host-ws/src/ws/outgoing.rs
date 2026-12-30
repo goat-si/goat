@@ -44,7 +44,7 @@ pub(super) enum Body {
     /// the text serialized once with an empty `subId`, shared by every subscription's queue, and
     /// this subscription's id, put in at `at` when the socket writer sends it.
     Shared {
-        text: Arc<String>,
+        text: Arc<str>,
         /// Byte offset in `text` of the closing quote of the empty `subId`.
         at: usize,
         /// The subscription's id, escaped as the inside of a JSON string.
@@ -99,7 +99,7 @@ impl Outgoing {
             Body::Relay { frame, .. } => serde_json::to_string(&frame).unwrap_or_default(),
             Body::PreviewFrame { slot } => slot
                 .take_admitted()
-                .map(|(text, _, _)| text)
+                .map(|(text, _)| text)
                 .unwrap_or_default(),
             Body::Inbox { head, items, tail } => {
                 let mut text = String::with_capacity(head.len() + items.len() + tail.len());

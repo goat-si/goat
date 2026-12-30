@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { QueuedInput } from "@goat2/contracts-rs";
-import type { SteeringInput } from "./deriveThread.ts";
+import type { SteeringInput } from "@goat2/client";
 import { newSteerHandoffSeen, splitSteerHandoff, STEER_HANDOFF_GRACE_MS } from "./steerHandoff.ts";
 
 const queued = (inputId: string, mode: QueuedInput["mode"] = "steer"): QueuedInput => ({ inputId, text: inputId, mode, source: { kind: "user" } });

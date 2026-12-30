@@ -65,7 +65,6 @@ import si.goat.mobile.features.liveview.devicepreview.unmapIosTouch
 import si.goat.mobile.features.liveview.overlay.LiveDevicePreviewSource
 import si.goat.mobile.features.liveview.overlay.Wave11FText
 import si.goat.mobile.preview.PreviewGoatCoreClient
-import java.io.File
 import java.util.Base64
 
 @OptIn(ExperimentalComposeUiApi::class, ExperimentalCoroutinesApi::class)
@@ -348,42 +347,6 @@ class Beta18DevicePreviewTest {
             controller.pause().stop().destroy()
             pump()
         }
-    }
-
-    @Test
-    fun devicePreviewAndRemoteBrowser_sourceContractRespectsStatusBarsAndDisplayCutout() {
-        val projectRoot = File(System.getProperty("user.dir") ?: ".")
-        val baseDir = if (File(projectRoot, "src/main/java").exists()) projectRoot else File(projectRoot, "app")
-        val devicePreviewSrc = File(
-            baseDir,
-            "src/main/java/si/goat/mobile/features/liveview/devicepreview/DevicePreviewScreen.kt",
-        ).readText()
-        val remoteBrowserSrc = File(
-            baseDir,
-            "src/main/java/si/goat/mobile/features/liveview/remotebrowser/RemoteBrowserScreen.kt",
-        ).readText()
-
-        assertTrue(
-            "DevicePreviewScreen must apply statusBarsPadding() on the floating control bar",
-            devicePreviewSrc.contains(".statusBarsPadding()"),
-        )
-        assertTrue(
-            "DevicePreviewScreen must apply displayCutoutPadding() on the floating control bar",
-            devicePreviewSrc.contains(".displayCutoutPadding()"),
-        )
-        assertTrue(
-            "DevicePreviewScreen must wrap floating controls in persistent devicePreviewFloatingBarInsets()",
-            devicePreviewSrc.contains(".devicePreviewFloatingBarInsets()"),
-        )
-        assertTrue(
-            "DevicePreviewScreen must tag expanded and collapsed floating bars inside the safe-area container",
-            devicePreviewSrc.contains("DEVICE_PREVIEW_EXPANDED_BAR_TAG") &&
-                devicePreviewSrc.contains("DEVICE_PREVIEW_COLLAPSED_BAR_TAG"),
-        )
-        assertTrue(
-            "RemoteBrowserScreen must keep WindowInsets.safeDrawing (statusBars + displayCutout + navigationBars + ime)",
-            remoteBrowserSrc.contains("WindowInsets.safeDrawing"),
-        )
     }
 
     // ---- Deliverable 2: seq 802 P0-C7 Live Input Synthesis, Codecs, & Simulator/Emulator Wiring ----

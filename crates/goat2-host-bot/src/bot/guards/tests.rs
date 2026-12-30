@@ -4,18 +4,28 @@ use std::time::Duration;
 
 pub(in crate::bot) fn test_host() -> (tempfile::TempDir, Host) {
     let dir = tempfile::tempdir().unwrap();
-    let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
-    let mut opts =
-        crate::core::HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into());
+    let host = host_in(dir.path());
+    (dir, host)
+}
+
+pub(in crate::bot) fn host_in(dir: &std::path::Path) -> Host {
+    let (store, _) = crate::store::LaneAStore::open(dir).unwrap();
+    let mut opts = crate::core::HostOptions::new(dir.to_path_buf(), 1, "t".into(), "/tmp".into());
     opts.bot_runtime = Some(crate::BotService::FACTORY);
-    let host = Host::open(
+    Host::open(
         opts,
         std::sync::Arc::new(store),
         std::sync::Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
-        crate::stall::StallRecorder::open(dir.path()).unwrap(),
+        crate::stall::StallRecorder::open(dir).unwrap(),
     )
-    .unwrap();
-    (dir, host)
+    .unwrap()
+}
+
+pub(in crate::bot) async fn open_host(dir: &std::path::Path) -> Host {
+    let host = host_in(dir);
+    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+    host.start(&[]).await.unwrap();
+    host
 }
 
 fn insert_test_report(host: &Host, input: &InputId, run: &RunId) {
@@ -81,57 +91,74 @@ fn final_answer_settles_new_child_after_an_earlier_result() {
     assert!(!is_held(&host, &input));
 }
 
+pub(super) fn followup(
+    input: &InputId,
+    from: goat2_contracts::InputSource,
+    text: &str,
+    key: &str,
+    starts_run: bool,
+) -> LogEvent {
+    LogEvent::InputAccepted(goat2_contracts::InputAccepted {
+        input_id: input.clone(),
+        from,
+        mode: goat2_contracts::InputMode::Followup,
+        text: text.into(),
+        attachments: vec![],
+        context_records: vec![],
+        client_request_id: key.into(),
+        created_by: None,
+        sender_thread_id: None,
+        creation_source: None,
+        kind: None,
+        source: None,
+        request_hash: None,
+        starts_run,
+        model_override: None,
+        quoted_message: None,
+        trigger: None,
+    })
+}
+
+pub(super) fn start_run(run: &RunId, input: InputId) -> LogEvent {
+    LogEvent::RunStarted(goat2_contracts::RunStarted {
+        run_id: run.clone(),
+        input_ids: vec![input],
+        generation: 1,
+        engine_ref: None,
+    })
+}
+
+pub(super) fn completed(run: &RunId) -> LogEvent {
+    LogEvent::RunFinished(goat2_contracts::RunFinished {
+        run_id: run.clone(),
+        outcome: RunOutcome::Completed,
+        stopped_by: None,
+        reason: None,
+        token_usage: None,
+        model_unavailable: None,
+    })
+}
+
 #[tokio::test]
 async fn worker_wake_without_human_anchor_nudges_then_notices_once() {
-    let (_dir, host) = test_host();
-    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
-    host.start(&[]).await.unwrap();
-    let thread = host
-        .bots_snapshot()
-        .into_iter()
-        .find(|b| b.role == goat2_contracts::BotRole::Main)
-        .unwrap()
-        .session_thread_id;
+    let (_dir, host, bot) = started_host().await;
+    let thread = bot.session_thread_id;
     let input = InputId::new("worker-wake");
     let run = RunId::new("worker-run");
     host.append(
         &thread,
         vec![
-            LogEvent::InputAccepted(goat2_contracts::InputAccepted {
-                input_id: input.clone(),
-                from: goat2_contracts::InputSource::Child {
+            followup(
+                &input,
+                goat2_contracts::InputSource::Child {
                     thread_id: ThreadId::new("worker"),
                 },
-                mode: goat2_contracts::InputMode::Followup,
-                text: "done".into(),
-                attachments: vec![],
-                context_records: vec![],
-                client_request_id: "child:worker".into(),
-                created_by: None,
-                sender_thread_id: None,
-                creation_source: None,
-                kind: None,
-                source: None,
-                request_hash: None,
-                starts_run: true,
-                model_override: None,
-                quoted_message: None,
-                trigger: None,
-            }),
-            LogEvent::RunStarted(goat2_contracts::RunStarted {
-                run_id: run.clone(),
-                input_ids: vec![input],
-                generation: 1,
-                engine_ref: None,
-            }),
-            LogEvent::RunFinished(goat2_contracts::RunFinished {
-                run_id: run.clone(),
-                outcome: RunOutcome::Completed,
-                stopped_by: None,
-                reason: None,
-                token_usage: None,
-                model_unavailable: None,
-            }),
+                "done",
+                "child:worker",
+                true,
+            ),
+            start_run(&run, input),
+            completed(&run),
         ],
     )
     .unwrap();
@@ -267,33 +294,14 @@ async fn child_fallback_retries_after_a_transient_append_failure() {
 #[test]
 fn nudge_is_stale_after_a_new_human_was_already_consumed() {
     let run = RunId::new("old");
-    let finished = LogEvent::RunFinished(goat2_contracts::RunFinished {
-        run_id: run.clone(),
-        outcome: RunOutcome::Completed,
-        stopped_by: None,
-        reason: None,
-        token_usage: None,
-        model_unavailable: None,
-    });
-    let human = LogEvent::InputAccepted(goat2_contracts::InputAccepted {
-        input_id: InputId::new("human-new"),
-        from: goat2_contracts::InputSource::User,
-        mode: goat2_contracts::InputMode::Followup,
-        text: "new".into(),
-        attachments: vec![],
-        context_records: vec![],
-        client_request_id: "new".into(),
-        created_by: None,
-        sender_thread_id: None,
-        creation_source: None,
-        kind: None,
-        source: None,
-        request_hash: None,
-        starts_run: true,
-        model_override: None,
-        quoted_message: None,
-        trigger: None,
-    });
+    let finished = completed(&run);
+    let human = followup(
+        &InputId::new("human-new"),
+        goat2_contracts::InputSource::User,
+        "new",
+        "new",
+        true,
+    );
     let lines = vec![
         goat2_contracts::LogLine::new(1, "2026-01-01T00:00:00Z", finished),
         goat2_contracts::LogLine::new(2, "2026-01-01T00:00:00Z", human),
@@ -459,15 +467,8 @@ fn the_20s_line_says_a_worker_has_the_work_once_it_is_delegated() {
 
 #[tokio::test]
 async fn immediate_intent_nudges_once_ignoring_user_send_and_skips_fast_tier() {
-    let (_dir, host) = test_host();
-    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
-    host.start(&[]).await.unwrap();
-    let thread = host
-        .bots_snapshot()
-        .into_iter()
-        .find(|b| b.role == goat2_contracts::BotRole::Main)
-        .unwrap()
-        .session_thread_id;
+    let (_dir, host, bot) = started_host().await;
+    let thread = bot.session_thread_id;
 
     // 1. Fast-tier run: never nudges even if reply contains an immediate-intent phrase.
     let fast_in = InputId::new("in-fast");
@@ -475,45 +476,21 @@ async fn immediate_intent_nudges_once_ignoring_user_send_and_skips_fast_tier() {
     host.append(
         &thread,
         vec![
-            LogEvent::InputAccepted(goat2_contracts::InputAccepted {
-                input_id: fast_in.clone(),
-                from: goat2_contracts::InputSource::User,
-                mode: goat2_contracts::InputMode::Followup,
-                text: "파일 수정해줘".into(),
-                attachments: vec![],
-                context_records: vec![],
-                client_request_id: "ui-fast".into(),
-                created_by: None,
-                sender_thread_id: None,
-                creation_source: None,
-                kind: None,
-                source: None,
-                request_hash: None,
-                starts_run: true,
-                model_override: None,
-                quoted_message: None,
-                trigger: None,
-            }),
-            LogEvent::RunStarted(goat2_contracts::RunStarted {
-                run_id: fast_run.clone(),
-                input_ids: vec![fast_in.clone()],
-                generation: 1,
-                engine_ref: None,
-            }),
+            followup(
+                &fast_in,
+                goat2_contracts::InputSource::User,
+                "파일 수정해줘",
+                "ui-fast",
+                true,
+            ),
+            start_run(&fast_run, fast_in.clone()),
             LogEvent::InputDelivered(goat2_contracts::InputDelivered {
                 input_id: fast_in,
                 run_id: fast_run.clone(),
                 delivered_as: goat2_contracts::DeliveredAs::Turn,
                 outcome: goat2_contracts::DeliveryOutcome::Accepted,
             }),
-            LogEvent::RunFinished(goat2_contracts::RunFinished {
-                run_id: fast_run.clone(),
-                outcome: RunOutcome::Completed,
-                stopped_by: None,
-                reason: None,
-                token_usage: None,
-                model_unavailable: None,
-            }),
+            completed(&fast_run),
         ],
     )
     .unwrap();
@@ -532,31 +509,14 @@ async fn immediate_intent_nudges_once_ignoring_user_send_and_skips_fast_tier() {
     host.append(
         &thread,
         vec![
-            LogEvent::InputAccepted(goat2_contracts::InputAccepted {
-                input_id: work_in.clone(),
-                from: goat2_contracts::InputSource::User,
-                mode: goat2_contracts::InputMode::Followup,
-                text: "아니 출처 고트 대화를 써달라고".into(),
-                attachments: vec![],
-                context_records: vec![],
-                client_request_id: "ui-work".into(),
-                created_by: None,
-                sender_thread_id: None,
-                creation_source: None,
-                kind: None,
-                source: None,
-                request_hash: None,
-                starts_run: true,
-                model_override: None,
-                quoted_message: None,
-                trigger: None,
-            }),
-            LogEvent::RunStarted(goat2_contracts::RunStarted {
-                run_id: work_run.clone(),
-                input_ids: vec![work_in.clone()],
-                generation: 1,
-                engine_ref: None,
-            }),
+            followup(
+                &work_in,
+                goat2_contracts::InputSource::User,
+                "아니 출처 고트 대화를 써달라고",
+                "ui-work",
+                true,
+            ),
+            start_run(&work_run, work_in.clone()),
             LogEvent::InputDelivered(goat2_contracts::InputDelivered {
                 input_id: work_in,
                 run_id: work_run.clone(),
@@ -592,14 +552,7 @@ async fn immediate_intent_nudges_once_ignoring_user_send_and_skips_fast_tier() {
                     },
                 },
             })),
-            LogEvent::RunFinished(goat2_contracts::RunFinished {
-                run_id: work_run.clone(),
-                outcome: RunOutcome::Completed,
-                stopped_by: None,
-                reason: None,
-                token_usage: None,
-                model_unavailable: None,
-            }),
+            completed(&work_run),
         ],
     )
     .unwrap();
@@ -665,15 +618,8 @@ fn a_placeholder_after_the_ack_keeps_the_child_report() {
 /// run, idle card) is no work handed on, so it never holds back the honest no-reply line.
 #[tokio::test]
 async fn an_idle_child_is_no_work_handed_on() {
-    let (_dir, host) = test_host();
-    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
-    host.start(&[]).await.unwrap();
-    let thread = host
-        .bots_snapshot()
-        .into_iter()
-        .find(|b| b.role == goat2_contracts::BotRole::Main)
-        .unwrap()
-        .session_thread_id;
+    let (_dir, host, bot) = started_host().await;
+    let thread = bot.session_thread_id;
     let by_item = goat2_contracts::ItemId::new("call-1");
     let engine = host.store().card(&thread).unwrap().engine;
     let worker = crate::core::commands::create_thread(
@@ -792,25 +738,13 @@ fn queued_guard(host: &Host, thread: &ThreadId, input: &InputId) -> Pending {
 
 /// A person's message waiting in the queue (no run).
 fn queued(input: &InputId) -> LogEvent {
-    LogEvent::InputAccepted(goat2_contracts::InputAccepted {
-        input_id: input.clone(),
-        from: goat2_contracts::InputSource::User,
-        mode: goat2_contracts::InputMode::Followup,
-        text: "and another thing".into(),
-        attachments: vec![],
-        context_records: vec![],
-        client_request_id: format!("cid-{input}"),
-        created_by: None,
-        sender_thread_id: None,
-        creation_source: None,
-        kind: None,
-        source: None,
-        request_hash: None,
-        starts_run: false,
-        model_override: None,
-        quoted_message: None,
-        trigger: None,
-    })
+    followup(
+        input,
+        goat2_contracts::InputSource::User,
+        "and another thing",
+        &format!("cid-{input}"),
+        false,
+    )
 }
 
 fn cancel(input: &InputId) -> LogEvent {
@@ -836,10 +770,9 @@ fn host_lines(host: &Host, thread: &ThreadId) -> Vec<String> {
         .collect()
 }
 
-async fn started_host() -> (tempfile::TempDir, Host, goat2_contracts::BotProfile) {
-    let (dir, host) = test_host();
-    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
-    host.start(&[]).await.unwrap();
+pub(super) async fn started_host() -> (tempfile::TempDir, Host, goat2_contracts::BotProfile) {
+    let dir = tempfile::tempdir().unwrap();
+    let host = open_host(dir.path()).await;
     let bot = host
         .bots_snapshot()
         .into_iter()
@@ -1040,13 +973,8 @@ fn answer_text_never_carries_a_leaked_prompt_echo() {
 /// host, another bot or a routine can be about anything.
 #[tokio::test]
 async fn only_an_answer_to_a_workers_report_settles_what_else_is_held() {
-    let (_dir, host) = test_host();
-    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
-    host.start(&[]).await.unwrap();
-    let thread = (host.bots_snapshot().into_iter())
-        .find(|b| b.role == goat2_contracts::BotRole::Main)
-        .unwrap()
-        .session_thread_id;
+    let (_dir, host, bot) = started_host().await;
+    let thread = bot.session_thread_id;
     let held_input = InputId::new("held");
     insert_test_report(&host, &held_input, &RunId::new("earlier"));
     held_results::with_held(&host, |b| {
@@ -1065,39 +993,9 @@ async fn only_an_answer_to_a_workers_report_settles_what_else_is_held() {
         host.append(
             &thread,
             vec![
-                LogEvent::InputAccepted(goat2_contracts::InputAccepted {
-                    input_id: input.clone(),
-                    from,
-                    mode: goat2_contracts::InputMode::Followup,
-                    text: "wake".into(),
-                    attachments: vec![],
-                    context_records: vec![],
-                    client_request_id: name.into(),
-                    created_by: None,
-                    sender_thread_id: None,
-                    creation_source: None,
-                    kind: None,
-                    source: None,
-                    request_hash: None,
-                    starts_run: true,
-                    model_override: None,
-                    quoted_message: None,
-                    trigger: None,
-                }),
-                LogEvent::RunStarted(goat2_contracts::RunStarted {
-                    run_id: run.clone(),
-                    input_ids: vec![input],
-                    generation: 1,
-                    engine_ref: None,
-                }),
-                LogEvent::RunFinished(goat2_contracts::RunFinished {
-                    run_id: run.clone(),
-                    outcome: RunOutcome::Completed,
-                    stopped_by: None,
-                    reason: None,
-                    token_usage: None,
-                    model_unavailable: None,
-                }),
+                followup(&input, from, "wake", name, true),
+                start_run(&run, input),
+                completed(&run),
             ],
         )
         .unwrap();

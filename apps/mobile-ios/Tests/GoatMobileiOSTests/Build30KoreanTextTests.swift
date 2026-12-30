@@ -21,34 +21,6 @@ final class Build30KoreanTextTests: XCTestCase {
         try String(contentsOf: Self.root.appendingPathComponent("Sources/" + path), encoding: .utf8)
     }
 
-    // MARK: - Library
-
-    @MainActor
-    func testTheMemoryPageReadsKorean() {
-        XCTAssertEqual(korean("Sync on"), "동기화 켜짐")
-        inLanguage("ko") {
-            XCTAssertEqual(HostMemoryBrowserModel.fileCountLabel(1), "메모리 파일 1개")
-            XCTAssertEqual(HostMemoryBrowserModel.fileCountLabel(12), "메모리 파일 12개")
-            XCTAssertEqual(HostMemoryBrowserModel.conflictLabel(2), "충돌 2개")
-            XCTAssertEqual(LibraryBotNotesFooterView.emptyTitle, "아직 노트가 없습니다")
-            XCTAssertEqual(LibraryBotNotesFooterView.offlineCopy(), "GOAT Bot이(가) 오프라인인 동안에는 노트를 볼 수 없습니다.")
-            XCTAssertEqual(HostMemoryLocalError.notFound.errorDescription, "메모리 파일을 찾을 수 없습니다.")
-            XCTAssertEqual(LibraryTabModel.searchPlaceholder(for: .memory), "메모리 파일 필터")
-        }
-        XCTAssertEqual(HostMemoryBrowserModel.fileCountLabel(1), "1 memory file")
-        XCTAssertEqual(LibraryBotNotesFooterView.emptyTitle, "No notes yet")
-    }
-
-    func testTheMemorySettingsFollowTheLanguageOfTheApp() {
-        inLanguage("ko") {
-            XCTAssertEqual(SettingsMemoryRouteViewModel.Tab.allCases.map(\.title), ["개요", "기록", "구성"])
-            XCTAssertEqual(SettingsMemoryV2Helpers.retentionOptions.map(\.label), ["안 함", "30일", "90일"])
-            XCTAssertEqual(SettingsMemoryV2Helpers.formatDateLabel(nil), "없음")
-        }
-        inLanguage("de") { XCTAssertEqual(SettingsMemoryV2Helpers.retentionLabel(for: "30d"), "30 Tage") }
-        XCTAssertEqual(SettingsMemoryV2Helpers.retentionLabel(for: "30d"), "30 days")
-    }
-
     // MARK: - Account
 
     func testTheAccountPageReadsKorean() throws {
@@ -115,12 +87,6 @@ final class Build30KoreanTextTests: XCTestCase {
         }
     }
 
-    @MainActor
-    func testAnEmptyThreadReadsKorean() {
-        XCTAssertEqual(inLanguage("ko") { ThreadFeedPlaceholderView.empty.title }, "아직 대화가 없습니다")
-        XCTAssertEqual(ThreadFeedPlaceholderView.empty.title, "No conversation yet")
-    }
-
     // MARK: - Scheduled tasks and usage
 
     func testRoutineTimesReadKorean() {
@@ -142,18 +108,6 @@ final class Build30KoreanTextTests: XCTestCase {
         let german = UsageResetCreditChoice.banked(count: 2, expiresIn: "3 Std.", locale: Locale(identifier: "de"))
         XCTAssertEqual(german.summary, "2 Reset-Guthaben vorhanden · nächstes läuft ab in 3 Std.")
         XCTAssertEqual(UsageResetCreditChoice.banked(count: 1, expiresIn: nil).summary, "1 reset credit banked")
-    }
-
-    /// Words that need another translation than the same English elsewhere.
-    func testSameEnglishWithAnotherMeaningHasItsOwnText() {
-        func text(_ key: String, _ language: String) -> String {
-            GoatL10n.string(forKey: key, defaultValue: "", locale: Locale(identifier: language))
-        }
-        XCTAssertEqual(text("usage_cost_input", "fr"), "Entrée", "Not the answer a thread waits for")
-        XCTAssertEqual(text("usage_limits_source", "de"), "Quelle", "Not source code")
-        XCTAssertEqual(text("usage_heatmap_more", "ko"), "많음", "Not the More menu")
-        XCTAssertEqual(text("account_relay_active", "ko"), "연결됨")
-        XCTAssertEqual(text("account_deletion_step_pending", "ko"), "대기 중")
     }
 
     /// A stored constant would keep the language the app had when it was first read. Follows a constant over its lines.

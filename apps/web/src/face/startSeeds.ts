@@ -5,7 +5,6 @@
 export const START_SEEDS: readonly string[] = "0 1 5 7 11 12 13 15 16 17 18 19 21 22 23 25 26".split(" ");
 
 let last = Math.floor(Math.random() * START_SEEDS.length);
-/** Another order of moves for every start. */
 export function nextStartSeed(): string {
   last = (last + 1) % START_SEEDS.length;
   return START_SEEDS[last] ?? "";

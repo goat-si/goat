@@ -19,9 +19,9 @@ import { HostClient } from '../host/client'
 import { memoryStorage } from '../host/outbox'
 import { demoWorld } from '../host/demoWorld'
 import { FakeHost, item } from '../host/fakeHost'
-import { withPerfThreads } from '../host/demoPerfThreads'
+import { withPerfThreads } from '../test/demoPerfThreads'
 import { UiStore } from '../ui-state/uiState'
-import { answerMarkdown, collectGarbage, frames, heapUsed, longTaskRecorder, startProfile, startTrace } from './mainThreadProbe'
+import { answerMarkdown, collectGarbage, frames, heapUsed, longTaskRecorder, startProfile, startTrace } from '../test/mainThreadProbe'
 
 const env = import.meta.env as Record<string, string | undefined>
 const STREAM_SECONDS = Number(env.VITE_GOAT2_PERF_STREAM_SECONDS ?? 10)

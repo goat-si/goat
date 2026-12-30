@@ -11,13 +11,16 @@ use goat2_host_testkit as _;
 use std::path::Path;
 use std::sync::Arc;
 
-use goat2_contracts::{ArtifactKind, ClientFrame, ModelSelection, ThreadId, ThreadKind};
+use goat2_contracts::{ArtifactKind, ClientFrame, ThreadId, ThreadKind};
 use goat2_host::api::WsHost;
 use goat2_host::core::{Host, HostOptions};
 use goat2_host::engine::fake::{FakeEngine, FakeScript};
 use goat2_host::stall::StallRecorder;
 use goat2_host::store::LaneAStore;
 use goat2_host_store::artifacts::{ARTIFACTS_DIR, CreateArtifact};
+
+#[path = "support/start_thread.rs"]
+mod start_thread;
 
 async fn open_at(path: &Path, artifacts: Option<bool>, soft_delete: Option<bool>) -> Host {
     let mut opts = HostOptions::new(path.to_path_buf(), 1, "ui-token".into(), "/tmp".into());
@@ -36,31 +39,9 @@ async fn open_at(path: &Path, artifacts: Option<bool>, soft_delete: Option<bool>
 }
 
 async fn start_thread(host: &Host, key: &str) -> ThreadId {
-    host.command(ClientFrame::StartThread {
-        additional_workspace_roots: None,
-        context_records: None,
-        interaction_mode: None,
-        attachments: None,
-        machine: None,
-        req_id: format!("start-{key}"),
-        client_request_id: format!("start-{key}"),
-        kind: ThreadKind::User,
-        title: Some("Artifacts".into()),
-        bot_id: None,
-        parent: None,
-        side_chat_of: None,
-        model_selection: Some(ModelSelection {
-            instance_id: "codex".into(),
-            model: "gpt-6.1-terra".into(),
-            options: None,
-        }),
-        runtime_mode: None,
-        cwd: Some("/tmp".into()),
-        text: None,
-        mode: None,
-        workspace_strategy: None,
-        project_id: None,
-    })
+    host.command(start_thread::start_thread(&format!("start-{key}"), serde_json::json!({
+        "title": "Artifacts", "modelSelection": {"instanceId": "codex", "model": "gpt-6.1-terra"}
+    })))
     .await
     .unwrap()
     .thread_id

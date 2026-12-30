@@ -1,18 +1,10 @@
-//! Session-start frozen `<goat_memory>` L1 prompt block builder, session sidecar persistence,
-//! and `Provided` receipt capture.
+//! Freeze `<goat_memory>` at session start and record `Provided` receipts (Memory v2 §4.1,
+//! invariant 6). Persist the rendered block and SHA-256 per `EngineRef` for stable prompt
+//! caches on resume. Separate instruction authority from fact freshness.
 //!
-//! Implements Memory v2 §4.1 and Invariant #6:
-//! - Independent character budgets per slot (`USER.md`: 2,000 chars, `MEMORY.md`: 2,500 chars,
-//!   `bots/<botId>/MEMORY.md`: 2,000 chars) so `MEMORY.md` can never crowd out `USER.md` or bot
-//!   memory.
-//! - `TAXONOMY.md` is NEVER injected on normal turns.
-//! - Explicit two-axis precedence framing separating instruction authority from reference data
-//!   and fact freshness.
-//! - Bidirectional `exclude_shared_memory` isolation for bots AND worker threads owned by an
-//!   isolated bot (omits `USER.md` and `MEMORY.md`).
-//! - Deterministic SHA-256 `l1_hash` frozen once at session start and persisted per `EngineRef`
-//!   so prompt caches never bust mid-session or across idle-stop / restart session resumes.
-//! - Single-slot read/symlink errors skip only the failing slot rather than dropping healthy slots.
+//! Independent slots budget 2,000 chars for `USER.md`, 2,500 for `MEMORY.md` and 2,000 for bot
+//! memory. A read or symlink error skips only that slot. Normal turns exclude `TAXONOMY.md`.
+//! Isolated bots and their workers omit both shared slots.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -54,15 +46,13 @@ pub struct FrozenL1Context {
     pub exclude_shared_memory: bool,
     /// Per-slot budget and truncation breakdown.
     pub slots: Vec<MemoryEffectivePromptSlot>,
-    /// P0-01.8: the memory policy this block was built under. A resumed session reuses a
-    /// persisted block only when memory was not turned off since (the durable withdrawal epoch)
-    /// and the thread's effective ceiling is still this one; a block without it (older sidecars)
-    /// is never reused.
+    /// Resume requires the original policy, unchanged withdrawal and thread stamps and the same
+    /// effective ceiling. Legacy blocks without a policy cannot be reused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub policy: Option<FrozenL1Policy>,
 }
 
-/// P0-01.8: the memory policy a [FrozenL1Context] was built under.
+/// Policy recorded when building a [FrozenL1Context].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FrozenL1Policy {
@@ -76,10 +66,8 @@ pub struct FrozenL1Policy {
     pub ceiling: MemoryAccessCeiling,
 }
 
-/// Persisted per-session memory metadata stored at `<memory_root>/.sessions/<thread>.json` so
-/// resuming an existing engine conversation (`EngineRef`) after an idle stop or host restart
-/// preserves the exact frozen L1 snapshot (`l1_hash` + `rendered`) and deduplication state
-/// (Invariant #6, §2 #4).
+/// `<memory_root>/.sessions/<thread>.json` preserves frozen L1 and deduplication across idle
+/// stops and restarts for the same `EngineRef` (invariant 6, §2 #4).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PersistedSessionMemoryState {
@@ -107,7 +95,7 @@ pub struct SessionMemoryOptions {
     /// Bidirectional shared-memory isolation resolved from the owning `BotProfile`.
     pub exclude_shared_memory: bool,
     pub incognito: bool,
-    /// The thread the block is for (P0-01.8: its ceiling stamp goes into [FrozenL1Policy]).
+    /// The thread whose ceiling stamp goes into [FrozenL1Policy].
     pub thread_id: Option<ThreadId>,
 }
 
@@ -139,10 +127,8 @@ impl SessionMemoryOptions {
     }
 }
 
-/// Returns the lines the frozen L1 block actually delivers from
-/// `<memory_root>/bots/<botId>/MEMORY.md` (empty if missing, unreadable, symlinked, or entirely
-/// `provenance: unverified` / superseded). Used by `bot/brief.rs` to suppress ONLY duplicate
-/// standing notes that L1 actually delivered.
+/// `bot/brief.rs` suppresses only bot notes actually delivered in L1. Missing, unreadable,
+/// symlinked, unverified or superseded notes contribute no lines.
 pub fn delivered_bot_memory_lines(memory_root: &Path, bot_id: &str) -> Vec<String> {
     if validate_bot_id(bot_id).is_err() {
         return Vec::new();
@@ -175,9 +161,8 @@ pub fn delivered_bot_memory_lines(memory_root: &Path, bot_id: &str) -> Vec<Strin
     lines
 }
 
-/// Builds the frozen session-start L1 block with M1's `goat2_memory::context::build_l1_context_v2`
-/// (independent slot budgets, never `TAXONOMY.md`, two-axis precedence framing, `exclude_shared_memory`
-/// isolation, per-slot error isolation, boundary-tag and role-prefix neutralization).
+/// Build frozen L1 with `goat2_memory::context::build_l1_context_v2`, neutralizing boundary
+/// tags and role prefixes.
 pub fn build_l1_context_v2(
     memory_root: &Path,
     bot_id: Option<&str>,
@@ -313,9 +298,8 @@ pub(super) fn compact_rendered_provenance(
     }
 }
 
-/// Options for the frozen L1 block of a session (or its Settings preview) scoped to `bot_id`.
-/// Sessions and `memory_effective_prompt` both build L1 from these options, so the preview always
-/// shows exactly what a session receives. Bot-note lines superseded by a later note are left out.
+/// Share slot options between sessions and `memory_effective_prompt` so the preview matches
+/// delivery, including omission of superseded notes.
 pub fn l1_options_for(
     memory_root: &Path,
     bot_id: Option<String>,
@@ -347,9 +331,8 @@ pub fn l1_options_for(
     }
 }
 
-/// Builds the frozen session-start L1 context asynchronously on a blocking worker thread,
-/// respecting `memory_enabled`, `ceiling`, `incognito`, and `exclude_shared_memory` (for both
-/// `ThreadKind::Bot` and `ThreadKind::Worker` threads owned by an isolated bot).
+/// Build L1 on a blocking worker subject to memory enablement, ceiling, incognito and
+/// shared-memory exclusion for bots and their workers.
 pub async fn build_frozen_session_l1(
     service: &MemoryService,
     opts: &SessionMemoryOptions,
@@ -395,10 +378,8 @@ pub async fn build_frozen_session_l1(
     }
 }
 
-/// Loads persisted session memory state for `thread_id` if and only if its stored `engine_ref`
-/// matches `resume_ref`, its isolation flag matches `expected_exclude_shared_memory`, and its
-/// frozen block (if any) was built under the current policy (P0-01.8: no turn-off since, same
-/// effective ceiling `expected_ceiling`).
+/// Require a matching `EngineRef`. Any frozen block must match isolation, ceiling and both
+/// policy stamps, including the last memory withdrawal.
 pub async fn load_resumed_session_memory_state(
     service: &MemoryService,
     thread_id: &ThreadId,
@@ -509,11 +490,8 @@ pub async fn build_frozen_session_l1_with_receipt(
     Some(frozen)
 }
 
-/// Builds the `<goat_memory>` L1 context block for a newly started engine session when memory is
-/// enabled and the thread's resolved ceiling permits reading.
-///
-/// Kept backward-compatible for existing callers; delegates to the Memory v2 independent-slot
-/// builder (never injects `TAXONOMY.md`).
+/// Build session L1 only when memory is enabled and the thread may read it. The independent
+/// slots exclude `TAXONOMY.md`.
 pub async fn session_memory_block(
     service: &MemoryService,
     memory_enabled: bool,

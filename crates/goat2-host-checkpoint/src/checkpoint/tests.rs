@@ -10,7 +10,7 @@ use super::*;
 #[path = "shared_lists_tests.rs"]
 mod shared_lists;
 
-fn git(cwd: &Path, args: &[&str]) -> String {
+pub(super) fn git(cwd: &Path, args: &[&str]) -> String {
     let out = goat2_host_testkit::git()
         .args([
             "-c",
@@ -34,22 +34,22 @@ fn git(cwd: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
-fn write(cwd: &Path, path: &str, text: &str) {
+pub(super) fn write(cwd: &Path, path: &str, text: &str) {
     let path = cwd.join(path);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, text).unwrap();
 }
 
-struct Fixture {
+pub(super) struct Fixture {
     _dir: tempfile::TempDir,
     data: PathBuf,
-    repo: PathBuf,
-    thread: ThreadId,
-    svc: Arc<CheckpointService>,
+    pub(super) repo: PathBuf,
+    pub(super) thread: ThreadId,
+    pub(super) svc: Arc<CheckpointService>,
 }
 
 impl Fixture {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let data = dir.path().join("data");
         let repo = dir.path().join("repo");
@@ -73,12 +73,12 @@ impl Fixture {
         }
     }
 
-    fn cwd(&self) -> &str {
+    pub(super) fn cwd(&self) -> &str {
         self.repo.to_str().unwrap()
     }
 
     /// Waits for a turn-end capture that after_run queued.
-    async fn settle(&self) {
+    pub(super) async fn settle(&self) {
         self.svc.settled(&self.thread).await;
     }
 
@@ -90,6 +90,51 @@ impl Fixture {
         self.svc
             .after_run(&self.thread, self.cwd(), &RunId::new(run));
         self.settle().await;
+    }
+
+    fn reopen(self) -> Self {
+        Self {
+            svc: CheckpointService::new(&self.data),
+            ..self
+        }
+    }
+
+    async fn listed_patch(
+        &self,
+        list: &DiffList,
+        paths: &[String],
+    ) -> Result<DiffPatch, PatchError> {
+        self.svc
+            .patch(
+                &self.thread,
+                self.cwd(),
+                list.from.as_deref().unwrap(),
+                list.to.as_deref().unwrap(),
+                paths,
+                false,
+            )
+            .await
+    }
+
+    async fn turn(&self, run: Option<&RunId>, active: Option<&RunId>) -> DiffList {
+        self.turn_on(&self.svc, run, active).await
+    }
+
+    async fn turn_on(
+        &self,
+        svc: &Arc<CheckpointService>,
+        run: Option<&RunId>,
+        active: Option<&RunId>,
+    ) -> DiffList {
+        svc.diff_list(
+            &self.thread,
+            self.cwd(),
+            &DiffScope::Turn,
+            run,
+            false,
+            active,
+        )
+        .await
     }
 
     async fn list(&self, scope: DiffScope) -> DiffList {
@@ -182,18 +227,7 @@ async fn staged_and_unstaged_use_the_real_index_boundary() {
         (&unstaged, "a.txt", "+unstaged"),
         (&unstaged, "new.txt", "+new"),
     ] {
-        let patch = fx
-            .svc
-            .patch(
-                &fx.thread,
-                fx.cwd(),
-                list.from.as_deref().unwrap(),
-                list.to.as_deref().unwrap(),
-                &[path.into()],
-                false,
-            )
-            .await
-            .unwrap();
+        let patch = fx.listed_patch(list, &[path.into()]).await.unwrap();
         assert!(patch.patch.contains(expected), "{}", patch.patch);
     }
     assert_eq!(index, std::fs::read(fx.repo.join(".git/index")).unwrap());
@@ -221,15 +255,7 @@ async fn index_scopes_handle_renames_deletions_and_ignored_files() {
         .unwrap();
     assert_eq!(renamed.previous_path.as_deref(), Some("b.txt"));
     let patch = fx
-        .svc
-        .patch(
-            &fx.thread,
-            fx.cwd(),
-            staged.from.as_deref().unwrap(),
-            staged.to.as_deref().unwrap(),
-            &["b.txt".into(), "renamed.txt".into()],
-            false,
-        )
+        .listed_patch(&staged, &["b.txt".into(), "renamed.txt".into()])
         .await
         .unwrap();
     assert!(patch.patch.contains("rename from b.txt"));
@@ -250,18 +276,7 @@ async fn index_scopes_handle_renames_deletions_and_ignored_files() {
                 names.push(previous.clone());
             }
             names.push(file.path.clone());
-            let patch = fx
-                .svc
-                .patch(
-                    &fx.thread,
-                    fx.cwd(),
-                    list.from.as_deref().unwrap(),
-                    list.to.as_deref().unwrap(),
-                    &names,
-                    false,
-                )
-                .await
-                .unwrap();
+            let patch = fx.listed_patch(list, &names).await.unwrap();
             assert!(!patch.patch.is_empty(), "{}", file.path);
         }
     }
@@ -304,15 +319,7 @@ async fn unstaged_scope_detects_renames_from_the_index() {
     );
     assert_eq!(list.files[0].previous_path.as_deref(), Some("b.txt"));
     let patch = fx
-        .svc
-        .patch(
-            &fx.thread,
-            fx.cwd(),
-            list.from.as_deref().unwrap(),
-            list.to.as_deref().unwrap(),
-            &["b.txt".into(), "moved.txt".into()],
-            false,
-        )
+        .listed_patch(&list, &["b.txt".into(), "moved.txt".into()])
         .await
         .unwrap();
     assert!(patch.patch.contains("rename from b.txt"));
@@ -473,18 +480,7 @@ async fn index_scopes_issue_large_truncated_patches() {
         let list = fx.list(scope).await;
         assert_eq!(list.state, DiffListState::Ready, "{:?}", list.message);
         assert_eq!(paths(&list), vec![("large.txt".into(), change.into())]);
-        let patch = fx
-            .svc
-            .patch(
-                &fx.thread,
-                fx.cwd(),
-                list.from.as_deref().unwrap(),
-                list.to.as_deref().unwrap(),
-                &["large.txt".into()],
-                false,
-            )
-            .await
-            .unwrap();
+        let patch = fx.listed_patch(&list, &["large.txt".into()]).await.unwrap();
         assert!(patch.truncated);
         assert!(patch.patch.contains(CHECKPOINT_DIFF_TRUNCATED_MARKER));
     }
@@ -554,18 +550,7 @@ async fn a_turn_that_changes_three_files_lists_exactly_those_three() {
     .unwrap();
     assert_eq!(index["turns"][1]["files"].as_array().unwrap().len(), 3);
 
-    let patch = fx
-        .svc
-        .patch(
-            &fx.thread,
-            fx.cwd(),
-            list.from.as_deref().unwrap(),
-            list.to.as_deref().unwrap(),
-            &["a.txt".into()],
-            false,
-        )
-        .await
-        .unwrap();
+    let patch = fx.listed_patch(&list, &["a.txt".into()]).await.unwrap();
     assert!(!patch.truncated);
     assert!(
         patch.patch.starts_with("diff --git a/a.txt b/a.txt\n"),
@@ -587,17 +572,7 @@ async fn second_turn_shows_only_its_own_changes_and_thread_shows_all() {
     assert_eq!(turn.turn, Some(2));
     assert_eq!(paths(&turn), vec![("b.txt".into(), "change".into())]);
     // An older turn by its run.
-    let first = fx
-        .svc
-        .diff_list(
-            &fx.thread,
-            fx.cwd(),
-            &DiffScope::Turn,
-            Some(&RunId::new("run-1")),
-            false,
-            None,
-        )
-        .await;
+    let first = fx.turn(Some(&RunId::new("run-1")), None).await;
     assert_eq!(paths(&first), vec![("a.txt".into(), "change".into())]);
     // Thread: turn 0 to the folder now, including an edit made after the last turn.
     write(&fx.repo, "late.txt", "late\n");
@@ -633,43 +608,13 @@ async fn a_running_turn_waits_for_its_checkpoint() {
     fx.run_turn("run-1", |repo| write(repo, "a.txt", "changed\n"))
         .await;
     let active = RunId::new("run-2");
-    let waiting = fx
-        .svc
-        .diff_list(
-            &fx.thread,
-            fx.cwd(),
-            &DiffScope::Turn,
-            None,
-            false,
-            Some(&active),
-        )
-        .await;
+    let waiting = fx.turn(None, Some(&active)).await;
     assert_eq!(waiting.state, DiffListState::WaitingForCheckpoint);
     assert!(waiting.files.is_empty());
-    let asked = fx
-        .svc
-        .diff_list(
-            &fx.thread,
-            fx.cwd(),
-            &DiffScope::Turn,
-            Some(&active),
-            false,
-            Some(&active),
-        )
-        .await;
+    let asked = fx.turn(Some(&active), Some(&active)).await;
     assert_eq!(asked.state, DiffListState::WaitingForCheckpoint);
     // An earlier turn stays readable while the next runs.
-    let earlier = fx
-        .svc
-        .diff_list(
-            &fx.thread,
-            fx.cwd(),
-            &DiffScope::Turn,
-            Some(&RunId::new("run-1")),
-            false,
-            Some(&active),
-        )
-        .await;
+    let earlier = fx.turn(Some(&RunId::new("run-1")), Some(&active)).await;
     assert_eq!(earlier.state, DiffListState::Ready);
 }
 
@@ -703,15 +648,7 @@ async fn uncommitted_lists_tracked_edits_and_untracked_files() {
         paths(&list)
     );
     let patch = fx
-        .svc
-        .patch(
-            &fx.thread,
-            fx.cwd(),
-            list.from.as_deref().unwrap(),
-            list.to.as_deref().unwrap(),
-            &["untracked.txt".into()],
-            false,
-        )
+        .listed_patch(&list, &["untracked.txt".into()])
         .await
         .unwrap();
     assert!(patch.patch.contains("+u\n"), "{}", patch.patch);
@@ -749,18 +686,7 @@ async fn a_branch_switch_during_a_turn_is_not_the_turns_change() {
         ],
     );
     assert_eq!(parents.split_whitespace().count(), 3, "{parents}");
-    let patch = fx
-        .svc
-        .patch(
-            &fx.thread,
-            fx.cwd(),
-            list.from.as_deref().unwrap(),
-            list.to.as_deref().unwrap(),
-            &["a.txt".into()],
-            false,
-        )
-        .await
-        .unwrap();
+    let patch = fx.listed_patch(&list, &["a.txt".into()]).await.unwrap();
     assert!(
         patch.patch.contains(
             "+agent edit
@@ -797,10 +723,7 @@ async fn rebuilt_turn_index_caches_binary_and_empty_file_stats() {
     .await;
     let index_path = fx.data.join("threads/thread-1/checkpoints/index.json");
     std::fs::remove_file(&index_path).unwrap();
-    let restarted = Fixture {
-        svc: CheckpointService::new(&fx.data),
-        ..fx
-    };
+    let restarted = fx.reopen();
     let first = restarted.list(DiffScope::Turn).await;
     assert_eq!(first.state, DiffListState::Ready);
     let image = first.files.iter().find(|f| f.path == "image.png").unwrap();
@@ -958,10 +881,7 @@ async fn a_stale_index_after_a_restart_never_overwrites_a_published_turn() {
     let turn2 = git(&fx.repo, &["rev-parse", &checkpoint_ref("thread-1", 2)]);
     // The host died after publishing turn 2 but before saving the index: the file still says turn 1.
     std::fs::write(&index_path, after_one).unwrap();
-    let restarted = Fixture {
-        svc: CheckpointService::new(&fx.data),
-        ..fx
-    };
+    let restarted = fx.reopen();
     restarted
         .run_turn("run-3", |repo| write(repo, "c.txt", "three\n"))
         .await;
@@ -975,17 +895,7 @@ async fn a_stale_index_after_a_restart_never_overwrites_a_published_turn() {
     let turn = restarted.list(DiffScope::Turn).await;
     assert_eq!(turn.turn, Some(3));
     assert_eq!(paths(&turn), vec![("c.txt".into(), "new".into())]);
-    let second = restarted
-        .svc
-        .diff_list(
-            &restarted.thread,
-            restarted.cwd(),
-            &DiffScope::Turn,
-            Some(&RunId::new("run-2")),
-            false,
-            None,
-        )
-        .await;
+    let second = restarted.turn(Some(&RunId::new("run-2")), None).await;
     assert_eq!(paths(&second), vec![("b.txt".into(), "change".into())]);
 }
 
@@ -1006,17 +916,7 @@ async fn a_finished_run_reads_as_waiting_until_its_capture_is_done() {
     // Waiting for the held lock would never return; the bound only allows for a loaded machine.
     assert!(started.elapsed() < std::time::Duration::from_secs(5));
     for asked in [None, Some(RunId::new("run-2"))] {
-        let list = fx
-            .svc
-            .diff_list(
-                &fx.thread,
-                fx.cwd(),
-                &DiffScope::Turn,
-                asked.as_ref(),
-                false,
-                None,
-            )
-            .await;
+        let list = fx.turn(asked.as_ref(), None).await;
         assert_eq!(list.state, DiffListState::WaitingForCheckpoint, "{asked:?}");
         assert_eq!(list.run_id, Some(RunId::new("run-2")));
     }
@@ -1227,16 +1127,7 @@ async fn a_seal_is_settled_before_the_next_start_even_when_baselines_are_skipped
         ],
     );
     assert_eq!(refs, "", "the cancelled seal published nothing");
-    let first = svc
-        .diff_list(
-            &fx.thread,
-            fx.cwd(),
-            &DiffScope::Turn,
-            Some(&RunId::new("run-1")),
-            false,
-            None,
-        )
-        .await;
+    let first = fx.turn_on(&svc, Some(&RunId::new("run-1")), None).await;
     assert_eq!(first.state, DiffListState::Unavailable, "{first:?}");
 }
 
@@ -1261,16 +1152,7 @@ async fn a_cancellation_being_recorded_reads_as_waiting_never_as_the_previous_tu
     tokio::time::sleep(std::time::Duration::from_millis(400)).await;
     // run-3's run.started is on disk while its start settles run-2 (the store's active run).
     let run3 = RunId::new("run-3");
-    let latest = svc
-        .diff_list(
-            &fx.thread,
-            fx.cwd(),
-            &DiffScope::Turn,
-            None,
-            false,
-            Some(&run3),
-        )
-        .await;
+    let latest = fx.turn_on(&svc, None, Some(&run3)).await;
     assert_eq!(
         latest.state,
         DiffListState::WaitingForCheckpoint,
@@ -1278,16 +1160,7 @@ async fn a_cancellation_being_recorded_reads_as_waiting_never_as_the_previous_tu
     );
     assert_eq!(latest.run_id, Some(run3.clone()));
     for asked in [Some(RunId::new("run-2"))] {
-        let list = svc
-            .diff_list(
-                &fx.thread,
-                fx.cwd(),
-                &DiffScope::Turn,
-                asked.as_ref(),
-                false,
-                Some(&run3),
-            )
-            .await;
+        let list = fx.turn_on(&svc, asked.as_ref(), Some(&run3)).await;
         // The cancellation is recorded (a file write) before the run starts: the turn reads as
         // run-2's, never as run-1's.
         assert_eq!(list.run_id, Some(RunId::new("run-2")), "{asked:?} {list:?}");
@@ -1301,15 +1174,8 @@ async fn a_cancellation_being_recorded_reads_as_waiting_never_as_the_previous_tu
     }
     drop(thread_lock);
     starting.await.unwrap();
-    let list = svc
-        .diff_list(
-            &fx.thread,
-            fx.cwd(),
-            &DiffScope::Turn,
-            Some(&RunId::new("run-2")),
-            false,
-            Some(&run3),
-        )
+    let list = fx
+        .turn_on(&svc, Some(&RunId::new("run-2")), Some(&run3))
         .await;
     assert_eq!(list.state, DiffListState::Unavailable, "{list:?}");
     assert_eq!(list.run_id, Some(RunId::new("run-2")));
@@ -1334,16 +1200,7 @@ async fn a_run_being_cancelled_while_the_next_one_runs_never_reads_as_an_earlier
     // Read before run-3's start arms its 300 ms deadline: until that deadline cancels run-2's
     // seal the host state is exactly this, and a read racing the deadline on a loaded machine
     // could see the cancellation already done (mac-studio gate flake, 2026-11-30).
-    let waiting = svc
-        .diff_list(
-            &fx.thread,
-            fx.cwd(),
-            &DiffScope::Turn,
-            Some(&run2),
-            false,
-            Some(&run3),
-        )
-        .await;
+    let waiting = fx.turn_on(&svc, Some(&run2), Some(&run3)).await;
     assert_eq!(
         waiting.state,
         DiffListState::WaitingForCheckpoint,
@@ -1357,16 +1214,7 @@ async fn a_run_being_cancelled_while_the_next_one_runs_never_reads_as_an_earlier
     // While the start waits and then cancels run-2's seal, run-2 reads as itself (waiting, then
     // unavailable), never as run-1, however the reads and the deadline interleave.
     loop {
-        let during = svc
-            .diff_list(
-                &fx.thread,
-                fx.cwd(),
-                &DiffScope::Turn,
-                Some(&run2),
-                false,
-                Some(&run3),
-            )
-            .await;
+        let during = fx.turn_on(&svc, Some(&run2), Some(&run3)).await;
         assert_eq!(during.run_id, Some(run2.clone()), "{during:?}");
         assert!(
             matches!(
@@ -1382,38 +1230,18 @@ async fn a_run_being_cancelled_while_the_next_one_runs_never_reads_as_an_earlier
     }
     (&mut starting).await.unwrap();
     drop(thread_lock);
-    let after = svc
-        .diff_list(
-            &fx.thread,
-            fx.cwd(),
-            &DiffScope::Turn,
-            Some(&run2),
-            false,
-            Some(&run3),
-        )
-        .await;
+    let after = fx.turn_on(&svc, Some(&run2), Some(&run3)).await;
     assert_eq!(after.state, DiffListState::Unavailable, "{after:?}");
     assert_eq!(after.run_id, Some(run2.clone()));
     // A restart keeps the cancelled turn and its number.
     let restarted = CheckpointService::new(&fx.data);
-    let again = restarted
-        .diff_list(
-            &fx.thread,
-            fx.cwd(),
-            &DiffScope::Turn,
-            Some(&run2),
-            false,
-            None,
-        )
-        .await;
+    let again = fx.turn_on(&restarted, Some(&run2), None).await;
     assert_eq!(again.state, DiffListState::Unavailable, "{again:?}");
     assert_eq!(again.turn, Some(2));
     write(&fx.repo, "c.txt", "three\n");
     restarted.after_run(&fx.thread, fx.cwd(), &run3);
     restarted.settled(&fx.thread).await;
-    let third = restarted
-        .diff_list(&fx.thread, fx.cwd(), &DiffScope::Turn, None, false, None)
-        .await;
+    let third = fx.turn_on(&restarted, None, None).await;
     assert_eq!(third.turn, Some(3));
     assert_eq!(third.run_id, Some(run3));
 }
@@ -1435,10 +1263,7 @@ async fn a_reservation_left_by_a_stopped_host_reads_unavailable_and_keeps_its_nu
     let log = fx.data.join("threads/thread-1/test-runs.log");
     let runs = std::fs::read_to_string(&log).unwrap();
     std::fs::write(&log, format!("{runs}run-2\n")).unwrap();
-    let restarted = Fixture {
-        svc: CheckpointService::new(&fx.data),
-        ..fx
-    };
+    let restarted = fx.reopen();
     let latest = restarted.list(DiffScope::Turn).await;
     assert_eq!(latest.state, DiffListState::Unavailable, "{latest:?}");
     assert_eq!(latest.run_id, Some(RunId::new("run-2")));
@@ -1473,10 +1298,7 @@ async fn an_index_behind_the_refs_never_puts_a_new_run_below_an_older_one() {
         &["update-ref", "-d", &checkpoint_ref("thread-1", 2)],
     );
     let turn3 = git(&fx.repo, &["rev-parse", &checkpoint_ref("thread-1", 3)]);
-    let restarted = Fixture {
-        svc: CheckpointService::new(&fx.data),
-        ..fx
-    };
+    let restarted = fx.reopen();
     restarted
         .run_turn("run-4", |repo| write(repo, "d.txt", "4\n"))
         .await;
@@ -1525,25 +1347,12 @@ async fn a_reservation_cancelled_on_a_taken_number_stays_its_runs_and_the_next_r
         .await;
     drop(thread_lock);
     svc.settled(&fx.thread).await;
-    let restarted = Fixture {
-        svc: CheckpointService::new(&fx.data),
-        ..fx
-    };
+    let restarted = fx.reopen();
     // The newest run is run-next (it started and the host stopped): unavailable, its own.
     let latest = restarted.list(DiffScope::Turn).await;
     assert_eq!(latest.state, DiffListState::Unavailable, "{latest:?}");
     assert_eq!(latest.run_id, Some(RunId::new("run-next")));
-    let y = restarted
-        .svc
-        .diff_list(
-            &restarted.thread,
-            restarted.cwd(),
-            &DiffScope::Turn,
-            Some(&RunId::new("run-y")),
-            false,
-            None,
-        )
-        .await;
+    let y = restarted.turn(Some(&RunId::new("run-y")), None).await;
     assert_eq!(
         (y.state.clone(), y.turn),
         (DiffListState::Ready, Some(2)),
@@ -1559,17 +1368,7 @@ async fn a_reservation_cancelled_on_a_taken_number_stays_its_runs_and_the_next_r
         "{z:?}"
     );
     assert_eq!(paths(&z), vec![("z.txt".into(), "new".into())]);
-    let x = restarted
-        .svc
-        .diff_list(
-            &restarted.thread,
-            restarted.cwd(),
-            &DiffScope::Turn,
-            Some(&RunId::new("run-x")),
-            false,
-            None,
-        )
-        .await;
+    let x = restarted.turn(Some(&RunId::new("run-x")), None).await;
     assert_eq!(x.state, DiffListState::Unavailable, "{x:?}");
 }
 
@@ -1615,22 +1414,9 @@ async fn a_started_run_the_host_never_ended_reads_unavailable_after_a_restart() 
         .before_run(&fx.thread, fx.cwd(), &RunId::new("run-2"))
         .await;
     write(&fx.repo, "b.txt", "two\n");
-    let restarted = Fixture {
-        svc: CheckpointService::new(&fx.data),
-        ..fx
-    };
+    let restarted = fx.reopen();
     for asked in [None, Some(RunId::new("run-2"))] {
-        let list = restarted
-            .svc
-            .diff_list(
-                &restarted.thread,
-                restarted.cwd(),
-                &DiffScope::Turn,
-                asked.as_ref(),
-                false,
-                None,
-            )
-            .await;
+        let list = restarted.turn(asked.as_ref(), None).await;
         assert_eq!(list.state, DiffListState::Unavailable, "{asked:?} {list:?}");
         assert_eq!(list.run_id, Some(RunId::new("run-2")), "{asked:?} {list:?}");
     }
@@ -1803,17 +1589,7 @@ async fn a_run_the_host_never_ended_on_a_stale_number_is_never_the_next_runs_edi
             ("run-2", DiffListState::Ready),
             ("run-3", DiffListState::Unavailable),
         ] {
-            let list = restarted
-                .svc
-                .diff_list(
-                    &restarted.thread,
-                    restarted.cwd(),
-                    &DiffScope::Turn,
-                    Some(&RunId::new(run)),
-                    false,
-                    None,
-                )
-                .await;
+            let list = restarted.turn(Some(&RunId::new(run)), None).await;
             assert_eq!(list.state, state, "{case} {run} {list:?}");
             assert_eq!(list.run_id, Some(RunId::new(run)), "{case} {run}");
         }
@@ -1872,10 +1648,7 @@ async fn a_run_the_index_lost_is_never_the_next_runs_edits() {
         }
         // The start is in run-4's checkpoint too: losing the index again changes nothing.
         std::fs::remove_file(&index_path).unwrap();
-        let again = Fixture {
-            svc: CheckpointService::new(&restarted.data),
-            ..restarted
-        };
+        let again = restarted.reopen();
         let four_again = again.list(DiffScope::Turn).await;
         assert_eq!(
             (four_again.state.clone(), paths(&four_again)),
@@ -1934,17 +1707,7 @@ async fn after_repeated_baseline_timeouts_a_run_still_starts_from_the_previous_r
     // run-3 started with no baseline (skipped): unavailable. run-4 and run-5 start from the run
     // before them, and the seal of run-3 ended the timeout streak.
     for (run, file) in [("run-4", "four.txt"), ("run-5", "five.txt")] {
-        let list = fx
-            .svc
-            .diff_list(
-                &fx.thread,
-                fx.cwd(),
-                &DiffScope::Turn,
-                Some(&RunId::new(run)),
-                false,
-                None,
-            )
-            .await;
+        let list = fx.turn(Some(&RunId::new(run)), None).await;
         assert_eq!(list.state, DiffListState::Ready, "{run} {list:?}");
         assert_eq!(list.run_id, Some(RunId::new(run)));
         assert_eq!(paths(&list), vec![(file.into(), "new".into())], "{run}");
@@ -1995,18 +1758,7 @@ async fn branch_scope_lists_the_branch_since_its_base_with_working_tree_changes(
         ]
     );
     // The listed range serves its patches.
-    let patch = fx
-        .svc
-        .patch(
-            &fx.thread,
-            fx.cwd(),
-            list.from.as_deref().unwrap(),
-            list.to.as_deref().unwrap(),
-            &["a.txt".to_owned()],
-            false,
-        )
-        .await
-        .unwrap();
+    let patch = fx.listed_patch(&list, &["a.txt".to_owned()]).await.unwrap();
     assert!(patch.patch.contains("+four"), "{}", patch.patch);
     // An explicit base reads the same.
     let explicit = branch_list(&fx, Some("main")).await;
@@ -2334,17 +2086,7 @@ async fn active_running_turn_serves_live_diff_and_patch_once_files_change() {
     fx.svc.before_run(&fx.thread, fx.cwd(), &active).await;
 
     // Before run-2 modifies anything on disk, Turn scope stays WaitingForCheckpoint.
-    let before_edits = fx
-        .svc
-        .diff_list(
-            &fx.thread,
-            fx.cwd(),
-            &DiffScope::Turn,
-            None,
-            false,
-            Some(&active),
-        )
-        .await;
+    let before_edits = fx.turn(None, Some(&active)).await;
     assert_eq!(before_edits.state, DiffListState::WaitingForCheckpoint);
     assert_eq!(before_edits.run_id, Some(active.clone()));
 
@@ -2352,17 +2094,7 @@ async fn active_running_turn_serves_live_diff_and_patch_once_files_change() {
     write(&fx.repo, "b.txt", "mid-turn-edit\n");
     write(&fx.repo, "live.txt", "brand-new\n");
     for asked in [None, Some(&active)] {
-        let live = fx
-            .svc
-            .diff_list(
-                &fx.thread,
-                fx.cwd(),
-                &DiffScope::Turn,
-                asked,
-                false,
-                Some(&active),
-            )
-            .await;
+        let live = fx.turn(asked, Some(&active)).await;
         assert_eq!(live.state, DiffListState::Ready, "{live:?}");
         assert_eq!(live.run_id, Some(active.clone()));
         assert_eq!(live.turn, Some(2));
@@ -2374,15 +2106,7 @@ async fn active_running_turn_serves_live_diff_and_patch_once_files_change() {
             ]
         );
         let patch = fx
-            .svc
-            .patch(
-                &fx.thread,
-                fx.cwd(),
-                live.from.as_deref().unwrap(),
-                live.to.as_deref().unwrap(),
-                &["live.txt".to_owned()],
-                false,
-            )
+            .listed_patch(&live, &["live.txt".to_owned()])
             .await
             .expect("live mid-turn vcs_patch must be issued and readable");
         assert!(patch.patch.contains("+brand-new"), "{}", patch.patch);
@@ -3200,11 +2924,7 @@ async fn reverted_turns_are_marked_by_the_host_and_follow_undo() {
         .unwrap();
     assert_eq!(marked(&fx.list(DiffScope::Turn).await), vec![2, 3]);
     // A restart (another service on the same data folder) reads them back.
-    let restarted = Fixture {
-        svc: CheckpointService::new(&fx.data),
-        ..fx
-    };
-    let fx = restarted;
+    let fx = fx.reopen();
     assert_eq!(marked(&fx.list(DiffScope::Turn).await), vec![2, 3]);
 
     fx.svc.undo_restore(&fx.thread, fx.cwd()).await.unwrap();
@@ -3594,18 +3314,7 @@ async fn local_commits_lists_turn_commit_and_issues_its_patch() {
         )
         .await
         .unwrap();
-    let patch = f
-        .svc
-        .patch(
-            &f.thread,
-            f.cwd(),
-            list.from.as_deref().unwrap(),
-            list.to.as_deref().unwrap(),
-            &["a.txt".into()],
-            false,
-        )
-        .await
-        .unwrap();
+    let patch = f.listed_patch(&list, &["a.txt".into()]).await.unwrap();
     assert!(patch.patch.contains("+committed change"));
 }
 

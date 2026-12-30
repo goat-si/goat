@@ -3,9 +3,7 @@ import { hostDraftScope } from "../host/hostIdentity.ts";
 import { joinTyped, registerTypedCarrier } from "../host/ownerHandover.ts";
 import { registerUpdateDraftFlusher, setUpdateDraftBlocker } from "../desktop/updateDraftGuard.ts";
 import { pruneDraftChips, type ComposerDraftChips } from "./composerDraftChips.ts";
-// Per-thread and new-thread persistent composer draft store (bounded, quota-safe). Storage is written by
-// composerDraftPersistence.ts (P14-6): typing waits for a 300 ms pause and then an idle period, discrete changes
-// wait only for the idle period, lifecycle transitions write synchronously, and drafts over 16 KiB live in IndexedDB.
+// composerDraftPersistence.ts handles idle writes, synchronous lifecycle flushes and large drafts.
 import type { ComposerContextRecord, QuotedMessage } from "@goat2/contracts-rs";
 import { sanitizeQuotedMessage, wordsBeside } from "../quote/quotedMessage.ts";
 import { create } from "zustand";
@@ -43,7 +41,6 @@ export interface ComposerDraftEntry {
   readonly draftChips?: ComposerDraftChips;
   /** Kept with the text, so text typed for one bot can never come back as a message to another. */
   readonly botTarget?: ComposerBotTarget;
-  /** The message the draft replies to. */
   readonly quotedMessage?: QuotedMessage;
   readonly updatedAt: number;
 }
@@ -232,10 +229,8 @@ const persistence = createDraftPersistence({
     const { byKey } = useComposerDraftStoreInternal.getState();
     if (byKey[key] !== entry) useComposerDraftStoreInternal.setState({ byKey: { ...byKey, [key]: entry } });
   },
-  // P15: a desktop thread popout is a second window on this storage, and the drafts are one stored map. When the other
-  // window writes it (its storage event, or found right before this window writes), this window takes every draft
-  // except the ones it changed itself since its last write. So docking a popout back shows the draft typed there, and
-  // neither window's write drops a draft the other typed or puts back one the other sent.
+  // The main window and popouts share one index. Keep local edits and pending reads,
+  // but adopt other changes and deletions so docking cannot revive a sent draft.
   adopt: (stored, keep) => {
     const { byKey } = useComposerDraftStoreInternal.getState();
     const merged: Record<string, ComposerDraftEntry> = Object.fromEntries(stored);
@@ -437,7 +432,6 @@ export function setComposerDraftBotTarget(key: string, botTarget: ComposerBotTar
   );
 }
 
-/** Sets or clears the message the draft replies to. */
 export function setComposerDraftQuote(key: string, quotedMessage: QuotedMessage | null): void {
   updateKey(
     key,

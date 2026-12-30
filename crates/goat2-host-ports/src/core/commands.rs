@@ -116,390 +116,156 @@ pub fn require_local_thread_for_command(
     Ok(())
 }
 
-/// Exhaustive dispatch partition for the host command handlers.
-pub fn execute_part(frame: &Command) -> u8 {
-    match frame {
-        Command::ForgetMachine { .. }
-        | Command::ForkThread { .. }
-        | Command::TrustMachine { .. }
-        | Command::WorkspaceWriteFile { .. }
-        | Command::WorkspaceCreateDirectory { .. }
-        | Command::CreateDirectory { .. } => 0,
-        Command::OpenMachine { .. }
-        | Command::RetryMachine { .. }
-        | Command::LocateThread { .. }
-        | Command::GetMachineNewThreadOptions { .. }
-        | Command::SetMachineInterest { .. }
-        | Command::SetMachineEnabled { .. }
-        | Command::StartThread { .. } => 1,
-        Command::AnswerPhonePairing { .. }
-        | Command::BrowseDirectory { .. }
-        | Command::CancelPhoneInvite { .. }
-        | Command::ComputerUsePermissions { .. }
-        | Command::ListComputerUseApps { .. }
-        | Command::DeviceSettings { .. }
-        | Command::CloudAgent { .. }
-        | Command::FleetRouting { .. }
-        | Command::ListBots { .. }
-        | Command::ListDesktopApps { .. }
-        | Command::RevokeComputerUseApp { .. }
-        | Command::StopComputerUse { .. }
-        | Command::ResumeComputerUse { .. }
-        | Command::ComputerUseInstallDriver { .. }
-        | Command::CreateAttachmentUploadUrl { .. }
-        | Command::DeleteAttachmentUpload { .. }
-        | Command::CreatePhoneInvite { .. }
-        | Command::GetThreadWorkspaceStatus { .. }
-        | Command::ListWorktrees { .. }
-        | Command::RemoveWorktree { .. }
-        | Command::CleanWorktreeBuildArtifacts { .. }
-        | Command::RemovePhones { .. }
-        | Command::RespondWorktreeCleanupPreview { .. }
-        | Command::RestoreThreadWorkspace { .. }
-        | Command::RevertCheckpoint { .. }
-        | Command::RunStorageCleanup { .. }
-        | Command::TerminalOpenTui { .. } => 2,
-        Command::ResumeQueue { .. }
-        | Command::SendInput { .. }
-        | Command::StopAgents { .. }
-        | Command::StopThread { .. }
-        | Command::StopHeldTurn { .. }
-        | Command::PersistenceControl { .. }
-        | Command::GoalControl { .. } => 3,
-        Command::ArchiveThread { .. }
-        | Command::DeleteThread { .. }
-        | Command::ListDeleteReceipts { .. }
-        | Command::RestoreDeletedThread { .. }
-        | Command::PurgeDeleteReceipt { .. }
-        | Command::SetThreadParent { .. }
-        | Command::SetThreadProject { .. }
-        | Command::PinThread { .. }
-        | Command::RegenerateThreadTitle { .. }
-        | Command::ReorderPinnedThread { .. }
-        | Command::ResolveRequest { .. }
-        | Command::SendChatApproval { .. }
-        | Command::SetAutoSettle { .. }
-        | Command::SettleThread { .. }
-        | Command::SnoozeThread { .. }
-        | Command::UnpinThread { .. }
-        | Command::UnsettleThread { .. }
-        | Command::UnsnoozeThread { .. } => 4,
-        Command::CancelQueued { .. }
-        | Command::ChangeThread { .. }
-        | Command::EditQueued { .. }
-        | Command::HoldQueue { .. }
-        | Command::ListQueued { .. }
-        | Command::CreateSideChat { .. }
-        | Command::PreCompactFork { .. }
-        | Command::PromoteToSteer { .. }
-        | Command::RenameThread { .. }
-        | Command::ReorderQueued { .. } => 5,
-        Command::ArchiveBot { .. }
-        | Command::CreateBot { .. }
-        | Command::DeleteBot { .. }
-        | Command::ResetBotMemory { .. }
-        | Command::DeleteProviderInstance { .. }
-        | Command::ListBotNotes { .. }
-        | Command::ListBotProposals { .. }
-        | Command::ResolveBotProposal { .. }
-        | Command::RefreshProviders { .. }
-        | Command::RestoreBot { .. }
-        | Command::BotChatTab { .. }
-        | Command::SetProviderInstance { .. }
-        | Command::UpdateBot { .. }
-        | Command::WorkStallWait { .. }
-        | Command::WorkStallStop { .. }
-        | Command::ListBotWork { .. }
-        | Command::WriteBotNotes { .. } => 6,
-        Command::AcceptAcpRegistryUrlAuth { .. }
-        | Command::PrepareAcpRegistryAgent { .. }
-        | Command::ListAcpRegistrySessions { .. }
-        | Command::ProviderAuthCancel { .. }
-        | Command::ProviderAuthLogout { .. }
-        | Command::ProviderAuthRespond { .. }
-        | Command::ProviderAuthStart { .. }
-        | Command::ProviderInstallCancel { .. }
-        | Command::ProviderInstallStart { .. }
-        | Command::ProviderAuthComplete { .. }
-        | Command::ProviderInstallRemove { .. }
-        | Command::UpdateProvider { .. }
-        | Command::UninstallAcpRegistryManagedBinary { .. }
-        | Command::SearchAcpRegistry { .. } => 7,
-        Command::ChangeThreadWorkspace { .. }
-        | Command::CreateAssetUrl { .. }
-        | Command::ArtifactList { .. }
-        | Command::ArtifactGet { .. }
-        | Command::ArtifactQuery { .. }
-        | Command::ArtifactFacets { .. }
-        | Command::ArtifactPreviews { .. }
-        | Command::ArtifactSetArchived { .. }
-        | Command::ArtifactSetPurpose { .. }
-        | Command::ArtifactMarkOpened { .. }
-        | Command::ArtifactShare { .. }
-        | Command::ArtifactReadText { .. }
-        | Command::ArtifactCreate { .. }
-        | Command::ArtifactPromote { .. }
-        | Command::ArtifactRestore { .. }
-        | Command::ArtifactDelete { .. }
-        | Command::ArtifactRename { .. }
-        | Command::ArtifactUpdate { .. }
-        | Command::ArtifactSetStarred { .. }
-        | Command::ArtifactSaveToWorkspace { .. }
-        | Command::ArtifactSetPinned { .. }
-        | Command::ArtifactRenderOpen { .. }
-        | Command::NativeAppIconUrl { .. }
-        | Command::SurfaceIconUrl { .. }
-        | Command::CreateProject { .. }
-        | Command::CloneProject { .. }
-        | Command::CancelProjectClone { .. }
-        | Command::DeleteProject { .. }
-        | Command::GetTurnItem { .. }
-        | Command::HandoffWorktree { .. }
-        | Command::OffloadThread { .. }
-        | Command::DeleteFinishedThreads { .. }
-        | Command::MarkRead { .. }
-        | Command::MarkReadMany { .. }
-        | Command::OpenProjectFolder { .. }
-        | Command::RetryThread { .. }
-        | Command::ClearSession { .. }
-        | Command::RewindBranch { .. }
-        | Command::SwitchBranch { .. }
-        | Command::ApproveWorktreeScript { .. }
-        | Command::UpdateProject { .. } => 8,
-        Command::ClientSettingsUpdate { .. }
-        | Command::RemoveMcpServer { .. }
-        | Command::PatchMcpServer { .. }
-        | Command::PatchProviderAccounts { .. }
-        | Command::ProviderConsumeResetCredit { .. }
-        | Command::RescanGlobalSkills { .. }
-        | Command::UpdateSettings { .. }
-        | Command::UpsertMcpServer { .. } => 9,
-        Command::GitRunAction { .. } => 14,
-        Command::IssueWrite { .. }
-        | Command::PullRequestRunAction { .. }
-        | Command::PullRequestUpdate { .. }
-        | Command::PullRequestComment { .. }
-        | Command::PullRequestUpdateComment { .. }
-        | Command::PullRequestSubmitReview { .. }
-        | Command::PullRequestReplyThread { .. }
-        | Command::PullRequestSetThreadResolution { .. }
-        | Command::PullRequestSetReaction { .. }
-        | Command::PullRequestSetFileViewed { .. }
-        | Command::PullRequestRequestReviewers { .. }
-        | Command::PullRequestSetMilestone { .. }
-        | Command::PullRequestSetAssignees { .. }
-        | Command::PullRequestSetLabels { .. } => 15,
-        Command::RemoveGlobalSkill { .. }
-        | Command::SubscribeFleet { .. }
-        | Command::SubscribeFleetSummary { .. }
-        | Command::SubscribeFleetUsage { .. }
-        | Command::SubscribePhones { .. }
-        | Command::SubscribeStorageCleanup { .. }
-        | Command::SubscribeArtifacts { .. }
-        | Command::SubscribeProviders { .. }
-        | Command::SubscribeInbox { .. }
-        | Command::SubscribeAttention { .. }
-        | Command::SubscribeSettings { .. }
-        | Command::SubscribeUsage { .. }
-        | Command::SubscribePreviewFrames { .. }
-        | Command::LiveViewTakeControl { .. }
-        | Command::LiveViewReleaseControl { .. }
-        | Command::LiveViewInput { .. }
-        | Command::LiveViewNavigate { .. }
-        | Command::LiveViewCloseTab { .. }
-        | Command::LiveViewRemoteGuard { .. }
-        | Command::QueryUsage { .. }
-        | Command::ClientSettingsGet { .. }
-        | Command::KeybindingsGet { .. }
-        | Command::MeasureStorage { .. }
-        | Command::CompactStorage { .. }
-        | Command::KeybindingsSave { .. }
-        | Command::ReadAppearance { .. }
-        | Command::UpdateAppearance { .. }
-        | Command::SubscribeProjectClones { .. }
-        | Command::SubscribeProjects { .. }
-        | Command::SubscribeHostStatus { .. }
-        | Command::SubscribeMemory { .. }
-        | Command::AnswerSecretRequest { .. }
-        | Command::OpenSecretIntake { .. }
-        | Command::AnswerSecretEnvelope { .. }
-        | Command::RemoteVault { .. }
-        | Command::MachineCheck { .. }
-        | Command::SecretProviders { .. }
-        | Command::ProjectServerList { .. }
-        | Command::ProjectServerLogs { .. }
-        | Command::ProjectServerAction { .. }
-        | Command::ProjectServerSetKeepRunning { .. }
-        | Command::ProjectServerStopAll { .. }
-        | Command::ListSecrets { .. }
-        | Command::CreateSecret { .. }
-        | Command::RotateSecret { .. }
-        | Command::RevokeSecret { .. }
-        | Command::SlackChannel { .. }
-        | Command::BotChannel { .. }
-        | Command::BotApi { .. }
-        | Command::ProactiveAction { .. }
-        | Command::McpAppRequest { .. }
-        | Command::SubscribeCards { .. }
-        // answered by the connection (goat2-host-ws project_pages_rollups), never run as a command
-        | Command::MarkGroupRead { .. }
-        | Command::SetPush { .. }
-        | Command::SubscribeThread { .. }
-        | Command::Unsubscribe { .. }
-        | Command::ReadPage { .. }
-        | Command::PushSealKey { .. }
-        | Command::HistoryBackfill { .. }
-        | Command::FindInThread { .. }
-        | Command::ResyncItem { .. }
-        | Command::VcsCommits { .. }
-        | Command::VcsDiff { .. }
-        | Command::VcsPatch { .. }
-        | Command::VcsDiffFileContents { .. }
-        | Command::CheckpointRestore { .. }
-        | Command::CheckpointRedo { .. }
-        | Command::TerminalOpen { .. }
-        | Command::TerminalList { .. }
-        | Command::TerminalClose { .. }
-        | Command::TerminalClear { .. }
-        | Command::TerminalRestart { .. }
-        | Command::ListRefs { .. }
-        | Command::GitStatus { .. }
-        | Command::GitPull { .. }
-        | Command::GitCreateBranch { .. }
-        | Command::GitCheckoutBranch { .. }
-        | Command::GitPreparePullRequestThread { .. }
-        | Command::GitInit { .. }
-        | Command::GitApplyPatch { .. }
-        | Command::PublishRepository { .. }
-        | Command::GitDeleteBranch { .. }
-        | Command::ForgeProviders { .. }
-        | Command::ForgeGithubApp { .. }
-        | Command::PullRequestList { .. }
-        | Command::PullRequestSearch { .. }
-        | Command::PullRequestGet { .. }
-        | Command::PullRequestCapabilities { .. }
-        | Command::PullRequestReviewerCandidates { .. }
-        | Command::PullRequestLabelCandidates { .. }
-        | Command::PullRequestBaseCandidates { .. }
-        | Command::PullRequestMilestoneCandidates { .. }
-        | Command::PullRequestAssigneeCandidates { .. }
-        | Command::PullRequestCheckLog { .. }
-        | Command::IssueGet { .. }
-        | Command::IssueComments { .. }
-        | Command::IssueSearch { .. }
-        | Command::PullRequestWorkflowRuns { .. }
-        | Command::PullRequestDeployments { .. }
-        | Command::PullRequestTimeline { .. }
-        | Command::PullRequestViewedFiles { .. }
-        | Command::PullRequestDiff { .. }
-        | Command::PullRequestDiffFileContents { .. }
-        | Command::PullRequestLinkedThreads { .. }
-        | Command::ThreadPullRequest { .. }
-        | Command::SubscribePullRequestRefreshes { .. }
-        | Command::SubscribePullRequest { .. }
-        | Command::SubscribeVcsStatus { .. }
-        | Command::SubscribeVcsBranch { .. }
-        | Command::VcsRefreshUpstream { .. }
-        | Command::SearchThreads { .. }
-        | Command::SubscribeTerminal { .. }
-        | Command::TerminalInput { .. }
-        | Command::TerminalResize { .. }
-        | Command::WorkspaceListEntries { .. }
-        | Command::WorkspaceReadFile { .. }
-        | Command::WorkspaceAssetUrl { .. }
-        | Command::WorkspaceGitStatus { .. }
-        | Command::WorkspaceSearchEntries { .. }
-        | Command::WorkspaceSearchContents { .. }
-        | Command::SubscribeWorkspace { .. }
-        | Command::Pong { .. }
-        | Command::ClientPing { .. }
-        | Command::MergeBack { .. }
-        | Command::HandoffTakeOver { .. }
-        | Command::DesktopScreenAttach { .. }
-        | Command::ScreenTabReply { .. }
-        | Command::PermissionGuideReply { .. }
-        | Command::ScreenTabEvent { .. }
-        | Command::ScreenTabFavicon { .. }
-        | Command::SubscribeThreadGroups { .. }
-        | Command::OrchestrationChange { .. }
-        | Command::SubscribeExternalJobs { .. }
-        | Command::ExternalJobList { .. }
-        | Command::ExternalJobDetail { .. }
-        | Command::ExternalJobMarkRead { .. }
-        | Command::ExternalJobStopRunning { .. }
-        | Command::ExternalJobArchive { .. }
-        | Command::CodexHooks { .. }
-        | Command::SubscribeBoard { .. }
-        | Command::UnsubscribeBoard { .. }
-        | Command::BoardAction { .. } => 10,
-        Command::MemoryListFiles { .. }
-        | Command::MemoryReadFile { .. }
-        | Command::MemoryWriteFile { .. }
-        | Command::MemorySearch { .. }
-        | Command::MemoryForget { .. }
-        | Command::MemorySyncNow { .. }
-        | Command::MemoryCompact { .. }
-        | Command::MemoryRebuildIndex { .. }
-        | Command::MemoryExternalSources { .. }
-        | Command::MemoryExternalSourceAdd { .. }
-        | Command::MemoryExternalSourceRefresh { .. }
-        | Command::MemoryExternalSourceRemove { .. }
-        | Command::MemoryDreamNow { .. }
-        | Command::MemoryCancelDream { .. }
-        | Command::MemoryDreamPending { .. }
-        | Command::MemoryDreamResolve { .. }
-        | Command::MemoryTurnReceipt { .. }
-        | Command::MemoryApprovePendingL1 { .. }
-        | Command::MemoryRejectPendingL1 { .. }
-        | Command::MemoryListHistoryRuns { .. }
-        | Command::MemoryRevertRun { .. }
-        | Command::MemoryRemoveFile { .. }
-        | Command::MemorySemanticAction { .. }
-        | Command::MemoryEffectivePrompt { .. } => 11,
-        Command::ListScheduledTasks { .. }
-        | Command::CreateScheduledTask { .. }
-        | Command::UpdateScheduledTask { .. }
-        | Command::DeleteScheduledTask { .. }
-        | Command::RunScheduledTask { .. }
-        | Command::RotateScheduledTaskWebhookToken { .. }
-        | Command::ListWebhookDeliveries { .. }
-        | Command::TestWebhookTask { .. }
-        | Command::ReplayWebhookDelivery { .. }
-        | Command::TestGateScript { .. }
-        | Command::PauseThreadAutomations { .. }
-        | Command::RotateWebhookToken { .. }
-        | Command::ListAppEventCatalog { .. }
-        | Command::TestAppEventTask { .. }
-        | Command::ListAppEventAttempts { .. }
-        | Command::ListBotWaits { .. }
-        | Command::CancelBotWait { .. }
-        | Command::ListTeamRoutines { .. } => 12,
-        Command::SshHostPrepare { .. }
-        | Command::SshHostsList { .. }
-        | Command::SshConnect { .. }
-        | Command::SshForget { .. }
-        | Command::CodeJoinStart { .. }
-        | Command::CodeJoinFinish { .. }
-        | Command::CodeJoinAnswer { .. }
-        | Command::AccountJoinAnswer { .. }
-        | Command::MachineInviteCreate { .. }
-        | Command::MachineJoinInvite { .. }
-        | Command::LanLease { .. }
-        | Command::TailnetPeersList { .. }
-        | Command::IdentityRead { .. }
-        | Command::IdentitySet { .. }
-        | Command::PoolPrimarySet { .. }
-        | Command::FleetUpdateCheck { .. }
-        | Command::FleetUpdateApply { .. }
-        | Command::OpencodexSync { .. }
-        | Command::ImportFromDev { .. }
-        | Command::ImportGoat1Threads { .. }
-        | Command::ListCodexThreads { .. }
-        | Command::ImportCodexThreads { .. }
-        | Command::DismissDevImportOffer { .. } => 13,
-        Command::LinkThreadPullRequest { .. }
-        | Command::UnlinkThreadPullRequest { .. }
-        | Command::WatchThreadPullRequest { .. }
-        | Command::SetClientPresence { .. } => 16,
-    }
+// Keep the payload-free lock label and the exhaustive handler partition in sync.
+macro_rules! command_parts {
+    ($($part:literal => [$($variant:ident),+ $(,)?]),+ $(,)?) => {
+        pub fn execute_part(frame: &Command) -> u8 {
+            match frame {
+                $($(Command::$variant { .. })|+ => $part,)+
+            }
+        }
+
+        pub(super) fn variant_name(frame: &Command) -> &'static str {
+            match frame {
+                $($(Command::$variant { .. } => stringify!($variant),)+)+
+            }
+        }
+    };
+}
+
+command_parts! {
+    0 => [
+        ForgetMachine, ForkThread, TrustMachine, WorkspaceWriteFile, WorkspaceCreateDirectory,
+        CreateDirectory,
+    ],
+    1 => [
+        OpenMachine, RetryMachine, LocateThread, GetMachineNewThreadOptions, SetMachineInterest,
+        SetMachineEnabled, StartThread,
+    ],
+    2 => [
+        AnswerPhonePairing, BrowseDirectory, CancelPhoneInvite, ComputerUsePermissions,
+        ListComputerUseApps, DeviceSettings, CloudAgent, FleetRouting, ListBots,
+        ListDesktopApps, RevokeComputerUseApp, StopComputerUse, ResumeComputerUse,
+        ComputerUseInstallDriver, CreateAttachmentUploadUrl, DeleteAttachmentUpload,
+        CreatePhoneInvite, GetThreadWorkspaceStatus, ListWorktrees, RemoveWorktree,
+        CleanWorktreeBuildArtifacts, RemovePhones, RespondWorktreeCleanupPreview,
+        RestoreThreadWorkspace, RevertCheckpoint, RunStorageCleanup, TerminalOpenTui,
+    ],
+    3 => [
+        ResumeQueue, SendInput, StopAgents, StopThread, StopHeldTurn, PersistenceControl,
+        GoalControl,
+    ],
+    4 => [
+        ArchiveThread, DeleteThread, ListDeleteReceipts, RestoreDeletedThread,
+        PurgeDeleteReceipt, SetThreadParent, SetThreadProject, PinThread, RegenerateThreadTitle,
+        ReorderPinnedThread, ResolveRequest, SendChatApproval, SetAutoSettle, SettleThread,
+        SnoozeThread, UnpinThread, UnsettleThread, UnsnoozeThread,
+    ],
+    5 => [
+        CancelQueued, ChangeThread, EditQueued, HoldQueue, ListQueued, CreateSideChat,
+        PreCompactFork, PromoteToSteer, RenameThread, ReorderQueued,
+    ],
+    6 => [
+        ArchiveBot, CreateBot, DeleteBot, ResetBotMemory, DeleteProviderInstance, ListBotNotes,
+        ListBotProposals, ResolveBotProposal, RefreshProviders, RestoreBot, BotChatTab,
+        SetProviderInstance, UpdateBot, WorkStallWait, WorkStallStop, ListBotWork,
+        WriteBotNotes,
+    ],
+    7 => [
+        AcceptAcpRegistryUrlAuth, PrepareAcpRegistryAgent, ListAcpRegistrySessions,
+        ProviderAuthCancel, ProviderAuthLogout, ProviderAuthRespond, ProviderAuthStart,
+        ProviderInstallCancel, ProviderInstallStart, ProviderAuthComplete,
+        ProviderInstallRemove, UpdateProvider, UninstallAcpRegistryManagedBinary,
+        SearchAcpRegistry,
+    ],
+    8 => [
+        ChangeThreadWorkspace, CreateAssetUrl, ArtifactList, ArtifactGet, ArtifactQuery,
+        ArtifactFacets, ArtifactPreviews, ArtifactSetArchived, ArtifactSetPurpose,
+        ArtifactMarkOpened, ArtifactShare, ArtifactReadText, ArtifactCreate, ArtifactPromote,
+        ArtifactRestore, ArtifactDelete, ArtifactRename, ArtifactUpdate, ArtifactSetStarred,
+        ArtifactSaveToWorkspace, ArtifactSetPinned, ArtifactRenderOpen, NativeAppIconUrl,
+        SurfaceIconUrl, CreateProject, CloneProject, CancelProjectClone, DeleteProject,
+        GetTurnItem, HandoffWorktree, OffloadThread, DeleteFinishedThreads, MarkRead,
+        MarkReadMany, OpenProjectFolder, RetryThread, ClearSession, RewindBranch, SwitchBranch,
+        ApproveWorktreeScript, UpdateProject,
+    ],
+    9 => [
+        ClientSettingsUpdate, RemoveMcpServer, PatchMcpServer, PatchProviderAccounts,
+        ProviderConsumeResetCredit, RescanGlobalSkills, UpdateSettings, UpsertMcpServer,
+    ],
+    14 => [
+        GitRunAction,
+    ],
+    15 => [
+        IssueWrite, PullRequestRunAction, PullRequestUpdate, PullRequestComment,
+        PullRequestUpdateComment, PullRequestSubmitReview, PullRequestReplyThread,
+        PullRequestSetThreadResolution, PullRequestSetReaction, PullRequestSetFileViewed,
+        PullRequestRequestReviewers, PullRequestSetMilestone, PullRequestSetAssignees,
+        PullRequestSetLabels,
+    ],
+    10 => [
+        RemoveGlobalSkill, SubscribeFleet, SubscribeFleetSummary, SubscribeFleetUsage,
+        SubscribePhones, SubscribeStorageCleanup, SubscribeArtifacts, SubscribeProviders,
+        SubscribeInbox, SubscribeAttention, SubscribeSettings, SubscribeUsage,
+        SubscribePreviewFrames, LiveViewTakeControl, LiveViewReleaseControl, LiveViewInput,
+        LiveViewNavigate, LiveViewCloseTab, LiveViewRemoteGuard, QueryUsage, ClientSettingsGet,
+        KeybindingsGet, MeasureStorage, CompactStorage, KeybindingsSave, ReadAppearance,
+        UpdateAppearance, SubscribeProjectClones, SubscribeProjects, SubscribeHostStatus,
+        SubscribeMemory, AnswerSecretRequest, OpenSecretIntake, AnswerSecretEnvelope,
+        RemoteVault, MachineCheck, SecretProviders, ProjectServerList, ProjectServerLogs,
+        ProjectServerAction, ProjectServerSetKeepRunning, ProjectServerStopAll, ListSecrets,
+        CreateSecret, RotateSecret, RevokeSecret, SlackChannel, BotChannel, BotApi,
+        // The connection sends the Vault commands to WsHost::vault_command or sealed_secret_command.
+        UpdateSecretMetadata, RevealSecretField, VaultTotpCode, HoldComposerSecret,
+        ListVaultAudit, LockVault, UnlockVault, ScrubThreadSecret,
+        ProactiveAction, McpAppRequest, SubscribeCards,
+        // The connection answers MarkGroupRead without executing a command.
+        MarkGroupRead, SetPush, SubscribeThread, Unsubscribe, ReadPage, PushSealKey,
+        HistoryBackfill, FindInThread, ResyncItem, VcsCommits, VcsDiff, VcsPatch,
+        VcsDiffFileContents, CheckpointRestore, CheckpointRedo, TerminalOpen, TerminalList,
+        TerminalClose, TerminalClear, TerminalRestart, ListRefs, GitStatus, GitPull,
+        GitCreateBranch, GitCheckoutBranch, GitPreparePullRequestThread, GitInit, GitApplyPatch,
+        PublishRepository, GitDeleteBranch, ForgeProviders, ForgeGithubApp, PullRequestList,
+        PullRequestSearch, PullRequestGet, PullRequestCapabilities,
+        PullRequestReviewerCandidates, PullRequestLabelCandidates, PullRequestBaseCandidates,
+        PullRequestMilestoneCandidates, PullRequestAssigneeCandidates, PullRequestCheckLog,
+        IssueGet, IssueComments, IssueSearch, PullRequestWorkflowRuns, PullRequestDeployments,
+        PullRequestTimeline, PullRequestViewedFiles, PullRequestDiff,
+        PullRequestDiffFileContents, PullRequestLinkedThreads, ThreadPullRequest,
+        SubscribePullRequestRefreshes, SubscribePullRequest, SubscribeVcsStatus,
+        SubscribeVcsBranch, VcsRefreshUpstream, SearchThreads, SubscribeTerminal, TerminalInput,
+        TerminalResize, WorkspaceListEntries, WorkspaceReadFile, WorkspaceAssetUrl,
+        WorkspaceGitStatus, WorkspaceSearchEntries, WorkspaceSearchContents, SubscribeWorkspace,
+        Pong, ClientPing, MergeBack, HandoffTakeOver, DesktopScreenAttach, ScreenTabReply,
+        PermissionGuideReply, ScreenTabEvent, ScreenTabFavicon, SubscribeThreadGroups,
+        OrchestrationChange, SubscribeExternalJobs, ExternalJobList, ExternalJobDetail,
+        ExternalJobMarkRead, ExternalJobStopRunning, ExternalJobArchive, CodexHooks,
+        SubscribeBoard, UnsubscribeBoard, BoardAction,
+    ],
+    11 => [
+        MemoryListFiles, MemoryReadFile, MemoryWriteFile, MemorySearch, MemoryForget,
+        MemorySyncNow, MemoryCompact, MemoryRebuildIndex, MemoryExternalSources,
+        MemoryExternalSourceAdd, MemoryExternalSourceRefresh, MemoryExternalSourceRemove,
+        MemoryDreamNow, MemoryCancelDream, MemoryDreamPending, MemoryDreamResolve,
+        MemoryTurnReceipt, MemoryApprovePendingL1, MemoryRejectPendingL1, MemoryListHistoryRuns,
+        MemoryRevertRun, MemoryRemoveFile, MemorySemanticAction, MemoryEffectivePrompt,
+    ],
+    12 => [
+        ListScheduledTasks, CreateScheduledTask, UpdateScheduledTask, DeleteScheduledTask,
+        RunScheduledTask, RotateScheduledTaskWebhookToken, ListWebhookDeliveries,
+        TestWebhookTask, ReplayWebhookDelivery, TestGateScript, PauseThreadAutomations,
+        RotateWebhookToken, ListAppEventCatalog, TestAppEventTask, ListAppEventAttempts,
+        ListBotWaits, CancelBotWait, ListTeamRoutines,
+    ],
+    13 => [
+        SshHostPrepare, SshHostsList, SshConnect, SshForget, CodeJoinStart, CodeJoinFinish,
+        CodeJoinAnswer, AccountJoinAnswer, MachineInviteCreate, MachineJoinInvite, LanLease,
+        TailnetPeersList, IdentityRead, IdentitySet, PoolPrimarySet, FleetUpdateCheck,
+        FleetUpdateApply, OpencodexSync, ImportFromDev, ImportGoat1Threads, ListCodexThreads,
+        ImportCodexThreads, DismissDevImportOffer,
+    ],
+    16 => [
+        LinkThreadPullRequest, UnlinkThreadPullRequest, WatchThreadPullRequest,
+        SetClientPresence,
+    ],
 }

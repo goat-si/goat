@@ -1,7 +1,4 @@
-// The Pool's failover notice in the Bot home's main bot chat (W2-Pool Step 3, host_status.poolBrain.failover): the primary
-// computer is asleep or offline, and another desktop answers for the main bot meanwhile (or none can). Dismiss hides
-// this failover here and in the tray; the next failover (a new brain lease) shows again. Nothing is drawn with the Pool
-// off or while no failover is on.
+// Dismissal covers both chat and tray until the next brain lease.
 import type { PoolFailoverNotice } from "@goat2/contracts-rs";
 import { useClient } from "../host/HostProvider.tsx";
 import { useFleetFeed } from "../fleet/useFleetFeed.ts";
@@ -51,7 +48,6 @@ function HostPoolFailoverBannerBody({ notice }: { readonly notice: PoolFailoverN
   return <PoolFailoverBanner notice={notice} nameOf={(nodeId) => poolMachineName(poolMachinesFromFleet(feed.snapshot), nodeId)} onDismiss={dismissFailover} />;
 }
 
-/** The banner on the live host: only while host_status.poolBrain carries a failover not yet dismissed. */
 export function HostPoolFailoverBanner() {
   const notice = useVisibleFailover(usePoolBrain(useClient()));
   return notice ? <HostPoolFailoverBannerBody notice={notice} /> : null;

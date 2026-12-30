@@ -11,21 +11,12 @@ use std::time::Duration;
 
 use serde_json::json;
 
-use crate::cache::{CacheReadClass, default_conversation_cache_config};
-use crate::cache_shell_ffi::{FfiShellCardCountFilter, default_cache_shell_config};
-use crate::native_client_ffi::{
-    FfiNativeClientConfig, NativeClientHandle, default_native_client_config,
-};
+use crate::cache::CacheReadClass;
+use crate::cache_shell_ffi::FfiShellCardCountFilter;
+use crate::native_client_ffi::default_native_client_config;
 use crate::thread_session_ffi::FfiClientSurface;
 
-fn test_handle(dir: &tempfile::TempDir) -> Arc<NativeClientHandle> {
-    let conv = dir.path().join("conversations.sqlite");
-    let mut cfg: FfiNativeClientConfig =
-        default_native_client_config(conv.to_string_lossy().into_owned());
-    cfg.conversation_cache = default_conversation_cache_config();
-    cfg.shell_cache = default_cache_shell_config();
-    NativeClientHandle::new(cfg).expect("new handle")
-}
+use super::tests::{stored_cards, test_handle};
 
 #[test]
 fn r17b_sync_environment_cards_handles_10000_cards_and_prunes_stale_without_truncation() {
@@ -145,49 +136,16 @@ fn r17b_sync_environment_cards_handles_10000_cards_and_prunes_stale_without_trun
         "all 10,000 cards must persist in v3 shell_store without 2,000-card truncation (summary={summary:?})"
     );
     assert_eq!(
-        handle
-            .conversation_cache()
-            .get_shell_cards(
-                conv_gen,
-                CacheReadClass::Required,
-                vec![crate::shell_store_ffi::FfiCacheShellCardKey {
-                    machine_id: "env-hub".into(),
-                    thread_id: "thr-fleet-00000".into(),
-                }],
-            )
-            .expect("get oldest")
-            .len(),
+        stored_cards(&handle, conv_gen, "env-hub", "thr-fleet-00000").len(),
         1,
         "oldest of the 10,000 cards must not be truncated"
     );
     assert!(
-        handle
-            .conversation_cache()
-            .get_shell_cards(
-                conv_gen,
-                CacheReadClass::Required,
-                vec![crate::shell_store_ffi::FfiCacheShellCardKey {
-                    machine_id: "env-hub".into(),
-                    thread_id: "thr-stale-000".into(),
-                }],
-            )
-            .expect("get stale")
-            .is_empty(),
+        stored_cards(&handle, conv_gen, "env-hub", "thr-stale-000").is_empty(),
         "stale card absent from the 10,000-card sync must be pruned"
     );
     assert_eq!(
-        handle
-            .conversation_cache()
-            .get_shell_cards(
-                conv_gen,
-                CacheReadClass::Required,
-                vec![crate::shell_store_ffi::FfiCacheShellCardKey {
-                    machine_id: "env-other".into(),
-                    thread_id: "thr-other-1".into(),
-                }],
-            )
-            .expect("get other env")
-            .len(),
+        stored_cards(&handle, conv_gen, "env-other", "thr-other-1").len(),
         1,
         "other environment cards must remain untouched"
     );
@@ -766,17 +724,7 @@ fn r17b_r1_sync_dedups_duplicate_ids_keeping_newest_and_rejects_mismatched_env()
 
     let _ = handle.shell_cards_summary().expect("drain");
     let conv_gen = handle.conversation_cache().generation();
-    let stored = handle
-        .conversation_cache()
-        .get_shell_cards(
-            conv_gen,
-            CacheReadClass::Required,
-            vec![crate::shell_store_ffi::FfiCacheShellCardKey {
-                machine_id: "env-dup".into(),
-                thread_id: "thr-dup".into(),
-            }],
-        )
-        .expect("get dup")
+    let stored = stored_cards(&handle, conv_gen, "env-dup", "thr-dup")
         .into_iter()
         .next()
         .expect("dup present");

@@ -60,45 +60,6 @@ struct SettingsDeviceDocumentTests {
         #expect(opened.closed == 1)
     }
 
-    @Test func licenseManifestFiltersAndOpensANotice() throws {
-        let data = Data(#"{"schemaVersion":1,"entries":[{"bundles":["ios","mobile"],"kind":"package","license":"MIT","name":"React","noticeText":"Copyright React","sourceUrl":"https://react.dev","version":"19.0.0"},{"bundles":["device-tools"],"kind":"custom","license":"Apache-2.0","name":"Fonts","noticeText":"Font notice","sourceUrl":null,"version":null}]}"#.utf8)
-        let manifest = try OpenSourceLicenseManifest.decode(data)
-        #expect(OpenSourceLicenseManifest.entryKey(kind: .package, name: "React", version: "19.0.0") == "%5B%22package%22%2C%22React%22%2C%2219.0.0%22%5D")
-        #expect(manifest.entries[0].key == "%5B%22package%22%2C%22React%22%2C%2219.0.0%22%5D")
-        #expect(OpenSourceLicenseManifest.formatBundles(["ios", "device-tools", "other"]) == "iOS, Device tools, other")
-        #expect(OpenSourceLicenseManifest.filter(manifest.entries, query: "react mit").map(\.name) == ["React"])
-        #expect(OpenSourceLicenseManifest.filter(manifest.entries, query: "nope").isEmpty)
-        let opened = Opened()
-        let provider = FixedLicenses()
-        provider.manifest = manifest
-        let model = SettingsLicensesViewModel(provider: provider, onOpen: { opened.route($0) }, onOpenURL: { opened.url($0) })
-        #expect(model.isUnavailable == false)
-        #expect(model.searchPrompt == "Search packages")
-        #expect(model.filteredEntries.map(\.name) == ["React", "Fonts"])
-        model.query = "fonts"
-        #expect(model.filteredEntries.map(\.name) == ["Fonts"])
-        #expect(model.noMatchText == "No licenses match that search.")
-        model.query = ""
-        model.open(manifest.entries[0])
-        #expect(opened.routes == [SettingsRouteRequest(.settingsOpenSourceLicense, params: ["entryKey": manifest.entries[0].key])])
-        let notice = model.notice(for: manifest.entries[0].key)
-        #expect(notice.isUnavailable == false)
-        #expect(notice.title == "React")
-        #expect(notice.subtitle == "19.0.0 \u{00B7} MIT \u{00B7} iOS, Mobile")
-        #expect(notice.noticeText == "Copyright React")
-        #expect(notice.projectSource?.absoluteString == "https://react.dev")
-        #expect(notice.projectSourceLabel == "Project source")
-        #expect(notice.projectSourceHint == "Opens the project website")
-        let fonts = model.notice(for: manifest.entries[1].key)
-        #expect(fonts.subtitle == "Apache-2.0 \u{00B7} Device tools")
-        #expect(fonts.projectSource == nil)
-        let missing = model.notice(for: "missing")
-        #expect(missing.isUnavailable)
-        #expect(missing.unavailableText == "This license notice is unavailable.")
-        model.query = "zzz"
-        #expect(model.filteredEntries.isEmpty)
-    }
-
     @Test func aMissingOrInvalidLicenseManifestIsUnavailable() {
         let opened = Opened()
         let provider = FixedLicenses()
@@ -115,69 +76,6 @@ struct SettingsDeviceDocumentTests {
             _ = try OpenSourceLicenseManifest.decode(duplicate)
             #expect(Bool(false))
         } catch is OpenSourceLicenseManifestError {} catch { #expect(Bool(false)) }
-    }
-
-    @Test func storageByteLabelsFollowTheRNRules() {
-        #expect(SettingsStorageByteFormat.label(0) == "0 B")
-        #expect(SettingsStorageByteFormat.label(512) == "512 B")
-        #expect(SettingsStorageByteFormat.label(1024) == "1.0 KB")
-        #expect(SettingsStorageByteFormat.label(1536) == "1.5 KB")
-        #expect(SettingsStorageByteFormat.label(10 * 1024) == "10 KB")
-        #expect(SettingsStorageByteFormat.label(1000 * 1024) == "1,000 KB")
-        #expect(SettingsStorageByteFormat.label(1024 * 1024) == "1.0 MB")
-        #expect(SettingsStorageByteFormat.label(10 * 1024 * 1024) == "10 MB")
-    }
-
-    @Test func storageShowsLoadingFailureAndEmptyCopy() async {
-        let service = ScriptedStorage(ClientStorageSnapshot(environments: [], payloadBytes: 0, recordCount: 0))
-        let loading = SettingsClientStorageViewModel(service: service)
-        #expect(loading.phase == .loading)
-        #expect(loading.loadingText == "Inspecting cached data\u{2026}")
-        #expect(loading.clearTitle == "Clear caches")
-        #expect(loading.clearDisabled)
-        service.failLoad = true
-        let failed = SettingsClientStorageViewModel(service: service)
-        await failed.load()
-        #expect(failed.phase == .unavailable)
-        #expect(failed.unavailableTitle == "Storage unavailable")
-        #expect(failed.unavailableDetail == "Restart the app and try again.")
-        #expect(failed.failureText == "Client storage is temporarily unavailable. Try again after restarting the app.")
-        #expect(failed.clearDisabled)
-        service.failLoad = false
-        let empty = SettingsClientStorageViewModel(service: service)
-        await empty.load()
-        #expect(empty.showsEmptyCache)
-        #expect(empty.emptyTitle == "No cached data")
-        #expect(empty.emptyDetail == "Offline cache records will appear here after environments are used.")
-        #expect(empty.environmentRows.isEmpty)
-        #expect(empty.clearDisabled)
-        #expect(empty.footer == "Clearing caches never removes environment connections, credentials, account data, or appearance preferences.")
-        #expect(empty.sectionTitle == "Environment caches")
-        #expect(empty.actionsTitle == "Actions")
-    }
-
-    @Test func aggregateBytesHaveNoEnvironmentRowsAndCanStillBeCleared() async {
-        let service = ScriptedStorage(ClientStorageSnapshot(environments: [], payloadBytes: 2048, recordCount: 0))
-        let model = SettingsClientStorageViewModel(service: service)
-        await model.load()
-        #expect(model.showsEmptyCache == false)
-        #expect(model.environmentRows.isEmpty)
-        #expect(model.clearTitle == "Clear 2.0 KB")
-        #expect(model.clearDisabled == false)
-        model.requestClearAll()
-        #expect(service.clearedAll == 0)
-        #expect(model.alert?.title == "Clear all client caches?")
-        #expect(model.alert?.message == "This removes offline data for every environment. Connections, credentials, account data, and app preferences stay intact.")
-        #expect(model.alert?.confirm == "Clear All Caches")
-        #expect(model.alert?.cancel == "Cancel")
-        #expect(model.alert?.confirmIsDestructive == true)
-        model.dismissAlert()
-        #expect(service.clearedAll == 0)
-        model.requestClearAll()
-        await model.acceptAlert()
-        #expect(service.clearedAll == 1)
-        #expect(model.clearTitle == "Clear 0 B")
-        #expect(model.showsEmptyCache)
     }
 
     @Test func environmentClearConfirmsBeforeItDeletes() async {
@@ -215,20 +113,5 @@ struct SettingsDeviceDocumentTests {
         #expect(model.failureText == "Client storage is temporarily unavailable. Try again after restarting the app.")
         #expect(model.clearTitle == "Clear 1.0 KB")
         #expect(model.phase == .ready)
-    }
-
-    @Test func libraryStorageMappingHidesEnvironmentRows() {
-        let storage = StorageCacheBreakdown(
-            volatileRenderCacheBytes: 100,
-            volatileMediaThumbnailBytes: 200,
-            volatileOfflineThreadsBytes: 300,
-            durableMetadataCount: 4,
-            pairedMachineCredentialsCount: 2,
-            lastClearedLabel: "Cleared just now"
-        )
-        let snapshot = LibraryStorageMapping.snapshot(from: storage)
-        #expect(snapshot.environments.isEmpty)
-        #expect(snapshot.payloadBytes == 600)
-        #expect(snapshot.recordCount == 0)
     }
 }

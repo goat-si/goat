@@ -3,17 +3,15 @@ use std::{
     io::{BufRead, BufReader, Write},
     process::{Child, ChildStdin},
     sync::mpsc::{self, Receiver},
-    thread,
     time::{SystemTime, UNIX_EPOCH},
 };
 use std::{
     process::{Command, Stdio},
+    thread,
     time::{Duration, Instant},
 };
 
-#[cfg(unix)]
-use goat2_screen_cell::CpuTimestamp;
-use goat2_screen_cell::{STACK_BYTES, ScreenCell, Status};
+use goat2_screen_cell::{CpuTimestamp, STACK_BYTES, ScreenCell, Status};
 use rquickjs::{Context, Runtime};
 use serde_json::{Value, json};
 
@@ -448,10 +446,9 @@ fn cli_selftest_exits_zero_and_reports_all_hardening_checks() {
     );
 }
 
-#[cfg(unix)]
 #[test]
 fn cpu_slice_clock_measures_thread_cpu_time_not_sleep_time() {
-    let before_sleep = CpuTimestamp::now().expect("CLOCK_THREAD_CPUTIME_ID available on Unix");
+    let before_sleep = CpuTimestamp::now().expect("thread CPU clock");
     thread::sleep(Duration::from_millis(80));
     let after_sleep = CpuTimestamp::now().unwrap();
     let sleep_cpu = after_sleep.saturating_duration_since(before_sleep);

@@ -88,9 +88,26 @@ pub(super) async fn pump_stream<R: tokio::io::AsyncRead + Unpin>(
             Ok(0) | Err(_) => break,
             Ok(n) => {
                 pending.extend_from_slice(&chunk[..n]);
-                while let Some(nl) = pending.iter().position(|&b| b == b'\n') {
-                    let segment: Vec<u8> = pending.drain(..=nl).collect();
-                    flush_redacted_segment(&segment, &entry, &spool, &monitor_tx, &matcher).await;
+                let mut cursor = 0usize;
+                while let Some(rel) = pending[cursor..].iter().position(|&b| b == b'\n') {
+                    let line_end = cursor + rel + 1;
+                    flush_redacted_segment(
+                        &pending[cursor..line_end],
+                        &entry,
+                        &spool,
+                        &monitor_tx,
+                        &matcher,
+                    )
+                    .await;
+                    cursor = line_end;
+                }
+                if cursor == pending.len() {
+                    pending.clear();
+                    if pending.capacity() > 32 * 1024 {
+                        pending.shrink_to(8192);
+                    }
+                } else if cursor > 0 {
+                    pending.drain(..cursor);
                 }
                 if pending.len() >= MAX_LINE_BUFFER_BYTES {
                     // Redact the full buffered window BEFORE splitting so a secret straddling the
@@ -262,8 +279,13 @@ pub(super) async fn supervise_process(args: SuperviseArgs) {
 
     end_output(stdout_task).await;
     end_output(stderr_task).await;
-    if let Some(t) = monitor_handle {
-        let _ = tokio::time::timeout(Duration::from_secs(2), t).await;
+    if let Some(mut t) = monitor_handle
+        && tokio::time::timeout(Duration::from_secs(2), &mut t)
+            .await
+            .is_err()
+    {
+        t.abort();
+        let _ = t.await;
     }
 
     lock_or_recover(&entry.stop_tx).take();

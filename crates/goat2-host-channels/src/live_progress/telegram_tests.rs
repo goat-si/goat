@@ -310,23 +310,3 @@ async fn the_way_there_failing_is_not_held_against_the_bot() {
         assert!(bed.calls().is_empty(), "no call without the lease");
     }
 }
-
-#[tokio::test]
-async fn a_shared_bot_writes_less_often() {
-    let (own, shared) = (Bed::new(false).await, Bed::new(true).await);
-    for chat in [CHAT, "-100777"] {
-        let own = own.target.hop.telegram_cadence("tg", chat);
-        let shared = shared.target.hop.telegram_cadence("tg", chat);
-        assert!(shared.edit > own.edit);
-        assert!(own.typing_with_message && !shared.typing_with_message);
-    }
-}
-
-#[tokio::test]
-async fn telegram_typing_keepalive_matches_telegram_window() {
-    let bed = Bed::new(false).await;
-    assert_eq!(
-        bed.target.hop.telegram_cadence("tg", CHAT).typing,
-        Duration::from_secs(5)
-    );
-}

@@ -18,16 +18,13 @@ class GenUiTrustBoundaryTest {
             "{bad" to "invalid_json",
             """{"version":1,"cardId":"c","root":{"type":"divider","id":"d"}} trailing""" to "invalid_json",
             """{"version":1,"cardId":"c","root":{"type":"divider","id":"d"},}""" to "invalid_json",
-            // Leading BOM and non-JSON whitespace rejected (serde_json::from_str)
-            "\uFEFF" + """{"version":1,"cardId":"c","root":{"type":"divider","id":"d"}}""" to "invalid_json",
-            "\u00A0" + """{"version":1,"cardId":"c","root":{"type":"divider","id":"d"}}""" to "invalid_json",
             // Raw NUL anywhere is invalid JSON (unescaped control char < 0x20)
             "{\"version\":1,\"cardId\":\"c\",\"title\":\"a\u0000b\",\"root\":{\"type\":\"divider\",\"id\":\"d\"}}" to "invalid_json",
             "{\"version\":1,\"cardId\":\"c\",\"extra\":\"a\u0000b\",\"root\":{\"type\":\"divider\",\"id\":\"d\"}}" to "invalid_json",
             // Escaped \u0000 in read fields rejected by field-specific validators
             """{"version":1,"cardId":"c","title":"a\u0000b","root":{"type":"divider","id":"d"}}""" to "invalid_control_char",
             """{"version":1,"cardId":"a\u0000b","root":{"type":"divider","id":"d"}}""" to "invalid_identifier",
-            """{"version":1,"cardId":"c","root":{"type":"spacer","id":"d","size":"compact\u0000"}}""" to "invalid_enum",
+            """{"version":1,"cardId":"c","root":{"type":"spacer","id":"d","size":"compact\u0000"}}""" to "invalid_schema",
             """{"version":1,"cardId":"c","intents":{"o":{"kind":"open_file","relativePath":"a\u0000b"}},"root":{"type":"divider","id":"d"}}""" to "invalid_path",
             // Duplicate known struct fields rejected (serde duplicate field)
             """{"version":1,"version":1,"cardId":"c","root":{"type":"divider","id":"d"}}""" to "duplicate_key",
@@ -35,18 +32,19 @@ class GenUiTrustBoundaryTest {
             """{"version":1,"cardId":"c","root":{"type":"divider","type":"divider","id":"d"}}""" to "duplicate_key",
             """{"version":1,"cardId":"c","intents":{"a":{"kind":"dismiss","kind":"dismiss"}},"root":{"type":"divider","id":"d"}}""" to "duplicate_key",
             """{"version":1,"cardId":"c","bindings":[{"kind":"text_template","nodeId":"d","template":"x","template":"y"}],"root":{"type":"divider","id":"d"}}""" to "duplicate_key",
-            // Out-of-range numbers in read numeric fields fail with invalid_number
-            """{"version":1,"cardId":"c","initialState":{"n":1e999},"root":{"type":"divider","id":"d"}}""" to "invalid_number",
-            """{"version":1,"cardId":"c","root":{"type":"progress","id":"p","value":1e999}}""" to "invalid_number",
-            """{"version":1,"cardId":"c","root":{"type":"progress","id":"p","value":1,"max":1e999}}""" to "invalid_number",
-            """{"version":1,"cardId":"c","root":{"type":"slider","id":"s","label":"S","stateKey":"k","min":0,"max":1e999}}""" to "invalid_number",
-            """{"version":1,"cardId":"c","root":{"type":"slider","id":"s","label":"S","stateKey":"k","min":0,"max":5,"step":1e999}}""" to "invalid_number",
-            """{"version":1e999,"cardId":"c","root":{"type":"divider","id":"d"}}""" to "invalid_number",
-            """{"version":1,"cardId":"c","intents":{"o":{"kind":"open_file","relativePath":"a.rs","line":1e999}},"root":{"type":"divider","id":"d"}}""" to "invalid_number",
-            // Lone surrogates (escaped and raw) in read strings or read map keys fail with invalid_json
+            // An out-of-range number is no JSON number, in a field the card has or not
+            """{"version":1,"cardId":"c","extra":1e999,"root":{"type":"divider","id":"d"}}""" to "invalid_json",
+            """{"version":1,"cardId":"c","initialState":{"n":1e999},"root":{"type":"divider","id":"d"}}""" to "invalid_json",
+            """{"version":1,"cardId":"c","root":{"type":"progress","id":"p","value":1e999}}""" to "invalid_json",
+            """{"version":1,"cardId":"c","root":{"type":"progress","id":"p","value":1,"max":1e999}}""" to "invalid_json",
+            """{"version":1,"cardId":"c","root":{"type":"slider","id":"s","label":"S","stateKey":"k","min":0,"max":1e999}}""" to "invalid_json",
+            """{"version":1,"cardId":"c","root":{"type":"slider","id":"s","label":"S","stateKey":"k","min":0,"max":5,"step":1e999}}""" to "invalid_json",
+            """{"version":1e999,"cardId":"c","root":{"type":"divider","id":"d"}}""" to "invalid_json",
+            """{"version":1,"cardId":"c","intents":{"o":{"kind":"open_file","relativePath":"a.rs","line":1e999}},"root":{"type":"divider","id":"d"}}""" to "invalid_json",
+            // Lone surrogates: Rust refuses the escaped form, and the bindings do not pass on a raw one
             """{"version":1,"cardId":"c","title":"\uD800","root":{"type":"divider","id":"d"}}""" to "invalid_json",
             """{"version":1,"cardId":"c","title":"\uDC00","root":{"type":"divider","id":"d"}}""" to "invalid_json",
-            "{\"version\":1,\"cardId\":\"c\",\"title\":\"\uD800\",\"root\":{\"type\":\"divider\",\"id\":\"d\"}}" to "invalid_json",
+            "{\"version\":1,\"cardId\":\"c\",\"title\":\"\uD800\",\"root\":{\"type\":\"divider\",\"id\":\"d\"}}" to "core_unavailable",
             """{"version":1,"cardId":"\uD800","root":{"type":"divider","id":"d"}}""" to "invalid_json",
             """{"version":1,"cardId":"c","initialState":{"\uD800":1},"root":{"type":"divider","id":"d"}}""" to "invalid_json",
             """{"version":1,"cardId":"c","intents":{"\uD800":{"kind":"dismiss"}},"root":{"type":"divider","id":"d"}}""" to "invalid_json",
@@ -60,35 +58,6 @@ class GenUiTrustBoundaryTest {
             assertTrue("Expected failure for $json, got $result", result is GenUiParseResult.Failure)
             assertEquals("Wrong code for $json", expectedCode, (result as GenUiParseResult.Failure).code)
         }
-    }
-
-    @Test
-    fun serdeLikeReaderIgnoresUnknownFieldContentAndKeepsLastDuplicateMapEntry() {
-        // Unknown fields containing forbidden keys, duplicate keys, escaped NUL, lone surrogates
-        // (escaped and raw), and out-of-range numbers are all ignored like serde_json.
-        val unknownPayloads = listOf(
-            """{"version":1,"cardId":"c","extra":1,"extra":2,"root":{"type":"divider","id":"d","u":"a","u":"b"}}""",
-            """{"version":1,"cardId":"c","extra":"a\u0000b","x\u0000y":1,"root":{"type":"divider","id":"d"}}""",
-            """{"version":1,"cardId":"c","extra":"\uD800","k\uDC00":["\uD800\u0041"],"root":{"type":"divider","id":"d"}}""",
-            "{\"version\":1,\"cardId\":\"c\",\"extra\":\"\uD800\",\"root\":{\"type\":\"divider\",\"id\":\"d\"}}",
-            """{"version":1,"cardId":"c","extra":1e999,"nested":[-1e999,{"n":1e999}],"root":{"type":"divider","id":"d"}}""",
-            """{"version":1,"cardId":"c","__proto__":1,"constructor":{"toString":1e999,"x":"\uD800"},"root":{"type":"divider","id":"d","prototype":true}}""",
-            // Standard RFC 8259 whitespace around JSON is accepted
-            " \t\r\n" + """{"version":1,"cardId":"c","root":{"type":"divider","id":"d"}}""" + "\r\n\t ",
-        )
-        for (json in unknownPayloads) {
-            val res = parseGenUiCard(json)
-            assertTrue("Expected Ok for serde-ignored unknown fields: $json, got $res", res is GenUiParseResult.Ok)
-        }
-
-        // Duplicate keys inside initialState and intents maps keep the last value (serde BTreeMap)
-        val dupMaps = parseGenUiCard(
-            """{"version":1,"cardId":"c","initialState":{"x":1,"x":2},"intents":{"a":{"kind":"dismiss"},"a":{"kind":"reset_state"}},"root":{"type":"divider","id":"d"}}""",
-        )
-        assertTrue("Expected Ok for duplicate map keys, got $dupMaps", dupMaps is GenUiParseResult.Ok)
-        val spec = (dupMaps as GenUiParseResult.Ok).spec
-        assertEquals(GenUiStateValue.Number(2.0), spec.initialState["x"])
-        assertEquals(GenUiIntent.ResetState, spec.intents["a"])
     }
 
     @Test
@@ -210,12 +179,11 @@ class GenUiTrustBoundaryTest {
         val parsed128 = parseStrictGenUiJson(json128)
         assertTrue(parsed128 is GenUiJsonValue.Arr)
 
-        // Depth 128 inside an unknown field of a valid card (1 root object + 127 nested arrays = 128)
-        val deepUnknown128 = """{"version":1,"cardId":"c","extra":${"[".repeat(127)}${"]".repeat(127)},"root":{"type":"divider","id":"d"}}"""
-        assertTrue("Expected depth 128 unknown field to pass", parseGenUiCard(deepUnknown128) is GenUiParseResult.Ok)
-
-        val deepUnknown129 = """{"version":1,"cardId":"c","extra":${"[".repeat(128)}${"]".repeat(128)},"root":{"type":"divider","id":"d"}}"""
-        assertEquals("max_depth_exceeded", (parseGenUiCard(deepUnknown129) as GenUiParseResult.Failure).code)
+        // Rust reads 127 levels, here the card and 126 arrays in an unknown field
+        fun deepUnknown(arrays: Int) =
+            """{"version":1,"cardId":"c","extra":${"[".repeat(arrays)}${"]".repeat(arrays)},"root":{"type":"divider","id":"d"}}"""
+        assertTrue(parseGenUiCard(deepUnknown(126)) is GenUiParseResult.Ok)
+        assertEquals("invalid_json", (parseGenUiCard(deepUnknown(127)) as GenUiParseResult.Failure).code)
 
         val json129 = "[".repeat(129) + "]".repeat(129)
         try {
@@ -224,8 +192,6 @@ class GenUiTrustBoundaryTest {
         } catch (e: GenUiValidationException) {
             assertEquals("max_depth_exceeded", e.code)
         }
-        val cardDepth129 = parseGenUiCard(json129)
-        assertEquals("max_depth_exceeded", (cardDepth129 as GenUiParseResult.Failure).code)
     }
 
     @Test

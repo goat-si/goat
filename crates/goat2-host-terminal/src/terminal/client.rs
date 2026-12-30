@@ -384,14 +384,33 @@ impl HcClient {
             server_version,
             version_status,
         });
+        let writer_handle: Arc<Mutex<Option<AbortHandle>>> = Arc::new(Mutex::new(None));
         let reader_inner = inner.clone();
+        let reader_writer_handle = writer_handle.clone();
         let reader = tokio::spawn(async move {
             while let Ok(Some(f)) = frame::read_frame(&mut reader).await {
                 dispatch(&reader_inner, f);
             }
             shut(&reader_inner);
+            if let Some(writer) = reader_writer_handle
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take()
+            {
+                writer.abort();
+            }
         });
         let writer = spawn_writer(write, out_rx, Some((inner.clone(), reader.abort_handle())));
+        {
+            let mut slot = writer_handle
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if inner.closed.load(Ordering::Acquire) {
+                writer.abort();
+            } else {
+                *slot = Some(writer.abort_handle());
+            }
+        }
         let tasks = Arc::new(Tasks {
             reader: reader.abort_handle(),
             writer: writer.abort_handle(),

@@ -4,13 +4,11 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.core.models.NewTaskBranch
 import si.goat.mobile.core.models.NewTaskCatalog
 import si.goat.mobile.core.models.NewTaskConnectionPhase
 import si.goat.mobile.core.models.NewTaskEnvironment
 import si.goat.mobile.core.models.NewTaskProject
 import si.goat.mobile.core.models.NewTaskProjectRef
-import si.goat.mobile.core.models.NewTaskWorkspaceMode
 import si.goat.mobile.core.models.ThreadSummary
 import si.goat.mobile.features.threads.newtask.LinkedPrompt
 import si.goat.mobile.features.threads.newtask.NewThreadLink
@@ -18,39 +16,20 @@ import si.goat.mobile.features.threads.newtask.PromptLinkRepository
 import si.goat.mobile.features.threads.newtask.PromptLinkResolution
 import si.goat.mobile.features.threads.newtask.PromptLinkResult
 import si.goat.mobile.features.threads.newtask.buildProjectPickerRows
-import si.goat.mobile.features.threads.newtask.deriveProjectEmptyState
 import si.goat.mobile.features.threads.newtask.displayWorkspacePath
-import si.goat.mobile.features.threads.newtask.effectiveNewTaskBranch
-import si.goat.mobile.features.threads.newtask.filterNewTaskBranches
-import si.goat.mobile.features.threads.newtask.filterProjectPickerRows
 import si.goat.mobile.features.threads.newtask.managedWorktreeSourceFolder
-import si.goat.mobile.features.threads.newtask.newTaskBranchBadge
-import si.goat.mobile.features.threads.newtask.newTaskBranchLabel
-import si.goat.mobile.features.threads.newtask.newTaskWorkspaceLabel
 import si.goat.mobile.features.threads.newtask.noProjectStartLocation
 import si.goat.mobile.features.threads.newtask.parseNewThreadLink
 import si.goat.mobile.features.threads.newtask.promptLinkNotice
 import si.goat.mobile.features.threads.newtask.resolvePromptLink
 import si.goat.mobile.features.threads.newtask.sanitizeLinkedPrompt
-import si.goat.mobile.features.threads.newtask.shouldCheckoutNewTaskBranch
 
-/** RN new-task-project-picker.ts, promptLinks.ts and new-task-context-presentation.ts. */
+/** Project rows of managed worktrees, notices about linked prompts, and safe parsing and resolving of new thread links. */
 class NewTaskPickerAndLinkTest {
     private val labels = mapOf("mac" to "Mac", "linux" to "Linux")
 
     private fun project(env: String, id: String, root: String, repo: String? = null, scope: String = "$env:$id") =
         NewTaskProject(env, id, id, root, scopeKey = scope, repositoryKey = repo)
-
-    @Test
-    fun theSameFolderNameOnTwoMachinesIsOneRowNamingBothMachines() {
-        val rows = buildProjectPickerRows(
-            listOf(listOf(project("mac", "goat", "/Users/a/goat")), listOf(project("linux", "goat", "/home/b/goat"))),
-            labels,
-        ) { "linux" }
-        assertEquals(1, rows.size)
-        assertEquals("Linux, Mac", rows.single().subtitle)
-        assertEquals(2, rows.single().projects.size)
-    }
 
     @Test
     fun oneMachineRowsShowTheMachineAndTheHomeRelativeFolder() {
@@ -72,27 +51,6 @@ class NewTaskPickerAndLinkTest {
         assertEquals(listOf("goat"), rows.map { it.title })
         assertEquals("goat", managedWorktreeSourceFolder("/Users/a/.goat2/worktrees/goat/fix-relay"))
         assertNull(managedWorktreeSourceFolder("/Users/a/worktrees/goat/fix-relay"))
-    }
-
-    @Test
-    fun twoFoldersOfOneNameOnOneMachineStaySeparateAndKnownRepositoriesNeverMerge() {
-        val rows = buildProjectPickerRows(
-            listOf(
-                listOf(project("mac", "a", "/Users/a/one/app")),
-                listOf(project("mac", "b", "/Users/a/two/app")),
-                listOf(project("mac", "c", "/Users/a/app", repo = "github.com/x/app")),
-            ),
-            labels,
-        )
-        assertEquals(3, rows.size)
-    }
-
-    @Test
-    fun searchMatchesNameFolderOrMachine() {
-        val rows = buildProjectPickerRows(listOf(listOf(project("mac", "docs", "/Users/a/site")), listOf(project("linux", "pen", "/srv/pen"))), labels)
-        assertEquals(listOf("docs"), filterProjectPickerRows(rows, "SITE").map { it.title })
-        assertEquals(listOf("pen"), filterProjectPickerRows(rows, "linux").map { it.title })
-        assertEquals(rows, filterProjectPickerRows(rows, "  "))
     }
 
     @Test
@@ -171,40 +129,5 @@ class NewTaskPickerAndLinkTest {
         assertEquals(noProjectStartLocation("linux"), draft.project)
         assertEquals(PromptLinkResolution.NoProjectUnavailable, resolvePromptLink(mapOf("prompt" to "Hi"), NewTaskCatalog.NotAttached, threads))
         assertTrue(resolvePromptLink(mapOf("prompt" to ""), linkCatalog, threads) is PromptLinkResolution.Refused)
-    }
-
-    @Test
-    fun workspaceAndBranchLabelsFollowTheMode() {
-        assertEquals("Local", newTaskWorkspaceLabel(NewTaskWorkspaceMode.LOCAL, null))
-        assertEquals("Worktree", newTaskWorkspaceLabel(NewTaskWorkspaceMode.LOCAL, "/wt"))
-        assertEquals("New worktree", newTaskWorkspaceLabel(NewTaskWorkspaceMode.WORKTREE, "/wt"))
-        assertEquals("main", newTaskBranchLabel("main", true, NewTaskWorkspaceMode.LOCAL))
-        assertEquals("From main (remote)", newTaskBranchLabel("main", true, NewTaskWorkspaceMode.WORKTREE))
-        assertEquals("From main", newTaskBranchLabel("main", false, NewTaskWorkspaceMode.WORKTREE))
-        assertEquals("Choose branch", newTaskBranchLabel(null, false, NewTaskWorkspaceMode.LOCAL))
-    }
-
-    @Test
-    fun theDefaultBranchFollowsTheModeAndBadgesNameTheKind() {
-        val branches = listOf(NewTaskBranch("dev", current = true), NewTaskBranch("main", isDefault = true), NewTaskBranch("origin/x", isRemote = true))
-        assertEquals("dev", effectiveNewTaskBranch(null, NewTaskWorkspaceMode.LOCAL, branches))
-        assertEquals("main", effectiveNewTaskBranch(null, NewTaskWorkspaceMode.WORKTREE, branches))
-        assertEquals("x", effectiveNewTaskBranch("x", NewTaskWorkspaceMode.WORKTREE, branches))
-        assertEquals(listOf("CURRENT", "DEFAULT", "REMOTE"), branches.map { newTaskBranchBadge(it, "/p") })
-        assertEquals("WORKTREE", newTaskBranchBadge(NewTaskBranch("w", worktreePath = "/wt"), "/p"))
-        assertEquals(listOf("origin/x"), filterNewTaskBranches(branches, " ORIGIN ").map { it.name })
-        assertTrue(shouldCheckoutNewTaskBranch(branches[1], NewTaskWorkspaceMode.LOCAL))
-        assertEquals(false, shouldCheckoutNewTaskBranch(branches[1], NewTaskWorkspaceMode.WORKTREE))
-    }
-
-    @Test
-    fun theChooserExplainsWhyItHasNoProjects() {
-        assertEquals("Connect your computer", deriveProjectEmptyState(NewTaskCatalog.NotAttached).title)
-        assertEquals("Loading environments", deriveProjectEmptyState(NewTaskCatalog(attached = true, isLoadingConnections = true)).title)
-        val offline = NewTaskCatalog(attached = true, hasConnections = true, environments = listOf(NewTaskEnvironment("m", "M", NewTaskConnectionPhase.OFFLINE)))
-        assertEquals("Environment unavailable", deriveProjectEmptyState(offline).title)
-        val connecting = offline.copy(environments = listOf(NewTaskEnvironment("m", "M", NewTaskConnectionPhase.CONNECTING)))
-        assertEquals("Connecting to environment", deriveProjectEmptyState(connecting).title)
-        assertEquals("No projects found", deriveProjectEmptyState(offline.copy(hasLoadedProjects = true)).title)
     }
 }

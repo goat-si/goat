@@ -9,6 +9,7 @@
 //! - `channel.list`, `channel.status`
 //! - `control.*` (routed to control_plane.rs)
 
+use crate::mcp::refusal;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -107,11 +108,9 @@ pub(crate) fn precheck_write(
             }
             check_bot_update_runtime_mode(host, caller, decoded.runtime_mode.as_ref())?;
             if decoded.is_empty_patch() {
-                return Err(SurfaceResult::err(
-                    ErrorCode::InvalidRequest,
+                return Err(refusal::invalid(
                     "empty_patch",
                     "bot.update requires at least one field to update.",
-                    false,
                 ));
             }
             if let Some(ref name) = decoded.name
@@ -131,14 +130,12 @@ pub(crate) fn precheck_write(
             }
             let bot_id = BotId::new(decoded.bot_id.trim());
             let Some(target) = host.roster_bot(&bot_id) else {
-                return Err(SurfaceResult::err(
-                    ErrorCode::NotFound,
+                return Err(refusal::not_found(
                     "bot_not_found",
                     format!(
                         "Bot '{}' was not found.",
                         crate::secrets::redact::redact_text(bot_id.as_str())
                     ),
-                    false,
                 ));
             };
             if let Some(ref face) = decoded.face {
@@ -146,11 +143,9 @@ pub(crate) fn precheck_write(
                 if target.role == BotRole::Main
                     && crate::bot::registry::face_for(&target.role, face.clone()) != target.face
                 {
-                    return Err(SurfaceResult::err(
-                        ErrorCode::PermissionDenied,
+                    return Err(refusal::denied(
                         "not_allowed",
                         "The main bot's face cannot be changed.",
-                        false,
                     ));
                 }
             }
@@ -192,11 +187,9 @@ pub(crate) async fn handle_host(
         return Some(personal_vaults_denied());
     }
     if path == "skill.set_enabled" && !caps.personal_skills {
-        return Some(SurfaceResult::err(
-            ErrorCode::PermissionDenied,
+        return Some(refusal::denied(
             "capability_denied",
             "This thread cannot change personal skills.",
-            false,
         ));
     }
     match path {

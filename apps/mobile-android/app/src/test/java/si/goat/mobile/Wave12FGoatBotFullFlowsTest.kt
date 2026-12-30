@@ -1,9 +1,5 @@
 package si.goat.mobile
 
-import java.time.DayOfWeek
-import java.time.ZoneId
-import java.time.ZonedDateTime
-import java.util.Locale
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -15,35 +11,14 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
-import si.goat.mobile.features.bots.chat.GoatBotApprovalCopy
-import si.goat.mobile.features.bots.chat.GoatBotApprovalKind
-import si.goat.mobile.features.bots.chat.GoatBotApprovalOption
 import si.goat.mobile.features.bots.chat.GoatBotApprovalRequest
-import si.goat.mobile.features.bots.chat.GoatBotChatRow
-import si.goat.mobile.features.bots.chat.GoatBotComposerRules
-import si.goat.mobile.features.bots.chat.GoatBotDelivery
 import si.goat.mobile.features.bots.chat.GoatBotEntry
-import si.goat.mobile.features.bots.chat.GoatBotFailureReason
 import si.goat.mobile.features.bots.chat.GoatBotFullService
 import si.goat.mobile.features.bots.chat.GoatBotFullSnapshot
 import si.goat.mobile.features.bots.chat.GoatBotFullViewModel
-import si.goat.mobile.features.bots.chat.GoatBotGroupPosition
-import si.goat.mobile.features.bots.chat.GoatBotProposal
 import si.goat.mobile.features.bots.chat.GoatBotProposalStatus
-import si.goat.mobile.features.bots.chat.GoatBotQuestionCopy
-import si.goat.mobile.features.bots.chat.GoatBotRoutine
-import si.goat.mobile.features.bots.chat.GoatBotRoutineFormat
-import si.goat.mobile.features.bots.chat.GoatBotRoutineSchedule
-import si.goat.mobile.features.bots.chat.GoatBotRunConfirmation
-import si.goat.mobile.features.bots.chat.GoatBotTimeline
-import si.goat.mobile.features.settings.FailClosedM4CBiometricAuthorizer
-import si.goat.mobile.features.settings.M4CBiometricAuthorizer
-import si.goat.mobile.features.settings.M4CBiometricOutcome
 import si.goat.mobile.features.settings.M4CResult
 import si.goat.mobile.features.settings.M4CServiceError
 
@@ -87,62 +62,31 @@ class Wave12FGoatBotFullFlowsTest {
 
 private class FlowService(initial: GoatBotFullSnapshot) : GoatBotFullService {
     var snapshot = initial
-    var proposalCalls = mutableListOf<String>()
+    val proposalCalls = mutableListOf<String>()
     var proposalGates: Map<String, CompletableDeferred<Unit>> = emptyMap()
     var answerCount = 0
     var answerGate: CompletableDeferred<Unit>? = null
     var answerResult: M4CResult<GoatBotFullSnapshot>? = null
-    var sendCount = 0
-    var resetCount = 0
-    var respondCount = 0
-    var readCount = 0
-    var runCount = 0
-    var resolveCount = 0
-    var lastSent: String? = null
-    var lastOptionId: String? = null
-    var lastAnswer: Pair<String, Int>? = null
-    var sendResult: M4CResult<GoatBotFullSnapshot>? = null
     var sendGate: CompletableDeferred<Unit>? = null
-    var respondResult: M4CResult<GoatBotFullSnapshot>? = null
-    var readResult: M4CResult<GoatBotApprovalRequest?>? = null
-    var runResult: M4CResult<GoatBotFullSnapshot>? = null
-    var runGate: CompletableDeferred<Unit>? = null
-    var resolveResult: M4CResult<GoatBotFullSnapshot>? = null
-    var resolveGate: CompletableDeferred<Unit>? = null
-    var toggleResult: M4CResult<GoatBotFullSnapshot>? = null
 
     override suspend fun loadSnapshot() = M4CResult.Success(snapshot)
 
     override suspend fun sendMessage(text: String): M4CResult<GoatBotFullSnapshot> {
-        sendCount += 1
-        lastSent = text
         sendGate?.await()
-        return sendResult ?: M4CResult.Success(snapshot)
-    }
-
-    override suspend fun resetSession(): M4CResult<GoatBotFullSnapshot> {
-        resetCount += 1
         return M4CResult.Success(snapshot)
     }
 
-    override suspend fun readApproval(requestId: String): M4CResult<GoatBotApprovalRequest?> {
-        readCount += 1
-        return readResult ?: M4CResult.Success(null)
-    }
+    override suspend fun resetSession(): M4CResult<GoatBotFullSnapshot> = M4CResult.Success(snapshot)
 
-    override suspend fun respondToApproval(requestId: String, optionId: String): M4CResult<GoatBotFullSnapshot> {
-        respondCount += 1
-        lastOptionId = optionId
-        return respondResult ?: M4CResult.Success(snapshot)
-    }
+    override suspend fun readApproval(requestId: String): M4CResult<GoatBotApprovalRequest?> = M4CResult.Success(null)
+
+    override suspend fun respondToApproval(requestId: String, optionId: String): M4CResult<GoatBotFullSnapshot> =
+        M4CResult.Success(snapshot)
 
     override suspend fun resolveProposal(proposalId: String, accept: Boolean): M4CResult<GoatBotFullSnapshot> {
-        resolveCount += 1
         proposalCalls.add(proposalId)
         proposalGates[proposalId]?.await()
         if (proposalGates.isNotEmpty()) return M4CResult.Success(snapshot.copy(machineName = proposalId))
-        resolveGate?.await()
-        resolveResult?.let { return it }
         snapshot = snapshot.copy(entries = snapshot.entries.map { entry ->
             if (entry is GoatBotEntry.Proposal && entry.proposal.proposalId == proposalId) {
                 entry.copy(proposal = entry.proposal.copy(status = if (accept) GoatBotProposalStatus.ACCEPTED else GoatBotProposalStatus.DISMISSED))
@@ -155,19 +99,13 @@ private class FlowService(initial: GoatBotFullSnapshot) : GoatBotFullService {
         answerCount++
         answerGate?.await()
         answerResult?.let { return it }
-        lastAnswer = messageId to optionIndex
         snapshot = snapshot.copy(entries = snapshot.entries.map { entry ->
             if (entry is GoatBotEntry.Bot && entry.id == messageId) entry.copy(answerIndex = optionIndex) else entry
         })
         return M4CResult.Success(snapshot)
     }
 
-    override suspend fun setRoutineEnabled(routineId: String, enabled: Boolean) =
-        toggleResult ?: M4CResult.Success(snapshot)
+    override suspend fun setRoutineEnabled(routineId: String, enabled: Boolean) = M4CResult.Success(snapshot)
 
-    override suspend fun runRoutineNow(routineId: String): M4CResult<GoatBotFullSnapshot> {
-        runCount += 1
-        runGate?.await()
-        return runResult ?: M4CResult.Success(snapshot)
-    }
+    override suspend fun runRoutineNow(routineId: String): M4CResult<GoatBotFullSnapshot> = M4CResult.Success(snapshot)
 }

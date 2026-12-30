@@ -14,7 +14,6 @@ export function useRemoteWorktreeScripts(): boolean {
   );
 }
 
-/** Whether this host forwards delete and archive of a remote thread to its machine (host status remoteDeleteArchive). */
 export function useRemoteDeleteArchive(): boolean {
   const client = useClient();
   return useSyncExternalStore(

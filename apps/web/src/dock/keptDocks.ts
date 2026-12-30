@@ -29,10 +29,8 @@ export interface KeptDock {
   readonly own?: string | undefined;
   /** The composer draft store key of that message, whose quote stays with it. This page only. */
   readonly messageDraftKey?: string | null | undefined;
-  /**
-   * Puts the set-aside message back where a composer without a draft store key keeps its text. It holds the chat that made it,
-   * unmounted or not, so it is here only while a question has that composer (its message may be empty).
-   */
+  /** Without a draft key this callback retains the chat even after unmount,
+   * so keep it only while a question owns the composer. */
   readonly restore?: ((message: string) => void) | undefined;
 }
 
@@ -49,10 +47,7 @@ const storedHere = new Map<string, string>();
 /** Stored docks the disk did not give back: this page leaves them as they are, so a later one can still read them. */
 const unread = new Set<string>();
 
-/**
- * The stored dock is still being read back (a long message set aside for a question). Until it is here nobody knows
- * whether the composer's draft is an answer or a message: the dock takes, gives back and writes nothing.
- */
+/** Leave drafts untouched until the stored dock reveals whether the composer holds an answer or a message. */
 export function useDockLoading(draftKey: string | null | undefined): boolean {
   return useSyncExternalStore(
     (changed) => (draftKey && composerDraftLoading(draftKey) ? whenComposerDraftLoaded(draftKey, changed) : () => {}),
@@ -82,10 +77,8 @@ export function keptDockValues(key: string, draftKey?: string | null): Pick<Kept
   return dock && { drafts: dock.drafts, indexes: dock.indexes, message: dock.message, shownMode: dock.shownMode };
 }
 
-/**
- * `open`: the requests still open, null while the host has not said. An answer to a closed one is not stored. Only what
- * this page changed is written, so a window that merely shows the thread never replaces what another one typed.
- */
+/** Null means the host has yet to report open requests.
+ * Write only local changes to avoid overwriting another window’s answers. */
 export function keepDock(key: string, dock: KeptDock, draftKey: string | null | undefined, open: ReadonlyArray<{ readonly requestId: string }> | null): void {
   keptDocks.set(key, dock);
   if (!draftKey || unread.has(draftKey)) return;
@@ -101,11 +94,8 @@ function stored({ drafts, indexes, message, shownMode }: KeptDock, open: Readonl
   return JSON.stringify({ drafts: kept, indexes, message, shownMode });
 }
 
-/**
- * The client goes while a question may be open: the message set aside goes back into its draft, so the draft is a message
- * again before anything else reads or moves it, and the typed answers wait here for the question to open again. Answers
- * typed under a client nobody was confirmed for then go to the window's next client, after an earlier one if it has any.
- */
+/** Restore the message before another client reads the draft.
+ * Append answers from an unverified client after any existing answers in the window’s next client. */
 registerTypedCarrier((from) => {
   const left: Array<{ readonly thread: ReadonlyArray<unknown>; readonly dock: KeptDock; readonly quote: QuotedMessage | undefined; readonly quoteKey: string | null }> = [];
   for (const [key, dock] of [...keptDocks]) {

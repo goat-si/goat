@@ -47,6 +47,16 @@ internal data class ThreadChromeUiState(
     val followUpBehavior: ComposerDispatchMode get() = ThreadTurnControl.followUp(chosenFollowUp, preferences.followUp, card)
 }
 
+private fun pullRequestNumberFromInsert(insertText: String): Int? {
+    val trimmed = insertText.trim()
+    val raw = if (trimmed.startsWith("[#")) {
+        trimmed.removePrefix("[#").substringBefore(']')
+    } else {
+        trimmed.removePrefix("#")
+    }
+    return raw.toIntOrNull()
+}
+
 internal fun mergeLiveComposerSuggestions(
     threadId: String,
     snapshotSuggestions: List<ComposerSuggestion>,
@@ -62,12 +72,12 @@ internal fun mergeLiveComposerSuggestions(
     for (s in liveSuggestions) {
         out[s.id] = s
         if (s.trigger == SuggestionTrigger.PULL_REQUEST) {
-            s.insertText.trim().removePrefix("#").toIntOrNull()?.let(seenPrNumbers::add)
+            pullRequestNumberFromInsert(s.insertText)?.let(seenPrNumbers::add)
         }
     }
     for (s in snapshotSuggestions) {
         if (s.trigger == SuggestionTrigger.PULL_REQUEST) {
-            val prNum = s.insertText.trim().removePrefix("#").toIntOrNull()
+            val prNum = pullRequestNumberFromInsert(s.insertText)
             if (prNum != null && !seenPrNumbers.add(prNum)) continue
         }
         out.putIfAbsent(s.id, s)
@@ -96,10 +106,8 @@ internal fun mergeLiveComposerSuggestions(
             ComposerSuggestion(
                 id = "thread:${t.id}",
                 trigger = SuggestionTrigger.MENTION,
-                insertText = ComposerContextWireCodec.formatThreadMention(
-                    title = t.title,
-                    rawThreadId = rawTid,
-                    remoteHostNodeId = if (isRemote) tEnv else null,
+                insertText = ComposerContextWire.link(
+                    ComposerContextWireRecord.Thread(rawTid, rawTid, t.title.ifBlank { rawTid }, if (isRemote) ComposerMachineRef(tEnv, tEnv) else null),
                 ),
                 title = t.title,
                 subtitle = t.projectName.ifBlank { t.environmentName },

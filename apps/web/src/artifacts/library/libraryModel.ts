@@ -1,7 +1,5 @@
-// The Artifacts page over several machines: one ordered list out of each machine's pages, one set of counts, and which
-// request each machine gets for what the person chose. No React here.
 import type { ArtifactFacetCount, ArtifactFacetsValue, ArtifactRecord, MachineRef } from "@goat2/contracts-rs";
-import type { ArtifactLibraryFilter, ArtifactLibrarySearchIn, ArtifactLibrarySort, ArtifactLibraryView } from "../../host/artifacts.ts";
+import type { ArtifactLibraryFilter, ArtifactLibrarySearchIn, ArtifactLibrarySort, ArtifactLibraryView } from "@goat2/client";
 
 /** A project as the page names it: the same title on several machines is one choice. */
 export interface LibraryProject {
@@ -67,10 +65,7 @@ export interface MergedLibrary {
   readonly next: readonly (MachineRef | null)[];
 }
 
-/**
- * One list in order. A machine with more pages may still hold artifacts right after the end of its loaded range, so
- * nothing that sorts after the earliest such end is shown yet.
- */
+/** A machine’s next page could sort ahead of anything past the earliest unfinished page boundary. */
 export function mergeLibrary(parts: readonly LibraryPart[], compare: (a: ArtifactRecord, b: ArtifactRecord) => number): MergedLibrary {
   const order = (a: LibraryRow, b: LibraryRow) => compare(a.artifact, b.artifact) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
   const rows = parts.flatMap(({ machine, artifacts }) => artifacts.map((artifact): LibraryRow => ({ key: rowKey(machine, artifact.artifactId), machine, artifact })));
@@ -107,10 +102,7 @@ function largestFirst<T extends { readonly count: number }>(items: Iterable<T>, 
 type ProjectTitle = (machine: MachineRef | null, projectId: string) => string | null;
 type CountedPart = { readonly machine: MachineRef | null; readonly facets: ArtifactFacetsValue };
 
-/**
- * The projects of the machines, by key, each with its id on every machine that has it. The parts are counts without a
- * filter, archived artifacts included: under a filter one of two projects with the same title may be missing, and the other would take its key.
- */
+/** Count unfiltered projects, including archived artifacts, so hiding a namesake cannot change a project’s key. */
 export function libraryProjects(parts: readonly CountedPart[], projectTitle: ProjectTitle): ReadonlyMap<string, LibraryProject> {
   const projects = new Map<string, { key: string; title: string; ids: Record<string, string> }>();
   for (const { machine, facets } of parts) {
@@ -153,7 +145,6 @@ export function wholeProject(chosen: LibraryProject, projects: Iterable<LibraryP
   return chosen;
 }
 
-/** The counts of every machine as one. */
 export function mergeCounts(
   parts: readonly CountedPart[],
   choice: LibraryChoice,

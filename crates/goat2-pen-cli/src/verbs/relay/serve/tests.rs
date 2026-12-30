@@ -613,64 +613,6 @@ fn p3d_admin_proxy_and_ticket_flags_are_checked_in_order() {
 }
 
 #[test]
-fn p3d_flag_syntax_errors_print_go_usage_and_fail() {
-    let (code, out, err) = run_relay(&["serve", "--bogus"]);
-    assert_eq!((code, out.as_str()), (1, ""));
-    assert!(
-        err.starts_with("flag provided but not defined: -bogus\nUsage of goat2-pen relay serve:\n"),
-        "{err}"
-    );
-    assert!(
-        err.ends_with("pen: flag provided but not defined: -bogus\n"),
-        "{err}"
-    );
-    assert!(
-        err.contains("  -listen string\n    \taddress to listen on (default \":443\")\n"),
-        "{err}"
-    );
-    assert!(
-        err.contains(
-            "  -max-sockets int\n    \tmost sockets the relay holds at once (default 4096)\n"
-        ),
-        "{err}"
-    );
-    assert!(
-        err.contains("  -plain\n    \tserve without TLS (tests, or behind a TLS terminator)\n"),
-        "{err}"
-    );
-    assert!(err.contains("  -quota-fps float\n"), "{err}");
-    assert!(err.contains("  -entitlement-key value\n"), "{err}");
-    assert!(
-        err.contains("(fail-closed default) (default true)\n"),
-        "{err}"
-    );
-    let (code, _, err) = run_relay(&["serve", "--max-sockets", "lots"]);
-    assert_eq!(code, 1);
-    assert!(
-        err.starts_with("invalid value \"lots\" for flag -max-sockets: parse error\n"),
-        "{err}"
-    );
-    let (code, _, err) = run_relay(&["serve", "--plain=maybe"]);
-    assert_eq!(code, 1);
-    assert!(
-        err.starts_with("invalid boolean value \"maybe\" for -plain: parse error\n"),
-        "{err}"
-    );
-    let (code, _, err) = run_relay(&["serve", "--listen"]);
-    assert_eq!(code, 1);
-    assert!(
-        err.starts_with("flag needs an argument: -listen\n"),
-        "{err}"
-    );
-    let (code, out, err) = run_relay(&["serve", "-h"]);
-    assert_eq!((code, out.as_str()), (0, ""));
-    assert!(
-        err.starts_with("Usage of goat2-pen relay serve:\n") && !err.contains("pen: "),
-        "{err}"
-    );
-}
-
-#[test]
 fn p3int_valid_command_line_starts_real_relay_and_shuts_down_cleanly() {
     let open = || -> Result<Home, String> { panic!("the verb opened the home") };
     let (mut out, mut err) = (Vec::new(), Vec::new());

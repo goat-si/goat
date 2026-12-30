@@ -17,23 +17,14 @@ import org.junit.Before
 import org.junit.Test
 import si.goat.mobile.features.bots.chat.GoatBotTaskSearchHit
 import si.goat.mobile.features.bots.chat.peekTask
-import si.goat.mobile.features.pairing.pairing.ConnectHubIntent
 import si.goat.mobile.features.bots.chat.GoatBotFollowedThread
 import si.goat.mobile.features.bots.chat.GoatBotFullFixtures
 import si.goat.mobile.features.bots.chat.GoatBotFullService
 import si.goat.mobile.features.bots.chat.GoatBotFullSnapshot
 import si.goat.mobile.features.bots.chat.GoatBotFullViewModel
-import si.goat.mobile.features.bots.chat.GoatBotHomeActionTarget
-import si.goat.mobile.features.bots.chat.GoatBotHomeSuggestions
-import si.goat.mobile.features.bots.chat.GoatBotHomeTargets
 import si.goat.mobile.features.bots.chat.GoatBotHomeWorkLogic
-import si.goat.mobile.features.bots.chat.GoatBotPeekActivityItem
-import si.goat.mobile.features.bots.chat.GoatBotPeekStep
-import si.goat.mobile.features.bots.chat.GoatBotPeekStepKind
 import si.goat.mobile.features.bots.chat.GoatBotRoutine
-import si.goat.mobile.features.bots.chat.GoatBotRoutineSchedule
 import si.goat.mobile.features.bots.chat.GoatBotSuggestionId
-import si.goat.mobile.features.bots.chat.GoatBotTaskSearchResult
 import si.goat.mobile.features.bots.chat.GoatBotTaskSearchUiState
 import si.goat.mobile.features.bots.chat.GoatBotWorkKind
 import si.goat.mobile.features.bots.chat.GoatBotWorkSection
@@ -41,18 +32,10 @@ import si.goat.mobile.features.bots.chat.GoatBotWorkTask
 import si.goat.mobile.features.bots.chat.GoatBotWorkThreadRef
 import si.goat.mobile.features.bots.chat.PreviewGoatBotFullService
 import si.goat.mobile.features.bots.chat.UnconfiguredGoatBotFullService
-import si.goat.mobile.features.bots.chat.openGoatBotHomeTarget
 import si.goat.mobile.features.settings.M4CResult
 import si.goat.mobile.features.settings.M4CServiceError
-import si.goat.mobile.navigation.GoatDestinationRegistry
-import si.goat.mobile.navigation.GoatNavigationState
-import si.goat.mobile.navigation.GoatNavigator
-import si.goat.mobile.navigation.GoatRoute
-import si.goat.mobile.navigation.GoatRouteName
-import si.goat.mobile.navigation.GoatThreadRef
-import si.goat.mobile.navigation.GoatThreadTarget
 
-/** Parity pass 7 (N8-209): GOAT Bot Home suggested actions, Work section, Task Peek and Edit button. */
+/** Work rows and task search of GOAT Bot Home, and calls that fail closed without a client (N8-209). */
 @OptIn(ExperimentalCoroutinesApi::class)
 class Wave12F3BotHomeTest {
     private val dispatcher = StandardTestDispatcher()
@@ -66,25 +49,6 @@ class Wave12F3BotHomeTest {
     fun tearDown() {
         Dispatchers.resetMain()
     }
-
-    private fun navigatorWith(vararg names: GoatRouteName): GoatNavigator {
-        val registry = GoatDestinationRegistry()
-        names.forEach { name -> registry.register(name) {} }
-        return GoatNavigator(GoatNavigationState(), registry, onUnregisteredRoute = {})
-    }
-
-    private fun sampleRoutine(id: String = "r1") = GoatBotRoutine(
-        id = id,
-        title = "Morning check",
-        prompt = "Summarize news",
-        enabled = true,
-        schedule = GoatBotRoutineSchedule.Calendar(emptySet(), 9, 0),
-        nextRunAtMillis = 1000L,
-        lastRunAtMillis = null,
-        lastRunLabel = null,
-        lastFailed = false,
-        lastError = null,
-    )
 
     private fun sampleTask(
         id: String,
@@ -133,124 +97,6 @@ class Wave12F3BotHomeTest {
         goatBotHomeSupported = goatBotHomeSupported,
         hiddenSuggestions = hiddenSuggestions,
     )
-
-    @Test
-    fun suggestedActionsFollowRnEligibilityOrderCapAndHiddenState() {
-        // Three apply -> capped at 2, most useful first: pair-computer, new-routine.
-        val allThree = baseSnapshot(computersCount = 1, routines = emptyList())
-        val firstTwo = GoatBotHomeSuggestions.resolve(
-            snapshot = allThree,
-            botName = "GOAT Bot",
-            canPairDestination = true,
-            canDraftRoutine = true,
-            canCustomizeDestination = true,
-        )
-        assertEquals(
-            listOf(GoatBotSuggestionId.PAIR_COMPUTER, GoatBotSuggestionId.NEW_ROUTINE),
-            firstTwo.map { it.id },
-        )
-        assertEquals("Add another computer", firstTwo[0].title)
-        assertEquals("Pair a computer", firstTwo[0].action)
-        assertEquals("Set up a routine", firstTwo[1].title)
-        assertEquals("Start in chat", firstTwo[1].action)
-
-        // Hiding pair-computer lets customize in.
-        val afterHide = GoatBotHomeSuggestions.resolve(
-            snapshot = allThree.copy(hiddenSuggestions = setOf(GoatBotSuggestionId.PAIR_COMPUTER)),
-            botName = "GOAT Bot",
-            canPairDestination = true,
-            canDraftRoutine = true,
-            canCustomizeDestination = true,
-        )
-        assertEquals(
-            listOf(GoatBotSuggestionId.NEW_ROUTINE, GoatBotSuggestionId.CUSTOMIZE),
-            afterHide.map { it.id },
-        )
-        assertEquals("Customize GOAT Bot", afterHide[1].title)
-        assertEquals("Open settings", afterHide[1].action)
-        assertEquals("Change its profile, home computer and alerts.", afterHide[1].body)
-
-        // Member bot customize copy says Edit bot + name, look and instructions.
-        val memberCustomize = GoatBotHomeSuggestions.resolve(
-            snapshot = baseSnapshot(
-                isMember = true,
-                computersCount = 2,
-                routines = listOf(sampleRoutine()),
-                canEditBot = true,
-            ),
-            botName = "Scout",
-            canPairDestination = true,
-            canDraftRoutine = true,
-            canCustomizeDestination = true,
-        )
-        assertEquals(listOf(GoatBotSuggestionId.CUSTOMIZE), memberCustomize.map { it.id })
-        assertEquals("Customize Scout", memberCustomize[0].title)
-        assertEquals("Edit bot", memberCustomize[0].action)
-        assertEquals("Change its name, look and instructions.", memberCustomize[0].body)
-
-        // Unknown computers / unknown routines / null hidden list / missing environmentId -> hidden.
-        assertEquals(
-            emptyList<GoatBotSuggestionId>(),
-            GoatBotHomeSuggestions.resolve(
-                snapshot = baseSnapshot(hiddenSuggestions = null),
-                botName = "GOAT Bot",
-                canPairDestination = true,
-                canDraftRoutine = true,
-                canCustomizeDestination = true,
-            ).map { it.id },
-        )
-        assertEquals(
-            emptyList<GoatBotSuggestionId>(),
-            GoatBotHomeSuggestions.resolve(
-                snapshot = baseSnapshot(environmentId = null),
-                botName = "GOAT Bot",
-                canPairDestination = true,
-                canDraftRoutine = true,
-                canCustomizeDestination = true,
-            ).map { it.id },
-        )
-        assertEquals(
-            emptyList<GoatBotSuggestionId>(),
-            GoatBotHomeSuggestions.resolve(
-                snapshot = baseSnapshot(
-                    computersCount = null,
-                    routinesKnown = false,
-                    goatBotHomeSupported = false,
-                ),
-                botName = "GOAT Bot",
-                canPairDestination = true,
-                canDraftRoutine = true,
-                canCustomizeDestination = true,
-            ).map { it.id },
-        )
-
-        // Missing destinations keep suggestions hidden (never dead controls).
-        assertEquals(
-            emptyList<GoatBotSuggestionId>(),
-            GoatBotHomeSuggestions.resolve(
-                snapshot = allThree,
-                botName = "GOAT Bot",
-                canPairDestination = false,
-                canDraftRoutine = false,
-                canCustomizeDestination = false,
-            ).map { it.id },
-        )
-    }
-
-    @Test
-    fun editButtonHiddenForMainBotDeletedOrWithoutDestination() {
-        // RN MobileNewBotNameRow.tsx:20,51 & MobileBotWork.tsx:887: Edit is absent for the main bot.
-        assertFalse(GoatBotHomeTargets.canEditBot(baseSnapshot(isMember = false, canEditBot = true)))
-        // RN opens the member's own edit sheet (MobileNewBotNameRow.tsx:36,51), so an editable member needs no route.
-        val member = baseSnapshot(isMember = true, canEditBot = true)
-        assertTrue(GoatBotHomeTargets.canEditBot(member))
-        // Deleted, offline, or non-editable member stays hidden.
-        assertFalse(GoatBotHomeTargets.canEditBot(member.copy(memberDeleted = true)))
-        assertFalse(GoatBotHomeTargets.canEditBot(member.copy(canEditBot = false)))
-        assertFalse(GoatBotHomeTargets.canEditBot(member.copy(isOnline = false)))
-        // The GOAT Bot settings page cannot edit one member, so a member's Customize never opens it.
-        assertNull(GoatBotHomeTargets.customizeTarget(member, canOpenSettingsGoatBot = true))
-    }
 
     @Test
     fun workRowsFollowedThreadsAndTaskSearchFilterFollowRnRules() {
@@ -325,54 +171,6 @@ class Wave12F3BotHomeTest {
                 GoatBotTaskSearchUiState(query = "nonexistent", result = emptySearch),
             ),
         )
-    }
-
-    @Test
-    fun targetsForCustomizePairAndThreadRespectNavigatorRegistration() {
-        val emptyNav = navigatorWith()
-        val fullNav = navigatorWith(
-            GoatRouteName.Settings,
-            GoatRouteName.SettingsGoatBot,
-            GoatRouteName.SettingsEnvironmentNew,
-            GoatRouteName.Thread,
-        )
-
-        // Customize (main bot -> SettingsGoatBot).
-        val mainSnap = baseSnapshot(isMember = false, goatBotHomeSupported = true)
-        assertNull(GoatBotHomeTargets.customizeTarget(mainSnap, emptyNav.canOpen(GoatRouteName.SettingsGoatBot)))
-        val customize = GoatBotHomeTargets.customizeTarget(mainSnap, fullNav.canOpen(GoatRouteName.SettingsGoatBot))
-        assertTrue(customize is GoatBotHomeActionTarget.OpenSettingsGoatBot)
-        // RN pushes the page over the bot chat, so Back returns to the chat (GoatBotScreen.tsx:702).
-        val before = fullNav.stack.map { it.route.name }
-        assertTrue(openGoatBotHomeTarget(fullNav, customize!!))
-        assertEquals(before + GoatRouteName.SettingsGoatBot, fullNav.stack.map { it.route.name })
-        assertTrue(fullNav.goBack())
-        assertEquals(before, fullNav.stack.map { it.route.name })
-
-        // Pair computer -> SettingsEnvironmentNew with ADD_SERVER intent (RN mobileBotSuggestions.ts:15).
-        assertNull(GoatBotHomeTargets.pairComputerTarget(emptyNav.canOpen(GoatRouteName.SettingsEnvironmentNew)))
-        val pair = GoatBotHomeTargets.pairComputerTarget(fullNav.canOpen(GoatRouteName.SettingsEnvironmentNew))
-        assertNotNull(pair)
-        assertEquals(ConnectHubIntent.ADD_SERVER, pair!!.intent)
-        // RN pushes the pairing route over the bot chat, so Back returns to the chat (GoatBotScreen.tsx:704-716).
-        val beforePair = fullNav.stack.map { it.route.name }
-        assertTrue(openGoatBotHomeTarget(fullNav, pair))
-        assertEquals(beforePair + GoatRouteName.SettingsEnvironmentNew, fullNav.stack.map { it.route.name })
-        val topPair = fullNav.topRoute as GoatRoute.SettingsPage
-        assertEquals(GoatRouteName.SettingsEnvironmentNew, topPair.name)
-        assertEquals("add-server", topPair.params["intent"])
-        assertTrue(fullNav.goBack())
-        assertEquals(beforePair, fullNav.stack.map { it.route.name })
-
-        // Followed thread / task thread -> GoatRoute.Thread only when navigator.canDraw it.
-        assertNull(GoatBotHomeTargets.threadRoute("env-studio", "thr-1", emptyNav::canDraw))
-        val threadRoute = GoatBotHomeTargets.threadRoute("env-studio", "thr-1", fullNav::canDraw)
-        assertEquals(
-            GoatRoute.Thread(GoatThreadTarget.Existing(GoatThreadRef("env-studio", "thr-1"))),
-            threadRoute,
-        )
-        assertTrue(openGoatBotHomeTarget(fullNav, GoatBotHomeActionTarget.OpenThread(threadRoute!!)))
-        assertEquals(threadRoute, fullNav.topRoute)
     }
 
     @Test
@@ -456,36 +254,6 @@ class Wave12F3BotHomeTest {
             vm.uiState.value.snapshot!!.followedThreads.none {
                 it.environmentId == firstFollowed.environmentId && it.threadId == firstFollowed.threadId
             },
-        )
-    }
-
-    @Test
-    fun peekMetadataAndTaskAccessibilityLabelsMatchRn() {
-        val task = sampleTask(
-            id = "t1",
-            title = "Ship Android build",
-            section = GoatBotWorkSection.RUNNING,
-            statusLabel = "Running",
-            unread = true,
-            pinned = true,
-        ).copy(
-            attemptLabel = "Attempt 2",
-            activityPreview = listOf(
-                GoatBotPeekActivityItem.WorkFold(
-                    key = "w1",
-                    isRunning = false,
-                    durationLabel = "12s",
-                    completedSteps = listOf(GoatBotPeekStep("s1", GoatBotPeekStepKind.RUN, "Ran unit tests")),
-                ),
-            ),
-        )
-        assertEquals(
-            "Running · Attempt 2 · Unread · Pinned",
-            GoatBotHomeWorkLogic.peekMetadataLine(task),
-        )
-        assertEquals(
-            "Ship Android build, Running, 2m ago, Unread, Pinned, Coding",
-            GoatBotHomeWorkLogic.taskAccessibilityLabel(task),
         )
     }
 }

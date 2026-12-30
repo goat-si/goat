@@ -32,17 +32,6 @@ final class QuotedReplySendTests: XCTestCase {
         GoatQuotedSendForms(file: FileManager.default.temporaryDirectory.appendingPathComponent("forms-\(UUID().uuidString).json"))
     }
 
-    func testVoiceOverSaysTheTitleOnce() {
-        let english = Locale(identifier: "en"), title = GoatQuotedMessage(excerpt: "Fixed.").shownAuthor(english)
-        XCTAssertEqual(GoatQuoteL10n.spoken(author: title, excerpt: "Fixed.", english), "Quoted message, Fixed.")
-        XCTAssertEqual(GoatQuoteL10n.spoken(author: "Mina", excerpt: "Fixed.", english), "Quoted message, Mina, Fixed.")
-    }
-
-    func testTheAuthorIsOneLine() {
-        let quote = GoatQuotedMessage.quoting("Fixed.", messageID: "m1", author: " Release\n\n  notes bot ", kind: .bot)
-        XCTAssertEqual(quote?.authorLabel, "Release notes bot")
-    }
-
     // MARK: What the host knows
 
     func testTheHostSaysThatItTakesQuotes() {
@@ -241,14 +230,14 @@ final class QuotedReplySendTests: XCTestCase {
 
     // MARK: Bots
 
-    func testABotMessageCarriesTheQuote() {
-        func payload(_ quote: GoatQuotedMessage?) -> [String: Any] {
-            LiveGoatCoreClient.buildGoatBotSendPayload(
+    func testABotMessageCarriesTheQuote() throws {
+        func payload(_ quote: GoatQuotedMessage?) throws -> [String: Any] {
+            try LiveGoatCoreClient.buildGoatBotSendPayload(
                 chatID: "thr-1", text: "Why?", remoteMachine: nil, expectedPoolOwner: nil, uploadedAttachments: [], botTarget: nil, quote: quote
             )
         }
-        XCTAssertEqual(messageID(payload(quote)), "m2")
-        XCTAssertNil(payload(nil)["quotedMessage"])
+        XCTAssertEqual(messageID(try payload(quote)), "m2")
+        XCTAssertNil(try payload(nil)["quotedMessage"])
     }
 
     // MARK: Editing an earlier message

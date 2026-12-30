@@ -1,5 +1,4 @@
 //! `pr.timeline` (helper `prReaders.timeline`).
-//!
 
 use serde_json::{Value, json};
 
@@ -12,8 +11,7 @@ use crate::forge::ForgeError;
 #[path = "timeline_reviews.rs"]
 mod reviews;
 
-/// Apply the helper's aggregate JSON budget to optional review hunk metadata.
-/// Comments remain intact when a hunk is removed.
+/// Drop optional hunks to meet the shared JSON budget without dropping comments.
 pub(crate) fn bound_review_hunks(value: &mut Value, mut budget: usize) {
     for key in ["reviewThreads", "overviewThreads"] {
         let Some(threads) = value.get_mut(key).and_then(Value::as_array_mut) else {

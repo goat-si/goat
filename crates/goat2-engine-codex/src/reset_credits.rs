@@ -1,7 +1,5 @@
-//! Redeeming an earned reset of a ChatGPT account's Codex limits
-//! ([goat2_engine_api::EngineFactory::consume_reset_credit]): a short-lived app-server of the
-//! instance answers account/read and account/rateLimits/read, which must name the account the person
-//! chose the reset on, and then account/rateLimitResetCredit/consume (pinned schema codex-0.180.0).
+//! Consume a reset credit only after account/read and account/rateLimits/read confirm the selected
+//! ChatGPT account.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -24,7 +22,7 @@ use crate::program_fallback::ProgramAttempts;
 use crate::protocol::client::InitializeParams;
 use crate::protocol::{RpcError, methods};
 use crate::transport::{CallError, Connection};
-use crate::usage::RateLimitsRead;
+use goat2_usage::codex::usage::RateLimitsRead;
 
 const CONSUME: &str = "account/rateLimitResetCredit/consume";
 const METHOD_NOT_FOUND: i64 = -32601;

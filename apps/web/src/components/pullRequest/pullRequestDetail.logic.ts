@@ -1,4 +1,3 @@
-// Adapted from GOAT 1 pullRequestDetail.logic.ts:350-716 @ 916b5ccc1b2.
 import type { PullRequestActivity, PullRequestActor as PullRequestActivityActor, PullRequestComment, PullRequestCommit, PullRequestReaction } from "@goat2/contracts";
 export type TimelineSummary = { state: string; author?: PullRequestActivityActor };
 
@@ -170,8 +169,7 @@ export function pullRequestConversationItems(
   return items;
 }
 
-// Lifecycle timestamps pending cc-07 contract fields createdAt/mergedAt/closedAt. When absent,
-// opened is first and the merged/closed event last; never substitute updatedAt.
+// Without lifecycle timestamps, put opening first and closing or merging last. Never substitute updatedAt.
 export function buildPullRequestTimeline(detail: PullRequestActivity & { summary: TimelineSummary; createdAt?: string | null; mergedAt?: string | null; closedAt?: string | null }): ReadonlyArray<PullRequestTimelineEvent> {
   const term = "pull request";
   return [

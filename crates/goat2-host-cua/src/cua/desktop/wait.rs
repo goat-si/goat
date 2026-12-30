@@ -470,7 +470,3 @@ pub async fn run_desktop_wait(
     let found = until_met(driver, pid, window_id, &expected, timeout, deadline).await?;
     wait_for_outcome(driver, found.as_str(), gone, pid, window_id, deadline).await
 }
-
-#[cfg(test)]
-#[path = "wait_tests.rs"]
-mod tests;

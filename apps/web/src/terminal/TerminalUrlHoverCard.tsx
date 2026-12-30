@@ -20,7 +20,6 @@ export function TerminalUrlHoverCard({ text, at }: TerminalUrlHoverCardProps) {
   const t = useWebT();
   const card = terminalUrlCard(text);
   if (card === null) return null;
-  // On the side of the link with more room.
   const above = at.top > window.innerHeight - at.bottom;
   return createPortal(
     <div

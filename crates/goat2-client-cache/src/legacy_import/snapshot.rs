@@ -1,5 +1,4 @@
-//! Legacy `hot-shell:v1` JSON snapshot decoder, thread-outbox directory reader, and standalone
-//! sidecar-preserving read-only SQLite opener.
+//! Read-only staging of legacy snapshots and outbox files.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -23,8 +22,7 @@ pub(crate) fn open_standalone_readonly(path: &Path) -> Result<Connection, CacheE
     Ok(conn)
 }
 
-/// Encodes a composite `(environment_id, sub_key)` identity unambiguously as a JSON 2-tuple
-/// matching `packages/goat2-client/runtime/notes/outbox.ts:noteOutboxKey`.
+/// Use the legacy outbox JSON pair `[environment_id, sub_key]` to avoid delimiter collisions.
 pub(crate) fn encode_composite_key(
     environment_id: &str,
     sub_key: &str,
@@ -33,8 +31,7 @@ pub(crate) fn encode_composite_key(
         .map_err(|err| CacheError::InvalidInput(format!("failed to encode composite key: {err}")))
 }
 
-/// Decodes `hot-shell:v1` JSON snapshot. Fails closed on corrupt snapshot JSON, malformed
-/// `composerDrafts` containers, or non-empty drafts under an empty key.
+/// Reject invalid snapshot JSON, malformed draft containers and nonempty drafts without keys.
 pub(crate) fn decode_hot_shell_snapshot(
     raw: &str,
     fallback_ts: i64,

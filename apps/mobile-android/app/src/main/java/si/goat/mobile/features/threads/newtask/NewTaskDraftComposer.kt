@@ -21,6 +21,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.CallSplit
+import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.MoveToInbox
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
@@ -35,7 +37,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
-import si.goat.mobile.core.auth.NewTaskContextWireRecord
+import si.goat.mobile.features.threads.detail.ComposerContextWireRecord
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.NEW_TASK_PLAN_MODE_ENABLED
 import si.goat.mobile.core.models.NewTaskInteractionMode
@@ -46,6 +48,7 @@ import si.goat.mobile.designsystem.components.rememberComposerLineFit
 import si.goat.mobile.designsystem.components.GoatComposerSendButton
 import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.features.adaptive.adaptiveComposerInput
+import si.goat.mobile.features.adaptive.goatChatColumn
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.liveview.overlay.wave11fDictationTranscriber
 import si.goat.mobile.features.liveview.overlay.wave11fServicesFor
@@ -95,7 +98,7 @@ internal fun NewTaskDraftComposerBar(
     isFleetTarget: Boolean = false,
     uploadEnvironmentId: String = environmentId,
     draftCwd: String? = null,
-    onStageContextRecord: ((NewTaskContextWireRecord) -> Unit)? = null,
+    onStageContextRecord: ((ComposerContextWireRecord) -> Unit)? = null,
     onSetInteractionMode: ((NewTaskInteractionMode) -> Unit)? = null,
     onPasteImageUris: ((List<Uri>) -> Unit)? = null,
     voiceTranscriber: VoiceTranscriber? = remember(coreClient) {
@@ -275,7 +278,7 @@ internal fun NewTaskDraftComposerBar(
 
     Column(
         modifier = Modifier
-            .fillMaxWidth()
+            .goatChatColumn()
             .padding(top = 4.dp, bottom = 10.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
@@ -430,6 +433,7 @@ internal fun NewTaskDraftComposerBar(
                         onSend = onSend,
                         onStop = {},
                         sendContentDescription = sendBlockedReason ?: if (deferred) tr("Queue message") else tr("Send message"),
+                        sendIcon = if (deferred) Icons.Rounded.MoveToInbox else Icons.Rounded.ArrowUpward,
                     )
                 },
             )

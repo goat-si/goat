@@ -10,6 +10,7 @@
 
 pub mod assistant_reply;
 pub mod assistant_sanitize;
+pub mod citation_tags;
 pub mod remote_reports;
 pub(crate) mod turn_echo;
 pub mod types;
@@ -26,6 +27,7 @@ pub use assistant_reply::sanitize_assistant_reply;
 pub use assistant_sanitize::{
     is_suppressed_assistant_message, no_reply_fenced_block_len, sanitize_assistant_text,
 };
+pub use citation_tags::strip_citation_tags;
 pub use remote_reports::{
     RemoteReport, RemoteReportStatus, RemoteReportsMessage, parse_remote_reports,
     remote_report_preview, short_thread_id_label,
@@ -184,7 +186,8 @@ fn extract_bot_route_sender(text: &str) -> Option<String> {
     Some(sender.to_owned())
 }
 
-fn strip_leading_runtime_notes(text: &str) -> String {
+/// `text` without the `[GOAT runtime note: ...]` lines the host put before a message.
+pub fn strip_leading_runtime_notes(text: &str) -> String {
     let mut rest = text.trim();
     for _ in 0..6 {
         let Some((_, tail)) = match_runtime_note_prefix(rest) else {

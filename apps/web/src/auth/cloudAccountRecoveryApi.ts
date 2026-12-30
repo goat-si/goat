@@ -5,7 +5,7 @@ import type { FleetHostHttpConfig } from "../fleet/fleetControlClient.ts";
 import { asNonEmptyString as asString, asRecord } from "~/lib/records.ts";
 import {
   AccountHttpError,
-  authHeaders,
+  accountRequest,
   parseLoginStart,
   readErrorDetails,
   type FetchLike,
@@ -85,14 +85,7 @@ async function call(
   body?: unknown,
   signal?: AbortSignal,
 ): Promise<unknown> {
-  const post = body !== undefined;
-  const res = await fetchImpl(config.baseUrl + path, {
-    method: post ? "POST" : "GET",
-    cache: "no-store",
-    headers: authHeaders(config.token, post),
-    ...(post ? { body: JSON.stringify(body) } : {}),
-    ...(signal ? { signal } : {}),
-  });
+  const res = await accountRequest(config, path, fetchImpl, body, signal);
   if (!res.ok) {
     const details = await readErrorDetails(res, webT("appError.requestFailedStatus", { status: res.status }));
     throw new AccountHttpError(details.message, res.status, details.code);

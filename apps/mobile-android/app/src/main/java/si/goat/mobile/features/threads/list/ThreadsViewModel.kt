@@ -20,9 +20,9 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import si.goat.mobile.core.auth.CoreActionResult
-import si.goat.mobile.core.ffi.DirectThreadListUniFfi
 import si.goat.mobile.core.ffi.RustThreadOrder
 import si.goat.mobile.core.models.CoreConnectionState
+import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.core.transport.FleetHubClient
 import si.goat.mobile.core.transport.FleetSelectionStore
@@ -43,11 +43,19 @@ import si.goat.mobile.features.liveview.LiveViewHostRpc
 
 internal const val THREADS_SEARCH_DEBOUNCE_MS = 250L
 
-private data class ThreadsSeamReloadKey(
-    val connectionState: CoreConnectionState,
+internal data class ThreadsSeamReloadKey(
+    val connectedEnvironmentId: String?,
     val isOffline: Boolean,
     val hostConnectivity: List<Pair<String, Boolean>>,
-)
+) {
+    companion object {
+        fun from(snapshot: WorkspaceSnapshot): ThreadsSeamReloadKey = ThreadsSeamReloadKey(
+            connectedEnvironmentId = (snapshot.connectionState as? CoreConnectionState.Connected)?.environmentId,
+            isOffline = snapshot.isOffline,
+            hostConnectivity = snapshot.hosts.map { it.id to it.isOnline },
+        )
+    }
+}
 
 private data class ThreadsOverlayInputs(
     val chrome: ThreadsChromeState,
@@ -96,8 +104,6 @@ class ThreadsViewModel(
     private val computeDispatcher: CoroutineDispatcher = resolveDefaultThreadsComputeDispatcher(scope),
     private val searchDebounceMs: Long = resolveDefaultThreadsSearchDebounceMs(scope),
     projectionIntervalMs: Long = resolveDefaultThreadsProjectionIntervalMs(scope),
-    /** Puts threads under their projects. Without it there is no project view to choose. */
-    private val projectSections: ProjectSectionsSource? = if (DirectThreadListUniFfi.hasProjectSections) SharedProjectSections() else null,
 ) {
     private val pacer = ThreadsProjectionPacer(minIntervalMs = projectionIntervalMs)
 
@@ -189,6 +195,7 @@ class ThreadsViewModel(
     private val priorityHoldTracker = ThreadsPriorityHoldTracker()
     private val liveWorkingGuard = ThreadsLiveWorkingGuard()
     private val botsFoldHold = ThreadsBotsFoldHold()
+    private val listKeeper = ThreadListKeeper()
     private var botsFoldRelease: Job? = null
 
     private val heavyProjectionFlow = pacer.pace(
@@ -208,7 +215,7 @@ class ThreadsViewModel(
             wireLaunchPageSources = listClient?.currentLaunchPageSources().orEmpty(),
             liveWorkingGuard = liveWorkingGuard,
             botsFoldHold = botsFoldHold,
-            projectSections = projectSections,
+            listKeeper = listKeeper,
             homeId = hubIdFlow.value,
         ).also { projected ->
             lastPartition = projected.partition
@@ -305,13 +312,7 @@ class ThreadsViewModel(
         }
         scope.launch {
             coreClient.workspace
-                .map { snapshot ->
-                    ThreadsSeamReloadKey(
-                        connectionState = snapshot.connectionState,
-                        isOffline = snapshot.isOffline,
-                        hostConnectivity = snapshot.hosts.map { it.id to it.isOnline },
-                    )
-                }
+                .map(ThreadsSeamReloadKey::from)
                 .distinctUntilChanged()
                 .collectLatest {
                     liveWorkingGuard.clear()
@@ -395,8 +396,6 @@ class ThreadsViewModel(
     fun toggleSnoozedShelf() = filterStore.toggleSnoozedShelf()
 
     fun setThreadOrder(order: RustThreadOrder) = filterStore.setThreadOrder(order)
-
-    val canListByProject: Boolean get() = projectSections != null
 
     fun setByProject(byProject: Boolean) = filterStore.setByProject(byProject)
 

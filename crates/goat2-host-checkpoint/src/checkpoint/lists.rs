@@ -2,23 +2,19 @@
 
 use super::*;
 
-/// Reads of one run's list at once for other machines, as many as the host serves them.
 pub(super) const PEER_RUN_LISTS_AT_ONCE: usize = 4;
-/// The same for this machine's own windows: as many as git processes run at once.
 pub(super) const LOCAL_RUN_LISTS_AT_ONCE: usize = 8;
 
-/// Who asks for a list: each has its own places, so slow lists of one never hold up the other's.
+/// Separate permit pools keep slow peer requests from blocking local windows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ListCaller {
     Local,
     Peer,
 }
 
-/// Everything the answer of one run's list depends on besides the repository itself. The thread is
-/// in it because `vcs_patch` serves only the ranges its own thread was given.
+/// Include the thread because patch authorization is scoped to its issued ranges.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(super) struct RunListKey {
-    /// Never shared between them: a local caller must not wait for a peer's place.
     pub(super) caller: ListCaller,
     pub(super) thread: ThreadId,
     pub(super) cwd: String,
@@ -96,11 +92,8 @@ impl CheckpointService {
         .await
     }
 
-    /// `latest_run`: the thread's latest `run.started` from its durable log; a run there with no
-    /// turn entry (the host stopped before reserving it) reads unavailable as itself (final review r2).
-    ///
-    /// Identical lists of one run asked at the same time share one read. A list without `run_id` is
-    /// read for every caller: the restore dialog decides from its undo state and restore safety.
+    /// Use the latest logged run even if it has no reservation. Share identical run reads
+    /// but refresh runless lists per caller for current undo and restore safety.
     // discipline-allow: suppression-reason moved unchanged from checkpoint/mod.rs; the arguments are the call inputs.
     #[allow(clippy::too_many_arguments)]
     pub async fn diff_list_with(
@@ -214,8 +207,7 @@ impl CheckpointService {
         base_ref: Option<&str>,
         mut place: Place,
     ) -> DiffList {
-        // A seal that ends while the list is read can leave it with the refs before the seal and
-        // the pending run after it; such a read is done again (review r2).
+        // Retry if a seal ended mid-read to avoid pairing old refs with a new reservation.
         let mut attempt = 0;
         loop {
             place.take().await;
@@ -275,7 +267,6 @@ impl CheckpointService {
             redo_id: None,
             redo_phase: None,
         };
-        // A folder that is no repository answers through the private git folder an earlier run made (#5909).
         if !shadow::is_shadowed(&cwd)
             && shadow::exists(&self.data_dir, &cwd)
             && capture::work_tree_answer(&cwd).await == Some(false)
@@ -287,8 +278,7 @@ impl CheckpointService {
             list.message = Some("This thread's folder is not a git repository.".into());
             return list;
         }
-        // Undo and Redo belong to the thread: clients take them from the list without a run, which is
-        // never shared.
+        // Read Undo and Redo afresh for each runless list.
         if run_id.is_none() {
             list.has_undo = Some(matches!(
                 capture::resolve_commit(&cwd, &undo_ref(thread.as_str())).await,
@@ -388,7 +378,6 @@ impl CheckpointService {
                 "checkpoint diff list unavailable"
             );
         }
-        // Only the restore dialog and the timeline's checkpoint list use it, and they ask without a run.
         if *scope == DiffScope::Turn
             && run_id.is_none()
             && runs.0.is_none()
@@ -406,7 +395,6 @@ impl CheckpointService {
                     .and_then(Result::ok);
         }
         list.totals = totals(&list.files);
-        // The pr scope's range is two ordinary commits: its patches read it exactly, as a commit's.
         if *scope == DiffScope::Pr {
             self.issue_range(thread, &list, true, false);
         } else {
@@ -428,9 +416,7 @@ impl CheckpointService {
         list: &mut DiffList,
         place: &mut Place,
     ) -> Result<(), GitError> {
-        // Every run that ended has an entry (its reservation is written before run.finished), so a
-        // turn is found by its run and never stands in for another (v1 resolveDiffPanelTurn,
-        // DiffPanel.logic.ts:6-34; reviews r1-r4).
+        // Match by run ID. Reservations precede `run.finished`.
         let ended: Vec<&IndexTurn> = index
             .turns
             .iter()
@@ -442,17 +428,13 @@ impl CheckpointService {
                 .find(|t| t.run_id.as_ref() == Some(id))
                 .copied()
         };
-        // The latest run by the durable log; with no entry of its own it reads unavailable as
-        // itself, never as an earlier turn (final review r2).
         let unindexed_latest =
             latest_run.filter(|id| find(id).is_none() && active_run != Some(*id));
         if let Some(id) = unindexed_latest
             && ((run_id.is_none() && active_run.is_none()) || run_id == Some(id))
         {
             list.run_id = Some(id.clone());
-            // Its seal is still alive in this host: the index this read took predates the run's
-            // reservation (run.finished is on disk, active_run is gone). It reads as waiting, the
-            // same as a reserved entry whose seal runs, never as a turn with no checkpoint.
+            // A live seal means this read may predate the reservation. Keep waiting.
             if self.pending_run(thread).as_ref() == Some(id) {
                 list.state = DiffListState::WaitingForCheckpoint;
                 list.message = Some("This turn's changes appear here when it finishes.".into());
@@ -466,13 +448,12 @@ impl CheckpointService {
             Some(id) => match find(id) {
                 Some(t) => Some(t),
                 None if active_run == Some(id) || ended.is_empty() => None,
-                // A run this thread never checkpointed (v1 falls back to the newest summary).
                 None => ended.last().copied(),
             },
             None if active_run.is_some() => active_run.and_then(find),
             None => match latest_run.and_then(find) {
                 Some(t) => Some(t),
-                // The newest run by its reservation (durable run order), else by turn (review r5).
+                // Prefer reservation order, falling back to turn number.
                 None => ended.iter().copied().max_by_key(|t| (run_order(t), t.turn)),
             },
         };
@@ -490,8 +471,7 @@ impl CheckpointService {
         list.run_id = entry.run_id.clone();
         list.turn = Some(entry.turn);
         if (entry.status == "pending" || entry.status == "running") && entry.commit.is_none() {
-            // Waiting while its run runs or its seal runs in this host; a reservation whose run and
-            // seal are gone (cancelled, refused, or a host that stopped) never gets a checkpoint.
+            // Only a live run or seal can still fill its reservation.
             let is_active_running =
                 entry.status == "running" && entry.run_id.as_ref() == active_run;
             let live_timeouts = *self
@@ -544,8 +524,7 @@ impl CheckpointService {
             ));
             return Ok(());
         };
-        // The folder the run started from (its recorded start), never just the number before it:
-        // a run whose start is unknown has no list (final review r5).
+        // Unknown starts have no list. Adjacent numbers need not describe consecutive runs.
         let from = match entry.start {
             Some(start) => {
                 capture::resolve_commit(cwd, &checkpoint_ref(thread.as_str(), start)).await?
@@ -579,8 +558,7 @@ impl CheckpointService {
                 let files = turn_files(cwd, &from, &to, ignore_whitespace).await?;
                 if files.len() <= INDEX_FILES_MAX {
                     self.update_index(thread, |index| {
-                        // `index()` reconstructs missing entries from refs without writing them.
-                        // Preserve concurrent reservations instead of overwriting a different turn.
+                        // Keep reservations made since `index()` reconstructed the refs.
                         if !index.turns.iter().any(|current| {
                             current.run_id == entry.run_id || current.turn == entry.turn
                         }) {
@@ -591,8 +569,7 @@ impl CheckpointService {
                                 && current.commit.as_deref() == Some(&to)
                                 && current.start == entry.start
                         }) {
-                            // A single version flag covers both variants; discard any legacy
-                            // sibling before marking this entry upgraded.
+                            // Both variants share one version flag. Drop the legacy sibling on upgrade.
                             if !current.binary_stats {
                                 current.files = None;
                                 current.files_ws = None;
@@ -618,8 +595,7 @@ impl CheckpointService {
     }
 }
 
-/// The files a range changed, without git imports (v1 `CheckpointService.ts:534-566` and
-/// `CheckpointDiffQuery.ts:225-235`).
+/// Changed files excluding Git imports.
 pub(super) async fn turn_files(
     cwd: &Path,
     from: &str,
@@ -672,8 +648,8 @@ pub(super) async fn turn_files_with_filter(
     Ok((retained, filtered))
 }
 
-/// `thread` scope (PRD part3/diff.md decision 2): the first turn's start checkpoint to the folder
-/// now, one diff (turn diffs are not added up).
+/// Compare the turn-zero commit with the current folder. If that commit is missing,
+/// report `NoCheckpoint` before the first run and `Unavailable` once a run exists.
 pub(super) async fn thread_list(
     thread: &ThreadId,
     cwd: &Path,
@@ -681,8 +657,6 @@ pub(super) async fn thread_list(
     ignore_whitespace: bool,
     list: &mut DiffList,
 ) -> Result<(), GitError> {
-    // Turn 0 is the folder before the first run; without it the first run's changes would be lost
-    // (final review r1), so the scope is unavailable rather than starting later.
     let Some(first) = index
         .turns
         .iter()
@@ -751,8 +725,7 @@ pub(super) async fn index_scope_list(
     Ok(())
 }
 
-/// `uncommitted` scope: HEAD to the folder now, untracked files included (v1 `working-tree`
-/// review source), as a snapshot commit so the list and its patches read the same state.
+/// Snapshot tracked and untracked changes against HEAD so patches match the list.
 pub(super) async fn uncommitted_list(
     cwd: &Path,
     ignore_whitespace: bool,
@@ -788,9 +761,7 @@ pub(super) async fn uncommitted_list(
     Ok(())
 }
 
-/// `branch` scope ("Branch vs base", PRD part3/diff.md section 3; v1 `branch` review source): the merge
-/// base of the branch and its base to the folder now, untracked files included, as v1's branch review
-/// diff (readBranchChangeTotals: `diff-index <mergeBase>` over the working tree). No base: HEAD, as v1.
+/// Compare the working tree, including untracked files, to the merge base or HEAD.
 pub(super) async fn branch_list(
     cwd: &Path,
     explicit_base: Option<&str>,

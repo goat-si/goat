@@ -43,24 +43,3 @@ struct JobThreadRows: Sendable, Equatable {
     /// The thread on screen, when it has a row that it keeps.
     var keptThreadID: String?
 }
-
-extension ThreadListPartition {
-    /// The rows without the threads of jobs. What such a thread started itself, and is not of a job, gets a row, because the
-    /// row it was folded under is gone. A thread folded under a coordinator stays there.
-    static func withoutJobThreads(_ fold: FoldResult, rows: JobThreadRows, lifecycle: ThreadListLifecycleSnapshot) -> FoldResult {
-        guard !rows.places.jobs.isEmpty else { return fold }
-        var result = fold
-        result.roots = []
-        func place(_ thread: ThreadSummary) {
-            guard rows.places.isBehindJob(thread, lifecycle: lifecycle.lifecycle(for: thread.id), isOnScreen: thread.id == rows.keptThreadID) else {
-                return result.roots.append(thread)
-            }
-            for child in fold.childrenByParentID[thread.id] ?? [] {
-                result.parentByChildID[child.id] = nil
-                place(child)
-            }
-        }
-        fold.roots.forEach(place)
-        return result
-    }
-}

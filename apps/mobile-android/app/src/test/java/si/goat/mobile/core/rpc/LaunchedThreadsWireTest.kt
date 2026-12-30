@@ -248,9 +248,13 @@ class LaunchedThreadsWireTest {
         computer.client.runtime.attachedSockets.remove(ENV)
         val source = computer.launched.groupSources("$ENV::lead").single()
         assertTrue(computer.launched.loadGroupPage(source, null) is CoreValueResult.Failure)
-        val read = computer.launched.noteReads(plan).single()
-        assertEquals("$ENV::lead", read.groupOwnerId)
-        assertTrue(read.send(1L) is CoreActionResult.Unavailable)
+        val reads = computer.launched.noteReads(plan)
+        val group = reads.single { it.groupOwnerId != null }
+        assertEquals("$ENV::lead", group.groupOwnerId)
+        assertTrue(group.send(1L) is CoreActionResult.Unavailable)
+        // The threads on this phone wait for the computer.
+        for (single in reads - group) assertEquals(CoreActionResult.Accepted, single.send(1L))
+        assertEquals(plan.groups.values.flatMap { it.threads.keys }.toSet(), computer.client.runtime.waitingReads.sequences.keys)
         assertEquals(emptyList<JSONObject>(), computer.sent("mark_group_read") + computer.sent("mark_read"))
     }
 

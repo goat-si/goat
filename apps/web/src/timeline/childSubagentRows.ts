@@ -1,6 +1,5 @@
-// Pure projection helpers and host-card selector for app-owned child subagent timeline rows
-// (`child.started` / `child.reported`) and quiet delegated-task completion notifications.
 import { useRef, useSyncExternalStore } from "react";
+import { changedCardKeys } from "@goat2/client/card-sync";
 import type { HostClient } from "../host/client.ts";
 import { findThreadCard, matchesThreadParent, threadKeyParts } from "../host/threadIdentity.ts";
 import { cardsSubscribeOf } from "../lib/cardsSubscribe.ts";
@@ -79,7 +78,6 @@ export interface BuildChildStartedSubagentInput {
   readonly childCard?: ChildCardMeta | undefined;
 }
 
-/** Builds an encoded v1 `app_owned` `subagent` item from a `child.started` log line. */
 export function buildChildStartedSubagentItem(input: BuildChildStartedSubagentInput): EncodedTurnItem {
   const { providerInstanceId, driver } = resolveProviderSlugs(input.childCard);
   return {
@@ -146,10 +144,7 @@ export interface ApplyChildReportedInput {
   readonly childCard?: ChildCardMeta | undefined;
 }
 
-/**
- * Updates an existing `child:<id>` subagent item in place on `child.reported`, or creates a
- * standalone completed entry when replay began after `child.started`.
- */
+/** Replay can start after child.started, so a report may need its own completed row. */
 export function applyChildReportedSubagentItem(input: ApplyChildReportedInput): {
   readonly entry: EncodedTurnItem;
   readonly isNew: boolean;
@@ -206,7 +201,6 @@ export function applyChildReportedSubagentItem(input: ApplyChildReportedInput): 
   return { entry, isNew: true };
 }
 
-/** Reads the projected `title` string from an encoded subagent item, if non-empty. */
 export function subagentItemTitle(entry: EncodedTurnItem | undefined): string | undefined {
   if (!entry) return undefined;
   const title = entry["title"];
@@ -290,11 +284,8 @@ export function appendOrCoalesceChildWakeNotification(input: AppendChildWakeNoti
 /** The provider list of the remote machine a thread runs on (`useMachineProviders`), null when not known. */
 export type ThreadMachineProviders = readonly ServerProviderEntry[] | null;
 
-/**
- * The driver a child card runs on: its own machine's catalog entry for the instance (this machine's for a local child,
- * the thread's machine's for a remote one), else the engine session's driver, else a driver the instance id names.
- * This machine's catalog never describes a remote child: the same instance id can name another driver there.
- */
+/** The same instance ID can name different drivers on different machines.
+ * Consult only the child's own catalog before falling back to session or instance data. */
 function childCardDriver(
   card: ThreadCard,
   providers: readonly ServerProviderEntry[] | null,
@@ -330,7 +321,9 @@ export function selectChildCardsForThread(
   let result: Record<string, ChildCardMeta> | null = null;
   const parentCard = findThreadCard(cards, threadId);
   const threadNodeId = parentCard?.machine?.nodeId ?? threadKeyParts(threadId)?.nodeId ?? null;
-  for (const card of Object.values(cards)) {
+  for (const key in cards) {
+    const card = cards[key];
+    if (!card) continue;
     if (!card.parent && card.launchedBy?.via !== "delegate_task") continue;
     if (!matchesThreadParent(card, threadId, cards, { parentCard, matchMode: "direct_or_delegated", localNodeId })) continue;
     if (!result) result = {};
@@ -345,7 +338,6 @@ export function selectChildCardsForThread(
   return result ?? EMPTY_CHILD_CARDS;
 }
 
-/** Shallow per-child equality for `ChildCardsById`. */
 export function childCardsEqual(a: ChildCardsById, b: ChildCardsById): boolean {
   if (a === b) return true;
   const keysA = Object.keys(a);
@@ -416,6 +408,40 @@ export function useChildCardsForThread(
       prev.localNodeId === localNodeId
     ) {
       return prev.value;
+    }
+    if (
+      prev.cards !== null &&
+      prev.threadId === threadId &&
+      prev.providers === providers &&
+      prev.threadMachineProviders === threadMachineProviders &&
+      prev.localNodeId === localNodeId
+    ) {
+      const delta = changedCardKeys(prev.cards, cards);
+      if (delta !== null) {
+        const bareThreadId = threadKeyParts(threadId)?.threadId ?? threadId;
+        let relevant = false;
+        for (const key of delta) {
+          const before = prev.cards[key];
+          const after = cards[key];
+          if (before === after) continue;
+          if (
+            before?.machine?.nodeId !== after?.machine?.nodeId ||
+            before?.id === bareThreadId ||
+            after?.id === bareThreadId ||
+            before?.parent?.threadId === bareThreadId ||
+            after?.parent?.threadId === bareThreadId ||
+            (before?.launchedBy?.via === "delegate_task" && before.launchedBy.threadId === bareThreadId) ||
+            (after?.launchedBy?.via === "delegate_task" && after.launchedBy.threadId === bareThreadId)
+          ) {
+            relevant = true;
+            break;
+          }
+        }
+        if (!relevant) {
+          prev.cards = cards;
+          return prev.value;
+        }
+      }
     }
     const next = selectChildCardsForThread(cards, threadId, providers, threadMachineProviders, localNodeId);
     if (childCardsEqual(prev.value, next)) {

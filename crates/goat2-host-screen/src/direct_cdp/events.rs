@@ -251,8 +251,8 @@ pub(super) fn handle_with_target(
                         url,
                     };
                     // A headless tab the agent drives never waits on "leave this page?". A person's tab asks the
-                    // person. An attached Chrome tab shows the question: the extension runs a tab's commands one
-                    // after the other, so an answer would wait behind the navigation the question holds.
+                    // person. An attached Chrome tab shows the question too: it is the person's own browser, and the
+                    // agent answers it with the dialog op, which does not wait behind the navigation.
                     if dialog.kind == "beforeunload"
                         && t.controller == Controller::Agent
                         && t.external_tab_id.is_none()

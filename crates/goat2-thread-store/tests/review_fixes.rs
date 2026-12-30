@@ -19,6 +19,35 @@ fn open_with(
     )
 }
 
+fn open_thread(dir: &std::path::Path, id: &str, title: &str) -> (Store, ThreadId) {
+    let (store, _) = open(dir);
+    let id = tid(id);
+    store
+        .create_thread(Some(id.clone()), created(title, "/w"))
+        .unwrap();
+    (store, id)
+}
+
+fn fail_log_syncs(store: &Store) {
+    testing::set_faults(
+        store,
+        Faults {
+            fail_log_syncs: true,
+            ..Default::default()
+        },
+    );
+}
+
+fn fail_delete_dir_sync(store: &Store) {
+    testing::set_faults(
+        store,
+        Faults {
+            fail_delete_dir_sync: true,
+            ..Default::default()
+        },
+    );
+}
+
 // (1) A failed log fsync must not be reported as a successful append.
 #[test]
 fn a_failed_log_sync_fails_the_append_and_poisons_the_thread() {
@@ -30,13 +59,7 @@ fn a_failed_log_sync_fails_the_append_and_poisons_the_thread() {
             .create_thread(Some(t.clone()), created("before", "/w"))
             .unwrap();
         let (_, rx) = store.subscribe_thread(&t, None).unwrap();
-        testing::set_faults(
-            &store,
-            Faults {
-                fail_log_syncs: true,
-                ..Default::default()
-            },
-        );
+        fail_log_syncs(&store);
         // Outside a run: written through, so the log must be synced before success.
         let out = store.append(&t, vec![renamed("after")]);
         assert!(matches!(out, Err(StoreError::Io(_))), "{out:?}");
@@ -66,19 +89,9 @@ fn a_failed_log_sync_fails_the_append_and_poisons_the_thread() {
 #[test]
 fn a_failed_sync_of_a_send_boundary_fails_the_append() {
     let dir = tempfile::tempdir().unwrap();
-    let (store, _) = open(dir.path());
-    let t = tid("t");
-    store
-        .create_thread(Some(t.clone()), created("s", "/w"))
-        .unwrap();
+    let (store, t) = open_thread(dir.path(), "t", "s");
     store.append(&t, vec![input("i1", "x")]).unwrap();
-    testing::set_faults(
-        &store,
-        Faults {
-            fail_log_syncs: true,
-            ..Default::default()
-        },
-    );
+    fail_log_syncs(&store);
     assert!(store.append(&t, vec![started("r1", &["i1"])]).is_err());
 }
 
@@ -97,13 +110,7 @@ fn flush_reports_a_failed_log_sync() {
         )
         .unwrap();
     // In-run lines are synced by append itself; a failed sync poisons the thread there.
-    testing::set_faults(
-        &store,
-        Faults {
-            fail_log_syncs: true,
-            ..Default::default()
-        },
-    );
+    fail_log_syncs(&store);
     assert!(
         store
             .append(&t, vec![answer("r1", "a1", "partial")])
@@ -192,10 +199,7 @@ fn a_folder_that_cannot_be_indexed_leaves_the_index_marked_incomplete() {
 fn a_failed_sync_during_rebuild_fails_open_and_the_next_start_rebuilds() {
     let dir = tempfile::tempdir().unwrap();
     {
-        let (store, _) = open(dir.path());
-        store
-            .create_thread(Some(tid("a")), created("a", "/w"))
-            .unwrap();
+        let (_store, _) = open_thread(dir.path(), "a", "a");
     }
     std::fs::remove_file(dir.path().join("cards.sqlite")).unwrap();
     assert!(
@@ -217,10 +221,7 @@ fn a_failed_sync_during_rebuild_fails_open_and_the_next_start_rebuilds() {
 fn rebuild_repairs_the_tail_before_replaying_a_thread_without_card_json() {
     let dir = tempfile::tempdir().unwrap();
     {
-        let (store, _) = open(dir.path());
-        store
-            .create_thread(Some(tid("a")), created("a", "/w"))
-            .unwrap();
+        let (store, _) = open_thread(dir.path(), "a", "a");
         store.append(&tid("a"), vec![renamed("kept")]).unwrap();
     }
     append_raw(dir.path(), "a", br#"{"v":1,"seq":3,"at":"2026-11"#);
@@ -235,10 +236,7 @@ fn rebuild_repairs_the_tail_before_replaying_a_thread_without_card_json() {
 fn rebuild_folds_a_stale_card_json_forward() {
     let dir = tempfile::tempdir().unwrap();
     {
-        let (store, _) = open(dir.path());
-        store
-            .create_thread(Some(tid("a")), created("a", "/w"))
-            .unwrap();
+        let (_store, _) = open_thread(dir.path(), "a", "a");
     }
     let stale = std::fs::read(dir.path().join("threads/a/card.json")).unwrap();
     {
@@ -339,10 +337,7 @@ fn an_unreadable_card_json_fails_the_rebuild_instead_of_being_skipped() {
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     {
-        let (store, _) = open(dir.path());
-        store
-            .create_thread(Some(tid("a")), created("a", "/w"))
-            .unwrap();
+        let (_store, _) = open_thread(dir.path(), "a", "a");
     }
     let card = dir.path().join("threads/a/card.json");
     std::fs::set_permissions(&card, std::fs::Permissions::from_mode(0o000)).unwrap();
@@ -378,10 +373,7 @@ fn fold_returns_the_current_fold_and_append_returns_it_too() {
 fn rebuild_with_interior_line(bad: &[u8]) -> (Store, goat2_thread_store::StartupReport) {
     let dir = tempfile::tempdir().unwrap();
     {
-        let (store, _) = open(dir.path());
-        store
-            .create_thread(Some(tid("a")), created("a", "/w"))
-            .unwrap();
+        let (store, _) = open_thread(dir.path(), "a", "a");
         store.append(&tid("a"), vec![renamed("two")]).unwrap();
     }
     append_raw(dir.path(), "a", bad);
@@ -454,13 +446,7 @@ fn repeated_flush_and_close_keep_reporting_a_failed_sync() {
         )
         .unwrap();
     // In-run lines are synced by append itself; a failed sync poisons the thread there.
-    testing::set_faults(
-        &store,
-        Faults {
-            fail_log_syncs: true,
-            ..Default::default()
-        },
-    );
+    fail_log_syncs(&store);
     assert!(
         store
             .append(&t, vec![answer("r1", "a1", "partial")])
@@ -665,13 +651,7 @@ fn flush_and_close_report_a_thread_poisoned_by_an_unbatched_append() {
     store
         .create_thread(Some(t.clone()), created("p", "/w"))
         .unwrap();
-    testing::set_faults(
-        &store,
-        Faults {
-            fail_log_syncs: true,
-            ..Default::default()
-        },
-    );
+    fail_log_syncs(&store);
     assert!(store.append(&t, vec![renamed("x")]).is_err());
     testing::set_faults(&store, Faults::default());
     assert!(store.flush().is_err(), "flush reports the poisoned thread");
@@ -772,13 +752,7 @@ fn a_delete_whose_rename_was_not_synced_keeps_the_row_for_recovery() {
         for name in ["goat.jsonl", "card.json"] {
             std::fs::copy(thread_dir.join(name), backup.join(name)).unwrap();
         }
-        testing::set_faults(
-            &store,
-            Faults {
-                fail_delete_dir_sync: true,
-                ..Default::default()
-            },
-        );
+        fail_delete_dir_sync(&store);
         assert!(store.delete_thread(&t).is_err());
         testing::crash(store);
     }
@@ -808,13 +782,7 @@ fn a_delete_whose_rename_was_not_synced_keeps_the_trash_contents() {
     store
         .create_thread(Some(tid("t")), created("keep", "/w"))
         .unwrap();
-    testing::set_faults(
-        &store,
-        Faults {
-            fail_delete_dir_sync: true,
-            ..Default::default()
-        },
-    );
+    fail_delete_dir_sync(&store);
     assert!(store.delete_thread(&tid("t")).is_err());
     let trash = trash_dirs(dir.path());
     assert_eq!(trash.len(), 1, "trash kept until the rename is durable");
@@ -835,13 +803,7 @@ fn startup_makes_a_rename_durable_before_finishing_the_delete() {
         store
             .create_thread(Some(tid("t")), created("keep", "/w"))
             .unwrap();
-        testing::set_faults(
-            &store,
-            Faults {
-                fail_delete_dir_sync: true,
-                ..Default::default()
-            },
-        );
+        fail_delete_dir_sync(&store);
         assert!(store.delete_thread(&tid("t")).is_err());
         testing::crash(store);
     }
@@ -874,23 +836,13 @@ fn an_in_run_line_is_synced_before_any_reader_sees_it() {
     // A reader holding a cursor past lines a power loss later drops would resume with no reset
     // (startup settlement reuses those seqs). So every line is durable before it is published.
     let dir = tempfile::tempdir().unwrap();
-    let (store, _) = open(dir.path());
-    let t = tid("t");
-    store
-        .create_thread(Some(t.clone()), created("s", "/w"))
-        .unwrap();
+    let (store, t) = open_thread(dir.path(), "t", "s");
     store
         .append(&t, vec![input("i1", "x"), started("r1", &["i1"])])
         .unwrap();
     let (_, rx) = store.subscribe_thread(&t, None).unwrap();
     while rx.try_recv().is_ok() {}
-    testing::set_faults(
-        &store,
-        Faults {
-            fail_log_syncs: true,
-            ..Default::default()
-        },
-    );
+    fail_log_syncs(&store);
     let out = store.append(&t, vec![answer("r1", "a", "partial")]);
     assert!(matches!(out, Err(StoreError::Io(_))), "{out:?}");
     assert!(rx.try_recv().is_err(), "an unsynced line was published");
@@ -904,13 +856,7 @@ fn startup_clears_trash_left_by_a_delete_whose_id_was_recreated() {
         store
             .create_thread(Some(tid("t")), created("old", "/w"))
             .unwrap();
-        testing::set_faults(
-            &store,
-            Faults {
-                fail_delete_dir_sync: true,
-                ..Default::default()
-            },
-        );
+        fail_delete_dir_sync(&store);
         assert!(store.delete_thread(&tid("t")).is_err());
         testing::set_faults(&store, Faults::default());
         store
@@ -965,18 +911,8 @@ fn racing_creates_of_one_id_lose_with_thread_exists_and_keep_the_cached_card() {
 #[test]
 fn read_raw_refuses_a_thread_whose_last_sync_failed() {
     let dir = tempfile::tempdir().unwrap();
-    let (store, _) = open(dir.path());
-    let t = tid("t");
-    store
-        .create_thread(Some(t.clone()), created("s", "/w"))
-        .unwrap();
-    testing::set_faults(
-        &store,
-        Faults {
-            fail_log_syncs: true,
-            ..Default::default()
-        },
-    );
+    let (store, t) = open_thread(dir.path(), "t", "s");
+    fail_log_syncs(&store);
     assert!(store.append(&t, vec![renamed("unsynced")]).is_err());
     testing::set_faults(&store, Faults::default());
     let raw = store.read_raw(&t, 0, 10);
@@ -986,11 +922,7 @@ fn read_raw_refuses_a_thread_whose_last_sync_failed() {
 #[test]
 fn only_finished_items_are_appended() {
     let dir = tempfile::tempdir().unwrap();
-    let (store, _) = open(dir.path());
-    let t = tid("t");
-    store
-        .create_thread(Some(t.clone()), created("s", "/w"))
-        .unwrap();
+    let (store, t) = open_thread(dir.path(), "t", "s");
     store
         .append(&t, vec![input("i1", "x"), started("r1", &["i1"])])
         .unwrap();
@@ -1019,11 +951,7 @@ fn a_waiting_approval_or_question_card_is_appended_with_its_request() {
     // answered state lives in request.opened / request.resolved), so the store accepts it. Other
     // bodies still have to be finished.
     let dir = tempfile::tempdir().unwrap();
-    let (store, _) = open(dir.path());
-    let t = tid("t");
-    store
-        .create_thread(Some(t.clone()), created("s", "/w"))
-        .unwrap();
+    let (store, t) = open_thread(dir.path(), "t", "s");
     store
         .append(
             &t,

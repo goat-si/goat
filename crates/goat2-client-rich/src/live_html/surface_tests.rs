@@ -6,17 +6,11 @@ fn options(surface: LiveHtmlSurface) -> LiveHtmlDocumentOptions {
         surface,
         theme: LiveHtmlThemeTokens::default(),
         bridge_nonce: String::new(),
+        title: None,
         fullscreen: false,
         compact: false,
         is_final: true,
     }
-}
-
-#[test]
-fn surface_limits_are_256_kib_and_1_mib() {
-    assert_eq!(MAX_ARTIFACT_DOCUMENT_BYTES, 1_048_576);
-    assert_eq!(LiveHtmlSurface::default(), LiveHtmlSurface::InlineFragment);
-    assert_eq!(LiveHtmlSurface::InlineFragment.max_bytes(), 256 * 1024);
 }
 
 #[test]
@@ -113,20 +107,56 @@ fn artifact_document_keeps_the_rendering_mode_and_drops_a_byte_order_mark() {
 }
 
 #[test]
-fn svg_artifact_keeps_its_static_stage() {
+fn an_artifact_page_gets_only_the_runtime_and_bridge_it_needs() {
     let mut opts = options(LiveHtmlSurface::ArtifactDocument);
-    opts.mode = LiveHtmlRenderMode::Svg;
-    let doc = build_live_html_document("<svg><circle r=\"4\"/></svg>", &opts).unwrap();
-    assert!(doc.contains("<div class=\"goat-svg-stage\"><svg><circle r=\"4\"/></svg></div>"));
-    assert!(doc.contains(STRICT_STATIC_SVG_CSP));
-    assert!(!doc.contains("<script"));
+    let build = |page: &str, opts: &LiveHtmlDocumentOptions| {
+        let doc = build_live_html_document(page, opts).unwrap();
+        let (head, _) = doc.split_once("</head>\n").unwrap();
+        head.to_owned()
+    };
+    let plain = build("<body>trygoat.ai</body>", &opts);
+    assert!(!plain.contains("__goatBridge") && !plain.contains("__goatChartRuntimeInit"));
+    let saved = "<script>var p={__goatBridge:true}</script><button onclick=\"goat.openLink()\">";
+    assert!(!build(saved, &opts).contains("__goatBridge"));
+
+    let page = "<body><script src=\"https://unpkg.com/chart.js@4\"></script><script>new Chart(c,{});goat.openLink('x')</script>";
+    let ios = build(page, &opts);
+    assert!(ios.contains("__goatBridge") && ios.contains("--card:#fdfdfe"));
+    assert!(ios.find("__goatSandboxEgressLocked") < ios.find("__goatChartRuntimeInit"));
+    assert!(
+        !build_live_html_document(page, &opts)
+            .unwrap()
+            .contains("unpkg")
+    );
+
+    opts.bridge_nonce = "nonce-1".to_owned();
+    let android = build(page, &opts);
+    assert!(android.contains("nonce-1") && android.contains("GoatLiveVisualBridge"));
+    assert!(!android.contains("__goatBridge"));
+}
+
+#[test]
+fn an_svg_has_the_static_script_policy_on_every_surface() {
+    let source = "<svg onload=\"steal()\"><script>steal()</script><circle r=\"4\"/></svg>";
+    for surface in [
+        LiveHtmlSurface::InlineFragment,
+        LiveHtmlSurface::ArtifactDocument,
+    ] {
+        let mut opts = options(surface);
+        opts.mode = LiveHtmlRenderMode::Svg;
+        opts.bridge_nonce = "nonce-1".to_owned();
+        let doc = build_live_html_document(source, &opts).unwrap();
+        assert!(doc.contains(STRICT_STATIC_SVG_CSP) && doc.contains("goat-svg-stage\"><svg"));
+        assert!(!doc.contains("<script") && !doc.contains("steal()") && !doc.contains("nonce-1"));
+    }
 }
 
 #[test]
 fn frames_are_stripped_because_they_open_a_window_without_the_lockdown() {
     let page = "<html><frameset cols=\"50%,50%\"><frame src=\"about:blank\"></frameset></html>";
     let doc = build_live_html_document(page, &options(LiveHtmlSurface::ArtifactDocument)).unwrap();
-    assert!(!doc.contains("<frame"));
+    let (_, body) = doc.split_once("</head>").unwrap();
+    assert!(!body.contains("<frame"));
 }
 
 /// Each source hides live markup from the sanitizer in a place a browser reads differently.
@@ -148,6 +178,11 @@ fn stripped_output_has_no_markup_hidden_in_quotes_styles_or_bogus_comments() {
         assert!(!out.contains("<script"), "{source} -> {out}");
         assert!(!out.contains("<img src=x onerror"), "{source} -> {out}");
     }
+    for name in ["noscript", "noembed", "noframes"] {
+        let source = format!("<p>a</p><{name}><p title=\"</{name}><iframe src=x></iframe>\">");
+        let out = sanitize_fragment(&source, LiveHtmlRenderMode::LiveHtml, false);
+        assert_eq!(out, "<p>a</p>\">");
+    }
 }
 
 #[test]
@@ -167,12 +202,24 @@ fn valid_markup_keeps_its_meaning() {
             "<svg><style>a>b{fill:red}</style></svg>",
         ),
         ("<p>1 < 2</p>", "<p>1 < 2</p>"),
+        (
+            "<a href=\"java&#9;script:x()\" id=a>1</a><button formaction=vbscript:x>2</button>",
+            "<a id=a>1</a><button>2</button>",
+        ),
+        (
+            "<xmp>if (a <b) c</xmp><i>x</i>",
+            "<xmp>if (a <b) c</xmp><i>x</i>",
+        ),
         // The slash after an unquoted value closes the tag only behind a space.
         (
             "<svg><rect fill=red /><circle r=\"4\"/></svg><a href=foo/>x</a>",
             "<svg><rect fill=red /><circle r=\"4\"/></svg><a href=foo/>x</a>",
         ),
         ("<p>x</p><p title=\"y\" on", "<p>x</p>"),
+        (
+            "<div><template ShadowRootMode=closed>a</template></div>",
+            "<div><template shadowrootmodx=closed>a</template></div>",
+        ),
         (
             "<title>a <b></title><textarea><!doctype html><p>hi</p></textarea>",
             "<title>a &lt;b></title><textarea>&lt;!doctype html>&lt;p>hi&lt;/p></textarea>",

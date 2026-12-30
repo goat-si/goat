@@ -5,11 +5,14 @@
 //! parser watermarks, and the normalized [`UsageEvent`]s extracted up to that offset.
 
 use std::collections::{BTreeMap, HashMap};
-use std::fmt::Write as _;
 use std::fs::{File, OpenOptions};
-use std::io::{Read, Seek, SeekFrom, Write as _};
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
+use goat2_host_kit::durable_fs::{
+    rename_durable, sync_file_durable, sync_parent_dir, write_json_atomic_private,
+};
+use goat2_host_kit::primitives::hex_encode;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -108,7 +111,13 @@ pub struct CursorSlot {
     pub(crate) id: Option<i64>,
     /// True while `events` holds this cursor's stored events (loaded for a change).
     pub(crate) loaded: bool,
-    /// Number of events stored in the database for this cursor.
+    /// Number of events loaded from SQLite when `loaded` became true (for append-only fast path).
+    pub(crate) loaded_len: usize,
+    /// Highest `seq` loaded from SQLite when `loaded` became true (None when 0 rows loaded).
+    pub(crate) loaded_last_seq: Option<i64>,
+    /// True if any event in `events[..loaded_len]` was mutated, removed, or replaced since load.
+    pub(crate) prefix_dirty: bool,
+    /// Non-zero when at least one event is stored in the database for this cursor.
     pub(crate) stored_events: u64,
     /// Hash of the stored placement and state, to skip rewriting unchanged rows.
     pub(crate) row_hash: u64,
@@ -154,6 +163,9 @@ impl FileCursor {
             if let Some(&idx) = dedup_index.get(key)
                 && let Some(existing) = self.events.get_mut(idx)
             {
+                if idx < self.slot.loaded_len {
+                    self.slot.prefix_dirty = true;
+                }
                 existing.merge_duplicate(&event);
                 return false;
             }
@@ -192,12 +204,16 @@ impl FileCursor {
         }
         self.accept(&event);
         if let Some(key) = event.dedup_key.as_deref()
-            && let Some(existing) = self
+            && let Some((idx, existing)) = self
                 .events
                 .iter_mut()
+                .enumerate()
                 .rev()
-                .find(|existing| existing.dedup_key.as_deref() == Some(key))
+                .find(|(_, existing)| existing.dedup_key.as_deref() == Some(key))
         {
+            if idx < self.slot.loaded_len {
+                self.slot.prefix_dirty = true;
+            }
             existing.merge_duplicate(&event);
             return false;
         }
@@ -271,8 +287,7 @@ impl CursorStore {
 
     /// Atomically persist the cursor store to `path` with `0o600` permissions on Unix.
     pub fn save_atomic(&self, path: &Path) -> std::io::Result<()> {
-        let body = serde_json::to_vec(self).map_err(std::io::Error::other)?;
-        write_file_atomic(path, |file| file.write_all(&body))
+        write_json_atomic_private(path, self, false)
     }
 }
 
@@ -314,10 +329,9 @@ pub(crate) fn write_file_atomic(
             file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
         }
         write(&mut file)?;
-        file.sync_all()?;
+        sync_file_durable(&file)?;
         drop(file);
-        std::fs::rename(&tmp_path, path)?;
-        Ok(())
+        rename_durable(&tmp_path, path)
     })();
 
     if let Err(err) = write_result {
@@ -327,9 +341,8 @@ pub(crate) fn write_file_atomic(
 
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
-        && let Ok(dir) = File::open(parent)
     {
-        let _ = dir.sync_all();
+        let _ = sync_parent_dir(parent);
     }
 
     Ok(())
@@ -354,13 +367,5 @@ pub fn compute_head_hash(file: &mut File, len: u64) -> std::io::Result<String> {
         remaining -= to_read as u64;
     }
 
-    Ok(bytes_to_lower_hex(&hasher.finalize()))
-}
-
-fn bytes_to_lower_hex(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        let _ = write!(&mut out, "{byte:02x}");
-    }
-    out
+    Ok(hex_encode(&hasher.finalize()))
 }

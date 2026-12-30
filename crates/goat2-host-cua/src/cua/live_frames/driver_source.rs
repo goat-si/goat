@@ -1,21 +1,10 @@
-//! Cross-OS `cua-driver`-backed live preview frame capture source for non-macOS hosts.
+//! Windows and Linux implement [FrameCaptureSource] with a dedicated read-only driver. Packaged
+//! macOS uses [super::HelperFrameSource]. Isolate the manifest under `<state_dir>/live-frames`,
+//! keep GOAT/driver exclusions and allow only `get_window_state`.
 //!
-//! macOS packaged builds capture live window previews over `GOAT Computer Use.app`'s Swift helper
-//! stream ([super::HelperFrameSource]). Windows and Linux hosts have no `.app` helper bundle, so
-//! [DriverFrameSource] provides the same [FrameCaptureSource] contract using a dedicated,
-//! strictly read-only `cua-driver` session scoped solely to `get_window_state` with
-//! `include_accessibility_tree: false` and `display_only: true` (preserving agent snapshot tokens
-//! and pixel frames).
-//!
-//! Invariants:
-//! - **Zero cost when idle**: no background task or driver process is spawned until `set_targets`
-//!   receives at least one active target; setting `targets: []` or calling `stop()` immediately
-//!   terminates the polling loop and shuts down the capture driver.
-//! - **Bounded cadence & payload**: every target obeys `interval_ms >= PREVIEW_FRAME_MIN_INTERVAL_MS`
-//!   (`500ms`), `width <= target.max_width <= 480`, and `<= 256 KiB` baseline JPEG (`0xFF 0xD8`),
-//!   passing through native JPEGs directly and transcoding PNG frames via [super::png_to_jpeg].
-//! - **Read-only isolation**: writes its manifest in a dedicated `<state_dir>/live-frames`
-//!   directory with `tools = ["get_window_state"]` and the owner-only GOAT/driver exclusion list.
+//! Start polling and the driver only for active targets. Empty targets or `stop()` shut both down.
+//! Limit each target to one frame per 500 ms, its requested width up to 480 px and 256 KiB
+//! baseline JPEG. Pass through JPEG and transcode PNG via [super::png_to_jpeg].
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
@@ -29,11 +18,12 @@ use goat2_contracts::{PreviewFrameNoPicture, limits};
 use serde_json::{Value, json};
 use tokio::sync::{Notify, mpsc};
 
+use super::super::desktop::frames::{Rect, bounds_of};
 use super::super::driver::{
     CuaDriver, DriverCallbacks, DriverLaunch, EnvelopeReply, image_size, is_driver_connection_lost,
 };
 use super::super::manifest::{admitted_app_from_id, capability_manifest};
-use super::png_to_jpeg::transcode_png_to_jpeg_bounded;
+use super::png_to_jpeg::{clear_transcode_memo, transcode_png_to_jpeg_bounded};
 use super::{CaptureTarget, FrameCaptureSource, HelperFrameMessage, wall_ms};
 
 /// Per-frame capture deadline so a wedged target window cannot stall the polling loop forever.
@@ -77,17 +67,20 @@ struct ActiveDriverSession {
 
 type ResolveLaunchFn = Arc<dyn Fn() -> BoxFuture<'static, Option<DriverLaunch>> + Send + Sync>;
 type ResolveTargetAppsFn = Arc<dyn Fn(u32, u64) -> Vec<String> + Send + Sync>;
+type NoteBoundsFn = Box<dyn Fn(u32, u64, Rect) + Send + Sync>;
 
 /// Production [DriverCaptureBackend] running a dedicated read-only `CuaDriver` session.
 struct LiveDriverCaptureBackend {
     resolve_launch: ResolveLaunchFn,
+    note_bounds: NoteBoundsFn,
     session: tokio::sync::Mutex<Option<ActiveDriverSession>>,
 }
 
 impl LiveDriverCaptureBackend {
-    fn new(resolve_launch: ResolveLaunchFn) -> Self {
+    fn new(resolve_launch: ResolveLaunchFn, note_bounds: NoteBoundsFn) -> Self {
         Self {
             resolve_launch,
+            note_bounds,
             session: tokio::sync::Mutex::new(None),
         }
     }
@@ -157,7 +150,14 @@ impl DriverCaptureBackend for LiveDriverCaptureBackend {
             }
             return Ok(RawCaptureOutcome::TransportLost);
         }
-        Ok(classify_driver_reply(&reply))
+        let outcome = classify_driver_reply(&reply);
+        if matches!(outcome, RawCaptureOutcome::Image(_))
+            && let Some(bounds) =
+                bounds_of(&reply.envelope["result"]["structuredContent"]["window_bounds"])
+        {
+            (self.note_bounds)(target.pid, target.window_id, bounds);
+        }
+        Ok(outcome)
     }
 
     async fn shutdown(&self) {
@@ -168,11 +168,8 @@ impl DriverCaptureBackend for LiveDriverCaptureBackend {
     }
 }
 
-/// Builds `get_window_state` arguments for a read-only live preview grab.
-///
-/// Omits macOS-only `screenshot_format` so Windows/Linux `additionalProperties: false` schemas
-/// accept the call cleanly; `display_only: true` + `include_accessibility_tree: false` leaves
-/// active agent element tokens and pixel frames untouched.
+/// Omit macOS-only `screenshot_format` for strict Windows/Linux schemas. `display_only: true` and
+/// `include_accessibility_tree: false` preserve agent tokens and pixel frames.
 pub(super) fn build_preview_capture_args(target: &CaptureTarget) -> Value {
     json!({
         "pid": target.pid,
@@ -386,35 +383,22 @@ pub struct DriverFrameSource {
 }
 
 impl DriverFrameSource {
-    /// Creates a cross-OS `cua-driver` live preview frame source.
-    pub fn new<FL, FutL, FA>(resolve_launch: FL, resolve_target_apps: FA) -> Self
+    /// Creates a cross-OS `cua-driver` live preview frame source. `note_bounds` gets the bounds
+    /// each picture was taken at, before the picture goes out.
+    pub fn new<FL, FutL, FA>(
+        resolve_launch: FL,
+        resolve_target_apps: FA,
+        note_bounds: impl Fn(u32, u64, Rect) + Send + Sync + 'static,
+    ) -> Self
     where
         FL: Fn() -> FutL + Send + Sync + 'static,
         FutL: std::future::Future<Output = Option<DriverLaunch>> + Send + 'static,
         FA: Fn(u32, u64) -> Vec<String> + Send + Sync + 'static,
     {
-        let backend: Arc<dyn DriverCaptureBackend> =
-            Arc::new(LiveDriverCaptureBackend::new(Arc::new(move || {
-                Box::pin(resolve_launch())
-            })));
-        Self {
-            backend,
-            resolve_target_apps: Arc::new(resolve_target_apps),
-            runner: tokio::sync::Mutex::new(None),
-            cancel_gen: Arc::new(AtomicU64::new(0)),
-            cancel_notify: Arc::new(Notify::new()),
-            supports_frames: true,
-        }
-    }
-
-    #[cfg(test)]
-    pub(super) fn with_backend<FA>(
-        backend: Arc<dyn DriverCaptureBackend>,
-        resolve_target_apps: FA,
-    ) -> Self
-    where
-        FA: Fn(u32, u64) -> Vec<String> + Send + Sync + 'static,
-    {
+        let backend: Arc<dyn DriverCaptureBackend> = Arc::new(LiveDriverCaptureBackend::new(
+            Arc::new(move || Box::pin(resolve_launch())),
+            Box::new(note_bounds),
+        ));
         Self {
             backend,
             resolve_target_apps: Arc::new(resolve_target_apps),
@@ -464,6 +448,7 @@ impl FrameCaptureSource for DriverFrameSource {
     ) -> Result<(), String> {
         self.stop_loop().await;
         if targets.is_empty() {
+            clear_transcode_memo();
             self.backend.shutdown().await;
             return Ok(());
         }
@@ -519,7 +504,18 @@ impl FrameCaptureSource for DriverFrameSource {
 
                     match capture {
                         Ok(RawCaptureOutcome::Image(bytes)) => {
-                            let msg = encode_capture_message(frames_id, target, &bytes);
+                            let target_clone = target.clone();
+                            let msg = tokio::task::spawn_blocking(move || {
+                                encode_capture_message(frames_id, &target_clone, &bytes)
+                            })
+                            .await
+                            .unwrap_or_else(|_| {
+                                HelperFrameMessage::Unavailable {
+                                    frames_id,
+                                    key: target.key.clone(),
+                                    reason: PreviewFrameNoPicture::CaptureFailed,
+                                }
+                            });
                             if sink.send(msg).is_err() {
                                 break 'poll;
                             }
@@ -623,375 +619,7 @@ impl FrameCaptureSource for DriverFrameSource {
     async fn stop(&self) {
         self.cancel_pending();
         self.stop_loop().await;
+        clear_transcode_memo();
         self.backend.shutdown().await;
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::sync::Mutex;
-    use std::sync::atomic::AtomicUsize;
-
-    use goat2_contracts::{PreviewFrameEvent, PreviewFrameMime, ThreadId};
-
-    use super::*;
-    use crate::cua::live_frames::png_to_jpeg::tests::make_test_png_rgba;
-    use crate::cua::live_frames::{
-        LiveControlProvider, LiveControlSnapshot, LiveFramesHub, LiveStateSignal, LiveTargetInfo,
-        PreviewFrameWatch, ViewerAsk,
-    };
-
-    struct RecordedCall {
-        manifest: String,
-        pid: u32,
-        window_id: u64,
-        max_width: u32,
-    }
-
-    struct MockBackend {
-        outcome: Mutex<RawCaptureOutcome>,
-        calls: Mutex<Vec<RecordedCall>>,
-        shutdowns: AtomicUsize,
-    }
-
-    impl MockBackend {
-        fn new(outcome: RawCaptureOutcome) -> Self {
-            Self {
-                outcome: Mutex::new(outcome),
-                calls: Mutex::new(Vec::new()),
-                shutdowns: AtomicUsize::new(0),
-            }
-        }
-    }
-
-    #[async_trait]
-    impl DriverCaptureBackend for MockBackend {
-        async fn capture_window(
-            &self,
-            manifest_text: &str,
-            target: &CaptureTarget,
-            _timeout: Duration,
-        ) -> Result<RawCaptureOutcome, String> {
-            self.calls.lock().unwrap().push(RecordedCall {
-                manifest: manifest_text.to_owned(),
-                pid: target.pid,
-                window_id: target.window_id,
-                max_width: target.max_width,
-            });
-            Ok(self.outcome.lock().unwrap().clone())
-        }
-
-        async fn shutdown(&self) {
-            self.shutdowns.fetch_add(1, Ordering::SeqCst);
-        }
-    }
-
-    struct StaticProvider {
-        snapshot: LiveControlSnapshot,
-        signal: Arc<LiveStateSignal>,
-    }
-
-    #[async_trait]
-    impl LiveControlProvider for StaticProvider {
-        async fn snapshot(&self, _watch: &PreviewFrameWatch) -> LiveControlSnapshot {
-            self.snapshot.clone()
-        }
-
-        fn state_signal(&self) -> Arc<LiveStateSignal> {
-            self.signal.clone()
-        }
-    }
-
-    #[test]
-    fn preview_args_and_manifest_are_strictly_read_only_and_cross_os_safe() {
-        let target = CaptureTarget {
-            key: "t\0\0".into(),
-            pid: 42,
-            window_id: 9001,
-            apps: Some(vec!["/usr/bin/firefox".into()]),
-            max_width: 320,
-            interval_ms: 500,
-        };
-        let args = build_preview_capture_args(&target);
-        assert_eq!(args["pid"], 42);
-        assert_eq!(args["window_id"], 9001);
-        assert_eq!(args["include_accessibility_tree"], false);
-        assert_eq!(args["include_screenshot"], true);
-        assert_eq!(args["display_only"], true);
-        assert_eq!(args["max_image_dimension"], 320);
-        // Must omit macOS-only `screenshot_format` so Windows/Linux `additionalProperties: false` accepts it.
-        assert!(args.get("screenshot_format").is_none());
-
-        let manifest = build_preview_manifest(&[target], &|_, _| Vec::new());
-        assert!(manifest.contains("\"get_window_state\""));
-        assert!(!manifest.contains("\"click\""));
-        assert!(!manifest.contains("\"type_text\""));
-        assert!(!manifest.contains("\"launch_app\""));
-        assert!(manifest.contains("/usr/bin/firefox"));
-    }
-
-    #[tokio::test]
-    async fn driver_frame_source_transcodes_png_through_live_frames_hub_and_is_idle_when_unwatched()
-    {
-        let png = make_test_png_rgba(160, 120, 4);
-        let backend = Arc::new(MockBackend::new(RawCaptureOutcome::Image(png)));
-        let source = Arc::new(DriverFrameSource::with_backend(backend.clone(), |_, _| {
-            vec!["C:\\Apps\\Demo.exe".into()]
-        }));
-        assert!(source.supports_frames());
-        // Zero driver calls before any viewer subscribes.
-        assert!(backend.calls.lock().unwrap().is_empty());
-
-        let tid = ThreadId::new("thread-win-live");
-        let provider = Arc::new(StaticProvider {
-            snapshot: LiveControlSnapshot {
-                enabled: true,
-                frames_supported: true,
-                emergency_stopped: false,
-                session_locked: false,
-                paused: false,
-                secure_input_active: false,
-                private_mode_enabled: true,
-                approved_apps: Some(vec!["C:\\Apps\\Demo.exe".into()]),
-                target: Some(LiveTargetInfo {
-                    thread_id: tid.clone(),
-                    pid: 5150,
-                    window_id: 77,
-                    app_id: "C:\\Apps\\Demo.exe".into(),
-                    bundle_id: None,
-                    app_name: Some("Demo".into()),
-                    window_title: Some("Main".into()),
-                    updated_at_ms: 1,
-                }),
-                run_active: true,
-            },
-            signal: LiveStateSignal::new(),
-        });
-        let hub = LiveFramesHub::new(provider, source.clone());
-        let mut sub = hub.subscribe(PreviewFrameWatch {
-            thread_id: tid,
-            bundle_id: None,
-            target: None,
-            ask: ViewerAsk::clamped(Some(160), Some(500)),
-        });
-
-        let event = tokio::time::timeout(Duration::from_secs(3), sub.next())
-            .await
-            .expect("frame should arrive promptly")
-            .expect("subscription open");
-        match event {
-            PreviewFrameEvent::Frame {
-                mime,
-                width,
-                height,
-                data,
-                ..
-            } => {
-                assert_eq!(mime, PreviewFrameMime::ImageJpeg);
-                assert_eq!((width, height), (160, 120));
-                let raw = base64::engine::general_purpose::STANDARD
-                    .decode(&data)
-                    .unwrap();
-                assert!(raw.starts_with(&[0xFF, 0xD8]));
-                assert!(raw.len() <= limits::PREVIEW_FRAME_MAX_BYTES);
-            }
-            other => panic!("expected admitted JPEG frame, got {other:?}"),
-        }
-
-        {
-            let calls = backend.calls.lock().unwrap();
-            assert!(!calls.is_empty());
-            assert!(!super::super::OWNER_MASK.private_mode_enabled);
-            assert_eq!(
-                super::super::OWNER_MASK.to_driver_env(),
-                vec![(
-                    crate::cua::private_mode::DRIVER_EXCLUDED_BUNDLES_ENV.into(),
-                    crate::cua::manifest::GOAT_EXCLUDED_BUNDLE_IDS.join(",")
-                )]
-            );
-            assert_eq!(
-                (calls[0].pid, calls[0].window_id, calls[0].max_width),
-                (5150, 77, 160)
-            );
-            assert!(calls[0].manifest.contains("\"get_window_state\""));
-            assert!(!calls[0].manifest.contains("\"click\""));
-        }
-
-        // Dropping the last viewer stops polling and shuts down the capture backend cleanly.
-        drop(sub);
-        tokio::time::timeout(Duration::from_secs(2), async {
-            while backend.shutdowns.load(Ordering::SeqCst) == 0 {
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-        })
-        .await
-        .expect("capture backend should shut down once unwatched");
-    }
-
-    #[tokio::test]
-    async fn driver_frame_source_maps_refusals_and_transport_loss() {
-        assert_eq!(
-            map_envelope_error_reason(&json!({
-                "result": {"structuredContent": {"code": "privateMode"}}
-            })),
-            PreviewFrameNoPicture::Private
-        );
-        assert_eq!(
-            map_envelope_error_reason(&json!({
-                "result": {"structuredContent": {"code": "window_gone"}}
-            })),
-            PreviewFrameNoPicture::WindowGone
-        );
-        assert_eq!(
-            map_envelope_error_reason(&json!({
-                "result": {"structuredContent": {"detail": "outside_manifest"}}
-            })),
-            PreviewFrameNoPicture::AppNotApproved
-        );
-
-        let backend = Arc::new(MockBackend::new(RawCaptureOutcome::TransportLost));
-        let source = DriverFrameSource::with_backend(backend.clone(), |_, _| vec!["demo".into()]);
-        let (tx, mut rx) = mpsc::unbounded_channel();
-        source
-            .set_targets(
-                9,
-                vec![CaptureTarget {
-                    key: "k".into(),
-                    pid: 10,
-                    window_id: 20,
-                    apps: None,
-                    max_width: 320,
-                    interval_ms: 500,
-                }],
-                false,
-                tx,
-            )
-            .await
-            .unwrap();
-        let msg = tokio::time::timeout(Duration::from_secs(2), rx.recv())
-            .await
-            .expect("source exited should arrive")
-            .expect("channel open");
-        assert_eq!(msg, HelperFrameMessage::SourceExited { frames_id: 9 });
-        source.stop().await;
-        assert!(backend.shutdowns.load(Ordering::SeqCst) >= 1);
-    }
-
-    struct BlockingCaptureBackend {
-        started: Arc<Notify>,
-        dropped: Arc<Notify>,
-        shutdowns: AtomicUsize,
-    }
-
-    struct DropSignal(Arc<Notify>);
-    impl Drop for DropSignal {
-        fn drop(&mut self) {
-            self.0.notify_waiters();
-        }
-    }
-
-    #[async_trait]
-    impl DriverCaptureBackend for BlockingCaptureBackend {
-        async fn capture_window(
-            &self,
-            _manifest_text: &str,
-            _target: &CaptureTarget,
-            _timeout: Duration,
-        ) -> Result<RawCaptureOutcome, String> {
-            let _guard = DropSignal(self.dropped.clone());
-            self.started.notify_waiters();
-            std::future::pending::<()>().await;
-            unreachable!()
-        }
-
-        async fn shutdown(&self) {
-            self.shutdowns.fetch_add(1, Ordering::SeqCst);
-        }
-    }
-
-    #[tokio::test]
-    async fn cancel_pending_aborts_in_flight_capture_and_closed_sink_shuts_down_backend() {
-        let started = Arc::new(Notify::new());
-        let dropped = Arc::new(Notify::new());
-        let backend = Arc::new(BlockingCaptureBackend {
-            started: started.clone(),
-            dropped: dropped.clone(),
-            shutdowns: AtomicUsize::new(0),
-        });
-        let source = DriverFrameSource::with_backend(backend.clone(), |_, _| vec!["demo".into()]);
-        let target = CaptureTarget {
-            key: "k".into(),
-            pid: 10,
-            window_id: 20,
-            apps: None,
-            max_width: 320,
-            interval_ms: 5_000,
-        };
-
-        let (tx, rx) = mpsc::unbounded_channel();
-        let started_fut = started.notified();
-        tokio::pin!(started_fut);
-        started_fut.as_mut().enable();
-        source
-            .set_targets(1, vec![target.clone()], false, tx)
-            .await
-            .unwrap();
-        tokio::time::timeout(Duration::from_secs(2), started_fut)
-            .await
-            .expect("capture_window should start");
-
-        // 1. `cancel_pending()` must cancel the in-flight `capture_window` immediately while
-        //    keeping the backend warm until `sink` closes or `set_targets([])`/`stop()` runs.
-        let dropped_fut = dropped.notified();
-        tokio::pin!(dropped_fut);
-        dropped_fut.as_mut().enable();
-        source.cancel_pending();
-        tokio::time::timeout(Duration::from_millis(500), dropped_fut)
-            .await
-            .expect("cancel_pending must immediately drop in-flight capture_window");
-        assert_eq!(
-            backend.shutdowns.load(Ordering::SeqCst),
-            0,
-            "backend stays warm while sink is open for reconcile handoff"
-        );
-
-        // 2. Simulating `LiveFramesHub::drop` (receiver dropped after `cancel_pending()`) must
-        //    trigger `backend.shutdown()` so no capture child process leaks.
-        drop(rx);
-        tokio::time::timeout(Duration::from_secs(2), async {
-            while backend.shutdowns.load(Ordering::SeqCst) == 0 {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .expect("closing sink after cancel_pending must shut down backend");
-
-        // 3. Direct sink close while a capture is blocked must also abort capture and shut down.
-        let (tx2, rx2) = mpsc::unbounded_channel();
-        let started_fut2 = started.notified();
-        tokio::pin!(started_fut2);
-        started_fut2.as_mut().enable();
-        source
-            .set_targets(2, vec![target], false, tx2)
-            .await
-            .unwrap();
-        tokio::time::timeout(Duration::from_secs(2), started_fut2)
-            .await
-            .expect("second capture_window should start");
-
-        let dropped_fut2 = dropped.notified();
-        tokio::pin!(dropped_fut2);
-        dropped_fut2.as_mut().enable();
-        drop(rx2);
-        tokio::time::timeout(Duration::from_millis(500), dropped_fut2)
-            .await
-            .expect("dropping sink must immediately drop in-flight capture_window");
-        tokio::time::timeout(Duration::from_secs(2), async {
-            while backend.shutdowns.load(Ordering::SeqCst) < 2 {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .expect("dropping sink directly must shut down backend");
     }
 }

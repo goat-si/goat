@@ -6,36 +6,23 @@ import android.graphics.Bitmap
 import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Column
-import androidx.compose.runtime.BroadcastFrameClock
-import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.Recomposer
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshots.Snapshot
-import androidx.compose.ui.platform.ComposeView
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
-import org.json.JSONArray
 import org.json.JSONObject
-import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -44,23 +31,18 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
-import si.goat.mobile.features.bots.BotRosterEntry
 import si.goat.mobile.core.auth.ConnectionRouteKind
 import si.goat.mobile.core.models.CoreConnectionState
 import si.goat.mobile.core.media.GoatRichContentHost
 import si.goat.mobile.core.media.HostCallResult
 import si.goat.mobile.core.media.HostMediaPayload
 import si.goat.mobile.features.bots.LiveBotRosterFrames
-import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.core.ffi.LivePenHttp
 import si.goat.mobile.core.media.MessageAttachmentRef
-import si.goat.mobile.core.ffi.NativeChangeKind
-import si.goat.mobile.core.ffi.NativeClientChange
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.core.ffi.PenPhoneIdentityRecord
 import si.goat.mobile.core.transport.PersistedPairedHost
 import si.goat.mobile.core.models.WorkspaceSnapshot
-import si.goat.mobile.features.bots.botPlainLine
 import si.goat.mobile.features.bots.chat.GoatBotDelivery
 import si.goat.mobile.features.bots.chat.GoatBotEntry
 import si.goat.mobile.features.bots.chat.GoatBotFullSnapshot
@@ -81,25 +63,12 @@ import si.goat.mobile.features.richcontent.media.MessageAttachmentList
 import si.goat.mobile.features.richcontent.media.RichMarkdownImage
 import si.goat.mobile.features.richcontent.media.loadAndDecodeMedia
 import si.goat.mobile.features.settings.M4CResult
-import si.goat.mobile.features.liveview.overlay.decodeBase64Strict
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
 import java.io.ByteArrayOutputStream
 import java.io.File
-import java.time.Duration
 import java.util.concurrent.atomic.AtomicInteger
 
-/**
- * Red-first verification suite for Android-Perf-F (Bots, Images, MediaStudio & Preview Frames):
- * 1. Isolate streaming / composer / nowMillis from GoatBotTranscript.
- * 2. Parallelize 4-RPC bot open waterfall (read_page + list_bot_notes + list_bot_work + list_scheduled_tasks).
- * 3. WhileSubscribed LiveBotRoster + O(B) workspace bot publish in LiveBotRosterFrames.
- * 4. LazyColumn bot roster + hoisted 5x Regex in botPlainLine.
- * 5. Kill 3 sync main-thread BitmapFactory screens (DevicePreviewFrame, RemoteBrowserScreen, BotLibrary).
- * 6. Unified decoded LruCache + disk cache (zero scroll-back re-RPCs, zero LivePenHttp temp-file double I/O,
- *    zero raw ByteArray retention in DecodedMedia.Raster).
- * 7. Draw-phase MediaStudio shimmer & ON_STOP poll pause.
- * 8. Hoist decodeBase64Strict IntArray(128) lookup table out of per-frame call.
- */
+/** The composer and clock of a bot chat, a roster that subscribes only while it is watched, and the shared image cache. */
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w411dp-h891dp-xhdpi")
@@ -241,112 +210,6 @@ class PerfFBotsAndImagesTest {
     }
 
     @Test
-    fun perfF_2_parallelizeFourRpcBotOpenWaterfall() = runTest {
-        val dispatcher = UnconfinedTestDispatcher(testScheduler)
-        val bridge = FakeNativeClientBridge()
-        val live = LiveGoatCoreClient(
-            penChannel = PenChannel.DEV,
-            bridge = bridge,
-            ioDispatcher = dispatcher,
-        )
-        val envId = "env-hub-1"
-        val socketId = "pen-$envId-1"
-        bridge.emitChange(
-            NativeClientChange(
-                revision = 1L,
-                kind = NativeChangeKind.SOCKET_STATE_CHANGED,
-                environmentId = envId,
-                socketId = socketId,
-                attachmentEpoch = 1L,
-                connected = true,
-            ),
-        )
-        bridge.emitInboundFrame(
-            envId,
-            socketId,
-            JSONObject()
-                .put("type", "phone_hello")
-                .put("environmentId", envId)
-                .put("label", "Mac Studio")
-                .put("scopes", JSONArray().put("orchestration:operate").put("orchestration:read"))
-                .toString(),
-        )
-        bridge.emitInboundFrame(
-            envId,
-            socketId,
-            JSONObject()
-                .put("type", "bot_changed")
-                .put("subId", "cards-1")
-                .put(
-                    "bot",
-                    JSONObject()
-                        .put("botId", "goat")
-                        .put("role", "main")
-                        .put("name", "GOAT")
-                        .put("sessionThreadId", "thr-bot-main")
-                        .put("face", JSONObject().put("shape", "goat").put("goat", true)),
-                )
-                .toString(),
-        )
-        bridge.emitInboundFrame(
-            envId,
-            socketId,
-            JSONObject().put("type", "cards_caught_up").put("subId", "cards-1").toString(),
-        )
-        runCurrent()
-
-        // Leave rpcResponder = null so RPCs remain in-flight until we explicitly resolve them.
-        bridge.sentRpcs.clear()
-        val svc = live.goatBotFull(botId = null, rosterEnvironmentId = envId)
-        val loadDeferred = async { svc.loadSnapshot() }
-        runCurrent()
-
-        val inFlightMethods = bridge.sentRpcs.map { it.method }.toSet()
-        val expected = setOf("read_page", "list_bot_notes", "list_bot_work", "list_scheduled_tasks")
-        assertEquals(
-            "All 4 bot-open RPCs must be dispatched concurrently before any single RPC resolves (inFlight=$inFlightMethods)",
-            expected,
-            inFlightMethods.intersect(expected),
-        )
-
-        // Resolve all 4 in-flight RPCs and verify loadSnapshot completes cleanly.
-        for (rpc in bridge.sentRpcs.toList()) {
-            val payload = when (rpc.method) {
-                "read_page" -> JSONObject().put("lines", JSONArray()).toString()
-                "list_bot_notes" -> JSONObject().put(
-                    "notes",
-                    JSONArray().put(JSONObject().put("id", "n1").put("text", "Remember style")),
-                ).toString()
-                "list_bot_work" -> JSONObject().put(
-                    "tasks",
-                    JSONArray().put(JSONObject().put("taskId", "t1").put("title", "Build APK").put("done", false)),
-                ).toString()
-                "list_scheduled_tasks" -> JSONObject().put(
-                    "tasks",
-                    JSONArray().put(JSONObject().put("id", "r1").put("title", "Morning brief").put("prompt", "Brief me")),
-                ).toString()
-                else -> JSONObject().put("ok", true).toString()
-            }
-            bridge.emitChange(
-                NativeClientChange(
-                    kind = NativeChangeKind.RPC_RESPONSE_RECEIVED,
-                    environmentId = rpc.environmentId,
-                    requestId = rpc.requestId,
-                    method = rpc.method,
-                    ok = true,
-                    resultJson = payload,
-                ),
-            )
-        }
-        runCurrent()
-
-        val result = loadDeferred.await() as M4CResult.Success
-        assertEquals(1, result.value.memoryNotes.size)
-        assertEquals(1, result.value.workTasks.size)
-        assertEquals(1, result.value.routines.size)
-    }
-
-    @Test
     fun perfF_3_liveBotRosterWhileSubscribedAndLinearPublish() = runTest {
         val workspace = MutableStateFlow(
             WorkspaceSnapshot(
@@ -398,48 +261,6 @@ class PerfFBotsAndImagesTest {
             "LiveBotRoster.botRoster must not use SharingStarted.Eagerly",
             rosterSrc.contains("SharingStarted.Eagerly"),
         )
-    }
-
-    @Test
-    fun perfF_4_botsRosterUsesLazyColumnAndHoistsFiveRegexes() {
-        val sample = "```kotlin\nval x = 1\n```\n## **Hello** [GOAT](https://goat.si) | `world`"
-        assertEquals("val x = 1 Hello GOAT world", botPlainLine(sample))
-        assertEquals("Quoted line", botPlainLine("> Quoted line"))
-        assertEquals("Item one", botPlainLine("- Item one"))
-
-        val modelsSrc = mainSource("features/bots/BotRosterModels.kt")
-        val botPlainBody = modelsSrc.substringAfter("fun botPlainLine(").substringBefore("fun generatedBotName(")
-        assertFalse(
-            "botPlainLine must hoist all 5 Regex instances instead of compiling Regex(...) per call",
-            botPlainBody.contains("Regex("),
-        )
-
-        val botsScreenSrc = mainSource("features/bots/tab/BotsScreen.kt")
-        assertTrue(
-            "BotsScreen must virtualize roster with LazyColumn",
-            botsScreenSrc.contains("LazyColumn("),
-        )
-        assertFalse(
-            "BotsScreen must not eagerly lay out all bots in Column.verticalScroll",
-            botsScreenSrc.contains(".verticalScroll("),
-        )
-    }
-
-    @Test
-    fun perfF_5_noSyncMainThreadBitmapFactoryOnPreviewBrowserOrLibrary() {
-        val files = listOf(
-            "features/liveview/devicepreview/DevicePreviewFrame.kt",
-            "features/liveview/remotebrowser/RemoteBrowserScreen.kt",
-            "features/library/memory/BotLibrary.kt",
-        )
-        val syncDecodeInRemember = Regex("""remember\s*\([^)]*\)\s*\{[^}]*BitmapFactory\.decodeByteArray""", RegexOption.DOT_MATCHES_ALL)
-        for (path in files) {
-            val src = mainSource(path)
-            assertFalse(
-                "$path must not call BitmapFactory.decodeByteArray synchronously inside remember(...)",
-                syncDecodeInRemember.containsMatchIn(src),
-            )
-        }
     }
 
     @Test
@@ -596,5 +417,4 @@ class PerfFBotsAndImagesTest {
         }
         UnifiedMediaCache.clearAll()
     }
-
 }

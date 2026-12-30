@@ -1,12 +1,6 @@
 import { desktopText, type DESKTOP_TEXT_EN, type DesktopTranslator } from "../i18n/desktopText.ts";
-// Lifted from GOAT v1 apps/desktop/src/window/DesktopApplicationMenu.ts (adapted): same template,
-// order, labels and accelerators, without the items whose features GOAT 2 does not have yet
-// (Check for Updates, Settings..., Paste as Text, "Let GOAT Use a Browser Tab…"). v1's
-// "Server recovery..." is "Start Host" (leaves the host's crash-loop pause) and "Restart Host…"
-// (asks first, then ends the running host and starts a fresh one) here.
 import { BrowserWindow, Menu, type MenuItemConstructorOptions } from "electron";
 
-/** View > Reset Appearance to Default. */
 export const RESET_APPEARANCE_ACCELERATOR = "CmdOrCtrl+Alt+Shift+R";
 
 export type MainWindowZoomDirection = "in" | "out" | "reset";
@@ -22,11 +16,9 @@ export interface DesktopApplicationMenuActions {
   readonly openShortcutsHelp?: () => void;
   /** Appearance recovery (Layer 3): back to the default look, handled by main even when page styles are broken. */
   readonly resetAppearance?: () => void;
-  /** Help (#5631): open the logs folder, open the local crash reports folder, copy redacted diagnostics. */
   readonly showLogs?: () => void;
   readonly showCrashReports?: () => void;
   readonly copyDiagnostics?: () => void;
-  /** Keeps the thread window in front above other apps (window/keepOnTop.ts, macOS). */
   readonly keepOnTop?: { readonly state: () => { readonly checked: boolean; readonly enabled: boolean }; readonly toggle: () => void };
   readonly zoomMain: (direction: MainWindowZoomDirection) => void;
   readonly runMainContentsCommand: (command: MainWindowContentsCommand) => void;
@@ -101,11 +93,8 @@ export function buildApplicationMenuTemplate(
             ]
           : []),
         { type: "separator" as const },
-        // Do NOT register an application-menu accelerator for CmdOrCtrl+W: Electron intercepts
-        // menu accelerators before the renderer receives keydown, which steals Cmd/Ctrl+W from
-        // renderer tab/panel close (`rightPanel.close` / `terminal.close`). DevTools Cmd/Ctrl+W
-        // is attached directly on `devtools-opened` via `attachDevToolsCloseShortcut`.
-        // Cmd/Ctrl+W belongs to the renderer's tab close; it must never close the window.
+        // Electron handles menu accelerators before keydown. Leave Cmd/Ctrl+W to the renderer
+        // for tab and panel close. DevTools handles it separately while focused.
         platform === "darwin"
           ? { label: t("closeWindow"), click: (_item, window) => window?.close() }
           : { role: "quit", label: t("quitNamed", { name: displayName }) },
@@ -234,7 +223,6 @@ export function buildApplicationMenuTemplate(
       ],
     },
   );
-  // Help last on every platform (#5631): where a person finds what to attach to a bug report after a crash.
   const help: MenuItemConstructorOptions[] = [
     ...(actions.showLogs ? [{ label: t("showLogs"), click: actions.showLogs }] : []),
     ...(actions.showCrashReports ? [{ label: t("showCrashReports"), click: actions.showCrashReports }] : []),

@@ -1,22 +1,13 @@
-//! Server-side memory access ceilings and thread-scope enforcement.
-//!
-//! Ceilings are derived strictly from authoritative host/thread state (`ThreadKind`,
-//! `HostSettings::memory_enabled`, and any host-captured thread ceiling) — never from MCP tool
-//! arguments.
+//! Derive memory limits from host settings, thread kind and the captured launch ceiling. Never
+//! trust MCP arguments to grant privileges.
 
 use goat2_contracts::{MemoryAccessCeiling, MemoryScope, ThreadId, ThreadKind};
 
 use crate::api::{Caller, ErrorCode, SurfaceError};
 
-/// Authoritative 3-state session memory policy derived from host settings, incognito status,
-/// thread kind, and launch ceiling.
-///
-/// Unifies L1 frozen prompt injection, per-turn recall, MCP tool authorization, and post-run
-/// episodic extraction under one explicit state machine:
-/// - [`Self::Disabled`]: zero L1 injection, zero per-turn recall, zero MCP access, zero extraction.
-/// - [`Self::ReadOnly`]: L1 injection + per-turn recall + MCP read/search allowed; writes and
-///   post-run episodic extraction blocked (e.g. `ThreadKind::Worker` or explicit `Read` ceiling).
-/// - [`Self::ReadWrite`]: full read/recall + MCP write/forget + post-run episodic extraction.
+/// Session policy combines host settings, incognito, thread kind and launch ceiling.
+/// [`Self::Disabled`] blocks all memory use. [`Self::ReadOnly`] permits L1, recall and MCP
+/// reads/searches. [`Self::ReadWrite`] also permits writes, forget and post-run extraction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum SessionMemoryPolicy {
     Disabled,
@@ -107,10 +98,7 @@ impl LaunchMemoryCeiling {
     }
 }
 
-/// Default memory access ceiling by [`ThreadKind`]:
-/// - `User` and `Bot` threads default to `ReadWrite`.
-/// - `Worker` (child/subagent) threads default to `Read`.
-/// - Unknown future thread kinds fail closed (`None`).
+/// Users and bots default to read/write, workers to read. Unknown kinds fail closed.
 pub fn default_ceiling_for_kind(kind: &ThreadKind) -> MemoryAccessCeiling {
     match kind {
         ThreadKind::User | ThreadKind::Bot => MemoryAccessCeiling::ReadWrite,
@@ -274,12 +262,9 @@ pub fn authorize_thread_path(
     Ok(())
 }
 
-/// Enforces strict per-bot and bidirectional `exclude_shared_memory` path isolation:
-/// - `threads/<other>.md` is always refused.
-/// - `bots/<botId>/*` is refused unless `scope` owns `<botId>` (blocks both cross-bot access and
-///   non-bot threads reading/writing private bot memory via MCP).
-/// - When `scope.exclude_shared_memory == true`, every path outside `bots/<ownBotId>/*` and
-///   `threads/<callerThreadId>.md` is refused.
+/// Reject other threads’ pages and restrict `bots/<botId>/` to its owner. With
+/// `exclude_shared_memory`, allow only the owning bot directory and
+/// `threads/<callerThreadId>.md`.
 pub fn authorize_bot_path(
     caller_thread_id: &ThreadId,
     scope: &BotMemoryScope,
@@ -341,11 +326,9 @@ pub fn authorize_bot_remember_scope(
     Ok(())
 }
 
-/// Enforces strict thread and bot isolation on `memory.forget`:
-/// - Any explicit `path` must satisfy [`authorize_bot_path`].
-/// - Isolated bots (`exclude_shared_memory == true`) MUST supply an allowed `path` inside
-///   `bots/<ownBotId>/` or `threads/<callerThreadId>.md` and cannot run unscoped shared forgets.
-/// - `sourceId` targeting another thread (`thread:<other>`) or another bot (`bot:<other>`) is refused.
+/// Check paths with [`authorize_bot_path`]. Bots must specify a path, and isolated bots can
+/// target only their directory or caller thread page. Reject `sourceId` for another thread or
+/// bot.
 pub fn authorize_bot_forget(
     caller_thread_id: &ThreadId,
     scope: &BotMemoryScope,

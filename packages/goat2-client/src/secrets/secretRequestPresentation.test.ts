@@ -5,8 +5,6 @@ import {
   agentTextLine,
   believableRouteTrust,
   canSaveSecretToVault,
-  IDENTITY_PROVIDER_HOSTS,
-  PAYMENT_HOSTS,
   routeNeedsReview,
   secretReceipt,
   secretRequestOrigin,
@@ -142,7 +140,7 @@ describe("secretReceipt", () => {
 
 describe("suggestedVaultChoice", () => {
   const choice = { id: "s1", name: "Work", origin: "https://app.example" };
-  const base = { origin: "https://app.example/login", choices: [choice], vaultSkip: null, inputLocked: false };
+  const base = { origin: "https://app.example/login", choices: [choice], vaultSkip: null, inputLocked: false, protectedHosts: ["github.com", "stripe.com"] };
 
   it("suggests the one matching item", () => {
     expect(suggestedVaultChoice(base)).toBe(choice);
@@ -161,27 +159,6 @@ describe("suggestedVaultChoice", () => {
     ["a payment page", { origin: "https://pay.stripe.com", choices: [{ ...choice, origin: "https://pay.stripe.com" }] }],
   ])("suggests nothing for %s", (_name, patch) => {
     expect(suggestedVaultChoice({ ...base, ...patch })).toBeNull();
-  });
-
-  it("lists the same protected hosts as the host's own rules", async () => {
-    const fs = (await import("node:fs" as string)) as { readFileSync(path: object, encoding: "utf8"): string };
-    const { URL } = globalThis as unknown as { URL: new (input: string, base: string) => object };
-    const here = (import.meta as unknown as { url: string }).url;
-    const source = fs.readFileSync(
-      new URL("../../../../crates/goat2-host-secrets/src/blocked_hosts.rs", here),
-      "utf8",
-    );
-    const between = (start: string) => {
-      const from = source.indexOf("pub const " + start);
-      return source.slice(from, source.indexOf("\n];", from));
-    };
-    const hosts = (block: string) =>
-      block
-        .split("\n")
-        .filter((line) => line.includes("_rule("))
-        .map((line) => line.split('"')[1]);
-    expect(hosts(between("IDENTITY_PROVIDER_HOSTS"))).toEqual(IDENTITY_PROVIDER_HOSTS);
-    expect(hosts(between("PAYMENT_CHECKOUT_HOSTS"))).toEqual(PAYMENT_HOSTS);
   });
 });
 
