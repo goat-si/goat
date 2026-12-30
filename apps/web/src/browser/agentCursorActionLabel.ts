@@ -41,6 +41,7 @@ export function formatCursorModelLabel(rawModel: string | null | undefined): str
 }
 
 function runModel(client: HostClient, threadId: string, runId: string): string | null {
+  if (typeof client.getSnapshot !== "function") return null;
   const lines: ReadonlyArray<LogLine> = client.getSnapshot().state.threads?.[threadId]?.lines ?? [];
   let clientCache = confirmedRunModelCache.get(client);
   const cacheKey = `${threadId}\0${runId}`;
@@ -111,7 +112,7 @@ export function useAgentCursorModelLabel(
   return useSyncExternalStore(
     client && !model ? cardsSubscribeOf(client) : noopSubscribe,
     () => {
-      if (model || !client || !threadId) return model;
+      if (model || !client || !threadId || typeof client.getSnapshot !== "function") return model;
       const card = findThreadCard(client.getSnapshot().state.cards ?? {}, threadId);
       return formatCursorModelLabel(card?.engine?.modelSelection?.model);
     },
