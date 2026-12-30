@@ -15,6 +15,8 @@ import type { AgentEntry } from "../agents/model.ts";
 import { __resetCloudAccountStoreForTests, getCloudAccountHttpBridge } from "../auth/cloudAccountClient.ts";
 import { useDeniedJoins } from "../auth/deniedJoinsStore.ts";
 import { useWebSessionsStore, webSessionsStore } from "../auth/webSessionsStore.ts";
+import { useAgentCursorModelLabel } from "../browser/agentCursorActionLabel.ts";
+import { subscribeCloudSessions } from "../cloud-agents/cloudSessions.ts";
 import { RemoteReportsCards } from "../components/chat/RemoteReportsCard.tsx";
 import { MarkdownThreadLink } from "../components/chat/MarkdownThreadLink.tsx";
 import { useThreadMachine } from "../components/chat/TurnArtifactCards.tsx";
@@ -23,7 +25,7 @@ import { useMemberCard } from "../features/board/index.ts";
 import { useScopeMachine } from "../forge/vcsLiveWatch.ts";
 import { HostClient } from "../host/client.ts";
 import { demoWorld } from "../host/demoWorld.ts";
-import { FakeHost } from "../host/fakeHost.ts";
+import { blankCard, FakeHost } from "../host/fakeHost.ts";
 import { HostProvider, useCardsSelector, useOptionalCardsSelector } from "../host/HostProvider.tsx";
 import { memoryStorage } from "../host/outbox.ts";
 import type { HostFrame, ThreadCard } from "../host/wire.ts";
@@ -134,14 +136,15 @@ const LINK = { environmentId: GOAT2_ENVIRONMENT_ID, label: "a thread", markdown:
 const missingRef = { environmentId: GOAT2_ENVIRONMENT_ID, threadId: ThreadId.make(MISSING) };
 const group = { groupId: "tg-1", title: "Group", ownerMachine: "local", revision: 1, members: [{ threadId: MISSING, machineId: "local", role: "lead" }] } as unknown as ThreadGroup;
 
-const READERS: ReadonlyArray<readonly [string, (client: HostClient) => ReactNode]> = [
+const READERS: ReadonlyArray<readonly [string, (client: HostClient) => ReactNode, number?]> = [
   ["a link to a thread this app does not hold", () => createElement(MarkdownThreadLink, { ...LINK, threadId: ThreadId.make(MISSING) })],
   ["a link to a conversation", () => createElement(MarkdownThreadLink, { ...LINK, threadId: ThreadId.make("conversation://0199a213-81c0-7800-8aa1-bbab2a035a53") })],
   ["a remote report", () => createElement(RemoteReportsCards, { outside: "", reports: [{ sequence: 1, threadId: MISSING, machine: "Studio", status: "completed", statusText: "completed", observedByGoat: false, body: "done" }] })],
   ["a turn's thread card on a named machine", () => probe(() => useTurnThreadCardPlace({ threadId: MISSING, host: "Studio", nodeId: null }, GOAT2_ENVIRONMENT_ID).key)],
   ["the shell of a thread without a card", () => probe(() => [useThreadShell(missingRef), useQuietThreadShell(missingRef)])],
   ["the machine of a thread without a card", (client) => probe(() => [useThreadMachine(client, MISSING), useScopeMachine(client, MISSING)])],
-  ["a board member whose card is held back", (client) => probe(() => useMemberCard(client, MISSING)?.title)],
+  ["a cursor waiting for its card", (client) => probe(() => useAgentCursorModelLabel(client, MISSING, "run"))],
+  ["board members whose cards are held back", (client) => probe(() => [useMemberCard(client, MISSING)?.title, useMemberCard(client, "absent")?.title]), 1],
   ["the terminal launcher", () => createElement(TerminalLauncher, { variant: "empty", running: [], localName: "This Mac", onOpenTerminal: () => {}, onOpenLocation: () => {} } as never)],
   ["an open orchestration board", (client) => createElement(OpenOrchestrationBoard, {
     groupId: group.groupId, onOpenThread: () => {}, onError: () => {},
@@ -155,7 +158,7 @@ const READERS: ReadonlyArray<readonly [string, (client: HostClient) => ReactNode
 ];
 
 describe("while a thread streams", () => {
-  it.each(READERS)("%s walks no cards", async (_name, node) => {
+  it.each(READERS)("%s walks no cards", async (_name, node, walks) => {
     const { client, stream, sendCard } = await streamingClient();
     const counter = countWalks(client);
     await mount(client, node(client));
@@ -170,7 +173,8 @@ describe("while a thread streams", () => {
     const some = Object.values(client.getSnapshot().state.cards)[0]!;
     counter.walks = 0;
     await sendCard({ ...some, id: "thr_another", title: "Another", cardSeq: 1 });
-    expect(counter.walks).toBeGreaterThan(0);
+    if (walks === undefined) expect(counter.walks).toBeGreaterThan(0);
+    else expect(counter.walks).toBe(walks);
   });
 
   it("side chat summaries walk no cards, and follow their side chat", async () => {
@@ -195,12 +199,13 @@ describe("while a thread streams", () => {
     const host = await mount(client, probe(() => [
       useCardsSelector((s) => select(s.state.cards[MISSING]?.title)),
       useOptionalCardsSelector(client, (s) => select(s.state.cards[MISSING]?.title), undefined),
+      useAgentCursorModelLabel(client, MISSING, "run"),
     ]));
     select.mockClear();
     await stream();
     expect(select).not.toHaveBeenCalled();
-    await sendCard({ ...Object.values(client.getSnapshot().state.cards)[0]!, id: MISSING, title: "Now here", cardSeq: 1 });
-    expect(host.textContent).toBe('["Now here","Now here"]');
+    await sendCard(blankCard(MISSING, "user", "Now here", "2026-12-01T00:00:00Z", { botId: null, parent: null, model: "demo/active", cwd: "/" }));
+    expect(host.textContent).toBe('["Now here","Now here","active"]');
   });
 
   it("an open agent publishes its own thread's changes only", async () => {
@@ -290,6 +295,7 @@ describe("while the page is hidden", () => {
   });
 
   const CLOCKS: ReadonlyArray<readonly [string, () => () => void]> = [
+    ["cloud sessions", () => subscribeCloudSessions({ command: async () => ({ type: "command_result", reqId: "sessions", ok: true, value: { cloudAgent: { kind: "sessions", sessions: [] } } }) }, () => {})],
     ["the minute clock", hook(useMinuteNow)],
     ["the live call clock", hook(useLiveVoiceClock)],
     ["the web session countdown", () => {

@@ -125,34 +125,9 @@
         "file": "apps/web/src/sidebar/ThreadSidebarProjectsView.tsx",
         "site": "apps/web/src/sidebar/ThreadSidebarProjectsView.tsx#sort:ThreadSidebarProjectsView:sort#1",
         "reason": "Pre-existing baseline (Date.parse() inside .sort() comparator (pre-parse timestamps before sorting))"
-      },
-      {
-        "file": "apps/web/src/ui-state/shortcuts.ts",
-        "site": "apps/web/src/ui-state/shortcuts.ts#sort:deriveSidebarThreadIds:sort#1",
-        "reason": "Pre-existing baseline (Date.parse() inside .sort() comparator (pre-parse timestamps before sorting))"
-      },
-      {
-        "file": "apps/web/src/ui-state/shortcuts.ts",
-        "site": "apps/web/src/ui-state/shortcuts.ts#sort:deriveSidebarThreadIds:sort#2",
-        "reason": "Pre-existing baseline (Date.parse() inside .sort() comparator (pre-parse timestamps before sorting))"
-      },
-      {
-        "file": "apps/web/src/ui-state/shortcuts.ts",
-        "site": "apps/web/src/ui-state/shortcuts.ts#sort:deriveSidebarThreadIds:sort#3",
-        "reason": "Pre-existing baseline (Date.parse() inside .sort() comparator (pre-parse timestamps before sorting))"
-      },
-      {
-        "file": "apps/web/src/ui-state/shortcuts.ts",
-        "site": "apps/web/src/ui-state/shortcuts.ts#sort:deriveSidebarThreadIds:sort#4",
-        "reason": "Pre-existing baseline (Date.parse() inside .sort() comparator (pre-parse timestamps before sorting))"
       }
     ],
     "sync-callback-cards-scan": [
-      {
-        "file": "apps/web/src/features/board/boardClient.ts",
-        "site": "apps/web/src/features/board/boardClient.ts#sync:useMemberCard:useSyncExternalStore#1",
-        "reason": "Pre-existing baseline (Object.values(cards) scan inside high-frequency sync callback (useSyncExternalStore))"
-      },
       {
         "file": "apps/web/src/preview-sessions/useComputerUseSessions.ts",
         "site": "apps/web/src/preview-sessions/useComputerUseSessions.ts#sync:useComputerUseSessions:useSyncExternalStore#1",
@@ -207,11 +182,6 @@
         "reason": "Sign-in status. The approving browser is in front, so this page is hidden. Ends with the sign-in."
       },
       {
-        "file": "apps/web/src/cloud-agents/cloudSessions.ts",
-        "site": "apps/web/src/cloud-agents/cloudSessions.ts#interval:watchSessions:setInterval#1",
-        "reason": "Skips the read while hidden and has its own catch-up on show."
-      },
-      {
         "file": "apps/web/src/device/stream.ts",
         "site": "apps/web/src/device/stream.ts#interval:createDeviceStreamClient>readWebRtc>presentFrame:setInterval#1",
         "reason": "Video stall watchdog of an open device stream. Skips its check while hidden."
@@ -257,16 +227,6 @@
         "reason": "Countdown of a revealed secret. Hiding the page conceals the secret, which ends it."
       },
       {
-        "file": "apps/web/src/notifications/clientPresence.ts",
-        "site": "apps/web/src/notifications/clientPresence.ts#interval:startClientPresence:setInterval#1",
-        "reason": "Presence heartbeat. Sends only while the page is focused and visible."
-      },
-      {
-        "file": "apps/web/src/settings/PermissionsPage.tsx",
-        "site": "apps/web/src/settings/PermissionsPage.tsx#interval:watchVisiblePermissions:setInterval#1",
-        "reason": "Skips the read while hidden or unfocused. Lives with the permissions page."
-      },
-      {
         "file": "apps/web/src/terminal/ghostty/surfacePointer.ts",
         "site": "apps/web/src/terminal/ghostty/surfacePointer.ts#interval:SurfacePointer>setSelectionAutoscroll:setInterval#1",
         "reason": "Runs only during a pointer drag past the edge of the terminal."
@@ -283,12 +243,6 @@
       }
     ],
     "whole-snapshot-subscription": [],
-    "stream-frame-card-walk": [
-      {
-        "file": "apps/web/src/browser/agentCursorActionLabel.ts",
-        "site": "apps/web/src/browser/agentCursorActionLabel.ts#walk:useAgentCursorModelLabel:useSyncExternalStore#1",
-        "reason": "Reads the running thread's lines, so it follows the stream. The card lookup is the last fallback and walks only for a thread without a card."
-      }
-    ]
+    "stream-frame-card-walk": []
   }
 }

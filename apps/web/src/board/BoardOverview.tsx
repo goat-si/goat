@@ -14,9 +14,10 @@ import { BoardTimeline } from "./BoardTimeline.tsx";
 import { LiveRescueMenu } from "./LiveRescueMenu.tsx";
 import { OutcomeCard } from "./OutcomeCard.tsx";
 import { QuickSteerPopover } from "./QuickSteerPopover.tsx";
-import { boardHasMultipleHosts, eventChannel, projectChannelTabs, projectOutcomeSummaries, resolveMemberAlias, resolveMemberStatus, formatMemberFallback, resolveMemberCard, resolveMemberLabel, sortBoardMembers } from "./boardPresentation.ts";
+import { boardHasMultipleHosts, eventChannel, projectChannelTabs, projectOutcomeSummaries, resolveMemberAlias, resolveMemberStatus, formatMemberFallback, resolveMemberLabel, sortBoardMembers } from "./boardPresentation.ts";
 import {
   actionableAttention,
+  resolveMemberCard,
   boardStoreOfThread,
   useBoard,
   useBoardAttention,

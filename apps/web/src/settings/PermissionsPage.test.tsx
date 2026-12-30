@@ -81,7 +81,9 @@ describe("permissions", () => {
     vi.advanceTimersByTime(1500); expect(refresh).toHaveBeenCalledTimes(2);
     focused = false; vi.advanceTimersByTime(3000); expect(refresh).toHaveBeenCalledTimes(2);
     focused = true; window.dispatchEvent(new Event("focus")); expect(refresh).toHaveBeenCalledTimes(3);
-    visible = false; vi.advanceTimersByTime(1500); expect(refresh).toHaveBeenCalledTimes(3);
+    visible = false; document.dispatchEvent(new Event("visibilitychange"));
+    expect(vi.getTimerCount()).toBe(0);
+    vi.advanceTimersByTime(1500); expect(refresh).toHaveBeenCalledTimes(3);
     visible = true; document.dispatchEvent(new Event("visibilitychange")); expect(refresh).toHaveBeenCalledTimes(4);
     stop(); vi.advanceTimersByTime(1500); expect(refresh).toHaveBeenCalledTimes(4);
   });

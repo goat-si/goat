@@ -1,3 +1,4 @@
+import { visibleInterval } from "../lib/visibleInterval.ts";
 import { useLatestRef } from "../lib/useLatest.ts";
 // GOAT 1 CuaSetupDialog.logic.ts:113-122 and CuaGrantSteps.tsx:27-80 @ 916b5ccc1b2.
 // Notification permission handling: GOAT 1 NotificationSettings.tsx:49-76 @ 916b5ccc1b2.
@@ -112,12 +113,12 @@ export function watchVisiblePermissions(
     if (doc.visibilityState !== "hidden" && (doc.hasFocus() || pollWhileUnfocused?.() === true)) refresh();
   };
   check();
-  const timer = win.setInterval(check, 1500);
-  win.addEventListener("focus", check);
+  const stop = visibleInterval(check, 1500, { onShow: () => {} });
   doc.addEventListener("visibilitychange", check);
+  win.addEventListener("focus", check);
   const unsubWake = (win as Window & { goat2Desktop?: Goat2DesktopBridge }).goat2Desktop?.onSystemWake?.(check);
   return () => {
-    win.clearInterval(timer);
+    stop();
     win.removeEventListener("focus", check);
     doc.removeEventListener("visibilitychange", check);
     unsubWake?.();
