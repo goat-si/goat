@@ -17,7 +17,6 @@ import { getMobileReleaseConfig, type MobileReleaseChannel } from "./mobile-rele
 export const PROMOTE_ENVIRONMENT = "goat2-ios-promote";
 export const PROMOTE_TAG_PATTERN = "goat2-ios-v*";
 export const NATIVE_IOS_CHECK = "Native iOS build and tests (opt-in)";
-const NATIVE_IOS_WORKFLOW = ".github/workflows/native-ios.yml";
 const PROJECT_FILE = "apps/mobile-ios/project.yml";
 const BUNDLE_FILE = "apps/mobile-ios/Configs/Preview.xcconfig";
 const STORE_ORIGIN = "https://api.appstoreconnect.apple.com";
@@ -77,13 +76,13 @@ export function verifyDeclaredRelease(tag: string, declared: IosRelease): IosRel
 
 type Json = null | boolean | number | string | readonly Json[] | { readonly [key: string]: Json };
 
-function field(value: Json | undefined, key: string): Json | undefined {
+export function field(value: Json | undefined, key: string): Json | undefined {
   return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as { readonly [key: string]: Json })[key] : undefined;
 }
-function list(value: Json | undefined): readonly Json[] {
+export function list(value: Json | undefined): readonly Json[] {
   return Array.isArray(value) ? value : [];
 }
-function text(value: Json | undefined): string {
+export function text(value: Json | undefined): string {
   return typeof value === "string" ? value : "";
 }
 
@@ -139,19 +138,32 @@ export interface SourceResult extends IosRelease {
   readonly environmentProblem: string | null;
 }
 
+export interface DispatchedCheck {
+  readonly workflow: string;
+  readonly jobs: readonly string[];
+  /** The run title before the name of the ref, for a workflow whose lanes differ only there. */
+  readonly title?: string;
+}
+
 /**
- * Whether a dispatched run of the native iOS workflow passed its full job on this commit. A check run is no proof: any
- * workflow with checks: write can post one under the same name. A dispatched run uses the workflow file of its own commit.
+ * Whether one dispatched run of a workflow passed all of these jobs on this commit. A check run is no proof: any workflow
+ * with checks: write can post one under the same name. A dispatched run uses the workflow file of its own commit.
  */
-async function nativeIosPassed(repo: string, sha: string, github: GitHubRead): Promise<boolean> {
+export async function dispatchedRunPassed(repo: string, sha: string, check: DispatchedCheck, github: GitHubRead): Promise<boolean> {
   const query = "event=workflow_dispatch&status=success&per_page=100&head_sha=" + sha;
-  const runs = list(field(await github(`${repo}/actions/workflows/native-ios.yml/runs?${query}`), "workflow_runs"));
+  const runs = list(field(await github(`${repo}/actions/workflows/${check.workflow}/runs?${query}`), "workflow_runs"));
   for (const run of runs) {
     const id = field(run, "id");
     if (typeof id !== "number" || text(field(run, "head_sha")) !== sha || text(field(run, "event")) !== "workflow_dispatch") continue;
-    if (text(field(run, "path")).split("@")[0] !== NATIVE_IOS_WORKFLOW) continue;
-    const jobs = list(field(await github(`${repo}/actions/runs/${id}/jobs?filter=latest&per_page=100`), "jobs"));
-    if (jobs.some((job) => text(field(job, "name")) === NATIVE_IOS_CHECK && text(field(job, "conclusion")) === "success")) return true;
+    if (text(field(run, "path")).split("@")[0] !== ".github/workflows/" + check.workflow) continue;
+    if (check.title !== undefined && text(field(run, "display_title")) !== `${check.title} ${text(field(run, "head_branch"))}`) continue;
+    const passed = new Set<string>();
+    for (let page = 1, full = true; full; page += 1) {
+      const jobs = list(field(await github(`${repo}/actions/runs/${id}/jobs?filter=latest&per_page=100&page=${page}`), "jobs"));
+      for (const job of jobs) if (text(field(job, "conclusion")) === "success") passed.add(text(field(job, "name")));
+      full = jobs.length === 100;
+    }
+    if (check.jobs.every((name) => passed.has(name))) return true;
   }
   return false;
 }
@@ -183,7 +195,7 @@ export async function verifySource(input: SourceInput, github: GitHubRead): Prom
   const repo = `/repos/${input.repository}`;
   const status = text(field(await github(`${repo}/compare/goat2...${input.sha}`), "status"));
   if (status !== "identical" && status !== "behind") refuse(`Commit ${input.sha} is not on goat2.`);
-  if (!(await nativeIosPassed(repo, input.sha, github))) refuse(`"${NATIVE_IOS_CHECK}" has not passed on ${input.sha}. Run native-ios.yml on this tag first.`);
+  if (!(await dispatchedRunPassed(repo, input.sha, { workflow: "native-ios.yml", jobs: [NATIVE_IOS_CHECK] }, github))) refuse(`"${NATIVE_IOS_CHECK}" has not passed on ${input.sha}. Run native-ios.yml on this tag first.`);
   const problem = await protectionProblem(repo, github);
   if (input.execute) {
     if (input.promotionSwitch !== "true") refuse("Promotion is off. An owner turns it on with the repository variable GOAT2_IOS_PROMOTE = true.");
@@ -336,7 +348,7 @@ async function readJson(response: Response, what: string): Promise<Json> {
   }
 }
 
-function githubReader(token: string): GitHubRead {
+export function githubReader(token: string): GitHubRead {
   return async (path) => {
     const headers: Record<string, string> = { accept: "application/vnd.github+json", "x-github-api-version": "2022-11-28" };
     if (token !== "") headers.authorization = "Bearer " + token;

@@ -125,6 +125,14 @@ export function validateSourceNightlyTag(channel: MobileReleaseChannel, sourceNi
   return sourceNightlyTag;
 }
 
+/** Reads "aapt2 dump badging" (APK) and "bundletool dump manifest" (AAB) output. */
+export function parsePackageIdentity(output: string): { readonly applicationId: string; readonly versionCode: number } | null {
+  const applicationId = /^package: name='([\w.]+)'|<manifest\b[^>]*\spackage="([\w.]+)"/mu.exec(output);
+  const versionCode = /^package: [^\n]*\sversionCode='(\d+)'|<manifest\b[^>]*\sandroid:versionCode="(\d+)"/mu.exec(output);
+  const id = applicationId?.[1] ?? applicationId?.[2], code = versionCode?.[1] ?? versionCode?.[2];
+  return id === undefined || code === undefined ? null : { applicationId: id, versionCode: Number(code) };
+}
+
 export interface MobileReleaseIdentityInput {
   readonly channel: unknown;
   readonly tag?: unknown;
