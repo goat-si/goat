@@ -48,11 +48,13 @@ final class ComposerSkillZonesTests: XCTestCase {
     /// Opt-in PNGs (`TEST_RUNNER_GOAT_SNAPSHOT_DIR=<dir>` on an iOS Simulator run) of the two composers with references picked from their menus.
     @MainActor
     func testWriteComposersWithReferences() async throws {
-        guard let path = ProcessInfo.processInfo.environment["GOAT_SNAPSHOT_DIR"], !path.isEmpty else { throw XCTSkip("Set TEST_RUNNER_GOAT_SNAPSHOT_DIR to write PNGs") }
+        guard let path = ProcessInfo.processInfo.environment["GOAT_SNAPSHOT_DIR"], !path.isEmpty else {
+            throw XCTSkip("Set TEST_RUNNER_GOAT_SNAPSHOT_DIR to write PNGs") // discipline-allow: test-unreasoned-skip it writes files for a person to look at, only when asked
+        }
         let directory = URL(fileURLWithPath: path, isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         func link(_ candidate: ComposerTriggerCandidate?) throws -> String {
-            guard case .insert(let link)? = candidate?.action else { throw XCTSkip("No link") }
+            guard case .insert(let link)? = candidate?.action else { return try XCTUnwrap(nil, "The row puts no link in the draft") }
             return link
         }
         let window = ComposerDesktopWindow(id: "42", title: "Release notes")

@@ -49,7 +49,11 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowContentResolver
+import si.goat.mobile.core.ffi.NativeChangeKind
+import si.goat.mobile.core.ffi.NativeClientChange
 import si.goat.mobile.core.models.*
+import si.goat.mobile.core.rpc.LiveGoatCoreClient
+import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
 import si.goat.mobile.features.adaptive.keyboard.*
 import si.goat.mobile.features.devtools.CoreValueResult
@@ -76,6 +80,21 @@ private fun waitFor(condition: () -> Boolean) {
     }
 }
 
+private const val ENV = "env-hub-1"
+
+/** A live client whose computer has said hello. */
+internal fun attachLiveClient(bridge: FakeNativeClientBridge, dispatcher: CoroutineDispatcher): LiveGoatCoreClient {
+    val client = LiveGoatCoreClient(penChannel = PenChannel.DEV, bridge = bridge, ioDispatcher = dispatcher)
+    bridge.emitChange(
+        NativeClientChange(
+            revision = 1L, kind = NativeChangeKind.SOCKET_STATE_CHANGED, environmentId = ENV,
+            socketId = "pen-env-hub-1-1", attachmentEpoch = 1L, connected = true,
+        ),
+    )
+    bridge.emitInboundFrame(ENV, "pen-env-hub-1-1", JSONObject().put("type", "phone_hello").put("environmentId", ENV).put("label", "Studio").toString())
+    return client
+}
+
 /** Android Beta .21 lane A7: New Task delivery and shared attachments. */
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -90,7 +109,7 @@ class Beta21NewTaskOutboxTest {
     fun tearDown() = Dispatchers.resetMain()
 
     private fun prStart() = NewTaskStartRequest(
-        requestId = "req-pr", environmentId = BETA21_ENV, projectId = "proj-goat", workspaceRoot = "/work/goat",
+        requestId = "req-pr", environmentId = ENV, projectId = "proj-goat", workspaceRoot = "/work/goat",
         workspaceMode = NewTaskWorkspaceMode.WORKTREE, branch = "feat/x", worktreePath = null, startFromOrigin = true,
         pullRequestReference = "https://github.com/goat-si/goat/pull/42",
         selection = ComposerSelection(modelId = "", modelLabel = ""), text = "Fix it", attachments = emptyList(),
@@ -144,10 +163,10 @@ class Beta21NewTaskOutboxTest {
         val drafts = ThreadDraftStore()
         val intent = Intent(Intent.ACTION_SEND).setType("image/png").putExtra(Intent.EXTRA_STREAM, uri)
         ShareIntentIntake.routeShareIntent(
-            context, intent, GoatThreadRef(BETA21_ENV, "thr-1"), { env, thread -> "$env::$thread" }, drafts,
+            context, intent, GoatThreadRef(ENV, "thr-1"), { env, thread -> "$env::$thread" }, drafts,
             mimeResolver = { "image/png" }, metadataResolver = { "shot.png" to bytes.size.toLong() },
         )
-        fun shared() = drafts.get("$BETA21_ENV::thr-1").attachments.single()
+        fun shared() = drafts.get("$ENV::thr-1").attachments.single()
         waitFor { shared().uriString.orEmpty().startsWith("file:") }
         assertEquals("file", Uri.parse(shared().uriString).scheme)
         assertArrayEquals(bytes, File(Uri.parse(shared().uriString).path!!).readBytes())
@@ -174,7 +193,7 @@ class Beta21NewTaskOutboxTest {
                 it.onSend(it.saved ?: "wire-${starts.size}")
             }
             finished += 1
-            return answers.removeFirstOrNull() ?: CoreValueResult.Success(NewTaskStarted(BETA21_ENV, "thr-queued"))
+            return answers.removeFirstOrNull() ?: CoreValueResult.Success(NewTaskStarted(ENV, "thr-queued"))
         }
 
         fun connect(connected: Boolean) {
@@ -184,7 +203,7 @@ class Beta21NewTaskOutboxTest {
         private fun catalog(connected: Boolean) = NewTaskCatalog(
             attached = true, hasConnections = true, hasLoadedProjects = true, projects = listOf(PROJECT),
             environments = listOf(
-                NewTaskEnvironment(BETA21_ENV, "Studio", if (connected) NewTaskConnectionPhase.CONNECTED else NewTaskConnectionPhase.OFFLINE),
+                NewTaskEnvironment(ENV, "Studio", if (connected) NewTaskConnectionPhase.CONNECTED else NewTaskConnectionPhase.OFFLINE),
             ),
         )
     }
@@ -313,7 +332,7 @@ class Beta21NewTaskOutboxTest {
     fun p155_aDeliveredDraftIsNotReportedAsNotSentAfterARestart() = runTest(mainDispatcher) {
         val before = newHolder()
         before.controller(OutboxClient(connected = false)).also { draftOn(before); it.send("draft-1", PROJECT) }
-        before.store.update("draft-1") { it.copy(startResult = NewTaskStartOutcome.Started(GoatThreadRef(BETA21_ENV, "thr-1"))) }
+        before.store.update("draft-1") { it.copy(startResult = NewTaskStartOutcome.Started(GoatThreadRef(ENV, "thr-1"))) }
         val client = OutboxClient(connected = true)
         val after = newHolder().also { it.controller(client) }
         runCurrent()
@@ -445,7 +464,7 @@ class Beta21NewTaskOutboxTest {
     }
 
     private companion object {
-        val PROJECT = NewTaskProject(BETA21_ENV, "proj-goat", "goat", "/work/goat")
+        val PROJECT = NewTaskProject(ENV, "proj-goat", "goat", "/work/goat")
         val MODEL = ComposerModelOption("m1", "Model One", "Codex", listOf("High"), listOf("Code"))
     }
 }
