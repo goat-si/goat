@@ -12,7 +12,6 @@ import {
   type PreviewFrameEvent,
   type PreviewFrameSurface,
 } from "@goat2/contracts-rs";
-import type { PreviewSessionFrameEvent } from "@goat2/contracts";
 import type { HostClient } from "../host/client.ts";
 import { hostAuthToken, hostHttpBase } from "../host/hostHttpBase.ts";
 import { createControlMediaStreamClient } from "./controlMediaStream.ts";
@@ -99,11 +98,6 @@ export function useHostConnectionEpoch(client: HostClient | null): string {
     },
     () => "1:0",
   );
-}
-
-/** Subscribes to live frames only while the session card is visible. */
-export interface LivePictureSource {
-  subscribe(environmentId: string, sessionId: string, onEvent: (event: PreviewSessionFrameEvent) => void): () => void;
 }
 
 /** Whether the document is visible; a backgrounded or minimized window streams nothing (v1 PreviewSessionThumbnail.tsx:28-36). */

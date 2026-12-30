@@ -12,6 +12,7 @@
 //!   explicit single-call-approved argv-free `aside repl --file -`); model context receives ONLY
 //!   `authorizationOrigin` and fixed safe phase descriptions.
 
+use crate::mcp::refusal;
 use std::collections::BTreeMap;
 use std::time::Duration;
 
@@ -28,7 +29,7 @@ use goat2_host_secrets::requests::{SecretRef, UseError};
 use serde_json::json;
 use tokio::time::Instant;
 
-use crate::api::{Caller, ErrorCode, SurfaceResult};
+use crate::api::{Caller, SurfaceResult};
 use crate::core::Host;
 
 use super::audit_lifecycle;
@@ -84,11 +85,9 @@ fn find_remote_entry<'a>(
         .iter()
         .find(|e| e.instance_id.as_str() == instance_id)
         .ok_or_else(|| {
-            SurfaceResult::err(
-                ErrorCode::NotFound,
+            refusal::not_found(
                 "provider_not_found",
                 format!("Provider instance '{instance_id}' was not found on the remote host."),
-                false,
             )
         })
 }
@@ -156,11 +155,9 @@ pub(super) async fn handle_login(
 
     let for_aside = action == "start" && handoff == "aside";
     if for_aside && entry.driver == "acpRegistry" {
-        return SurfaceResult::err(
-            ErrorCode::InvalidRequest,
+        return refusal::invalid(
             "aside_unsupported_for_registry",
             "Aside handoff is only supported for allowlisted first-party providers.",
-            false,
         );
     }
 
@@ -201,12 +198,7 @@ pub(super) async fn handle_login(
             machine: None,
         },
         _ => {
-            return SurfaceResult::err(
-                ErrorCode::InvalidRequest,
-                "invalid_action",
-                "action must be start, status, or cancel",
-                false,
-            );
+            return refusal::invalid("invalid_action", "action must be start, status, or cancel");
         }
     };
 
@@ -236,11 +228,9 @@ pub(super) async fn handle_login(
         .get("authState")
         .and_then(|v| serde_json::from_value::<ProviderAuthState>(v.clone()).ok())
     else {
-        return SurfaceResult::err(
-            ErrorCode::Internal,
+        return refusal::internal(
             "invalid_remote_response",
             "Remote host did not return a valid authState.",
-            false,
         );
     };
 
@@ -272,12 +262,7 @@ pub(super) async fn handle_login(
                 "untrusted_auth_url",
                 json!({ "driver": entry.driver }),
             );
-            return SurfaceResult::err(
-                ErrorCode::FailedPrecondition,
-                "untrusted_auth_url",
-                reason,
-                false,
-            );
+            return refusal::precondition("untrusted_auth_url", reason);
         }
     };
 
@@ -409,12 +394,7 @@ pub(super) async fn handle_auth_respond(
                 Some("accept") => ProviderAuthBrowserAction::Accept,
                 Some("decline") => ProviderAuthBrowserAction::Decline,
                 _ => {
-                    return SurfaceResult::err(
-                        ErrorCode::InvalidRequest,
-                        "invalid_params",
-                        "browserAction must be 'accept' or 'decline'",
-                        false,
-                    );
+                    return refusal::invalid_params("browserAction must be 'accept' or 'decline'");
                 }
             };
             ClientFrame::ProviderAuthRespond {
@@ -436,14 +416,12 @@ pub(super) async fn handle_auth_respond(
                         ProviderAuthPhase::Starting | ProviderAuthPhase::Waiting
                     )
             }) else {
-                return SurfaceResult::err(
-                    ErrorCode::NotFound,
+                return refusal::not_found(
                     "flow_not_found",
                     format!(
                         "No active sign-in flow '{}' for '{}' on the remote host.",
                         args.flow_id, args.instance_id
                     ),
-                    false,
                 );
             };
             let accepts_callback = handoff_receiver::takes_callback_url(active_flow);
@@ -453,20 +431,16 @@ pub(super) async fn handle_auth_respond(
                     if fields.len() == 1 && fields[0].name == "code"
             );
             if !accepts_callback && !is_code_credentials {
-                return SurfaceResult::err(
-                    ErrorCode::FailedPrecondition,
+                return refusal::precondition(
                     "remote_api_key_local_only",
                     "The active remote flow does not accept an OAuth callback or one-shot code.",
-                    false,
                 );
             }
 
             let Some(secrets) = host.secret_requests() else {
-                return SurfaceResult::err(
-                    ErrorCode::Unavailable,
+                return refusal::unavailable(
                     "secrets_unavailable",
                     "SecretRequests service is not available on this host.",
-                    false,
                 );
             };
             let raw_ref = args.secret_ref.clone().unwrap_or_default();
@@ -486,19 +460,12 @@ pub(super) async fn handle_auth_respond(
             {
                 Ok(v) => v,
                 Err(UseError::Fill(msg)) => {
-                    return SurfaceResult::err(
-                        ErrorCode::InvalidRequest,
-                        "invalid_oauth_callback",
-                        msg,
-                        false,
-                    );
+                    return refusal::invalid("invalid_oauth_callback", msg);
                 }
                 Err(UseError::Secret(_)) => {
-                    return SurfaceResult::err(
-                        ErrorCode::InvalidRequest,
+                    return refusal::invalid(
                         "invalid_secret_ref",
                         "Remote callback_secret_ref requires an active SecretInput kind:'code' ref from this thread.",
-                        false,
                     );
                 }
             };
@@ -508,11 +475,9 @@ pub(super) async fn handle_auth_respond(
                     match serde_json::from_value(json!(validated_val)) {
                         Ok(u) => u,
                         Err(_) => {
-                            return SurfaceResult::err(
-                                ErrorCode::InvalidRequest,
+                            return refusal::invalid(
                                 "invalid_oauth_callback",
                                 "Callback URL is invalid.",
-                                false,
                             );
                         }
                     };
@@ -544,12 +509,7 @@ pub(super) async fn handle_auth_respond(
             }
         }
         _ => {
-            return SurfaceResult::err(
-                ErrorCode::InvalidRequest,
-                "invalid_params",
-                "unsupported responseKind",
-                false,
-            );
+            return refusal::invalid_params("unsupported responseKind");
         }
     };
 
@@ -578,11 +538,9 @@ pub(super) async fn handle_auth_respond(
         .get("authState")
         .and_then(|v| serde_json::from_value::<ProviderAuthState>(v.clone()).ok())
     else {
-        return SurfaceResult::err(
-            ErrorCode::Internal,
+        return refusal::internal(
             "invalid_remote_response",
             "Remote host did not return a valid authState.",
-            false,
         );
     };
     audit_lifecycle(

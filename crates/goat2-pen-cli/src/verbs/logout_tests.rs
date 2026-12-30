@@ -14,20 +14,17 @@ use serde_json::Value;
 
 use super::*;
 
-/// /tmp on Unix (a control socket's path must stay short); the system's temporary folder elsewhere.
-fn scratch_root() -> std::path::PathBuf {
-    if cfg!(unix) {
+fn scratch() -> (tempfile::TempDir, Home) {
+    goat2_pen_node::account::client::forbid_default_url_for_tests();
+    // Keep Unix control socket paths short.
+    let root = if cfg!(unix) {
         "/tmp".into()
     } else {
         std::env::temp_dir()
-    }
-}
-
-fn scratch() -> (tempfile::TempDir, Home) {
-    goat2_pen_node::account::client::forbid_default_url_for_tests();
+    };
     let dir = tempfile::Builder::new()
         .prefix("p2g-lo-")
-        .tempdir_in(scratch_root())
+        .tempdir_in(root)
         .unwrap();
     let home = Home::open_dir_with(
         ChannelTag::Release,
@@ -145,6 +142,13 @@ async fn a_go_daemon_is_refused_before_account_logout() {
     assert!(!home.path(SIGNOUT_PENDING_FILE).exists());
 }
 
+async fn logout_saved(home: &Home, saved: String) -> String {
+    std::fs::write(home.path(LOGIN_FILE), saved).unwrap();
+    let (code, out, err) = logout(home, Duration::from_millis(100)).await;
+    assert_eq!(code, 0, "{err}");
+    out
+}
+
 /// A login service answering every request 200 and handing over each body.
 fn forget_service() -> (String, mpsc::Receiver<(String, String)>) {
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -185,9 +189,7 @@ async fn a_saved_login_is_forgotten_at_the_service_then_removed() {
     let saved = format!(
         "{{\n  \"loginUrl\": \"{url}\",\n  \"sub\": \"s\",\n  \"email\": \"a\\u001b@b\",\n  \"meshId\": \"m1\"\n}}\n"
     );
-    std::fs::write(home.path(LOGIN_FILE), saved).unwrap();
-    let (code, out, err) = logout(&home, Duration::from_millis(100)).await;
-    assert_eq!(code, 0, "{err}");
+    let out = logout_saved(&home, saved).await;
     assert_eq!(
         out,
         "signed out of a@b; this node stays in mesh m1 (goat2-pen leave leaves it)\nno pen daemon answered; it signs out as soon as one runs\n"
@@ -209,9 +211,7 @@ async fn login_json_is_read_with_go_rules() {
     let (url, seen) = forget_service();
     let saved =
         format!(r#"{{"LoginURL":"{url}","SUB":"s","Email":"a@b","meshid":"m1","extra":true}}"#);
-    std::fs::write(home.path(LOGIN_FILE), saved).unwrap();
-    let (code, out, err) = logout(&home, Duration::from_millis(100)).await;
-    assert_eq!(code, 0, "{err}");
+    let out = logout_saved(&home, saved).await;
     assert!(
         out.starts_with("signed out of a@b; this node stays in mesh m1 "),
         "{out}"

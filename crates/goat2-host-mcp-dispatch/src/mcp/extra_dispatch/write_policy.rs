@@ -3,6 +3,7 @@
 //! Split out of `extra_dispatch.rs` (PART_HOT W3 slice 5); items keep their `extra_dispatch::` paths.
 
 use super::*;
+use crate::mcp::refusal;
 
 impl ExtraWritePolicy {
     pub(super) fn for_path(path: &str) -> Option<Self> {
@@ -256,27 +257,21 @@ pub(super) fn extra_write_check_preconditions(
     caller: &Caller,
 ) -> Result<RuntimeMode, SurfaceResult> {
     if !extra_write_caller_live(host, caller) {
-        return Err(SurfaceResult::err(
-            ErrorCode::FailedPrecondition,
+        return Err(refusal::precondition(
             "no_active_run",
             "the calling run has ended, so nothing was written",
-            false,
         ));
     }
     let Some(card) = host.store().card(&caller.thread_id) else {
-        return Err(SurfaceResult::err(
-            ErrorCode::NotFound,
+        return Err(refusal::not_found(
             "thread_not_found",
             "calling thread not found",
-            false,
         ));
     };
     if card.archived_at.is_some() {
-        return Err(SurfaceResult::err(
-            ErrorCode::FailedPrecondition,
+        return Err(refusal::precondition(
             "thread_archived",
             "the calling thread is archived",
-            false,
         ));
     }
     if host.card_in_plan_mode(&card) {
@@ -480,13 +475,11 @@ pub(super) async fn enforce_extra_write(
                     Ok(())
                 }
                 Ok(Ok(false)) => Err(crate::grants::mode_changed()),
-                Ok(Ok(true)) => Err(SurfaceResult::err(
-                    ErrorCode::PermissionDenied,
+                Ok(Ok(true)) => Err(refusal::denied(
                     "capability_denied",
                     format!(
                         "A person declined {base_scope} for this run. Ask again in a later run."
                     ),
-                    false,
                 )),
                 _ => Err(SurfaceResult::err(
                     ErrorCode::Unavailable,
@@ -536,14 +529,12 @@ pub(super) async fn enforce_extra_write(
 
     match standing {
         ExtraWriteStanding::Allowed => Ok(()),
-        ExtraWriteStanding::Declined => Err(SurfaceResult::err(
-            ErrorCode::PermissionDenied,
+        ExtraWriteStanding::Declined => Err(refusal::denied(
             "capability_denied",
             format!(
                 "A person declined {} for this run. Ask again in a later run.",
                 policy.scope
             ),
-            false,
         )),
         ExtraWriteStanding::Pending(id) | ExtraWriteStanding::Ask(id) => {
             Err(SurfaceResult::NeedsHuman {
@@ -612,11 +603,9 @@ pub(super) async fn validate_review_findings_record(
         }
     };
     if !is_review {
-        return Err(SurfaceResult::err(
-            ErrorCode::InvalidRequest,
+        return Err(refusal::invalid(
             "not_a_review_task",
             "review_findings.record only accepts role='review' tasks.",
-            false,
         ));
     }
     for entry in &input.entries {
@@ -787,11 +776,9 @@ pub(crate) async fn authorize_extra_write(
                 .own_child_or_launch(caller, &decoded.task_id)
                 .map_err(|e| *e)?;
             if card.id == caller.thread_id {
-                return Err(SurfaceResult::err(
-                    ErrorCode::PermissionDenied,
+                return Err(refusal::denied(
                     "not_your_child",
                     "a thread may only act on its own children",
-                    false,
                 ));
             }
         }

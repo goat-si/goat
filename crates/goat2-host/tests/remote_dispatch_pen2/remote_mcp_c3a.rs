@@ -5,8 +5,8 @@
 use goat2_host_mcp_dispatch::HostMcp as _;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use futures_util::{SinkExt, StreamExt};
-use goat2_contracts::{HostFrame, MeshHello};
+use futures_util::StreamExt;
+
 use goat2_host::api::{HostDiagnosticsArgs, TaskCancelArgs, ThreadSearchArgs};
 use goat2_host::search::federated::{
     PeerDescriptor, PeerSearchClient, PeerSearchError, PeerSearchOutput,
@@ -39,22 +39,7 @@ impl PeerDialer for ScriptedPeer {
         let caps: Vec<String> = self.caps.iter().map(|c| (*c).to_owned()).collect();
         let frames = self.frames.clone();
         tokio::spawn(async move {
-            let mut ws = tokio_tungstenite::accept_async(server).await.unwrap();
-            let hello = HostFrame::MeshHello {
-                hello: MeshHello {
-                    protocol_version: 1,
-                    min_protocol_version: 1,
-                    capabilities: caps,
-                    host_version: "test".into(),
-                },
-                machine: serde_json::from_value(
-                    serde_json::json!({"nodeId":"peer-b", "name":"peer-b"}),
-                )
-                .unwrap(),
-            };
-            ws.send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
-                .await
-                .unwrap();
+            let mut ws = accept_peer(server, "peer-b", "peer-b", "test", caps).await;
             // Requests are counted and never answered: the peer may have acted, its answer is lost.
             while let Some(Ok(message)) = ws.next().await {
                 if matches!(message, Message::Text(_)) {
@@ -63,12 +48,7 @@ impl PeerDialer for ScriptedPeer {
                 }
             }
         });
-        Ok(OpenedPeerStream {
-            stream: peer_io(Vec::new(), client),
-            peer_node_id: "peer-b".into(),
-            peer_name: "peer-b".into(),
-            expect_device: Some("peer-b".into()),
-        })
+        Ok(scripted_stream(client, "peer-b"))
     }
 }
 

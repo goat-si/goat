@@ -119,23 +119,6 @@ export function resolvePowerMonitorLockCapabilities(
   };
 }
 
-export function formatSessionLockSummary(snapshot: SessionLockSnapshot): string {
-  if (!snapshot.locked || snapshot.reasons.length === 0) return "Unlocked";
-  const labels = snapshot.reasons.map((reason) => {
-    switch (reason) {
-      case "screen_locked":
-        return "Screen locked";
-      case "screensaver_active":
-        return "Screensaver active";
-      case "session_deactivated":
-        return "Session inactive";
-      case "system_suspended":
-        return "System suspended";
-    }
-  });
-  return labels.join(", ");
-}
-
 export interface SessionLockPollFacts {
   readonly screenLocked?: boolean | undefined;
   readonly idleState?: "active" | "idle" | "locked" | "unknown" | string | undefined;

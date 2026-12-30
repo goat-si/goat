@@ -10,6 +10,7 @@
 //! 4. The target-signed v2 offer verifies against the Pen-handshake `peer_node_id` and exact
 //!    `Binding` BEFORE the caller's `SecretRef` is consumed.
 
+use crate::mcp::refusal;
 use std::time::Duration;
 
 use goat2_contracts::{
@@ -48,12 +49,7 @@ const OFFER_TTL_MS: i64 = 5 * 60 * 1000;
     reason = "SurfaceResult is the crate-wide MCP response envelope returned by handlers"
 )]
 fn refuse_local_only(msg: impl Into<String>) -> SurfaceResult {
-    SurfaceResult::err(
-        ErrorCode::PermissionDenied,
-        "remote_api_key_local_only",
-        msg,
-        false,
-    )
+    refusal::denied("remote_api_key_local_only", msg)
 }
 
 #[allow(
@@ -66,11 +62,8 @@ fn extract_single_secret_ref(
 ) -> Result<(Option<&str>, &str), SurfaceResult> {
     if terminal {
         let Some(raw) = args.secret_ref.as_deref().filter(|s| !s.trim().is_empty()) else {
-            return Err(SurfaceResult::err(
-                ErrorCode::InvalidRequest,
-                "invalid_params",
+            return Err(refusal::invalid_params(
                 "terminal_secret_ref requires secretRef.",
-                false,
             ));
         };
         return Ok((Some("terminal"), raw));
@@ -89,12 +82,7 @@ fn extract_single_secret_ref(
         return Ok((Some(field.as_str()), raw.as_str()));
     }
     let Some(raw) = args.secret_ref.as_deref().filter(|s| !s.trim().is_empty()) else {
-        return Err(SurfaceResult::err(
-            ErrorCode::InvalidRequest,
-            "invalid_params",
-            "secret_ref requires secretRef.",
-            false,
-        ));
+        return Err(refusal::invalid_params("secret_ref requires secretRef."));
     };
     Ok((args.field_name.as_deref(), raw))
 }
@@ -137,11 +125,9 @@ pub(super) async fn handle_sealed_remote_secret(
         );
     };
     let Some(secrets) = host.secret_requests() else {
-        return SurfaceResult::err(
-            ErrorCode::Unavailable,
+        return refusal::unavailable(
             "secrets_unavailable",
             "SecretRequests service is not available on this host.",
-            false,
         );
     };
 
@@ -160,14 +146,12 @@ pub(super) async fn handle_sealed_remote_secret(
         .iter()
         .find(|e| e.instance_id.as_str() == args.instance_id)
     else {
-        return SurfaceResult::err(
-            ErrorCode::NotFound,
+        return refusal::not_found(
             "provider_not_found",
             format!(
                 "Provider instance '{}' was not found on the remote host.",
                 args.instance_id
             ),
-            false,
         );
     };
     let actual_machine = &actual_machine;
@@ -181,7 +165,7 @@ pub(super) async fn handle_sealed_remote_secret(
     ) {
         Ok(r) => r,
         Err(msg) => {
-            return SurfaceResult::err(ErrorCode::FailedPrecondition, "flow_not_found", msg, false);
+            return refusal::precondition("flow_not_found", msg);
         }
     };
 
@@ -211,12 +195,7 @@ pub(super) async fn handle_sealed_remote_secret(
     };
     if client.peer_device_id != actual_machine.node_id {
         let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
-        return SurfaceResult::err(
-            ErrorCode::FailedPrecondition,
-            "identity_changed",
-            "The remote machine identity changed.",
-            false,
-        );
+        return refusal::precondition("identity_changed", "The remote machine identity changed.");
     }
 
     let now_ms = host.secret_now_ms();
@@ -234,11 +213,9 @@ pub(super) async fn handle_sealed_remote_secret(
                 "downgrade_refused",
                 json!({ "responseKind": args.response_kind }),
             );
-            return SurfaceResult::err(
-                ErrorCode::PermissionDenied,
+            return refusal::denied(
                 "downgrade_refused",
                 "Remote peer previously advertised secret_envelopes/2 and no longer does; downgrade refused.",
-                false,
             );
         }
         Ok(EnvelopeVersion::V1) | Err(_) => {
@@ -337,11 +314,9 @@ pub(super) async fn handle_sealed_remote_secret(
         match open_resp.value.and_then(|v| serde_json::from_value(v).ok()) {
             Some(r) => r,
             None => {
-                return SurfaceResult::err(
-                    ErrorCode::Internal,
+                return refusal::internal(
                     "invalid_remote_response",
                     "Remote host returned an invalid secret intake offer.",
-                    false,
                 );
             }
         };
@@ -358,11 +333,9 @@ pub(super) async fn handle_sealed_remote_secret(
     ) {
         Ok(v) => v,
         Err(_) => {
-            return SurfaceResult::err(
-                ErrorCode::PermissionDenied,
+            return refusal::denied(
                 "invalid_secret_offer",
                 "Remote secret intake offer failed host signature or binding verification.",
-                false,
             );
         }
     };
@@ -402,11 +375,9 @@ pub(super) async fn handle_sealed_remote_secret(
             return SurfaceResult::err(code, reason, msg, false);
         }
         Err(UseError::Secret(_)) => {
-            return SurfaceResult::err(
-                ErrorCode::InvalidRequest,
+            return refusal::invalid(
                 "invalid_secret_ref",
                 "secretRef is unavailable, expired, or not permitted for provider authentication.",
-                false,
             );
         }
     };
@@ -522,11 +493,9 @@ pub(super) async fn handle_sealed_remote_secret(
                 "rejected",
                 json!({ "responseKind": args.response_kind }),
             );
-            SurfaceResult::err(
-                ErrorCode::PermissionDenied,
+            refusal::denied(
                 "secret_envelope_rejected",
                 "Remote host rejected the sealed secret envelope; nothing was stored.",
-                false,
             )
         }
         SecretEnvelopeReceipt::UnknownOutcome => {

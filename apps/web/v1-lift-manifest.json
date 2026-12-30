@@ -660,7 +660,6 @@
   "src/lib/readableSyntaxTheme.ts",
   "src/lib/relativeHeaderPaths.ts",
   "src/lib/revealThreadTerminal.ts",
-  "src/lib/runOnArrival.ts",
   "src/lib/selectionActions.ts",
   "src/lib/sentFromNavigation.ts",
   "src/lib/surfaceShortcutKey.ts",

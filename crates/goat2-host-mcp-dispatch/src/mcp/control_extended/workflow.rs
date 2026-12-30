@@ -1,6 +1,7 @@
 //! `workflow.run` host handler: H-28 dynamic workflow OS sandbox confinement + SHA-256 TOCTOU
 //! verification + 1 MiB input payload & streaming output cap.
 
+use crate::mcp::refusal;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
@@ -19,22 +20,13 @@ use serde_json::{Value, json};
 use crate::api::{Caller, ErrorCode, SurfaceResult};
 use crate::core::Host;
 
-fn invalid_params(msg: impl Into<String>) -> SurfaceResult {
-    SurfaceResult::err(
-        ErrorCode::InvalidRequest,
-        "invalid_params",
-        msg.into(),
-        false,
-    )
-}
-
 fn resolve_allowlisted_interpreter(name: &str) -> Result<PathBuf, Box<SurfaceResult>> {
     let bin = match name {
         "sh" => "sh",
         "python3" => "python3",
         "node" => "node",
         _ => {
-            return Err(Box::new(invalid_params(
+            return Err(Box::new(refusal::invalid_params(
                 "interpreter must be 'sh', 'python3', or 'node'",
             )));
         }
@@ -58,18 +50,16 @@ fn resolve_allowlisted_interpreter(name: &str) -> Result<PathBuf, Box<SurfaceRes
             return Ok(candidate);
         }
     }
-    Err(Box::new(SurfaceResult::err(
-        ErrorCode::Unavailable,
+    Err(Box::new(refusal::unavailable(
         "workflow_sandbox_required",
         format!("allowlisted interpreter '{name}' was not found on this host"),
-        false,
     )))
 }
 
 fn validate_script_path_syntax(raw: &str) -> Result<PathBuf, Box<SurfaceResult>> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.contains('\0') {
-        return Err(Box::new(invalid_params(
+        return Err(Box::new(refusal::invalid_params(
             "scriptPath must be a valid non-empty path",
         )));
     }
@@ -78,11 +68,9 @@ fn validate_script_path_syntax(raw: &str) -> Result<PathBuf, Box<SurfaceResult>>
         .components()
         .any(|c| matches!(c, Component::ParentDir))
     {
-        return Err(Box::new(SurfaceResult::err(
-            ErrorCode::PermissionDenied,
+        return Err(Box::new(refusal::denied(
             "workflow_invalid_input",
             "scriptPath must not contain parent-directory traversal ('..')",
-            false,
         )));
     }
     Ok(raw_path.to_path_buf())
@@ -99,11 +87,9 @@ fn decide_asks(
         .map_err(|err| Box::new(map_workflow_error(err)))?;
     for decision in &decisions {
         if let FilesystemAccessDecision::Deny { path, reason } = decision {
-            return Err(Box::new(SurfaceResult::err(
-                ErrorCode::PermissionDenied,
+            return Err(Box::new(refusal::denied(
                 "filesystem_ask_denied",
                 format!("filesystemAsk {path:?}: {reason}"),
-                false,
             )));
         }
     }
@@ -116,13 +102,11 @@ pub(super) fn precheck_workflow_run(
     args: &Value,
 ) -> Result<(), Box<SurfaceResult>> {
     let decoded: WorkflowRunArgs = serde_json::from_value(args.clone())
-        .map_err(|err| Box::new(invalid_params(err.to_string())))?;
+        .map_err(|err| Box::new(refusal::invalid_params(err.to_string())))?;
     let Some(card) = host.store().card(&caller.thread_id) else {
-        return Err(Box::new(SurfaceResult::err(
-            ErrorCode::NotFound,
+        return Err(Box::new(refusal::not_found(
             "thread_not_found",
             "calling thread not found",
-            false,
         )));
     };
     let _ = resolve_allowlisted_interpreter(&decoded.interpreter)?;
@@ -133,7 +117,7 @@ pub(super) fn precheck_workflow_run(
                 .as_deref()
                 .is_none_or(|s| s.trim().is_empty())
             {
-                return Err(Box::new(invalid_params(
+                return Err(Box::new(refusal::invalid_params(
                     "expectedSha256 is required when running scriptPath",
                 )));
             }
@@ -141,7 +125,7 @@ pub(super) fn precheck_workflow_run(
         }
         (None, Some(script)) if !script.is_empty() => {}
         _ => {
-            return Err(Box::new(invalid_params(
+            return Err(Box::new(refusal::invalid_params(
                 "specify exactly one of scriptPath or script",
             )));
         }
@@ -149,7 +133,7 @@ pub(super) fn precheck_workflow_run(
     if let Some(ref net) = decoded.network
         && !matches!(net.as_str(), "deny" | "loopback_only")
     {
-        return Err(Box::new(invalid_params(
+        return Err(Box::new(refusal::invalid_params(
             "network must be 'deny' or 'loopback_only'",
         )));
     }
@@ -159,7 +143,7 @@ pub(super) fn precheck_workflow_run(
         .is_some_and(|ports| !ports.is_empty())
         && decoded.network.as_deref() != Some("loopback_only")
     {
-        return Err(Box::new(invalid_params(
+        return Err(Box::new(refusal::invalid_params(
             "allowLocalPorts needs network 'loopback_only'",
         )));
     }
@@ -193,15 +177,10 @@ pub(super) async fn handle_workflow_run(
     const PATH: &str = "workflow.run";
     let args: WorkflowRunArgs = match serde_json::from_value(args) {
         Ok(v) => v,
-        Err(err) => return invalid_params(err.to_string()),
+        Err(err) => return refusal::invalid_params(err.to_string()),
     };
     let Some(card) = host.store().card(&caller.thread_id) else {
-        return SurfaceResult::err(
-            ErrorCode::NotFound,
-            "thread_not_found",
-            "calling thread not found",
-            false,
-        );
+        return refusal::not_found("thread_not_found", "calling thread not found");
     };
     let workspace_root = PathBuf::from(card.resolved_cwd());
     let interpreter = match resolve_allowlisted_interpreter(&args.interpreter) {
@@ -211,7 +190,9 @@ pub(super) async fn handle_workflow_run(
     let script = match (&args.script_path, &args.script) {
         (Some(raw_path), None) => {
             let Some(expected_sha256) = args.expected_sha256.clone() else {
-                return invalid_params("expectedSha256 is required when running scriptPath");
+                return refusal::invalid_params(
+                    "expectedSha256 is required when running scriptPath",
+                );
             };
             let path = match validate_script_path_syntax(raw_path) {
                 Ok(p) => p,
@@ -234,12 +215,12 @@ pub(super) async fn handle_workflow_run(
                 extension: ext,
             }
         }
-        _ => return invalid_params("specify exactly one of scriptPath or script"),
+        _ => return refusal::invalid_params("specify exactly one of scriptPath or script"),
     };
     let network = match args.network.as_deref().unwrap_or("deny") {
         "deny" => WorkflowNetworkMode::Deny,
         "loopback_only" => WorkflowNetworkMode::LoopbackOnly,
-        _ => return invalid_params("network must be 'deny' or 'loopback_only'"),
+        _ => return refusal::invalid_params("network must be 'deny' or 'loopback_only'"),
     };
     // Exact bound approval target (dedicated `workflow.run` scope, allow_session = false).
     // Script resolution and `openat(..., O_NOFOLLOW)` happen AFTER authorization inside

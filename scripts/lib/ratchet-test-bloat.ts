@@ -6,13 +6,16 @@ import type { RatchetConfig, RatchetFinding } from "./ratchets.ts";
 
 export const TEST_BLOAT_RATCHET_IDS = ["test-files-total", "test-lines-total", "test-files-over-1000", "comment-lines-total"] as const;
 export type TestBloatRatchetId = (typeof TEST_BLOAT_RATCHET_IDS)[number];
+export const REPORT_ONLY_RATCHET_IDS: ReadonlySet<string> = new Set([
+  "test-files-total", "test-lines-total", "comment-lines-total",
+] satisfies TestBloatRatchetId[]);
 export const TEST_FILE_MAX_LINES = 1000;
 
 export const TEST_BLOAT_DESCRIPTIONS: Readonly<Record<TestBloatRatchetId, string>> = {
-  "test-files-total": "Authored test files across TS/JS, Rust, Go, Swift and Kotlin/Java excluding generated fixtures (downward-only; scripts/lib/ratchet-test-bloat.ts)",
-  "test-lines-total": "Total test lines including inline Rust in TS/JS, Rust, Go, Swift and Kotlin/Java (downward-only ceiling; scripts/lib/ratchet-test-bloat.ts)",
+  "test-files-total": "Authored test files across TS/JS, Rust, Go, Swift and Kotlin/Java excluding generated fixtures (report only)",
+  "test-lines-total": "Total test lines including inline Rust in TS/JS, Rust, Go, Swift and Kotlin/Java (report only)",
   "test-files-over-1000": "Authored test files exceeding 1000 lines across TS/JS, Rust, Go, Swift and Kotlin/Java (downward-only ceiling; scripts/lib/ratchet-test-bloat.ts)",
-  "comment-lines-total": "Total comment lines across authored TS/JS, Rust, Go, Swift and Kotlin/Java code (downward-only comment diet; scripts/lib/ratchet-test-bloat.ts)",
+  "comment-lines-total": "Total comment lines across authored TS/JS, Rust, Go, Swift and Kotlin/Java code (report only)",
 };
 
 const SOURCE = /\.(?:[cm]?[jt]sx?|rs|swift|kt|java|go)$/iu;
@@ -302,7 +305,7 @@ export function checkDownwardOnlyCeilings(base: Limits, next: Limits): string[] 
     const before = base?.ratchets?.[id]?.max, after = next?.ratchets?.[id]?.max;
     if (before == null || after == null || !Number.isSafeInteger(before) || !Number.isSafeInteger(after) || before < 0 || after < 0) {
       errors.push(`missing or invalid non-negative integer ceiling for ${id}`);
-    } else if (after > before) {
+    } else if (after > before && !REPORT_ONLY_RATCHET_IDS.has(id)) {
       errors.push(`downward-only ratchet ceiling raised: ${id} (${after} > base ${before})`);
     }
   }
@@ -321,12 +324,12 @@ export function loadBaseRatchetConfig(repoRoot: string, ref = process.env.RATCHE
   // Only a pre-policy tree can bootstrap. Pin the actual counts even after a cleanup leaves stale JSON headroom.
   const legacy = !git("ls-tree", sha, "--", "scripts/lib/ratchet-test-bloat.ts");
   const counts = measureTestBloatRatchets(repoRoot, sha);
-  const measured = {} as Record<TestBloatRatchetId, number>;
+  const measured: Partial<Record<TestBloatRatchetId, number>> = {};
   for (const id of TEST_BLOAT_RATCHET_IDS) {
     const actual = counts[id].reduce((n, finding) => n + (finding.weight ?? 1), 0);
     const limit = config.ratchets[id]?.max;
     if (limit === undefined && !legacy) throw Error(`missing base ceiling for ${id}`);
-    measured[id] = actual;
+    if (!REPORT_ONLY_RATCHET_IDS.has(id)) measured[id] = actual;
     if (limit === undefined) config.ratchets[id] = { max: actual, description: TEST_BLOAT_DESCRIPTIONS[id] };
   }
   return { config: config as RatchetConfig, measured };

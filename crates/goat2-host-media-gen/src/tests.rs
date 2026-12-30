@@ -29,6 +29,41 @@ use crate::save_path::{SavePathPolicy, validate_output_path};
 use crate::service::MediaGenService;
 use crate::validate::{validate_edit_image, validate_generate_image, validate_generate_video};
 
+pub(crate) fn image_args(provider: MediaProviderChoice, prompt: &str) -> MediaGenerateImageArgs {
+    MediaGenerateImageArgs {
+        prompt: prompt.into(),
+        provider: Some(provider),
+        model: None,
+        reference_images: Vec::new(),
+        aspect_ratio: None,
+        resolution: None,
+        quality: None,
+        transparent_background: None,
+        output_format: None,
+        output_path: None,
+        client_request_id: None,
+    }
+}
+
+pub(crate) fn video_args(provider: MediaProviderChoice, prompt: &str) -> MediaGenerateVideoArgs {
+    MediaGenerateVideoArgs {
+        prompt: prompt.into(),
+        provider: Some(provider),
+        model: None,
+        image_path: None,
+        last_frame_path: None,
+        keyframes: Vec::new(),
+        reference_images: Vec::new(),
+        duration_seconds: None,
+        aspect_ratio: None,
+        resolution: None,
+        audio: None,
+        source_video_path: None,
+        output_path: None,
+        client_request_id: None,
+    }
+}
+
 fn make_rgba_png(w: u32, h: u32, px: [u8; 4]) -> Vec<u8> {
     let img = RgbaImage::from_pixel(w, h, Rgba(px));
     let mut out = Vec::new();
@@ -133,20 +168,10 @@ fn offline_validation_rejects_sunset_and_unsupported_capabilities_at_0ms() {
     // 1. OpenAI Sora video is permanently sunset.
     let sora_err = validate_generate_video(
         &MediaGenerateVideoArgs {
-            prompt: "cinematic waves at dusk".into(),
-            provider: Some(MediaProviderChoice::OpenAi),
-            model: None,
-            image_path: None,
-            last_frame_path: None,
-            keyframes: vec![],
-            reference_images: vec![],
             duration_seconds: Some(6),
             aspect_ratio: Some("16:9".into()),
             resolution: Some("720p".into()),
-            audio: None,
-            source_video_path: None,
-            output_path: None,
-            client_request_id: None,
+            ..video_args(MediaProviderChoice::OpenAi, "cinematic waves at dusk")
         },
         &policy,
         |_| true,
@@ -156,19 +181,7 @@ fn offline_validation_rejects_sunset_and_unsupported_capabilities_at_0ms() {
 
     // 2. local_cli is rejected in BYOK direct path.
     let cli_err = validate_generate_image(
-        &MediaGenerateImageArgs {
-            quality: None,
-            prompt: "a clean monochrome icon".into(),
-            provider: Some(MediaProviderChoice::LocalCli),
-            model: None,
-            reference_images: vec![],
-            aspect_ratio: None,
-            resolution: None,
-            transparent_background: None,
-            output_format: None,
-            output_path: None,
-            client_request_id: None,
-        },
+        &image_args(MediaProviderChoice::LocalCli, "a clean monochrome icon"),
         &policy,
         |_| true,
     )
@@ -178,17 +191,10 @@ fn offline_validation_rejects_sunset_and_unsupported_capabilities_at_0ms() {
     // 3. xAI image rejects transparent_background and mask_path.
     let xai_trans = validate_generate_image(
         &MediaGenerateImageArgs {
-            quality: None,
-            prompt: "a geometric mark".into(),
-            provider: Some(MediaProviderChoice::Xai),
             model: Some("grok-imagine-image-2.0".into()),
-            reference_images: vec![],
-            aspect_ratio: None,
-            resolution: None,
             transparent_background: Some(true),
             output_format: Some("png".into()),
-            output_path: None,
-            client_request_id: None,
+            ..image_args(MediaProviderChoice::Xai, "a geometric mark")
         },
         &policy,
         |_| true,
@@ -220,17 +226,10 @@ fn offline_validation_rejects_sunset_and_unsupported_capabilities_at_0ms() {
     // 4. transparent_background + jpeg conflict.
     let jpeg_conflict = validate_generate_image(
         &MediaGenerateImageArgs {
-            quality: None,
-            prompt: "transparent emblem".into(),
-            provider: Some(MediaProviderChoice::Google),
             model: Some("gemini-nano-banana-3".into()),
-            reference_images: vec![],
-            aspect_ratio: None,
-            resolution: None,
             transparent_background: Some(true),
             output_format: Some("jpeg".into()),
-            output_path: None,
-            client_request_id: None,
+            ..image_args(MediaProviderChoice::Google, "transparent emblem")
         },
         &policy,
         |_| true,
@@ -241,20 +240,13 @@ fn offline_validation_rejects_sunset_and_unsupported_capabilities_at_0ms() {
     // 5. xAI reference-to-video caps at 720p.
     let r2v_1080 = validate_generate_video(
         &MediaGenerateVideoArgs {
-            prompt: "character walking through rain".into(),
-            provider: Some(MediaProviderChoice::Xai),
             model: Some("grok-imagine-video-1.5".into()),
-            image_path: None,
-            last_frame_path: None,
-            keyframes: vec![],
             reference_images: vec!["ref.png".into()],
             duration_seconds: Some(6),
             aspect_ratio: Some("16:9".into()),
             resolution: Some("1080p".into()),
             audio: Some(true),
-            source_video_path: None,
-            output_path: None,
-            client_request_id: None,
+            ..video_args(MediaProviderChoice::Xai, "character walking through rain")
         },
         &policy,
         |_| true,
@@ -265,11 +257,7 @@ fn offline_validation_rejects_sunset_and_unsupported_capabilities_at_0ms() {
     // 6. xAI keyframes colliding on 1/3s grid rejected.
     let kf_collide = validate_generate_video(
         &MediaGenerateVideoArgs {
-            prompt: "smooth transition".into(),
-            provider: Some(MediaProviderChoice::Xai),
             model: Some("grok-imagine-video-1.5".into()),
-            image_path: None,
-            last_frame_path: None,
             keyframes: vec![
                 MediaVideoKeyframe {
                     timestamp_seconds: 2.0,
@@ -280,14 +268,10 @@ fn offline_validation_rejects_sunset_and_unsupported_capabilities_at_0ms() {
                     image_path: "b.png".into(),
                 },
             ],
-            reference_images: vec![],
             duration_seconds: Some(8),
             aspect_ratio: Some("16:9".into()),
             resolution: Some("720p".into()),
-            audio: None,
-            source_video_path: None,
-            output_path: None,
-            client_request_id: None,
+            ..video_args(MediaProviderChoice::Xai, "smooth transition")
         },
         &policy,
         |_| true,
@@ -298,20 +282,14 @@ fn offline_validation_rejects_sunset_and_unsupported_capabilities_at_0ms() {
     // 7. Google Omni first+last frame duration > 10s rejected.
     let omni_two = validate_generate_video(
         &MediaGenerateVideoArgs {
-            prompt: "interpolate sunrise to noon".into(),
-            provider: Some(MediaProviderChoice::Google),
             model: Some("gemini-omni-1.2-flash".into()),
             image_path: Some("start.png".into()),
             last_frame_path: Some("end.png".into()),
-            keyframes: vec![],
-            reference_images: vec![],
             duration_seconds: Some(12),
             aspect_ratio: Some("16:9".into()),
             resolution: Some("720p".into()),
             audio: Some(true),
-            source_video_path: None,
-            output_path: None,
-            client_request_id: None,
+            ..video_args(MediaProviderChoice::Google, "interpolate sunrise to noon")
         },
         &policy,
         |_| true,
@@ -322,17 +300,9 @@ fn offline_validation_rejects_sunset_and_unsupported_capabilities_at_0ms() {
     // 8. outputFormat="svg" is rejected upfront before any paid API call.
     let svg_err = validate_generate_image(
         &MediaGenerateImageArgs {
-            quality: None,
-            prompt: "vector compass".into(),
-            provider: Some(MediaProviderChoice::Google),
             model: Some("gemini-nano-banana-3".into()),
-            reference_images: vec![],
-            aspect_ratio: None,
-            resolution: None,
-            transparent_background: None,
             output_format: Some("svg".into()),
-            output_path: None,
-            client_request_id: None,
+            ..image_args(MediaProviderChoice::Google, "vector compass")
         },
         &policy,
         |_| true,
@@ -749,17 +719,14 @@ async fn mock_http_openai_google_xai_end_to_end_and_idempotency() {
 
     // 1. OpenAI transparent PNG + save to workspace + idempotency replay.
     let img_args = MediaGenerateImageArgs {
-        quality: None,
-        prompt: "minimal geometric app icon".into(),
-        provider: Some(MediaProviderChoice::OpenAi),
         model: Some("gpt-image-2.6-sunburst".into()),
-        reference_images: vec![],
         aspect_ratio: Some("1:1".into()),
         resolution: Some("1024x1024".into()),
         transparent_background: Some(true),
         output_format: Some("png".into()),
         output_path: Some("assets/icon.png".into()),
         client_request_id: Some("req-img-1".into()),
+        ..image_args(MediaProviderChoice::OpenAi, "minimal geometric app icon")
     };
     let (first, duplicate) = tokio::join!(
         svc.generate_image(&ctx, &img_args),
@@ -797,17 +764,13 @@ async fn mock_http_openai_google_xai_end_to_end_and_idempotency() {
         .generate_image(
             &ctx,
             &MediaGenerateImageArgs {
-                quality: None,
-                prompt: "studio lighting ceramic vase".into(),
-                provider: Some(MediaProviderChoice::Google),
                 model: Some("gemini-nano-banana-3".into()),
-                reference_images: vec![],
                 aspect_ratio: Some("16:9".into()),
                 resolution: Some("2K".into()),
                 transparent_background: Some(true),
                 output_format: Some("png".into()),
-                output_path: None,
                 client_request_id: Some("req-nb3".into()),
+                ..image_args(MediaProviderChoice::Google, "studio lighting ceramic vase")
             },
         )
         .await
@@ -844,23 +807,22 @@ async fn mock_http_openai_google_xai_end_to_end_and_idempotency() {
         .generate_video(
             &ctx,
             &MediaGenerateVideoArgs {
-                prompt: "slow camera orbit around sculpture".into(),
-                provider: Some(MediaProviderChoice::Xai),
                 model: Some("grok-imagine-video-1.5".into()),
                 image_path: Some("assets/icon.png".into()),
-                last_frame_path: None,
                 keyframes: vec![MediaVideoKeyframe {
                     timestamp_seconds: 3.0,
                     image_path: "assets/icon.png".into(),
                 }],
-                reference_images: vec![],
                 duration_seconds: Some(6),
                 aspect_ratio: Some("16:9".into()),
                 resolution: Some("720p".into()),
                 audio: Some(true),
-                source_video_path: None,
                 output_path: Some("assets/clip.mp4".into()),
                 client_request_id: Some("req-xai-vid".into()),
+                ..video_args(
+                    MediaProviderChoice::Xai,
+                    "slow camera orbit around sculpture",
+                )
             },
         )
         .await
@@ -875,20 +837,13 @@ async fn mock_http_openai_google_xai_end_to_end_and_idempotency() {
         .generate_video(
             &ctx,
             &MediaGenerateVideoArgs {
-                prompt: "rain on window glass".into(),
-                provider: Some(MediaProviderChoice::Google),
                 model: Some("gemini-omni-1.2-flash".into()),
-                image_path: None,
-                last_frame_path: None,
-                keyframes: vec![],
-                reference_images: vec![],
                 duration_seconds: Some(5),
                 aspect_ratio: Some("16:9".into()),
                 resolution: Some("720p".into()),
                 audio: Some(true),
-                source_video_path: None,
-                output_path: None,
                 client_request_id: Some("req-omni-vid".into()),
+                ..video_args(MediaProviderChoice::Google, "rain on window glass")
             },
         )
         .await
@@ -1305,17 +1260,8 @@ async fn dropped_jobs_release_their_image_slots() {
         may_receive: None,
     };
     let args = MediaGenerateImageArgs {
-        quality: None,
-        prompt: "slot test".into(),
-        provider: Some(MediaProviderChoice::OpenAi),
         model: Some("gpt-image-2.6-sunburst".into()),
-        reference_images: vec![],
-        aspect_ratio: None,
-        resolution: None,
-        transparent_background: None,
-        output_format: None,
-        output_path: None,
-        client_request_id: None,
+        ..image_args(MediaProviderChoice::OpenAi, "slot test")
     };
     let start = |svc: Arc<MediaGenService>| {
         let (ctx, args) = (ctx.clone(), args.clone());
@@ -1458,19 +1404,7 @@ async fn byok_circuit_breaker_trips_fails_fast_deprioritizes_auto_and_resets_on_
         may_receive: None,
     };
 
-    let google_args = MediaGenerateImageArgs {
-        quality: None,
-        prompt: "minimal geometric mark".into(),
-        provider: Some(MediaProviderChoice::Google),
-        model: None,
-        reference_images: vec![],
-        aspect_ratio: None,
-        resolution: None,
-        transparent_background: None,
-        output_format: None,
-        output_path: None,
-        client_request_id: None,
-    };
+    let google_args = image_args(MediaProviderChoice::Google, "minimal geometric mark");
 
     // 1. Two upstream 503 failures trip Google's BYOK circuit breaker.
     let err1 = svc.generate_image(&ctx, &google_args).await.unwrap_err();
@@ -1672,17 +1606,8 @@ async fn byok_circuit_breaker_does_not_trip_on_http_400_client_errors() {
         may_receive: None,
     };
     let args = MediaGenerateImageArgs {
-        quality: None,
-        prompt: "bad client params".into(),
-        provider: Some(MediaProviderChoice::OpenAi),
         model: Some("gpt-image-2.6-sunburst".into()),
-        reference_images: vec![],
-        aspect_ratio: None,
-        resolution: None,
-        transparent_background: None,
-        output_format: None,
-        output_path: None,
-        client_request_id: None,
+        ..image_args(MediaProviderChoice::OpenAi, "bad client params")
     };
 
     for _ in 0..4 {
@@ -1745,17 +1670,8 @@ async fn a_refused_receiver_gets_no_prompt() {
             }))),
         };
         let args = MediaGenerateImageArgs {
-            prompt: "words of a mail".into(),
-            provider: Some(MediaProviderChoice::OpenAi),
             model: Some("gpt-image-2.6-sunburst".into()),
-            reference_images: vec![],
-            aspect_ratio: None,
-            resolution: None,
-            quality: None,
-            transparent_background: None,
-            output_format: None,
-            output_path: None,
-            client_request_id: None,
+            ..image_args(MediaProviderChoice::OpenAi, "words of a mail")
         };
         let err = svc.generate_image(&ctx, &args).await.unwrap_err();
         assert_eq!(matches!(err, MediaGenError::WorkspaceData), !allowed);

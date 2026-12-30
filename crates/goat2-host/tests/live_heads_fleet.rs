@@ -9,10 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
-use goat2_contracts::{
-    EngineConfig, LogEvent, MachineRef, MachineState, ModelSelection, RunStarted, RuntimeMode,
-    ThreadCreated, ThreadId,
-};
+use goat2_contracts::{LogEvent, MachineRef, MachineState, RunStarted, ThreadId};
 use goat2_host::core::{Host, HostOptions};
 use goat2_host::engine::fake::{FakeEngine, FakeScript};
 use goat2_host::pen_links::{Bindings, PeerTransport, PenLinks, PenLinksConfig, TransportFuture};
@@ -102,26 +99,7 @@ fn open_host(device_id: &str, name: &str) -> (tempfile::TempDir, Host) {
 /// A thread on `host` whose card turns running (a run started, never finished).
 fn running_thread(host: &Host, id: &str, title: &str) {
     let thread = ThreadId::from(id);
-    host.store()
-        .create(
-            &thread,
-            ThreadCreated {
-                engine: EngineConfig {
-                    additional_workspace_roots: None,
-                    interaction_mode: None,
-                    provider_instance_id: "codex".into(),
-                    model_selection: ModelSelection {
-                        instance_id: "codex".into(),
-                        model: "test-model".into(),
-                        options: None,
-                    },
-                    runtime_mode: RuntimeMode::FullAccess,
-                    cwd: "/tmp".into(),
-                },
-                ..thread_created(title)
-            },
-        )
-        .unwrap();
+    host.store().create(&thread, thread_created(title)).unwrap();
     host.store()
         .append(
             &thread,

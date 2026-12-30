@@ -137,6 +137,8 @@ impl ScheduleStore {
         let journal = Journal::prepare(&conn, "scheduled-tasks").map_err(db_err)?;
         configure_auto_vacuum(&conn).map_err(db_err)?;
         journal.apply(&conn, "FULL").map_err(db_err)?;
+        conn.pragma_update(None, "journal_size_limit", 4 * 1024 * 1024)
+            .map_err(db_err)?;
         conn.pragma_update(None, "wal_autocheckpoint", SQLITE_WAL_AUTOCHECKPOINT_PAGES)
             .map_err(db_err)?;
         conn.execute_batch("PRAGMA foreign_keys = ON;")

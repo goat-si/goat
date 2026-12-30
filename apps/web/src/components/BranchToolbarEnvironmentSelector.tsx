@@ -8,8 +8,12 @@ import type { EnvironmentId } from "@goat2/contracts";
 import { PlusIcon, ScaleIcon } from "~/components/solar";
 import { memo, useState } from "react";
 
-import { ADD_TO_MACHINE_LABEL_CLASS, type EnvironmentOption } from "./BranchToolbar.logic";
-import { type MachineWithoutProject, machineArrivalLabel } from "../lib/runOnArrival";
+import {
+  ADD_TO_MACHINE_LABEL_CLASS,
+  type EnvironmentOption,
+  type MachineWithoutProject,
+  machineArrivalLabel,
+} from "./BranchToolbar.logic";
 import { EnvironmentMachineIcon } from "./EnvironmentMachineIcon";
 import { useComposerMenuProps } from "./chat/composerEventScope";
 import {

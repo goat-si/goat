@@ -1,24 +1,5 @@
 use super::*;
-use crate::engine::fake::{FakeEngine, FakeScript};
-use crate::stall::StallRecorder;
-use crate::store::LaneAStore;
-
-fn test_host(dir: &std::path::Path) -> Host {
-    let store: Arc<dyn crate::store::ThreadStore> = Arc::new(LaneAStore::open(dir).unwrap().0);
-    let opts = HostOptions::new(
-        dir.to_path_buf(),
-        1,
-        "ui-token".into(),
-        dir.display().to_string(),
-    );
-    Host::open(
-        opts,
-        store,
-        Arc::new(FakeEngine::new(FakeScript::default())),
-        StallRecorder::open(dir).unwrap(),
-    )
-    .unwrap()
-}
+use crate::core::tool_output_seal_tests::test_host;
 
 /// #4766: shutdown asks the Pen service to stop and waits for it to finish (it stops its
 /// goat2-pen with SIGTERM and the supervisor's grace), instead of aborting it and returning while

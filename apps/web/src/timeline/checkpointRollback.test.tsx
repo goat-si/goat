@@ -7,7 +7,8 @@ import type { ThreadCard, TurnCheckpoint } from "@goat2/contracts-rs";
 import { DeferredCheckpointRollbackDialog, DeferredTurnForkMenu, DeferredUserMessageInlineEditor } from "./deferredRewindBranchDialog.ts";
 import { HostClient } from "../host/client.ts";
 import { demoWorld } from "../host/demoWorld.ts";
-import { FakeHost, item as makeItem, line as makeLine } from "../host/fakeHost.ts";
+import { makeHostTurn, makeTurn, threeTurnLines, ZERO_FILES } from "./testing/projectGoat2Thread.ts";
+import { FakeHost, line as makeLine } from "../host/fakeHost.ts";
 import { HostProvider } from "../host/HostProvider.tsx";
 import { memoryStorage } from "../host/outbox.ts";
 import type { LogLine } from "../host/wire.ts";
@@ -50,40 +51,8 @@ if (typeof window !== "undefined" && typeof window.matchMedia !== "function") {
     ({ matches: false, media: "", onchange: null, addListener: () => {}, removeListener: () => {}, addEventListener: () => {}, removeEventListener: () => {}, dispatchEvent: () => false }) as MediaQueryList;
 }
 
-const ZERO_FILES = { count: 0, additions: 0, deletions: 0 };
 const makeCard = (id: string, overrides: Partial<ThreadCard> = {}): ThreadCard =>
   ({ ...Object.values(demoWorld().threads)[0]!.card, id, kind: "user", projectId: "proj-1", sideChatOf: undefined, ...overrides }) as unknown as ThreadCard;
-
-const makeTurn = (seq: number, threadId: string, n: number, prompt: string, reply: string, tsStart: string, tsEnd: string, extra: LogLine[] = []): LogLine[] => {
-  const runId = `r-${n}`;
-  const inputId = `u-${n}`;
-  return [
-    makeLine(seq, tsStart, { type: "input.accepted", inputId, text: prompt, from: { kind: "user" }, mode: "followup" } as never),
-    makeLine(seq + 1, tsStart, { type: "run.started", runId, inputIds: [inputId], generation: 1, engineRef: null }),
-    ...extra,
-    makeLine(seq + 2 + extra.length, tsEnd, {
-      type: "item.completed",
-      runId,
-      engineLocator: null,
-      item: makeItem(threadId, runId, `a-${n}`, tsEnd, { type: "assistant_message", messageId: `a-${n}`, text: reply, streaming: false }),
-    }),
-    makeLine(seq + 3 + extra.length, tsEnd, { type: "run.finished", runId, outcome: "completed" }),
-  ];
-};
-
-const threeTurnLines = (threadId: string): LogLine[] => {
-  const ts = (s: number) => `2026-12-01T00:00:${String(s).padStart(2, "0")}.000Z`;
-  return [
-    ...makeTurn(1, threadId, 1, "Explain architecture", "Architecture overview.", ts(0), ts(5)),
-    ...makeTurn(5, threadId, 2, "Refactor app.ts", "Refactored app.ts.", ts(10), ts(15), [
-      makeLine(7, ts(10), { type: "item.completed", runId: "r-2", engineLocator: null, item: makeItem(threadId, "r-2", "fc-2", ts(10), { type: "file_change", fileName: "/repo/src/app.ts", additions: 10, deletions: 4 }) }),
-    ]),
-    ...makeTurn(10, threadId, 3, "Add helper", "Added helper.", ts(20), ts(25)),
-  ];
-};
-
-const makeHostTurn = (turn: number, runId: string | null, capturedAt = "2026-12-01T00:00:00.000Z", files = ZERO_FILES) =>
-  ({ turn, runId, status: "ready" as const, capturedAt, files });
 
 const defaultTurns = () => [
   makeHostTurn(0, null, "2026-12-01T00:00:00.000Z"),

@@ -1,7 +1,12 @@
 //! Two-host integration tests for remote-thread Files, terminal, and Git/Version Control panels
 //! over authenticated Pen 2 peer RPC (`/mesh/rpc`) and streaming (`/mesh/panel_stream`).
 
-use std::collections::{BTreeSet, HashSet};
+#[path = "support/start_thread.rs"]
+mod start_thread;
+
+#[path = "support/thread_created.rs"]
+mod thread_created;
+
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -13,9 +18,7 @@ use goat2_contracts::{
     ModelSelection, RuntimeMode, ThreadCreated, ThreadEnvMode, ThreadId, ThreadKind,
     ThreadWorkspace, TurnItem, WorktreePreparation,
 };
-use goat2_host::api::{
-    BotProfile, CardUpdate, Command, CommandReply, StreamingItem, ThreadLive, WsHost,
-};
+use goat2_host::api::{Command, CommandReply, WsHost};
 use goat2_host::checkpoint::CheckpointService;
 use goat2_host::core::{Host, HostOptions};
 use goat2_host::engine::fake::{FakeEngine, FakeScript};
@@ -25,17 +28,14 @@ use goat2_host::mcp::remote_dispatch::{
     OpenedPeerStream, PeerDialer, PeerRpcRequest, PeerRpcResponse, RemoteDialError,
 };
 use goat2_host::stall::StallRecorder;
-use goat2_host::store::{LaneAStore, ThreadStore};
+use goat2_host::store::LaneAStore;
 #[cfg(unix)]
 use goat2_host::terminal::TerminalConfig;
 use goat2_host::terminal::TerminalService;
-use goat2_host::ws::peer::{
-    Peer, PeerAccess, PeerCapability, PeerIo, PeerRole, peer_io, peer_router, serve_peers,
-};
-use goat2_host::ws::{WsOptions, router};
+use goat2_host::ws::peer::{Peer, PeerAccess, PeerCapability, PeerRole, peer_io};
+use goat2_host::ws::router;
 use serde_json::{Value, json};
-use tokio::sync::{broadcast, mpsc};
-use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, tungstenite::Message};
+use tokio_tungstenite::tungstenite::Message;
 
 #[cfg(unix)]
 use goat2_host::terminal::frame;
@@ -54,7 +54,9 @@ mod tui {
 #[path = "../../goat2-host-terminal/src/terminal/fake_core.rs"]
 mod fake_core;
 
-type UiSocket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
+#[path = "support/remote_pair.rs"]
+pub mod remote_pair;
+use remote_pair::{UiSocket, read_until, remote_machine, send_json};
 
 struct BoundHost {
     host: Host,
@@ -63,59 +65,9 @@ struct BoundHost {
 
 #[async_trait]
 impl WsHost for BoundHost {
-    fn watch_attention(&self) -> tokio::sync::watch::Receiver<u64> {
-        WsHost::watch_attention(&self.host)
-    }
-
-    fn watch_host_status(&self) -> tokio::sync::watch::Receiver<u64> {
-        WsHost::watch_host_status(&self.host)
-    }
-
-    fn watch_settings(&self) -> tokio::sync::watch::Receiver<goat2_contracts::HostSettings> {
-        WsHost::watch_settings(&self.host)
-    }
-
-    fn watch_project_clones(
-        &self,
-    ) -> tokio::sync::watch::Receiver<Vec<goat2_contracts::ProjectCloneSnapshot>> {
-        WsHost::watch_project_clones(&self.host)
-    }
-
-    fn watch_projects(
-        &self,
-    ) -> Result<tokio::sync::watch::Receiver<Vec<goat2_contracts::Project>>, String> {
-        WsHost::watch_projects(&self.host)
-    }
-
-    fn ui_token(&self) -> String {
-        self.host.ui_token()
-    }
-    fn store(&self) -> Arc<dyn ThreadStore> {
-        self.host.store().clone()
-    }
-    fn bots(&self) -> Vec<BotProfile> {
-        self.host.bots()
-    }
-    fn watch_cards(&self) -> broadcast::Receiver<CardUpdate> {
-        self.host.watch_cards()
-    }
-    fn watch_thread(&self, id: &ThreadId) -> (broadcast::Receiver<ThreadLive>, Vec<StreamingItem>) {
-        self.host.watch_thread(id)
-    }
-    fn live_streams(&self, id: &ThreadId, streams: &[u64]) -> HashSet<u64> {
-        WsHost::live_streams(&self.host, id, streams)
-    }
-    fn running_items(&self, id: &ThreadId) -> Vec<Arc<TurnItem>> {
-        self.host.running_items(id)
-    }
-    fn item_is_running(&self, id: &ThreadId, item: &Arc<TurnItem>) -> bool {
-        self.host.item_is_running(id, item)
-    }
+    remote_pair::host_views!();
     async fn command(&self, command: Command) -> CommandReply {
         self.host.command(command).await
-    }
-    fn this_machine(&self) -> Option<MachineRef> {
-        self.host.this_machine()
     }
     fn peer_device_id(&self, node: &str) -> Option<String> {
         if node == "node-a" {
@@ -152,48 +104,6 @@ impl WsHost for BoundHost {
         access: &Arc<PeerAccess>,
     ) -> PeerRpcResponse {
         WsHost::handle_peer_rpc_with_access(&self.host, peer, request, access).await
-    }
-}
-
-struct LoopbackDialer {
-    streams: mpsc::Sender<(PeerIo, Peer)>,
-    expected_device: Mutex<Option<String>>,
-    online: std::sync::atomic::AtomicBool,
-}
-
-#[async_trait]
-impl PeerDialer for LoopbackDialer {
-    fn resolve_ui_device(&self, device_id: &str) -> Option<String> {
-        if device_id == "device-b" && self.online.load(std::sync::atomic::Ordering::SeqCst) {
-            Some("node-b".to_owned())
-        } else {
-            None
-        }
-    }
-
-    async fn open_rpc_stream(&self, host: &str) -> Result<OpenedPeerStream, RemoteDialError> {
-        if (host != "device-b" && host != "node-b")
-            || !self.online.load(std::sync::atomic::Ordering::SeqCst)
-        {
-            return Err(RemoteDialError::UnknownPeer(host.to_owned()));
-        }
-        let (client, server) = tokio::io::duplex(1 << 16);
-        self.streams
-            .send((
-                peer_io(Vec::new(), server),
-                Peer {
-                    node_id: "node-a".into(),
-                    name: "Mac A".into(),
-                },
-            ))
-            .await
-            .map_err(|_| RemoteDialError::Unreachable("peer closed".into()))?;
-        Ok(OpenedPeerStream {
-            stream: peer_io(Vec::new(), client),
-            peer_node_id: "node-b".into(),
-            peer_name: "Mac B".into(),
-            expect_device: self.expected_device.lock().unwrap().clone(),
-        })
     }
 }
 
@@ -258,15 +168,13 @@ async fn open_test_host_with_forge(
     }
 }
 
-struct Mesh {
-    a: TestHost,
-    b: TestHost,
-    access: Arc<PeerAccess>,
-    dialer: Arc<LoopbackDialer>,
-    peer_server: tokio::task::JoinHandle<()>,
-    ui_server: tokio::task::JoinHandle<()>,
-    url: String,
+impl AsRef<Host> for TestHost {
+    fn as_ref(&self) -> &Host {
+        &self.host
+    }
 }
+
+type Mesh = remote_pair::Pair<TestHost>;
 
 impl Mesh {
     async fn new(with_terminals: bool) -> Self {
@@ -283,55 +191,8 @@ impl Mesh {
             host: b.host.clone(),
             binding: Mutex::new(Some("device-a".into())),
         });
-        let access = PeerAccess::new("node-b");
-        access.set_members(
-            ["node-a".to_string(), "node-b".to_string()]
-                .into_iter()
-                .collect::<BTreeSet<_>>(),
-        );
-        let (streams, rx) = mpsc::channel(64);
-        let peer_server = tokio::spawn(serve_peers(
-            rx,
-            peer_router(bound.clone(), access.clone(), WsOptions::default()),
-        ));
-        let dialer = Arc::new(LoopbackDialer {
-            streams,
-            expected_device: Mutex::new(Some("device-b".into())),
-            online: std::sync::atomic::AtomicBool::new(true),
-        });
-        a.host.set_peer_dialer(dialer.clone());
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("ws://{}/ws", listener.local_addr().unwrap());
-        let app = router(Arc::new(a.host.clone()));
-        let ui_server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        Self {
-            a,
-            b,
-            access,
-            dialer,
-            peer_server,
-            ui_server,
-            url,
-        }
+        Self::link(a, b, bound).await
     }
-
-    async fn connect(&self) -> UiSocket {
-        tokio_tungstenite::connect_async(format!("{}?token=ui-token", self.url))
-            .await
-            .unwrap()
-            .0
-    }
-
-    async fn close(self) {
-        self.a.host.shutdown().await;
-        self.b.host.shutdown().await;
-        self.peer_server.abort();
-        self.ui_server.abort();
-    }
-}
-
-fn remote_machine() -> Value {
-    json!({"nodeId": "device-b", "name": "Mac B"})
 }
 
 fn git(dir: &Path, args: &[&str]) -> String {
@@ -363,6 +224,17 @@ fn init_owner_repo(dir: &Path) {
 }
 
 #[cfg(unix)]
+async fn owner_thread(mesh: &Mesh) -> (tempfile::TempDir, String, ThreadId) {
+    let remote_repo = tempfile::tempdir().unwrap();
+    init_owner_repo(remote_repo.path());
+
+    let remote_cwd = remote_repo.path().to_string_lossy().into_owned();
+    let remote_tid = start_thread_in(&mesh.b.host, remote_repo.path()).await;
+
+    (remote_repo, remote_cwd, remote_tid)
+}
+
+#[cfg(unix)]
 fn install_pre_commit(dir: &Path, script: String) {
     use std::os::unix::fs::PermissionsExt;
     let hook_path = dir.join(".git/hooks/pre-commit");
@@ -374,54 +246,16 @@ fn install_pre_commit(dir: &Path, script: String) {
 
 async fn start_thread_in(host: &Host, cwd: &Path) -> ThreadId {
     let reply = host
-        .command(ClientFrame::StartThread {
-            additional_workspace_roots: None,
-            req_id: "start".into(),
-            client_request_id: format!("start-{}", cwd.display()),
-            kind: ThreadKind::User,
-            title: Some("remote panel thread".into()),
-            bot_id: None,
-            parent: None,
-            side_chat_of: None,
-            model_selection: Some(ModelSelection {
-                instance_id: "codex".into(),
-                model: "m".into(),
-                options: None,
+        .command(start_thread::start_thread(
+            &format!("start-{}", cwd.display()),
+            serde_json::json!({
+                "title": "remote panel thread", "cwd": cwd.to_str().unwrap(),
+                "modelSelection": {"instanceId": "codex", "model": "m"}
             }),
-            runtime_mode: None,
-            cwd: Some(cwd.to_str().unwrap().to_owned()),
-            project_id: None,
-            workspace_strategy: None,
-            text: None,
-            mode: None,
-            attachments: None,
-            context_records: None,
-            machine: None,
-            interaction_mode: None,
-        })
+        ))
         .await
         .unwrap();
     reply.thread_id.unwrap()
-}
-
-async fn send_json(ws: &mut UiSocket, frame: Value) {
-    ws.send(Message::Text(frame.to_string().into()))
-        .await
-        .unwrap();
-}
-
-async fn read_until(ws: &mut UiSocket, pred: impl Fn(&Value) -> bool) -> Value {
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while let Some(Ok(Message::Text(text))) = ws.next().await {
-            let value: Value = serde_json::from_str(&text).unwrap();
-            if pred(&value) {
-                return value;
-            }
-        }
-        panic!("socket closed before matching frame");
-    })
-    .await
-    .expect("timed out waiting for frame")
 }
 
 async fn panel_request(ws: &mut UiSocket, req_id: &str, expected: &str, mut frame: Value) -> Value {
@@ -444,7 +278,7 @@ async fn subscribe(ws: &mut UiSocket, sub_id: &str, expected: &str, mut frame: V
 }
 
 #[path = "support/vcs_ready.rs"]
-mod vcs_ready;
+pub mod vcs_ready;
 
 #[tokio::test]
 async fn host_status_advertises_remote_panels_capability() {
@@ -1328,10 +1162,7 @@ impl PeerDialer for OutdatedPeerDialer {
 async fn outdated_peer_without_ui_remote_panels_returns_remote_outdated() {
     let a = open_test_host("device-a", "Mac A", false).await;
     a.host.set_peer_dialer(Arc::new(OutdatedPeerDialer));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("ws://{}/ws", listener.local_addr().unwrap());
-    let app = router(Arc::new(a.host.clone()));
-    let ui_server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let (url, ui_server) = remote_pair::serve_ui(Arc::new(a.host.clone())).await;
     let mut ws = tokio_tungstenite::connect_async(format!("{url}?token=ui-token"))
         .await
         .unwrap()
@@ -1789,19 +1620,8 @@ async fn missing_thread_id_and_revoked_peer_fail_closed() {
 
 fn make_bot_created(cwd: String) -> ThreadCreated {
     ThreadCreated {
-        capability_ceiling: None,
         kind: ThreadKind::Bot,
-        title: "bot without workspace".into(),
-        project_id: None,
         bot_id: Some("bot-1".into()),
-        parent: None,
-        launched_by: None,
-        side_chat_of: None,
-        forked_from: None,
-        engine_ref: None,
-        workspace: None,
-        client_request_id: None,
-        request_hash: None,
         engine: EngineConfig {
             additional_workspace_roots: None,
             provider_instance_id: "codex".into(),
@@ -1815,8 +1635,7 @@ fn make_bot_created(cwd: String) -> ThreadCreated {
             interaction_mode: None,
         },
         follow_up_mode: FollowUpMode::Followup,
-        bot_work_kind: None,
-        google_workspace_connectors: None,
+        ..thread_created::thread_created("bot without workspace")
     }
 }
 
@@ -2751,12 +2570,7 @@ async fn revoking_peer_discards_queued_terminal_input_before_pty() {
 #[tokio::test]
 async fn remote_git_run_action_streams_live_hook_progress_before_command_result() {
     let mesh = Mesh::new(false).await;
-    let remote_repo = tempfile::tempdir().unwrap();
-    init_owner_repo(remote_repo.path());
-
-    let remote_cwd = remote_repo.path().to_string_lossy().into_owned();
-    let remote_tid = start_thread_in(&mesh.b.host, remote_repo.path()).await;
-
+    let (remote_repo, remote_cwd, remote_tid) = owner_thread(&mesh).await;
     let gate_dir = tempfile::tempdir().unwrap();
     let release_file = gate_dir.path().join("release");
     let hook_script = format!(
@@ -2844,12 +2658,7 @@ async fn remote_git_run_action_streams_live_hook_progress_before_command_result(
 #[tokio::test]
 async fn remote_git_run_action_peer_drop_after_mutation_starts_returns_unknown_outcome() {
     let mesh = Mesh::new(false).await;
-    let remote_repo = tempfile::tempdir().unwrap();
-    init_owner_repo(remote_repo.path());
-
-    let remote_cwd = remote_repo.path().to_string_lossy().into_owned();
-    let remote_tid = start_thread_in(&mesh.b.host, remote_repo.path()).await;
-
+    let (remote_repo, remote_cwd, remote_tid) = owner_thread(&mesh).await;
     let gate_dir = tempfile::tempdir().unwrap();
     let release_file = gate_dir.path().join("release");
     install_pre_commit(
@@ -3588,14 +3397,12 @@ async fn lost_remote_git_action_and_publish_are_nonretryable_unknown() {
 
 #[tokio::test]
 async fn remote_watch_thread_pull_request_forwards_to_owner() {
-    use goat2_contracts::{PullRequestChecksState, PullRequestState, PullRequestSummary};
-    use goat2_host::forge::host::{ForgeHostConfig, ForgePollCadence};
+    use goat2_contracts::{PullRequestChecksState, PullRequestSummary};
+    use goat2_host::forge::host::ForgeHostConfig;
     use goat2_host::forge::protocol::{
-        PullRequestActivity as ProtoActivity, PullRequestCheck as ProtoCheck,
-        PullRequestDetail as ProtoDetail,
+        PullRequestActivity as ProtoActivity, PullRequestDetail as ProtoDetail,
     };
     use goat2_host::forge::{ForgeBackend, ForgeBackendError, ForgeService, PullRequestRef};
-    use std::num::NonZeroU32;
 
     struct RemoteWatchBackend(ProtoDetail);
 
@@ -3627,69 +3434,23 @@ async fn remote_watch_thread_pull_request_forwards_to_owner() {
         }
     }
 
-    let detail = ProtoDetail {
-        merge_queue: None,
-        merge_queue_removal: None,
-        closing_issues: None,
-        maintainer_can_modify: None,
-        can_edit_maintainer_edits: None,
-        summary: PullRequestSummary {
-            host: "github.com".into(),
-            repository: "owner/repo".into(),
-            number: NonZeroU32::new(42).unwrap(),
-            url: "https://github.com/owner/repo/pull/42".into(),
-            state: PullRequestState::Open,
-            title: "Remote watched PR".into(),
-            head_branch: "feat/remote-watch".into(),
-            base_branch: "main".into(),
-            is_draft: false,
-            updated_at: Some("2026-12-04T09:00:00Z".into()),
-            synced_at: "2026-12-04T09:00:00Z".into(),
-            author: None,
-            additions: Some(4),
-            deletions: Some(1),
-            changed_files: Some(1),
-            review_decision: None,
-            checks_state: Some(PullRequestChecksState::Pending),
-            mergeability: None,
-            rebase_required: None,
-            labels: None,
-            viewer_review_requested: None,
-            merged_at: None,
-            closed_at: None,
-            watching: None,
-        },
-        merge_state_status: None,
-        behind_by: None,
-        body: Some("Body".into()),
-        head_sha: Some("deadbeef".into()),
-        reviewers: None,
-        checks: Some(vec![ProtoCheck {
-            name: "ci/rust".into(),
-            status: "pending".into(),
-            description: Some("running".into()),
-            url: Some("https://github.com/owner/repo/runs/1".into()),
-            required: Some(true),
-            placeholder: None,
-        }]),
-        merge_capabilities: None,
-    };
+    let detail = vcs_ready::checked_pr(
+        vcs_ready::open_pr(
+            42,
+            "Remote watched PR",
+            "feat/remote-watch",
+            "2026-12-04T09:00:00Z",
+        ),
+        PullRequestChecksState::Pending,
+        "pending",
+        "running",
+        "Body",
+        (4, 1),
+    );
     let forge_b = ForgeHostConfig {
         service: Some(ForgeService::new(Arc::new(RemoteWatchBackend(detail)))),
-        pr_driver: None,
-        text_generator: None,
-        credential_source: None,
-        gitea_credentials: None,
-        cli_credentials: None,
-        github_app: None,
-        gh_program: None,
-        azure_credentials: None,
-        poll: ForgePollCadence {
-            open_interval: Duration::from_secs(600),
-            checks_pending_interval: Duration::from_secs(600),
-            merged_interval: Duration::from_secs(600),
-        },
-        git: Default::default(),
+        poll: vcs_ready::slow_poll(),
+        ..Default::default()
     };
     let mesh = Mesh::new_with_forge_b(false, Some(forge_b)).await;
     let work = tempfile::tempdir().unwrap();
@@ -3894,55 +3655,17 @@ fn pr_worktree_forge(
     goat2_host::forge::host::ForgeHostConfig,
     Arc<PrWorktreeBackend>,
 ) {
-    use goat2_contracts::{PullRequestState, PullRequestSummary};
     use goat2_host::forge::ForgeService;
-    use goat2_host::forge::host::{ForgeHostConfig, ForgePollCadence};
+    use goat2_host::forge::host::ForgeHostConfig;
     let backend = Arc::new(PrWorktreeBackend {
-        summary: PullRequestSummary {
-            host: "github.com".into(),
-            repository: "owner/repo".into(),
-            number: std::num::NonZeroU32::new(7).unwrap(),
-            url: "https://github.com/owner/repo/pull/7".into(),
-            state: PullRequestState::Open,
-            title: "Fork fix".into(),
-            head_branch: "fix".into(),
-            base_branch: "main".into(),
-            is_draft: false,
-            updated_at: Some("2026-12-07T09:00:00Z".into()),
-            synced_at: "2026-12-07T09:00:00Z".into(),
-            author: None,
-            additions: None,
-            deletions: None,
-            changed_files: None,
-            review_decision: None,
-            checks_state: None,
-            mergeability: None,
-            rebase_required: None,
-            labels: None,
-            viewer_review_requested: None,
-            merged_at: None,
-            closed_at: None,
-            watching: None,
-        },
+        summary: vcs_ready::open_pr(7, "Fork fix", "fix", "2026-12-07T09:00:00Z"),
         head_sha: head.to_owned(),
         checkout_calls: std::sync::atomic::AtomicUsize::new(0),
     });
     let config = ForgeHostConfig {
-        azure_credentials: None,
-        gitea_credentials: None,
-        github_app: None,
-        gh_program: None,
         service: Some(ForgeService::new(backend.clone())),
-        pr_driver: None,
-        text_generator: None,
-        credential_source: None,
-        cli_credentials: None,
-        poll: ForgePollCadence {
-            open_interval: Duration::from_secs(600),
-            checks_pending_interval: Duration::from_secs(600),
-            merged_interval: Duration::from_secs(600),
-        },
-        git: Default::default(),
+        poll: vcs_ready::slow_poll(),
+        ..Default::default()
     };
     (config, backend)
 }

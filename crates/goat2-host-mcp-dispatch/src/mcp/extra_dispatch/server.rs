@@ -1,5 +1,6 @@
 //! Host-backed MCP handlers for the server.* tools: the local servers of the calling thread's project.
 
+use crate::mcp::refusal;
 use goat2_contracts::{ProjectId, ProjectServer};
 use goat2_host_projects::project_servers::{ProjectServerError, StartRequest};
 use serde_json::{Value, json};
@@ -21,20 +22,14 @@ fn answer(server: &ProjectServer) -> SurfaceResult {
 /// An agent reaches the servers of its own project only.
 #[allow(clippy::result_large_err)] // reason: SurfaceResult is the MCP handlers' refusal type
 fn project_of(host: &Host, caller: &Caller) -> Result<(ThreadCard, ProjectId), SurfaceResult> {
-    let card = host.store().card(&caller.thread_id).ok_or_else(|| {
-        SurfaceResult::err(
-            ErrorCode::NotFound,
-            "thread_not_found",
-            "calling thread not found",
-            false,
-        )
-    })?;
+    let card = host
+        .store()
+        .card(&caller.thread_id)
+        .ok_or_else(|| refusal::not_found("thread_not_found", "calling thread not found"))?;
     let project = card.project_id.clone().ok_or_else(|| {
-        SurfaceResult::err(
-            ErrorCode::FailedPrecondition,
+        refusal::precondition(
             "project_required",
             "Servers belong to a project, and this thread has none. Use process.run.",
-            false,
         )
     })?;
     Ok((card, project))
@@ -61,14 +56,7 @@ async fn run(
             let args: ServerStartArgs = serde_json::from_value(args).map_err(bad)?;
             let workspace = crate::worktree::wiring::resolve_thread_cwd(&card)
                 .await
-                .map_err(|error| {
-                    SurfaceResult::err(
-                        ErrorCode::Unavailable,
-                        "worktree_missing",
-                        error.to_string(),
-                        false,
-                    )
-                })?;
+                .map_err(|error| refusal::unavailable("worktree_missing", error.to_string()))?;
             let request = StartRequest {
                 project_id: project,
                 thread_id: caller.thread_id.clone(),

@@ -467,6 +467,44 @@ fn nonlocal_scheduled_task_responses_strip_gate_script_and_timeout() {
     assert!(!serialized.contains(step_canary));
 }
 
+fn create_routine(
+    prompt: &str,
+    gate_script: Option<String>,
+    gate_timeout_ms: Option<u32>,
+) -> ClientFrame {
+    ClientFrame::CreateScheduledTask {
+        req_id: "r".into(),
+        client_request_id: "c".into(),
+        project_id: None,
+        title: None,
+        prompt: prompt.into(),
+        schedule: goat2_contracts::ScheduledTaskSchedule::Interval { every_ms: 60_000 },
+        notification_policy: None,
+        enabled: None,
+        bound_thread_id: None,
+        fresh_session: None,
+        gate_script,
+        gate_timeout_ms,
+        machine: None,
+        expires_at: None,
+    }
+}
+
+#[track_caller]
+fn assert_local_routine(frame: &ClientFrame) {
+    use goat2_contracts::PhoneTrustLevel::Owner;
+    let both = ["orchestration:operate", "settings:write"];
+    assert_eq!(
+        phone_frame_policy(frame),
+        PhoneFramePolicy::LocalUiOnly,
+        "{frame:?}"
+    );
+    assert!(
+        !phone_frame_allowed_for_grant(frame, Owner, &both),
+        "{frame:?}"
+    );
+}
+
 /// W2-B09: routine create, edit, delete and webhook rotation need an owner-lineage phone holding
 /// orchestration:operate and settings:write; pause/resume keeps operate alone; gate scripts stay
 /// local-UI only; a temporary web session never passes, whatever scopes it would hold.
@@ -476,24 +514,6 @@ fn routine_writes_need_an_owner_phone_with_operate_and_settings_write() {
     let both = ["orchestration:operate", "settings:write"];
     let operate_only = ["orchestration:operate"];
     let id = || "sched_1".to_owned();
-    let create = |gate_script: Option<String>, gate_timeout_ms: Option<u32>| {
-        ClientFrame::CreateScheduledTask {
-            req_id: "r".into(),
-            client_request_id: "c".into(),
-            project_id: None,
-            title: None,
-            prompt: "p".into(),
-            schedule: goat2_contracts::ScheduledTaskSchedule::Interval { every_ms: 60_000 },
-            notification_policy: None,
-            enabled: None,
-            bound_thread_id: None,
-            fresh_session: None,
-            gate_script,
-            gate_timeout_ms,
-            machine: None,
-            expires_at: None,
-        }
-    };
     let update = |title: Option<String>,
                   enabled: Option<bool>,
                   bound: Option<Option<String>>,
@@ -516,7 +536,7 @@ fn routine_writes_need_an_owner_phone_with_operate_and_settings_write() {
         }
     };
     let writes = [
-        create(None, None),
+        create_routine("p", None, None),
         update(Some("t".into()), None, None, None),
         ClientFrame::DeleteScheduledTask {
             req_id: "r".into(),
@@ -562,22 +582,14 @@ fn routine_writes_need_an_owner_phone_with_operate_and_settings_write() {
     );
     assert!(phone_frame_allowed_for_grant(&pause, Owner, &operate_only));
     for frame in [
-        create(Some("echo hi".into()), None),
-        create(None, Some(1_000)),
+        create_routine("p", Some("echo hi".into()), None),
+        create_routine("p", None, Some(1_000)),
         update(None, None, None, Some(Some("echo hi".into()))),
         update(None, None, None, Some(None)),
         update(None, Some(true), None, Some(None)),
         update(None, None, Some(None), None),
     ] {
-        assert_eq!(
-            phone_frame_policy(&frame),
-            PhoneFramePolicy::LocalUiOnly,
-            "{frame:?}"
-        );
-        assert!(
-            !phone_frame_allowed_for_grant(&frame, Owner, &both),
-            "{frame:?}"
-        );
+        assert_local_routine(&frame);
     }
 }
 
@@ -586,8 +598,6 @@ fn routine_writes_need_an_owner_phone_with_operate_and_settings_write() {
 /// also covers a webhook rotation's task.
 #[test]
 fn phone_routine_writes_never_carry_team_routines_and_rotation_replies_are_redacted() {
-    use goat2_contracts::PhoneTrustLevel::Owner;
-    let both = ["orchestration:operate", "settings:write"];
     let placeholder = goat2_host_ports::scheduled_tasks::edit::TEAM_ROUTINE_REDACTED_PROMPT;
     for prompt in [
         "goat-team-routine/v1\n{\"id\":\"ops\",\"steps\":[]}".to_owned(),
@@ -595,28 +605,13 @@ fn phone_routine_writes_never_carry_team_routines_and_rotation_replies_are_redac
         placeholder.to_owned(),
         format!("  {placeholder}  "),
     ] {
-        let create = ClientFrame::CreateScheduledTask {
-            req_id: "r".into(),
-            client_request_id: "c".into(),
-            project_id: None,
-            title: None,
-            prompt: prompt.clone(),
-            schedule: goat2_contracts::ScheduledTaskSchedule::Interval { every_ms: 60_000 },
-            notification_policy: None,
-            enabled: None,
-            bound_thread_id: None,
-            fresh_session: None,
-            gate_script: None,
-            gate_timeout_ms: None,
-            machine: None,
-            expires_at: None,
-        };
+        let create = create_routine(&prompt, None, None);
         let update = ClientFrame::UpdateScheduledTask {
             req_id: "r".into(),
             client_request_id: "c".into(),
             scheduled_task_id: "sched_1".into(),
             title: Some("Renamed".into()),
-            prompt: Some(prompt.clone()),
+            prompt: Some(prompt),
             schedule: None,
             notification_policy: None,
             enabled: None,
@@ -628,15 +623,7 @@ fn phone_routine_writes_never_carry_team_routines_and_rotation_replies_are_redac
             expires_at: None,
         };
         for frame in [create, update] {
-            assert_eq!(
-                phone_frame_policy(&frame),
-                PhoneFramePolicy::LocalUiOnly,
-                "{prompt}"
-            );
-            assert!(
-                !phone_frame_allowed_for_grant(&frame, Owner, &both),
-                "{prompt}"
-            );
+            assert_local_routine(&frame);
         }
     }
 
@@ -681,8 +668,6 @@ fn phone_routine_writes_never_carry_team_routines_and_rotation_replies_are_redac
 /// Review r2 P1-1: binding or unbinding an existing routine's thread from a phone stays local-UI.
 #[test]
 fn phone_routine_binding_changes_stay_local_ui() {
-    use goat2_contracts::PhoneTrustLevel::Owner;
-    let both = ["orchestration:operate", "settings:write"];
     for bound in [Some(Some("thr_other".to_owned())), Some(None)] {
         let frame = ClientFrame::UpdateScheduledTask {
             req_id: "r".into(),
@@ -693,26 +678,19 @@ fn phone_routine_binding_changes_stay_local_ui() {
             schedule: None,
             notification_policy: None,
             enabled: None,
-            bound_thread_id: bound.clone(),
+            bound_thread_id: bound,
             fresh_session: None,
             gate_script: None,
             gate_timeout_ms: None,
             machine: None,
             expires_at: None,
         };
-        assert_eq!(
-            phone_frame_policy(&frame),
-            PhoneFramePolicy::LocalUiOnly,
-            "{bound:?}"
-        );
-        assert!(!phone_frame_allowed_for_grant(&frame, Owner, &both));
+        assert_local_routine(&frame);
     }
 }
 
 #[track_caller]
 fn assert_local_schedule(schedule: serde_json::Value) {
-    use goat2_contracts::PhoneTrustLevel::Owner;
-    let both = ["orchestration:operate", "settings:write"];
     let create: ClientFrame = serde_json::from_value(serde_json::json!({
         "type": "create_scheduled_task", "reqId": "r", "clientRequestId": "c",
         "prompt": "p", "schedule": schedule.clone()
@@ -724,15 +702,7 @@ fn assert_local_schedule(schedule: serde_json::Value) {
     }))
     .expect("decode update");
     for frame in [create, update] {
-        assert_eq!(
-            phone_frame_policy(&frame),
-            PhoneFramePolicy::LocalUiOnly,
-            "{schedule}"
-        );
-        assert!(
-            !phone_frame_allowed_for_grant(&frame, Owner, &both),
-            "{schedule}"
-        );
+        assert_local_routine(&frame);
     }
 }
 

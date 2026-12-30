@@ -7,7 +7,7 @@
 
 use super::*;
 use futures_util::{SinkExt, StreamExt};
-use goat2_contracts::{HostFrame, MeshHello, RunOutcome};
+use goat2_contracts::RunOutcome;
 use goat2_host::api::ThreadInterruptArgs;
 use goat2_host::ws::peer::{
     MESH_CAP_REMOTE_DISPATCH, MESH_CAP_REMOTE_STOP, MESH_CAP_REMOTE_STOP_ANY,
@@ -62,20 +62,13 @@ async fn ended(host: &Host, tid: &ThreadId, run: &RunId) -> RunOutcome {
 
 /// Queues a follow-up behind the running turn.
 async fn queue_follow_up(host: &Host, tid: &ThreadId, key: &str) {
-    host.command(ClientFrame::SendInput {
-        machine: None,
-        context_records: None,
-        req_id: format!("r-{key}"),
-        client_request_id: key.into(),
-        expected_pool_owner: None,
-        model_override: None,
-        quoted_message: None,
-        thread_id: tid.clone(),
-        text: "and then this".into(),
-        mode: InputMode::Followup,
-        attachments: None,
-        workspace_strategy: None,
-    })
+    host.command(send_input::send_input(
+        tid,
+        &format!("r-{key}"),
+        key,
+        "and then this",
+        InputMode::Followup,
+    ))
     .await
     .unwrap();
 }
@@ -230,26 +223,18 @@ impl PeerDialer for NoCancelPeer {
         let (client, server) = tokio::io::duplex(1 << 16);
         let ops = self.0.clone();
         tokio::spawn(async move {
-            let mut ws = tokio_tungstenite::accept_async(server).await.unwrap();
-            let hello = HostFrame::MeshHello {
-                hello: MeshHello {
-                    protocol_version: 1,
-                    min_protocol_version: 1,
-                    capabilities: vec![
-                        MESH_CAP_REMOTE_DISPATCH.into(),
-                        MESH_CAP_REMOTE_STOP.into(),
-                        MESH_CAP_REMOTE_STOP_ANY.into(),
-                    ],
-                    host_version: "older".into(),
-                },
-                machine: serde_json::from_value(
-                    serde_json::json!({"nodeId":"peer-b", "name":"peer-b"}),
-                )
-                .unwrap(),
-            };
-            ws.send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
-                .await
-                .unwrap();
+            let mut ws = accept_peer(
+                server,
+                "peer-b",
+                "peer-b",
+                "older",
+                vec![
+                    MESH_CAP_REMOTE_DISPATCH.into(),
+                    MESH_CAP_REMOTE_STOP.into(),
+                    MESH_CAP_REMOTE_STOP_ANY.into(),
+                ],
+            )
+            .await;
             while let Some(Ok(Message::Text(raw))) = ws.next().await {
                 let frame: serde_json::Value = serde_json::from_str(&raw).unwrap();
                 let Some(req_id) = frame["reqId"].as_str() else {
@@ -275,12 +260,7 @@ impl PeerDialer for NoCancelPeer {
                     .unwrap();
             }
         });
-        Ok(OpenedPeerStream {
-            stream: peer_io(Vec::new(), client),
-            peer_node_id: "peer-b".into(),
-            peer_name: "peer-b".into(),
-            expect_device: Some("peer-b".into()),
-        })
+        Ok(scripted_stream(client, "peer-b"))
     }
 }
 

@@ -110,35 +110,41 @@ async fn make_host_configured(
             .unwrap(),
         None => tempfile::tempdir().unwrap(),
     };
-    let path = dir.path().to_path_buf();
+    make_provider_host(dir, sample_probe(), &[], |opts| {
+        opts.cua_desk = cua_desk;
+        opts.app_engine = app_engine;
+        opts.forge = forge;
+        configure(opts);
+    })
+    .await
+}
+
+pub(crate) async fn make_provider_host(
+    dir: tempfile::TempDir,
+    probe: ProviderProbeResult,
+    other_drivers: &[&str],
+    configure: impl FnOnce(&mut HostOptions),
+) -> (Host, FakeEngine, tempfile::TempDir) {
     let mut opts = HostOptions {
         memory_sample: Duration::from_secs(3600),
         grant_wait: Duration::ZERO,
-        // Plan's read-only enforcement is tested here behind the host switch (off by default, owner 2026-12-05).
         plan_mode_enabled: true,
-        cua_desk,
-        app_engine,
-        forge,
-        ..HostOptions::new(
-            path.clone(),
-            1,
-            "ui-token".into(),
-            path.display().to_string(),
-        )
+        ..host_options(dir.path(), "ui-token")
     };
     configure(&mut opts);
-    let (store, _) = LaneAStore::open(&path).unwrap();
-    let stall = StallRecorder::open(&path).unwrap();
-    let codex = FakeEngine::new(FakeScript {
-        auto_finish: false,
-        ..FakeScript::default()
-    });
-    codex.set_probe(Ok(sample_probe()));
-    let factories: BTreeMap<String, Arc<dyn crate::engine::EngineFactory>> = [(
-        "codex".to_owned(),
-        Arc::new(codex.clone()) as Arc<dyn crate::engine::EngineFactory>,
-    )]
-    .into();
+    let (store, _) = LaneAStore::open(dir.path()).unwrap();
+    let stall = StallRecorder::open(dir.path()).unwrap();
+    let ready = || {
+        let engine = manual_engine();
+        engine.set_probe(Ok(probe.clone()));
+        engine
+    };
+    let codex = ready();
+    let mut factories: BTreeMap<String, Arc<dyn crate::engine::EngineFactory>> = BTreeMap::new();
+    factories.insert("codex".into(), Arc::new(codex.clone()));
+    for driver in other_drivers {
+        factories.insert((*driver).into(), Arc::new(ready()));
+    }
     let host = Host::open_with_factories(opts, Arc::new(store), factories, stall).unwrap();
     host.set_mcp_url("http://127.0.0.1:1/mcp".into());
     host.set_machine(MachineRef {
@@ -197,67 +203,13 @@ pub async fn start_thread_with_parent_and_mode(
     text: &str,
     runtime_mode: RuntimeMode,
 ) -> (ThreadId, Caller) {
-    let id = host
-        .command(ClientFrame::StartThread {
-            additional_workspace_roots: None,
-            context_records: None,
-            interaction_mode: None,
-            attachments: None,
-            machine: None,
-            req_id: "r".into(),
-            client_request_id: key.into(),
-            kind: if parent.is_some() {
-                ThreadKind::Worker
-            } else {
-                ThreadKind::User
-            },
-            title: Some(key.into()),
-            bot_id: None,
-            parent,
-            side_chat_of: None,
-            model_selection: Some(ModelSelection {
-                instance_id: "codex".into(),
-                model: "gpt-6.1-terra".into(),
-                options: None,
-            }),
-            runtime_mode: Some(runtime_mode),
-            cwd: Some(cwd.into()),
-            text: Some(text.into()),
-            mode: None,
-            workspace_strategy: None,
-            project_id: None,
-        })
-        .await
-        .unwrap()
-        .thread_id
-        .unwrap();
-
-    let start = Instant::now();
-    let token = loop {
-        let token = codex.calls().into_iter().rev().find_map(|c| match c {
-            FakeCall::Start {
-                thread_id,
-                mcp_token,
-                ..
-            } if thread_id == id => Some(mcp_token),
-            _ => None,
-        });
-        if let Some(token) = token {
-            break token;
-        }
-        assert!(start.elapsed() < Duration::from_secs(10));
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    };
-    let grant = host.mcp().grant(&token).expect("token valid");
-    let start = Instant::now();
-    let caller = loop {
-        if let Ok(c) = host.mcp().caller(&grant).await {
-            break c;
-        }
-        assert!(start.elapsed() < Duration::from_secs(10));
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    };
-    (id, caller)
+    ThreadStart {
+        parent,
+        text,
+        ..Default::default()
+    }
+    .run(host, codex, key, cwd, runtime_mode)
+    .await
 }
 
 pub async fn start_thread_with_mode(
@@ -267,63 +219,7 @@ pub async fn start_thread_with_mode(
     cwd: &str,
     runtime_mode: RuntimeMode,
 ) -> (ThreadId, Caller) {
-    let id = host
-        .command(ClientFrame::StartThread {
-            additional_workspace_roots: None,
-            context_records: None,
-            interaction_mode: None,
-            attachments: None,
-            machine: None,
-            req_id: "r".into(),
-            client_request_id: key.into(),
-            kind: ThreadKind::User,
-            title: Some(key.into()),
-            bot_id: None,
-            parent: None,
-            side_chat_of: None,
-            model_selection: Some(ModelSelection {
-                instance_id: "codex".into(),
-                model: "gpt-6.1-terra".into(),
-                options: None,
-            }),
-            runtime_mode: Some(runtime_mode),
-            cwd: Some(cwd.into()),
-            text: Some("hello".into()),
-            mode: None,
-            workspace_strategy: None,
-            project_id: None,
-        })
-        .await
-        .unwrap()
-        .thread_id
-        .unwrap();
-
-    let start = Instant::now();
-    let token = loop {
-        let token = codex.calls().into_iter().rev().find_map(|c| match c {
-            FakeCall::Start {
-                thread_id,
-                mcp_token,
-                ..
-            } if thread_id == id => Some(mcp_token),
-            _ => None,
-        });
-        if let Some(token) = token {
-            break token;
-        }
-        assert!(start.elapsed() < Duration::from_secs(10));
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    };
-    let grant = host.mcp().grant(&token).expect("token valid");
-    let start = Instant::now();
-    let caller = loop {
-        if let Ok(c) = host.mcp().caller(&grant).await {
-            break c;
-        }
-        assert!(start.elapsed() < Duration::from_secs(10));
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    };
-    (id, caller)
+    start_thread_with_parent_and_mode(host, codex, key, cwd, None, "hello", runtime_mode).await
 }
 
 pub async fn start_thread_with_options(
@@ -360,8 +256,48 @@ pub async fn start_thread_in_project(
     interaction_mode: Option<goat2_contracts::ProviderInteractionMode>,
     project_id: Option<goat2_contracts::ProjectId>,
 ) -> (ThreadId, Caller) {
-    let id = host
-        .command(ClientFrame::StartThread {
+    ThreadStart {
+        options,
+        interaction_mode,
+        project_id,
+        text: "hello",
+        ..Default::default()
+    }
+    .run(host, codex, key, cwd, runtime_mode)
+    .await
+}
+
+#[derive(Default)]
+struct ThreadStart<'a> {
+    parent: Option<ThreadId>,
+    text: &'a str,
+    options: Option<Vec<goat2_contracts::ProviderOptionSelection>>,
+    interaction_mode: Option<goat2_contracts::ProviderInteractionMode>,
+    project_id: Option<goat2_contracts::ProjectId>,
+}
+
+impl ThreadStart<'_> {
+    async fn run(
+        self,
+        host: &Host,
+        codex: &FakeEngine,
+        key: &str,
+        cwd: &str,
+        runtime_mode: RuntimeMode,
+    ) -> (ThreadId, Caller) {
+        let id = self.start(host, key, cwd, runtime_mode).await;
+        started_caller(host, codex, id).await
+    }
+
+    async fn start(self, host: &Host, key: &str, cwd: &str, runtime_mode: RuntimeMode) -> ThreadId {
+        let Self {
+            parent,
+            text,
+            options,
+            interaction_mode,
+            project_id,
+        } = self;
+        host.command(ClientFrame::StartThread {
             additional_workspace_roots: None,
             context_records: None,
             interaction_mode,
@@ -369,10 +305,14 @@ pub async fn start_thread_in_project(
             machine: None,
             req_id: "r".into(),
             client_request_id: key.into(),
-            kind: ThreadKind::User,
+            kind: if parent.is_some() {
+                ThreadKind::Worker
+            } else {
+                ThreadKind::User
+            },
             title: Some(key.into()),
             bot_id: None,
-            parent: None,
+            parent,
             side_chat_of: None,
             model_selection: Some(ModelSelection {
                 instance_id: "codex".into(),
@@ -381,7 +321,7 @@ pub async fn start_thread_in_project(
             }),
             runtime_mode: Some(runtime_mode),
             cwd: Some(cwd.into()),
-            text: Some("hello".into()),
+            text: Some(text.into()),
             mode: None,
             workspace_strategy: None,
             project_id,
@@ -389,8 +329,30 @@ pub async fn start_thread_in_project(
         .await
         .unwrap()
         .thread_id
-        .unwrap();
+        .unwrap()
+    }
+}
 
+#[cfg(test)]
+pub(crate) async fn start_person_thread(
+    host: &Host,
+    key: &str,
+    cwd: &str,
+    mode: RuntimeMode,
+) -> ThreadId {
+    ThreadStart {
+        text: "hello",
+        ..Default::default()
+    }
+    .start(host, key, cwd, mode)
+    .await
+}
+
+pub(crate) async fn started_caller(
+    host: &Host,
+    codex: &FakeEngine,
+    id: ThreadId,
+) -> (ThreadId, Caller) {
     let start = Instant::now();
     let token = loop {
         let token = codex.calls().into_iter().rev().find_map(|c| match c {
@@ -417,4 +379,93 @@ pub async fn start_thread_in_project(
         tokio::time::sleep(Duration::from_millis(10)).await;
     };
     (id, caller)
+}
+
+pub(crate) fn host_options(dir: &Path, token: &str) -> HostOptions {
+    HostOptions::new(dir.to_owned(), 1, token.into(), dir.display().to_string())
+}
+
+pub(crate) fn manual_engine() -> FakeEngine {
+    FakeEngine::new(FakeScript {
+        auto_finish: false,
+        ..Default::default()
+    })
+}
+
+#[cfg(test)]
+pub(crate) fn open_fake_host(opts: HostOptions, fake: Arc<FakeEngine>) -> Host {
+    let (store, _) = LaneAStore::open(&opts.data_dir).unwrap();
+    let stall = StallRecorder::open(&opts.data_dir).unwrap();
+    Host::open(opts, Arc::new(store), fake, stall).unwrap()
+}
+
+#[cfg(test)]
+pub(crate) fn thread_spec(
+    title: &str,
+    engine: goat2_contracts::EngineConfig,
+) -> crate::core::commands::NewThread {
+    crate::core::commands::NewThread {
+        kind: ThreadKind::User,
+        title: title.into(),
+        bot_id: None,
+        parent: None,
+        launched_by: None,
+        bot_work_kind: None,
+        side_chat_of: None,
+        engine,
+        project_id: None,
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn codex_engine(
+    model: &str,
+    mode: RuntimeMode,
+    cwd: String,
+) -> goat2_contracts::EngineConfig {
+    goat2_contracts::EngineConfig::new(
+        ModelSelection {
+            instance_id: "codex".into(),
+            model: model.into(),
+            options: None,
+        },
+        mode,
+        cwd,
+    )
+}
+
+#[cfg(test)]
+pub(crate) async fn resolve_approval(
+    host: &Host,
+    thread_id: &ThreadId,
+    request_id: &str,
+    outcome: RequestOutcome,
+) {
+    host.command(ClientFrame::ResolveRequest {
+        machine: None,
+        req_id: format!("res-{request_id}"),
+        client_request_id: format!("res-{request_id}"),
+        thread_id: thread_id.clone(),
+        request_id: RequestId::new(request_id),
+        outcome,
+        text: None,
+        answers: None,
+        option_id: None,
+    })
+    .await
+    .expect("resolve approval request");
+}
+
+#[cfg(test)]
+pub(crate) async fn open_peer_host(dir: &Path, node: &str) -> (Host, Arc<FakeEngine>) {
+    let engine = Arc::new(manual_engine());
+    let opts = host_options(dir, "t").with_peer_tools(Arc::new(crate::McpDispatch));
+    let host = open_fake_host(opts, engine.clone());
+    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+    host.set_machine(MachineRef {
+        node_id: node.into(),
+        name: node.into(),
+    });
+    host.start(&[]).await.unwrap();
+    (host, engine)
 }

@@ -2,6 +2,9 @@
 //! `thread`, `subtree`, `project` and `all`, several hits per thread with neighbouring
 //! messages, a time filter, and the `search_threads` frame's `subtree` scope.
 
+#[path = "support/start_thread.rs"]
+mod start_thread;
+
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
 use goat2_host_mcp_dispatch::HostMcp as _;
 use goat2_host_testkit as _;
@@ -10,8 +13,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use goat2_contracts::{
-    ClientFrame, HostFrame, ModelSelection, ProjectId, ProjectText, RunId, ThreadId, ThreadKind,
-    ThreadStatus,
+    ClientFrame, HostFrame, ProjectId, ProjectText, RunId, ThreadId, ThreadKind, ThreadStatus,
 };
 use goat2_host::api::{Caller, McpHost, SurfaceResult, ThreadSearchArgs, WsHost};
 use goat2_host::core::{Host, HostOptions};
@@ -68,35 +70,10 @@ async fn start(
     project: &ProjectId,
     text: &str,
 ) -> ThreadId {
-    host.command(ClientFrame::StartThread {
-        additional_workspace_roots: None,
-        context_records: None,
-        interaction_mode: None,
-        attachments: None,
-        machine: None,
-        req_id: format!("start-{key}"),
-        client_request_id: format!("start-{key}"),
-        kind: if parent.is_some() {
-            ThreadKind::Worker
-        } else {
-            ThreadKind::User
-        },
-        title: Some(key.into()),
-        bot_id: None,
-        parent: parent.cloned(),
-        side_chat_of: None,
-        model_selection: Some(ModelSelection {
-            instance_id: "codex".into(),
-            model: "test-model".into(),
-            options: None,
-        }),
-        runtime_mode: None,
-        cwd: Some("/tmp".into()),
-        text: Some(text.into()),
-        mode: None,
-        workspace_strategy: None,
-        project_id: Some(project.clone()),
-    })
+    host.command(start_thread::start_thread(&format!("start-{key}"), serde_json::json!({
+        "reqId": format!("start-{key}"), "title": key, "text": text, "parent": parent, "projectId": project,
+        "kind": if parent.is_some() {ThreadKind::Worker} else {ThreadKind::User}
+    })))
     .await
     .unwrap()
     .thread_id

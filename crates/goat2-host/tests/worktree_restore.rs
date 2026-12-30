@@ -1,6 +1,9 @@
 //! Deterministic integration tests for Part 5 S7c / P5-W Slice A4:
 //! `Command::GetThreadWorkspaceStatus` and `Command::RestoreThreadWorkspace`.
 
+#[path = "support/start_thread.rs"]
+mod start_thread;
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -11,7 +14,7 @@ use goat2_contracts::storage_cleanup::{
 };
 use goat2_contracts::{
     AgentSurfaceErrorCode, ClientFrame, LogEvent, ModelSelection, RunId, RunStarted, ThreadCard,
-    ThreadId, ThreadKind, WorkspaceStrategy, WorktreePreparation,
+    ThreadId, WorkspaceStrategy, WorktreePreparation,
 };
 use goat2_host::api::WsHost;
 use goat2_host::core::{Host, HostOptions};
@@ -183,27 +186,10 @@ async fn start_with_strategy(
 ) -> (ThreadId, PathBuf) {
     let key = format!("start-{}", uuid::Uuid::new_v4().simple());
     let reply = host
-        .command(ClientFrame::StartThread {
-            additional_workspace_roots: None,
-            context_records: None,
-            interaction_mode: None,
-            req_id: key.clone(),
-            client_request_id: key,
-            kind: ThreadKind::User,
-            title: Some(title.into()),
-            cwd: Some(repo.to_string_lossy().into_owned()),
-            project_id: Some(project_id.clone()),
-            model_selection: Some(test_model()),
-            runtime_mode: Some(goat2_contracts::RuntimeMode::FullAccess),
-            mode: None,
-            workspace_strategy: Some(strategy),
-            text: Some("hello".into()),
-            attachments: None,
-            bot_id: None,
-            parent: None,
-            side_chat_of: None,
-            machine: None,
-        })
+        .command(start_thread::start_thread(&key, serde_json::json!({
+            "reqId": key, "title": title, "cwd": repo.to_string_lossy(), "projectId": project_id,
+            "runtimeMode": goat2_contracts::RuntimeMode::FullAccess, "workspaceStrategy": strategy, "text": "hello"
+        })))
         .await
         .unwrap();
     let thread_id = reply.thread_id.unwrap();
@@ -237,6 +223,38 @@ async fn get_status(
     .thread_workspace_status
     .map(|status| *status)
     .unwrap()
+}
+
+async fn enable_snapshots(host: &Host, key: &str) {
+    let cleanup = StorageCleanupSettingsPatch {
+        worktree_cleanup_preview: Some(false),
+        worktree_keep_recent: Some(None),
+        worktree_after_days: Some(None),
+        worktree_settled_after_days: Some(Some(0)),
+        worktree_on_merge: Some(false),
+        worktree_snapshot_changes: Some(true),
+        ..Default::default()
+    };
+    host.command(
+        serde_json::from_value(serde_json::json!({
+            "type":"update_settings", "reqId":key, "clientRequestId":key, "storageCleanup":cleanup
+        }))
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+}
+
+async fn restore(
+    host: &Host,
+    key: &str,
+    id: &ThreadId,
+) -> Box<goat2_contracts::storage_cleanup::ThreadWorkspaceRestoreResult> {
+    restore_cmd(host, key, id, WorkspaceRestoreMode::Restore)
+        .await
+        .unwrap()
+        .thread_workspace_restore
+        .unwrap()
 }
 
 async fn restore_cmd(
@@ -507,27 +525,13 @@ async fn status_covers_none_present_and_missing_worktrees() {
     // 2. Local thread (no worktree) -> state "none", restore refuses not_a_worktree_thread.
     let local_reply = t
         .host
-        .command(ClientFrame::StartThread {
-            additional_workspace_roots: None,
-            context_records: None,
-            interaction_mode: None,
-            req_id: "local".into(),
-            client_request_id: "local".into(),
-            kind: ThreadKind::User,
-            title: Some("Local".into()),
-            cwd: Some(repo.to_string_lossy().into_owned()),
-            project_id: Some(project_id.clone()),
-            model_selection: Some(test_model()),
-            runtime_mode: Some(goat2_contracts::RuntimeMode::FullAccess),
-            mode: None,
-            workspace_strategy: None,
-            text: None,
-            attachments: None,
-            bot_id: None,
-            parent: None,
-            side_chat_of: None,
-            machine: None,
-        })
+        .command(start_thread::start_thread(
+            "local",
+            serde_json::json!({
+                "reqId": "local", "title": "Local", "cwd": repo.to_string_lossy(), "projectId": project_id,
+                "runtimeMode": goat2_contracts::RuntimeMode::FullAccess
+            }),
+        ))
         .await
         .unwrap();
     let local_id = local_reply.thread_id.unwrap();
@@ -562,16 +566,7 @@ async fn status_covers_none_present_and_missing_worktrees() {
     assert_eq!(st.setup_incomplete, None);
     assert_eq!(st.recreatable, None);
 
-    let present_res = restore_cmd(
-        &t.host,
-        "restore-present",
-        &wt_id,
-        WorkspaceRestoreMode::Restore,
-    )
-    .await
-    .unwrap()
-    .thread_workspace_restore
-    .unwrap();
+    let present_res = restore(&t.host, "restore-present", &wt_id).await;
     assert_eq!(present_res.restored_from, WorkspaceRestoredFrom::Present);
     assert_eq!(present_res.setup_script, WorkspaceSetupScript::None);
     assert_eq!(
@@ -635,97 +630,7 @@ async fn cleanup_then_status_and_restore_from_snapshot() {
         .unwrap();
 
     // Configure cleanup to run immediately without preview and snapshot dirty worktrees.
-    t.host
-        .command(ClientFrame::UpdateSettings {
-            req_id: "cfg".into(),
-            client_request_id: "cfg".into(),
-            machine: None,
-            provider_order: None,
-            set_model_favorites: None,
-            allowed_model_providers: None,
-            driver_default_accounts: None,
-            provider_account_order: None,
-            paused_accounts: None,
-            automatic_account_switching: None,
-            exclude_api_keys_from_auto_switch: None,
-            codex_allow_extra_credits: None,
-            running_session_switch_policy: None,
-            claude_oauth_usage_checks: None,
-            remote_live_access: None,
-            notifications: None,
-            goat_bot_alerts: None,
-            proactive_bot: None,
-            new_worktrees_start_from_origin: None,
-            text_generation_model_selection: None,
-            source_control_writing_style: None,
-            source_control_custom_instructions: None,
-            follow_change_request_templates: None,
-            thread_title_instructions: None,
-            disabled_global_skills: None,
-            agent_tool_listing: None,
-            enable_agent_theme_writes: None,
-            mcp_lazy_start_servers: None,
-            mcp_eager_servers: None,
-            disabled_built_in_skills: None,
-            github_account_choices: None,
-            github_account_choice_patch: None,
-            pull_request_watch_policy: None,
-            storage_cleanup: Some(StorageCleanupSettingsPatch {
-                worktree_cleanup_preview: Some(false),
-                worktree_keep_recent: Some(None),
-                worktree_after_days: Some(None),
-                worktree_settled_after_days: Some(Some(0)),
-                worktree_on_merge: Some(false),
-                worktree_snapshot_changes: Some(true),
-                ..Default::default()
-            }),
-            worktree_cleanup: None,
-            snooze_presets: None,
-            snooze_limited_threads: None,
-            auto_resume_limited_threads: None,
-            sidebar_auto_settle_on_merge: None,
-            sidebar_auto_settle_keep_pull_requests: None,
-            keep_awake_while_agents_work: None,
-            keep_awake_display: None,
-            artifact_storage_limit_gib: None,
-            project_server_idle_minutes: None,
-            project_server_max_per_project: None,
-            project_server_max_global: None,
-            project_server_memory_cap_mib: None,
-            hub_standby_replication: None,
-            hub_standby_machines: None,
-            lan_connections: None,
-            public_webhook_base_url: None,
-            direct_mode: None,
-            automatic_runtime_updates: None,
-            automatic_server_updates: None,
-            automatic_update_window: None,
-            computer_use_enabled: None,
-            cua_strict_input_guards: None,
-            enable_computer_screen_capture: None,
-            final_confirm: None,
-            vault_fence_enabled: None,
-            enforce_workspace_transfer_in_full_access: None,
-            default_execution_machine: None,
-            prompt_suggestions: None,
-            enable_agent_browser_access: None,
-            blocked_browser_hosts: None,
-            browser_capture_redaction: None,
-            show_agent_cursor: None,
-            cursor_name_label: None,
-            cursor_window_border: None,
-            memory_enabled: None,
-            memory_sync_enabled: None,
-            memory_episodic_retention: None,
-            memory_dream_enabled: None,
-            memory_dream_require_l1_approval: None,
-            memory_dream_model: None,
-            memory_dream_authorized_providers: None,
-            memory_semantic_enabled: None,
-            automatic_git_fetch_interval: None,
-        })
-        .await
-        .unwrap();
+    enable_snapshots(&t.host, "cfg").await;
 
     // Run storage cleanup -> removes the idle worktree after saving its 30-day snapshot.
     let cleanup = t
@@ -753,16 +658,7 @@ async fn cleanup_then_status_and_restore_from_snapshot() {
     assert!(snap.snapshot_ref.0.starts_with("refs/goat/snapshots/"));
 
     // RestoreThreadWorkspace(mode: Restore) -> restores every tracked/staged/untracked/deleted file.
-    let restored = restore_cmd(
-        &t.host,
-        "restore-snap-1",
-        &thread_id,
-        WorkspaceRestoreMode::Restore,
-    )
-    .await
-    .unwrap()
-    .thread_workspace_restore
-    .unwrap();
+    let restored = restore(&t.host, "restore-snap-1", &thread_id).await;
     assert_eq!(restored.restored_from, WorkspaceRestoredFrom::Snapshot);
     assert_eq!(restored.head_sha.0, expected_head);
     assert_eq!(restored.branch.0, "feat/snap-restore");
@@ -843,16 +739,7 @@ async fn restore_from_branch_remote_branch_base_and_interrupted_trash() {
     let trashed = trash_dir.join(format!("{wt_name}-{stamp}-a1b2c3d4"));
     std::fs::rename(&wt_path, &trashed).unwrap();
     std::fs::write(trashed.join("post_move.txt"), "saved in trash\n").unwrap();
-    let from_trash = restore_cmd(
-        &t.host,
-        "restore-trash",
-        &thread_id,
-        WorkspaceRestoreMode::Restore,
-    )
-    .await
-    .unwrap()
-    .thread_workspace_restore
-    .unwrap();
+    let from_trash = restore(&t.host, "restore-trash", &thread_id).await;
     assert_eq!(from_trash.restored_from, WorkspaceRestoredFrom::Branch);
     assert_eq!(
         std::fs::read_to_string(wt_path.join("post_move.txt")).unwrap(),
@@ -862,16 +749,7 @@ async fn restore_from_branch_remote_branch_base_and_interrupted_trash() {
 
     // Tier 2: External deletion with local branch still present -> restoredFrom "branch".
     std::fs::remove_dir_all(&wt_path).unwrap();
-    let from_branch = restore_cmd(
-        &t.host,
-        "restore-branch",
-        &thread_id,
-        WorkspaceRestoreMode::Restore,
-    )
-    .await
-    .unwrap()
-    .thread_workspace_restore
-    .unwrap();
+    let from_branch = restore(&t.host, "restore-branch", &thread_id).await;
     assert_eq!(from_branch.restored_from, WorkspaceRestoredFrom::Branch);
     assert_eq!(from_branch.head_sha.0, branch_sha);
     assert_eq!(
@@ -883,16 +761,7 @@ async fn restore_from_branch_remote_branch_base_and_interrupted_trash() {
     std::fs::remove_dir_all(&wt_path).unwrap();
     git(&repo, &["worktree", "prune"]);
     git(&repo, &["branch", "-D", "feat/branch-tiers"]);
-    let from_remote = restore_cmd(
-        &t.host,
-        "restore-remote",
-        &thread_id,
-        WorkspaceRestoreMode::Restore,
-    )
-    .await
-    .unwrap()
-    .thread_workspace_restore
-    .unwrap();
+    let from_remote = restore(&t.host, "restore-remote", &thread_id).await;
     assert_eq!(
         from_remote.restored_from,
         WorkspaceRestoredFrom::RemoteBranch
@@ -908,16 +777,7 @@ async fn restore_from_branch_remote_branch_base_and_interrupted_trash() {
         &["update-ref", "-d", "refs/remotes/origin/feat/branch-tiers"],
     );
     let main_sha = git(&repo, &["rev-parse", "refs/heads/main"]);
-    let from_base = restore_cmd(
-        &t.host,
-        "restore-base",
-        &thread_id,
-        WorkspaceRestoreMode::Restore,
-    )
-    .await
-    .unwrap()
-    .thread_workspace_restore
-    .unwrap();
+    let from_base = restore(&t.host, "restore-base", &thread_id).await;
     assert_eq!(from_base.restored_from, WorkspaceRestoredFrom::Base);
     assert_eq!(from_base.head_sha.0, main_sha);
     assert!(!wt_path.join("feature.txt").exists());
@@ -952,97 +812,7 @@ async fn snapshot_conflict_and_passing_retry_and_fresh_mode_idempotency() {
         .await
         .unwrap();
 
-    t.host
-        .command(ClientFrame::UpdateSettings {
-            req_id: "cfg2".into(),
-            client_request_id: "cfg2".into(),
-            machine: None,
-            provider_order: None,
-            set_model_favorites: None,
-            allowed_model_providers: None,
-            driver_default_accounts: None,
-            provider_account_order: None,
-            paused_accounts: None,
-            automatic_account_switching: None,
-            exclude_api_keys_from_auto_switch: None,
-            codex_allow_extra_credits: None,
-            running_session_switch_policy: None,
-            claude_oauth_usage_checks: None,
-            remote_live_access: None,
-            notifications: None,
-            goat_bot_alerts: None,
-            proactive_bot: None,
-            new_worktrees_start_from_origin: None,
-            text_generation_model_selection: None,
-            source_control_writing_style: None,
-            source_control_custom_instructions: None,
-            follow_change_request_templates: None,
-            thread_title_instructions: None,
-            disabled_global_skills: None,
-            agent_tool_listing: None,
-            enable_agent_theme_writes: None,
-            mcp_lazy_start_servers: None,
-            mcp_eager_servers: None,
-            disabled_built_in_skills: None,
-            github_account_choices: None,
-            github_account_choice_patch: None,
-            pull_request_watch_policy: None,
-            storage_cleanup: Some(StorageCleanupSettingsPatch {
-                worktree_cleanup_preview: Some(false),
-                worktree_keep_recent: Some(None),
-                worktree_after_days: Some(None),
-                worktree_settled_after_days: Some(Some(0)),
-                worktree_on_merge: Some(false),
-                worktree_snapshot_changes: Some(true),
-                ..Default::default()
-            }),
-            worktree_cleanup: None,
-            snooze_presets: None,
-            snooze_limited_threads: None,
-            auto_resume_limited_threads: None,
-            sidebar_auto_settle_on_merge: None,
-            sidebar_auto_settle_keep_pull_requests: None,
-            keep_awake_while_agents_work: None,
-            keep_awake_display: None,
-            artifact_storage_limit_gib: None,
-            project_server_idle_minutes: None,
-            project_server_max_per_project: None,
-            project_server_max_global: None,
-            project_server_memory_cap_mib: None,
-            hub_standby_replication: None,
-            hub_standby_machines: None,
-            lan_connections: None,
-            public_webhook_base_url: None,
-            direct_mode: None,
-            automatic_runtime_updates: None,
-            automatic_server_updates: None,
-            automatic_update_window: None,
-            computer_use_enabled: None,
-            cua_strict_input_guards: None,
-            enable_computer_screen_capture: None,
-            final_confirm: None,
-            vault_fence_enabled: None,
-            enforce_workspace_transfer_in_full_access: None,
-            default_execution_machine: None,
-            prompt_suggestions: None,
-            enable_agent_browser_access: None,
-            blocked_browser_hosts: None,
-            browser_capture_redaction: None,
-            show_agent_cursor: None,
-            cursor_name_label: None,
-            cursor_window_border: None,
-            memory_enabled: None,
-            memory_sync_enabled: None,
-            memory_episodic_retention: None,
-            memory_dream_enabled: None,
-            memory_dream_require_l1_approval: None,
-            memory_dream_model: None,
-            memory_dream_authorized_providers: None,
-            memory_semantic_enabled: None,
-            automatic_git_fetch_interval: None,
-        })
-        .await
-        .unwrap();
+    enable_snapshots(&t.host, "cfg2").await;
     t.host
         .command(ClientFrame::RunStorageCleanup {
             req_id: "clean-2".into(),
@@ -1477,16 +1247,7 @@ async fn review_p1_regressions_oid_validation_pending_cleanup_stale_trash_and_wa
     let stale_trash = trash_dir.join(format!("{wt_name}-20200101T000000Z-deadbeef"));
     std::fs::rename(&wt_path, &stale_trash).unwrap();
     std::fs::write(stale_trash.join("stale_marker.txt"), "old trash\n").unwrap();
-    let recovered = restore_cmd(
-        &t.host,
-        "no-stale-hijack",
-        &thread_id,
-        WorkspaceRestoreMode::Restore,
-    )
-    .await
-    .unwrap()
-    .thread_workspace_restore
-    .unwrap();
+    let recovered = restore(&t.host, "no-stale-hijack", &thread_id).await;
     assert_eq!(recovered.restored_from, WorkspaceRestoredFrom::Branch);
     assert!(
         !wt_path.join("stale_marker.txt").exists(),
@@ -1692,16 +1453,7 @@ async fn corrupt_policy_after_restore_apply_archives_and_retry_recovers() {
         "failed strict restore must archive the incomplete checkout"
     );
     std::fs::write(&policy_path, policy).unwrap();
-    let restored = restore_cmd(
-        &t.host,
-        "policy-retry",
-        &thread_id,
-        WorkspaceRestoreMode::Restore,
-    )
-    .await
-    .unwrap()
-    .thread_workspace_restore
-    .unwrap();
+    let restored = restore(&t.host, "policy-retry", &thread_id).await;
     assert_eq!(restored.setup_script, WorkspaceSetupScript::None);
     assert!(wt.join("README.md").exists());
 }

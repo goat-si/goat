@@ -29,6 +29,54 @@ fn sample_spec(servers: Vec<ResolvedExternalMcpServer>, resume: Option<EngineRef
     }
 }
 
+fn http_server(name: &str, provider_name: &str, url: &str) -> ResolvedExternalMcpServer {
+    ResolvedExternalMcpServer {
+        name: name.into(),
+        provider_name: provider_name.into(),
+        transport: ExternalMcpTransport::Http {
+            url: url.into(),
+            headers: Default::default(),
+        },
+    }
+}
+
+fn thread_config(frames: &[Value]) -> &serde_json::Map<String, Value> {
+    frames[3]["params"]["config"]
+        .as_object()
+        .expect("config map")
+}
+
+fn redaction_servers(secret_name: &str, secret: &str) -> [ResolvedExternalMcpServer; 2] {
+    [
+        ResolvedExternalMcpServer {
+            name: "fs".into(),
+            provider_name: "fs_goat".into(),
+            transport: ExternalMcpTransport::Stdio {
+                command: "npx".into(),
+                args: vec![],
+                env: [
+                    ("DEBUG".to_owned(), "1".to_owned()),
+                    ("NODE_ENV".to_owned(), "production".to_owned()),
+                    (secret_name.to_owned(), secret.to_owned()),
+                ]
+                .into(),
+            },
+        },
+        ResolvedExternalMcpServer {
+            name: "linear".into(),
+            provider_name: "linear_goat".into(),
+            transport: ExternalMcpTransport::Http {
+                url: "https://mcp.linear.app/sse".into(),
+                headers: [(
+                    "X-Custom-Auth".to_owned(),
+                    "linear-header-canary-98765".to_owned(),
+                )]
+                .into(),
+            },
+        },
+    ]
+}
+
 async fn run_open_thread_with_mock(
     spec: SessionSpec,
     config_read_reply: Option<Result<Value, Value>>,
@@ -226,14 +274,7 @@ async fn injects_stdio_and_http_skips_conflicts_and_preserves_builtin_goat() {
 
 #[tokio::test]
 async fn config_read_error_or_non_object_fails_safe_and_keeps_builtin_goat() {
-    let server = ResolvedExternalMcpServer {
-        name: "linear".into(),
-        provider_name: "linear_goat".into(),
-        transport: ExternalMcpTransport::Http {
-            url: "https://mcp.linear.app/sse".into(),
-            headers: Default::default(),
-        },
-    };
+    let server = http_server("linear", "linear_goat", "https://mcp.linear.app/sse");
 
     // Case 1: RPC error from config/read -> skip all external servers.
     let frames_err = run_open_thread_with_mock(
@@ -241,9 +282,7 @@ async fn config_read_error_or_non_object_fails_safe_and_keeps_builtin_goat() {
         Some(Err(json!({ "code": -32603, "message": "boom" }))),
     )
     .await;
-    let cfg_err = frames_err[3]["params"]["config"]
-        .as_object()
-        .expect("config map");
+    let cfg_err = thread_config(&frames_err);
     assert!(!cfg_err.contains_key("mcp_servers.linear_goat"));
     assert!(!cfg_err.contains_key("mcp_optional_startup_grace_ms"));
     assert!(cfg_err.contains_key("mcp_servers.goat"));
@@ -256,9 +295,7 @@ async fn config_read_error_or_non_object_fails_safe_and_keeps_builtin_goat() {
         )),
     )
     .await;
-    let cfg_bad = frames_bad[3]["params"]["config"]
-        .as_object()
-        .expect("config map");
+    let cfg_bad = thread_config(&frames_bad);
     assert!(!cfg_bad.contains_key("mcp_servers.linear_goat"));
     assert!(!cfg_bad.contains_key("mcp_optional_startup_grace_ms"));
     assert!(cfg_bad.contains_key("mcp_servers.goat"));
@@ -276,9 +313,7 @@ async fn config_read_error_or_non_object_fails_safe_and_keeps_builtin_goat() {
     )
     .await;
     assert_eq!(frames_resume[3]["method"], "thread/resume");
-    let cfg_resume = frames_resume[3]["params"]["config"]
-        .as_object()
-        .expect("config map");
+    let cfg_resume = thread_config(&frames_resume);
     assert!(cfg_resume.contains_key("mcp_servers.linear_goat"));
     assert_eq!(
         cfg_resume.get("mcp_optional_startup_grace_ms"),
@@ -289,37 +324,7 @@ async fn config_read_error_or_non_object_fails_safe_and_keeps_builtin_goat() {
 
 #[test]
 fn output_redaction_scrubs_real_external_secrets_without_poisoning_benign_values() {
-    let servers = [
-        ResolvedExternalMcpServer {
-            name: "fs".into(),
-            provider_name: "fs_goat".into(),
-            transport: ExternalMcpTransport::Stdio {
-                command: "npx".into(),
-                args: vec![],
-                env: [
-                    ("DEBUG".to_owned(), "1".to_owned()),
-                    ("NODE_ENV".to_owned(), "production".to_owned()),
-                    (
-                        "GITHUB_TOKEN".to_owned(),
-                        "ghp_secretcanary123456".to_owned(),
-                    ),
-                ]
-                .into(),
-            },
-        },
-        ResolvedExternalMcpServer {
-            name: "linear".into(),
-            provider_name: "linear_goat".into(),
-            transport: ExternalMcpTransport::Http {
-                url: "https://mcp.linear.app/sse".into(),
-                headers: [(
-                    "X-Custom-Auth".to_owned(),
-                    "linear-header-canary-98765".to_owned(),
-                )]
-                .into(),
-            },
-        },
-    ];
+    let servers = redaction_servers("GITHUB_TOKEN", "ghp_secretcanary123456");
 
     let redaction = crate::output::OutputRedaction::new("goat-bearer-01234567", &[])
         .with_extra_secrets(
@@ -339,34 +344,7 @@ fn output_redaction_scrubs_real_external_secrets_without_poisoning_benign_values
 
 #[test]
 fn redactor_scrubs_opaque_external_mcp_secrets_in_diagnostic_ref_errors_and_events() {
-    let servers = [
-        ResolvedExternalMcpServer {
-            name: "fs".into(),
-            provider_name: "fs_goat".into(),
-            transport: ExternalMcpTransport::Stdio {
-                command: "npx".into(),
-                args: vec![],
-                env: [
-                    ("DEBUG".to_owned(), "1".to_owned()),
-                    ("NODE_ENV".to_owned(), "production".to_owned()),
-                    ("DB_SECRET".to_owned(), "opaque-db-secret-999".to_owned()),
-                ]
-                .into(),
-            },
-        },
-        ResolvedExternalMcpServer {
-            name: "linear".into(),
-            provider_name: "linear_goat".into(),
-            transport: ExternalMcpTransport::Http {
-                url: "https://mcp.linear.app/sse".into(),
-                headers: [(
-                    "X-Custom-Auth".to_owned(),
-                    "linear-header-canary-98765".to_owned(),
-                )]
-                .into(),
-            },
-        },
-    ];
+    let servers = redaction_servers("DB_SECRET", "opaque-db-secret-999");
 
     let redact = Redactor::for_layout(None).with_extra_secrets(
         servers
@@ -637,49 +615,26 @@ fn launch_for_propagates_safe_skill_env_and_drops_secrets() {
 
 #[test]
 fn extract_codex_native_code_mode_checks_supported_pointers_and_ignores_non_booleans() {
-    assert_eq!(
-        extract_codex_native_code_mode(&json!({
-            "config": { "features": { "code_mode": true } }
-        })),
-        Some(true)
-    );
-    assert_eq!(
-        extract_codex_native_code_mode(&json!({
-            "config": { "features": { "code_mode": false } }
-        })),
-        Some(false)
-    );
-    assert_eq!(
-        extract_codex_native_code_mode(&json!({
-            "config": { "features": { "codeMode": true } }
-        })),
-        Some(true)
-    );
-    assert_eq!(
-        extract_codex_native_code_mode(&json!({
-            "features": { "code_mode": false }
-        })),
-        Some(false)
-    );
-    // Priority: /config/features/code_mode wins over camelCase / top-level fallback.
-    assert_eq!(
-        extract_codex_native_code_mode(&json!({
-            "config": { "features": { "code_mode": false, "codeMode": true } },
-            "features": { "code_mode": true }
-        })),
-        Some(false)
-    );
-    // Non-booleans and missing fields return None.
-    assert_eq!(
-        extract_codex_native_code_mode(&json!({
-            "config": { "features": { "code_mode": "true" } }
-        })),
-        None
-    );
-    assert_eq!(
-        extract_codex_native_code_mode(&json!({ "config": {} })),
-        None
-    );
+    for (config, expected) in [
+        (
+            json!({"config":{"features":{"code_mode":true}}}),
+            Some(true),
+        ),
+        (
+            json!({"config":{"features":{"code_mode":false}}}),
+            Some(false),
+        ),
+        (json!({"config":{"features":{"codeMode":true}}}), Some(true)),
+        (json!({"features":{"code_mode":false}}), Some(false)),
+        (
+            json!({"config":{"features":{"code_mode":false,"codeMode":true}},"features":{"code_mode":true}}),
+            Some(false),
+        ),
+        (json!({"config":{"features":{"code_mode":"true"}}}), None),
+        (json!({"config":{}}), None),
+    ] {
+        assert_eq!(extract_codex_native_code_mode(&config), expected);
+    }
 }
 
 #[tokio::test]

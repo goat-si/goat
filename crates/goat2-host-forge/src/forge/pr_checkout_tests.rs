@@ -34,6 +34,44 @@ fn repo(name: &str) -> PathBuf {
     root
 }
 
+fn checkout_info() -> CheckoutInfo {
+    CheckoutInfo {
+        number: NonZeroU32::new(7).unwrap(),
+        title: "Fix".into(),
+        url: "https://example.test/team/repo/pull/7".into(),
+        base_branch: "main".into(),
+        head_branch: "pr-head".into(),
+        head_sha: None,
+        head_repository_name_with_owner: None,
+        is_cross_repository: false,
+        head_ref: "refs/pull/7/head".into(),
+        head_repository_clone_url: None,
+    }
+}
+
+fn add_origin(root: &Path, folder: &str) {
+    let bare = root.join(folder);
+    std::fs::create_dir(&bare).unwrap();
+    git(&bare, &["init", "--bare", "-q"]);
+    git(root, &["remote", "add", "origin", bare.to_str().unwrap()]);
+}
+
+fn push_pr_and_restore_checkout(root: &Path) -> String {
+    let head = git(root, &["rev-parse", "HEAD"]).trim().to_owned();
+    git(
+        root,
+        &[
+            "push",
+            "-q",
+            "origin",
+            "HEAD:refs/pull/7/head",
+            "HEAD:refs/heads/pr-head",
+        ],
+    );
+    git(root, &["checkout", "-q", "-"]);
+    head
+}
+
 #[tokio::test]
 async fn dirty_checkout_is_refused_without_mutation() {
     let root = repo("checkout_dirty");
@@ -42,16 +80,8 @@ async fn dirty_checkout_is_refused_without_mutation() {
     let status = git(&root, &["status", "--porcelain"]);
     let refs = git(&root, &["for-each-ref"]);
     let info = CheckoutInfo {
-        number: NonZeroU32::new(7).unwrap(),
-        title: "Fix".into(),
-        url: "https://example.test/team/repo/pull/7".into(),
-        base_branch: "main".into(),
         head_branch: "fix".into(),
-        head_sha: None,
-        head_repository_name_with_owner: None,
-        is_cross_repository: false,
-        head_ref: "refs/pull/7/head".into(),
-        head_repository_clone_url: None,
+        ..checkout_info()
     };
     let error = checkout_local(&Git::default(), &root, &info)
         .await
@@ -98,16 +128,9 @@ async fn fork_branch_from_an_earlier_build_is_reused() {
 async fn fork_checkout_reuses_the_branch_that_carries_its_marker() {
     let root = repo("checkout_branch_marked");
     let info = CheckoutInfo {
-        number: NonZeroU32::new(7).unwrap(),
-        title: "Fix".into(),
-        url: "https://example.test/team/repo/pull/7".into(),
-        base_branch: "main".into(),
         head_branch: "topic/fix".into(),
-        head_sha: None,
-        head_repository_name_with_owner: None,
         is_cross_repository: true,
-        head_ref: "refs/pull/7/head".into(),
-        head_repository_clone_url: None,
+        ..checkout_info()
     };
     let mark = |branch: &str, marker: &str| {
         git(&root, &["branch", branch]);
@@ -212,16 +235,10 @@ async fn fork_upstream_follows_ssh_origin_without_credentials_in_remote_url() {
         ],
     );
     let info = CheckoutInfo {
-        number: NonZeroU32::new(7).unwrap(),
-        title: "Fix".into(),
-        url: "https://example.test/team/repo/pull/7".into(),
-        base_branch: "main".into(),
         head_branch: "fix".into(),
-        head_sha: None,
         head_repository_name_with_owner: Some("fork/repo".into()),
         is_cross_repository: true,
-        head_ref: "refs/pull/7/head".into(),
-        head_repository_clone_url: None,
+        ..checkout_info()
     };
     let git_runner = Git::default();
     let heads = stage_heads(&git_runner, &root, &info, None).await.unwrap();
@@ -281,40 +298,16 @@ fn numeric_pull_request_reference_accepts_v1_hash_prefix() {
 #[tokio::test]
 async fn local_checkout_fetches_and_tracks_same_repository_head() {
     let root = repo("checkout_local");
-    let remote = root.join("remote.git");
-    std::fs::create_dir(&remote).unwrap();
-    git(&remote, &["init", "--bare", "-q"]);
-    git(
-        &root,
-        &["remote", "add", "origin", remote.to_str().unwrap()],
-    );
+    add_origin(&root, "remote.git");
     git(&root, &["checkout", "-qb", "pr-head"]);
     std::fs::write(root.join("tracked"), "pr").unwrap();
     git(&root, &["commit", "-qam", "PR"]);
-    let head = git(&root, &["rev-parse", "HEAD"]).trim().to_owned();
-    git(
-        &root,
-        &[
-            "push",
-            "-q",
-            "origin",
-            "HEAD:refs/pull/7/head",
-            "HEAD:refs/heads/pr-head",
-        ],
-    );
-    git(&root, &["checkout", "-q", "-"]);
+    let head = push_pr_and_restore_checkout(&root);
     git(&root, &["branch", "-D", "pr-head"]);
     let info = CheckoutInfo {
-        number: NonZeroU32::new(7).unwrap(),
-        title: "Fix".into(),
         url: "https://example.test/org/repo/pull/7".into(),
-        base_branch: "main".into(),
-        head_branch: "pr-head".into(),
         head_sha: Some(head.clone()),
-        head_repository_name_with_owner: None,
-        is_cross_repository: false,
-        head_ref: "refs/pull/7/head".into(),
-        head_repository_clone_url: None,
+        ..checkout_info()
     };
     let (branch, on_head) = checkout_local(&Git::default(), &root, &info).await.unwrap();
     assert_eq!(branch, "pr-head");
@@ -329,13 +322,7 @@ async fn local_checkout_fetches_and_tracks_same_repository_head() {
 #[tokio::test]
 async fn local_checkout_does_not_overwrite_an_ignored_file() {
     let root = repo("checkout_ignored");
-    let remote = root.join("remote.git");
-    std::fs::create_dir(&remote).unwrap();
-    git(&remote, &["init", "--bare", "-q"]);
-    git(
-        &root,
-        &["remote", "add", "origin", remote.to_str().unwrap()],
-    );
+    add_origin(&root, "remote.git");
     std::fs::write(root.join(".gitignore"), "private\n").unwrap();
     git(&root, &["add", ".gitignore"]);
     git(&root, &["commit", "-qm", "ignore"]);
@@ -343,31 +330,13 @@ async fn local_checkout_does_not_overwrite_an_ignored_file() {
     std::fs::write(root.join("private"), "from pr").unwrap();
     git(&root, &["add", "-f", "private"]);
     git(&root, &["commit", "-qm", "track"]);
-    let head = git(&root, &["rev-parse", "HEAD"]).trim().to_owned();
-    git(
-        &root,
-        &[
-            "push",
-            "-q",
-            "origin",
-            "HEAD:refs/pull/7/head",
-            "HEAD:refs/heads/pr-head",
-        ],
-    );
-    git(&root, &["checkout", "-q", "-"]);
+    let head = push_pr_and_restore_checkout(&root);
     git(&root, &["branch", "-D", "pr-head"]);
     std::fs::write(root.join("private"), "local data").unwrap();
     let info = CheckoutInfo {
-        number: NonZeroU32::new(7).unwrap(),
-        title: "Fix".into(),
         url: "https://example.test/org/repo/pull/7".into(),
-        base_branch: "main".into(),
-        head_branch: "pr-head".into(),
         head_sha: Some(head),
-        head_repository_name_with_owner: None,
-        is_cross_repository: false,
-        head_ref: "refs/pull/7/head".into(),
-        head_repository_clone_url: None,
+        ..checkout_info()
     };
     assert!(checkout_local(&Git::default(), &root, &info).await.is_err());
     assert_eq!(
@@ -416,16 +385,11 @@ async fn fork_worktree_is_reused_and_preserves_same_named_branch() {
         ],
     );
     let info = CheckoutInfo {
-        number: NonZeroU32::new(7).unwrap(),
-        title: "Fix".into(),
         url: "https://example.test/base/repo/pull/7".into(),
-        base_branch: "main".into(),
-        head_branch: "pr-head".into(),
         head_sha: Some(head.clone()),
         head_repository_name_with_owner: Some("fork/repo".into()),
         is_cross_repository: true,
-        head_ref: "refs/pull/7/head".into(),
-        head_repository_clone_url: None,
+        ..checkout_info()
     };
     let default_dir = root.join("managed");
     std::fs::create_dir(&default_dir).unwrap();
@@ -513,10 +477,7 @@ async fn fork_worktree_is_reused_and_preserves_same_named_branch() {
 #[tokio::test]
 async fn checkout_refuses_a_worktree_outside_its_allocated_folder() {
     let root = repo("review_checkout_unmanaged");
-    let bare = root.join("origin.git");
-    std::fs::create_dir(&bare).unwrap();
-    git(&bare, &["init", "--bare", "-q"]);
-    git(&root, &["remote", "add", "origin", bare.to_str().unwrap()]);
+    add_origin(&root, "origin.git");
     git(&root, &["branch", "pr-head"]);
     git(&root, &["config", "branch.pr-head.remote", "origin"]);
     git(
@@ -543,18 +504,7 @@ async fn checkout_refuses_a_worktree_outside_its_allocated_folder() {
         ],
     );
     let before = git(&outside, &["rev-parse", "HEAD"]);
-    let info = CheckoutInfo {
-        number: NonZeroU32::new(7).unwrap(),
-        title: "Fix".into(),
-        url: "https://example.test/team/repo/pull/7".into(),
-        base_branch: "main".into(),
-        head_branch: "pr-head".into(),
-        head_sha: None,
-        head_repository_name_with_owner: None,
-        is_cross_repository: false,
-        head_ref: "refs/pull/7/head".into(),
-        head_repository_clone_url: None,
-    };
+    let info = checkout_info();
     let err = checkout_worktree(
         &Git::default(),
         &root,
@@ -643,38 +593,16 @@ async fn checkout_refuses_an_allocated_path_symlinked_to_another_managed_folder(
 #[tokio::test]
 async fn unrelated_same_name_branch_is_never_advanced_or_retracked() {
     let root = repo("review_checkout_unrelated");
-    let bare = root.join("origin.git");
-    std::fs::create_dir(&bare).unwrap();
-    git(&bare, &["init", "--bare", "-q"]);
-    git(&root, &["remote", "add", "origin", bare.to_str().unwrap()]);
+    add_origin(&root, "origin.git");
     git(&root, &["branch", "pr-head"]);
     let before = git(&root, &["rev-parse", "pr-head"]);
     git(&root, &["checkout", "-qb", "source"]);
     std::fs::write(root.join("tracked"), "upstream").unwrap();
     git(&root, &["commit", "-qam", "upstream"]);
-    let head = git(&root, &["rev-parse", "HEAD"]).trim().to_owned();
-    git(
-        &root,
-        &[
-            "push",
-            "-q",
-            "origin",
-            "HEAD:refs/pull/7/head",
-            "HEAD:refs/heads/pr-head",
-        ],
-    );
-    git(&root, &["checkout", "-q", "-"]);
+    let head = push_pr_and_restore_checkout(&root);
     let info = CheckoutInfo {
-        number: NonZeroU32::new(7).unwrap(),
-        title: "Fix".into(),
-        url: "https://example.test/team/repo/pull/7".into(),
-        base_branch: "main".into(),
-        head_branch: "pr-head".into(),
         head_sha: Some(head),
-        head_repository_name_with_owner: None,
-        is_cross_repository: false,
-        head_ref: "refs/pull/7/head".into(),
-        head_repository_clone_url: None,
+        ..checkout_info()
     };
     let (local_branch, _) = checkout_local(&Git::default(), &root, &info).await.unwrap();
     assert_ne!(local_branch, "pr-head");
@@ -705,10 +633,7 @@ async fn unrelated_same_name_branch_is_never_advanced_or_retracked() {
 
 fn unpublished_head(name: &str) -> (PathBuf, CheckoutInfo) {
     let root = repo(name);
-    let bare = root.join("origin.git");
-    std::fs::create_dir(&bare).unwrap();
-    git(&bare, &["init", "--bare", "-q"]);
-    git(&root, &["remote", "add", "origin", bare.to_str().unwrap()]);
+    add_origin(&root, "origin.git");
     git(&root, &["checkout", "-qb", "source"]);
     std::fs::write(root.join("tracked"), "head").unwrap();
     git(&root, &["commit", "-qam", "head"]);
@@ -716,16 +641,8 @@ fn unpublished_head(name: &str) -> (PathBuf, CheckoutInfo) {
     git(&root, &["push", "-q", "origin", "HEAD:refs/pull/7/head"]);
     git(&root, &["checkout", "-q", "-"]);
     let info = CheckoutInfo {
-        number: NonZeroU32::new(7).unwrap(),
-        title: "Fix".into(),
-        url: "https://example.test/team/repo/pull/7".into(),
-        base_branch: "main".into(),
-        head_branch: "pr-head".into(),
         head_sha: Some(head),
-        head_repository_name_with_owner: None,
-        is_cross_repository: false,
-        head_ref: "refs/pull/7/head".into(),
-        head_repository_clone_url: None,
+        ..checkout_info()
     };
     (root, info)
 }
@@ -746,25 +663,11 @@ async fn failed_upstream_fetch_leaves_local_checkout_and_refs_unchanged() {
 #[tokio::test]
 async fn unavailable_pr_fetch_leaves_existing_fetch_head_and_refs_unchanged() {
     let root = repo("review_checkout_unavailable_fetch");
-    let bare = root.join("origin.git");
-    std::fs::create_dir(&bare).unwrap();
-    git(&bare, &["init", "--bare", "-q"]);
-    git(&root, &["remote", "add", "origin", bare.to_str().unwrap()]);
+    add_origin(&root, "origin.git");
     std::fs::write(root.join(".git/FETCH_HEAD"), "existing fetch head\n").unwrap();
     let before = git(&root, &["for-each-ref"]);
     let head = git(&root, &["rev-parse", "HEAD"]);
-    let info = CheckoutInfo {
-        number: NonZeroU32::new(7).unwrap(),
-        title: "Fix".into(),
-        url: "https://example.test/team/repo/pull/7".into(),
-        base_branch: "main".into(),
-        head_branch: "pr-head".into(),
-        head_sha: None,
-        head_repository_name_with_owner: None,
-        is_cross_repository: false,
-        head_ref: "refs/pull/7/head".into(),
-        head_repository_clone_url: None,
-    };
+    let info = checkout_info();
     assert!(checkout_local(&Git::default(), &root, &info).await.is_err());
     assert_eq!(git(&root, &["for-each-ref"]), before);
     assert_eq!(git(&root, &["rev-parse", "HEAD"]), head);

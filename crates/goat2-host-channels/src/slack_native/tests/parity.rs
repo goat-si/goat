@@ -9,6 +9,7 @@ use serde_json::{Map, Value, json};
 use tokio::sync::mpsc;
 
 use super::mock::{APP_TOKEN, Answer, BOT_TOKEN, Mock, USER_TOKEN, WAIT, dm, events_api};
+use super::tools::leased;
 use crate::slack_native::sidecar::ReconnectPolicy;
 use crate::slack_native::transport::{NativeSlackOptions, NativeSlackTransport};
 use crate::slack_transport::{SlackBridgeEvent, SlackTransport};
@@ -170,14 +171,6 @@ impl Side {
     }
 }
 
-fn leased(extra: Value) -> Value {
-    let mut params = json!({ "connectionId": "slack-main", "leaseSeq": 1 });
-    if let (Some(target), Some(more)) = (params.as_object_mut(), extra.as_object()) {
-        target.extend(more.clone());
-    }
-    params
-}
-
 /// Compare native behavior with the helper transcript recorded by the original parity suite.
 async fn compare<F>(golden: &str, temp: Option<&str>, scenario: F)
 where
@@ -210,9 +203,9 @@ where
 async fn parity_of_token_checks_validation_and_one_shot_calls() {
     compare(include_str!("golden_tokens.json"), None, |s| Box::pin(async move {
         s.call("slack/auth_test", json!({ "appToken": APP_TOKEN, "botToken": BOT_TOKEN })).await;
-        s.mock.answer("auth.test", Answer::json(json!({ "ok": false, "error": "invalid_auth" })));
+        s.mock.answer_error("auth.test", "invalid_auth");
         s.call("slack/auth_test", json!({ "appToken": APP_TOKEN, "botToken": BOT_TOKEN })).await;
-        s.mock.answer("apps.connections.open", Answer::json(json!({ "ok": false, "error": "not_allowed_token_type" })));
+        s.mock.answer_error("apps.connections.open", "not_allowed_token_type");
         s.call("slack/auth_test", json!({ "appToken": APP_TOKEN, "botToken": BOT_TOKEN })).await;
         s.call("slack/auth_test", json!({ "botToken": BOT_TOKEN })).await;
         s.call("slack/manifest", json!({ "appName": "GOAT" })).await;
@@ -230,7 +223,7 @@ async fn parity_of_token_checks_validation_and_one_shot_calls() {
         s.mock.answer("conversations.list", Answer::json(json!({ "ok": true,
             "channels": [{ "id": "C0B", "is_private": true }], "response_metadata": { "next_cursor": "p2" } })));
         s.call("slack/list_channels", json!({ "botToken": BOT_TOKEN })).await;
-        s.mock.answer("conversations.list", Answer::json(json!({ "ok": false, "error": "missing_scope" })));
+        s.mock.answer_error("conversations.list", "missing_scope");
         s.call("slack/list_channels", json!({ "botToken": BOT_TOKEN })).await;
     }))
     .await;
@@ -306,21 +299,17 @@ async fn parity_of_posts_agent_surfaces_and_streams() {
     compare(include_str!("golden_posts.json"), None, |s| Box::pin(async move {
         s.start().await;
         let post = |text: &str, extra: Value| {
-            let mut p = leased(json!({ "replyAddress": { "channelId": "C0OPEN", "threadTs": "1.000001" }, "text": text }));
-            if let (Some(t), Some(m)) = (p.as_object_mut(), extra.as_object()) {
-                t.extend(m.clone());
-            }
-            p
+            super::outbound::leased_post(json!({ "channelId": "C0OPEN", "threadTs": "1.000001" }), text, extra)
         };
         s.call("slack/post", post("# Title\n**bold** ~~gone~~ `code **x**` [a](https://a.io)", json!({ "useMarkdownBlock": true }))).await;
-        s.mock.answer("chat.postMessage", Answer::json(json!({ "ok": false, "error": "invalid_blocks" })));
+        s.mock.answer_error("chat.postMessage", "invalid_blocks");
         s.call("slack/post", post("**fallback** & <tags>", json!({ "useMarkdownBlock": true, "username": "Bot" }))).await;
         s.call("slack/post", post(&format!("```rust\n{}```\n{}", "let x = 1;\n".repeat(400), "tail ".repeat(300)), json!({}))).await;
-        s.mock.answer("chat.postMessage", Answer::json(json!({ "ok": false, "error": "channel_not_found" })));
+        s.mock.answer_error("chat.postMessage", "channel_not_found");
         s.call("slack/post", post("x", json!({}))).await;
         s.call("slack/post", post("x", json!({ "leaseSeq": 9 }))).await;
         s.call("slack/post", post("x", json!({ "iconEmoji": "bad" }))).await;
-        s.mock.answer("agents.sessions.setStatus", Answer::json(json!({ "ok": false, "error": "missing_scope" })));
+        s.mock.answer_error("agents.sessions.setStatus", "missing_scope");
         s.call("slack/set_status", leased(json!({ "mode": "agent", "channelId": "D0DM", "threadTs": "1.000001",
             "status": "processing", "fallbackReaction": { "timestamp": "1.000001", "name": "hourglass" } }))).await;
         s.call("slack/set_status", leased(json!({ "mode": "assistant", "channelId": "D0DM", "threadTs": "1.000001",
@@ -329,10 +318,10 @@ async fn parity_of_posts_agent_surfaces_and_streams() {
         s.call("slack/set_suggested_prompts", leased(json!({ "channelId": "D0DM", "title": "Try",
             "prompts": [{ "title": "Status", "message": "What runs?" }] }))).await;
         s.call("slack/set_suggested_prompts", leased(json!({ "channelId": "D0DM", "prompts": [] }))).await;
-        s.mock.answer("agents.sessions.rename", Answer::json(json!({ "ok": false, "error": "not_allowed" })));
+        s.mock.answer_error("agents.sessions.rename", "not_allowed");
         s.call("slack/rename_session", leased(json!({ "channelId": "D0DM", "threadTs": "1.000001", "title": "Fix" }))).await;
         s.call("slack/react", leased(json!({ "action": "add", "channelId": "C0OPEN", "timestamp": "1.000001", "name": ":white_check_mark:" }))).await;
-        s.mock.answer("reactions.remove", Answer::json(json!({ "ok": false, "error": "no_reaction" })));
+        s.mock.answer_error("reactions.remove", "no_reaction");
         s.call("slack/react", leased(json!({ "action": "remove", "channelId": "C0OPEN", "timestamp": "1.000001", "name": "eyes" }))).await;
         s.call("slack/react", leased(json!({ "action": "toggle" }))).await;
         s.call("slack/stream_start", leased(json!({ "channelId": "C0OPEN", "threadTs": "1.000001",
@@ -373,7 +362,7 @@ async fn parity_of_tool_methods_and_files() {
             s.mock.answer("conversations.members", Answer::json(json!({ "ok": true, "members": ["U0A", 3] })));
             s.mock.answer("users.info", Answer::json(json!({ "ok": true, "user": { "id": "U0A", "name": "a", "real_name": "A", "is_bot": true } })));
             s.call("slack/members", leased(json!({ "channelId": "C0OPEN", "limit": 5 }))).await;
-            s.mock.answer("users.lookupByEmail", Answer::json(json!({ "ok": false, "error": "users_not_found" })));
+            s.mock.answer_error("users.lookupByEmail", "users_not_found");
             s.call("slack/user_lookup", leased(json!({ "email": "a@b.c" }))).await;
             s.call("slack/user_lookup", leased(json!({}))).await;
             s.mock.answer("search.messages", Answer::json(json!({ "ok": true, "messages": { "matches": [{ "ts": "1.1", "text": "t" }] } })));

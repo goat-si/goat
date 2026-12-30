@@ -1457,9 +1457,6 @@ async fn idle_process_stops() {
     assert!(matches!(next(&mut h).await, EngineEvent::Exited { reason } if reason == "idle"));
 }
 
-// ---- review round 1 regressions ----
-
-/// SB-04: a terminals list the transcript expects for this thread, answered by `answer`.
 fn terminals_list(id: u64, thread: &str, data: Value) -> [Entry; 2] {
     rpc(
         id,
@@ -1490,9 +1487,6 @@ fn stdin_method_count(stdin_log: &std::path::Path, method: &str) -> usize {
 
 #[tokio::test]
 async fn a_background_terminal_keeps_the_process_until_codex_lists_none() {
-    // SB-04 (v1 codexThreadStatuses.ts terminalsRunning): a dev server the turn left running on a
-    // PTY dies with the app-server, so the driver stays busy (the host's idle reclaim keeps the
-    // engine) and its own idle exit waits until Codex lists no terminal.
     let mut t = load("codex-0.167.0/basic.json");
     let thread = recorded_thread(&t);
     let dev = json!([{"command": "pnpm dev", "cwd": "/w", "itemId": "exec-1", "processId": "p-1"}]);
@@ -1511,7 +1505,6 @@ async fn a_background_terminal_keeps_the_process_until_codex_lists_none() {
     start_basic(&h).await;
     until(&mut h, is_finished).await;
     let finished = std::time::Instant::now();
-    // Busy from the quiet edge on: the list is out, then a terminal runs.
     busy_until_second_terminals_list(&h, &stdin_log).await;
     match tokio::time::timeout(Duration::from_secs(10), h.events.recv()).await {
         Ok(Some(EngineEvent::Exited { reason })) => assert_eq!(reason, "idle"),
@@ -1531,8 +1524,6 @@ async fn a_background_terminal_keeps_the_process_until_codex_lists_none() {
 
 #[tokio::test]
 async fn a_resumed_busy_thread_that_ends_with_a_terminal_running_keeps_the_process() {
-    // C-Gate P1: the resume answers busy and the foreign turn ends (leaving a dev server on a
-    // PTY) before the driver's loop ever sees it busy.
     let (mut entries, thread) = busy_resume_prefix();
     entries.push(emit(json!({"method": "item/completed", "params": {"threadId": thread, "turnId": "foreign-turn",
         "item": {"type": "commandExecution", "id": "exec-1", "command": "pnpm dev", "status": "completed", "processId": "p-1"}}})));
@@ -1563,10 +1554,6 @@ async fn a_resumed_busy_thread_that_ends_with_a_terminal_running_keeps_the_proce
     finish(h).await;
 }
 
-/// SB-04: waits (bounded, 10 s) for the driver's busy flag to clear and checks it never cleared
-/// before the fake read the second terminals list. The flag is read first: a false reading means
-/// the driver already applied the empty answer, which the fake sends only after it logged the
-/// list it answers. So the check holds however slowly the machine runs.
 async fn busy_until_second_terminals_list(h: &EngineHandle, stdin_log: &std::path::Path) {
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     loop {
@@ -1586,14 +1573,12 @@ async fn busy_until_second_terminals_list(h: &EngineHandle, stdin_log: &std::pat
             std::time::Instant::now() < deadline,
             "still busy 10 s after the empty list was due"
         );
-        // discipline-allow: test-fixed-sleep bounded poll (10 s deadline) of the busy flag, never a fixed wait
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
 
 #[tokio::test]
 async fn resume_onto_an_active_thread_lists_turns_and_adopts() {
-    // v1 CodexTurnStartGuard.ts:58-73,113-116: a busy resume lists turns before steering.
     let (mut entries, thread) = busy_resume_prefix();
     entries.extend([
         turns_list(50, &thread),
@@ -1612,10 +1597,7 @@ async fn resume_onto_an_active_thread_lists_turns_and_adopts() {
     finish(h).await;
 }
 
-/// A later turn/start in another runtime mode: the recorded frame with the mode-dependent
-/// fields left open, answered with a fresh turn.
 fn later_turn(template: &Value, rpc: u64, thread: &str, turn: &str) -> Vec<Entry> {
-    // v1 reads the reasoning-summary setting before every start (CodexAdapterV2.ts:6597-6606).
     let read = Entry::ExpectOutbound {
         label: None,
         frame: json!({"id": rpc + 1000, "method": "config/read", "params": {
@@ -1650,7 +1632,6 @@ fn later_turn(template: &Value, rpc: u64, thread: &str, turn: &str) -> Vec<Entry
 
 #[tokio::test]
 async fn session_allowance_ends_on_a_mode_round_trip() {
-    // v1 CodexAdapterV2.ts:1150-1158: any mode change ends session allowances.
     let (t, mut entries, thread, turn) = session_approval_prefix();
     let template = turn_start_template(&t);
     entries.extend([
@@ -1691,8 +1672,6 @@ async fn session_allowance_ends_on_a_mode_round_trip() {
     finish(h).await;
 }
 
-/// resume.json up to the resume answer, with the answer reporting the thread busy. Codex
-/// 0.167.0 sends an idle thread/status/changed before that answer (recorded order).
 fn busy_resume_prefix() -> (Vec<Entry>, String) {
     let t = load("codex-0.167.0/resume.json");
     let thread = recorded_thread(&t);
@@ -1729,7 +1708,6 @@ async fn refused_start(h: &EngineHandle, id: &str) {
 
 #[tokio::test]
 async fn a_failed_turn_list_after_a_busy_resume_keeps_every_retry_guarded() {
-    // v1 classify (CodexTurnStartGuard.ts:78-105): busy with no turn named fails closed.
     let (mut entries, thread) = busy_resume_prefix();
     entries.extend([
         turns_list(50, &thread),
@@ -1784,7 +1762,6 @@ async fn idle_stop_spares_a_resumed_turn_goat_does_not_own() {
 
 #[tokio::test]
 async fn a_late_session_answer_across_a_mode_round_trip_records_nothing() {
-    // v1 binds an answer to the approval set of its request (CodexAdapterV2.ts:1144-1170).
     let (t, mut entries, thread, turn) = session_approval_prefix();
     let template = turn_start_template(&t);
     entries.extend([
@@ -1835,8 +1812,6 @@ fn realtime(o: &mut CodexEngineOptions) {
 
 #[tokio::test]
 async fn a_stop_while_the_guard_checks_cancels_the_start_and_kills_nothing() {
-    // Nothing was sent, so the stop only cancels the start; no stop timer may end the process
-    // (a foreign turn may be running in it).
     let (mut entries, thread) = busy_resume_prefix();
     entries.push(turns_list(50, &thread));
     entries.push(emit_after(
@@ -1861,13 +1836,9 @@ async fn a_stop_while_the_guard_checks_cancels_the_start_and_kills_nothing() {
         }
     );
     stopped.unwrap();
-    assert!(
-        matches!(result, TurnStartResult::Declined { .. }),
-        "{result:?}"
-    );
+    assert_declined(&result);
     let quiet = tokio::time::timeout(Duration::from_millis(1500), h.events.recv()).await;
     assert!(quiet.is_err(), "no stop-timer exit: {quiet:?}");
-    // The listed foreign turn still guards the next start: it goes in as a steer.
     adopted_start(&mut h, "goat-input-2").await;
     finish(h).await;
 }
@@ -1915,7 +1886,6 @@ async fn a_stop_while_codex_declines_the_start_clears_the_stop_timer() {
 
 #[tokio::test]
 async fn a_turn_list_overtaken_by_an_idle_status_is_ignored() {
-    // v1 re-checks the thread after the list (CodexTurnStartGuard.ts:78-86).
     let t = load("codex-0.167.0/resume.json");
     let (mut entries, thread) = busy_resume_prefix();
     entries.extend([
@@ -1939,7 +1909,6 @@ async fn a_turn_list_overtaken_by_an_idle_status_is_ignored() {
     finish(h).await;
 }
 
-/// basic.json with its config/read answer and expected turn/start summary rewritten.
 fn basic_with_config(answer: Value, summary: &str) -> Transcript {
     let mut t = load("codex-0.167.0/basic.json");
     let mut read_id = None;
@@ -1965,8 +1934,6 @@ fn basic_with_config(answer: Value, summary: &str) -> Transcript {
     t
 }
 
-/// The fake exits with status 3 after printing on stderr the frame it expected (here
-/// thread/read, with `params`), when GOAT sends turn/start instead.
 async fn exit_with_stderr(
     scenario: &str,
     params: Value,
@@ -1996,7 +1963,6 @@ async fn exit_with_stderr(
     reason.clone()
 }
 
-/// A sink that keeps every diagnostic it is given.
 fn collecting() -> (
     goat2_engine_codex::engine::DiagnosticsSink,
     Arc<std::sync::Mutex<Vec<goat2_engine_codex::engine::CodexDiagnostic>>>,
@@ -2012,8 +1978,6 @@ fn collecting() -> (
     )
 }
 
-/// Owner decision: an unexpected exit has a fixed reason; Codex's stderr goes only to the
-/// host's diagnostics log, which the reason names.
 #[tokio::test]
 async fn an_unexpected_exit_keeps_codex_stderr_out_of_the_reason() {
     let (sink, seen) = collecting();
@@ -2035,17 +1999,13 @@ async fn an_unexpected_exit_keeps_codex_stderr_out_of_the_reason() {
         "{}",
         d.text
     );
-    // Without a diagnostics log the stderr is dropped and nothing is named.
     let reason = exit_with_stderr("exit-stderr-nosink", json!({}), None).await;
     assert_eq!(reason, "Codex exited unexpectedly (status 3)");
-    // Nor when the log could not keep it (final review P2: only a kept record is named).
     let refusing: goat2_engine_codex::engine::DiagnosticsSink = Arc::new(|_| false);
     let reason = exit_with_stderr("exit-stderr-unkept", json!({}), Some(refusing)).await;
     assert_eq!(reason, "Codex exited unexpectedly (status 3)");
 }
 
-/// API-key review r2 P1: a key Codex prints on stderr is in no reason, and is scrubbed from the
-/// diagnostic too.
 #[tokio::test]
 async fn an_exit_reason_never_carries_a_key_from_stderr() {
     let key = "sk-test-StderrSecret0123456789";
@@ -2064,9 +2024,6 @@ async fn an_exit_reason_never_carries_a_key_from_stderr() {
 
 #[tokio::test]
 async fn a_foreign_turn_seen_while_the_setting_is_read_takes_the_start_as_a_steer() {
-    // The guard admitted the start, but a turn GOAT does not own started before config/read
-    // answered: the start is judged again and goes into that turn as a steer (v1
-    // CodexTurnStartGuard.ts:113-116, 139-213); turn/start is never sent.
     let t = load("codex-0.167.0/basic.json");
     let thread = recorded_thread(&t);
     let mut entries = entries_until(&t, |e| method_of(e) == Some("config/read"));
@@ -2082,16 +2039,11 @@ async fn a_foreign_turn_seen_while_the_setting_is_read_takes_the_start_as_a_stee
     let t = synthetic("foreign-during-config", entries);
     let mut h = start(&t, RuntimeMode::ApprovalRequired, None, |_| {}).await;
     adopted_start(&mut h, "goat-input-1").await;
-    // Nothing more was sent: the fake had nothing left to expect.
     finish(h).await;
 }
 
 #[tokio::test]
 async fn an_idle_status_sent_just_before_the_list_answer_wins() {
-    // The idle notification and the list answer arrive back to back while the driver is still
-    // working through a backlog, so both are pending when it gets to them and its event loop
-    // may pick the list answer first (tokio::select! picks at random). The driver must apply
-    // the notification first every time; eight rounds make a missed ordering show up.
     let recorded = load("codex-0.167.0/resume.json");
     let from = recorded
         .entries
@@ -2102,7 +2054,6 @@ async fn an_idle_status_sent_just_before_the_list_answer_wins() {
         let (mut entries, thread) = busy_resume_prefix();
         entries.push(turns_list(50, &thread));
         for n in 0..3000 {
-            // Unknown methods are logged and skipped; they only keep the event loop busy.
             entries.push(emit(
                 json!({"method": "goat2/test/backlog", "params": {"n": n}}),
             ));
@@ -2130,7 +2081,6 @@ async fn an_idle_status_sent_just_before_the_list_answer_wins() {
 
 #[tokio::test]
 async fn an_elicitation_without_a_turn_waits_for_the_start_answer() {
-    // v1 awaits the registered turn (CodexAdapterV2.ts:5061-5066).
     let t = load("codex-0.167.0/basic.json");
     let thread = recorded_thread(&t);
     let at = t
@@ -2296,7 +2246,6 @@ fn image_attachment(id: &str) -> goat2_contracts::ChatAttachment {
 
 #[tokio::test]
 async fn an_image_that_cannot_be_found_declines_before_sending() {
-    // v1 CodexAdapterV2.ts:2639-2645: an unresolvable image is an error, never a silent drop.
     let t = load("codex-0.167.0/basic.json");
     let entries = entries_until(&t, |e| method_of(e) == Some("thread/started"));
     let h = start_syn("attachment-missing", entries).await;
@@ -2312,8 +2261,6 @@ async fn an_image_that_cannot_be_found_declines_before_sending() {
     );
     finish(h).await;
 }
-
-// ---- per-instance homes (v1 CodexHomeLayout) ----
 
 #[cfg(unix)]
 fn instance_target(
@@ -2340,7 +2287,6 @@ fn instance_root(name: &str) -> std::path::PathBuf {
     dir.canonicalize().unwrap()
 }
 
-/// A session for a second instance starts Codex in that instance's overlay home.
 #[cfg(unix)]
 #[tokio::test]
 async fn a_session_for_an_instance_starts_in_its_own_home() {
@@ -2377,15 +2323,12 @@ async fn a_session_for_an_instance_starts_in_its_own_home() {
     std::fs::remove_dir_all(&root).unwrap();
 }
 
-/// SB-10 zero-orphan teardown: a process the provider started (an MCP server, a tool helper) ends
-/// with the session, whether GOAT shuts the session down or drops it (a host or turn teardown).
 #[cfg(unix)]
 async fn grandchild_outlives_teardown(
     name: &str,
     teardown: impl AsyncFnOnce(EngineHandle),
 ) -> bool {
     fn alive(pid: i32) -> bool {
-        // A killed grandchild is reparented and may wait as a zombie for a reaper: not running.
         #[cfg(target_os = "linux")]
         if let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat"))
             && let Some(state) = stat
@@ -2395,7 +2338,6 @@ async fn grandchild_outlives_teardown(
         {
             return state != "Z" && state != "X";
         }
-        // SAFETY: signal 0 only checks that the process exists.
         unsafe { libc::kill(pid, 0) == 0 }
     }
     let root = instance_root(name);
@@ -2416,7 +2358,6 @@ async fn grandchild_outlives_teardown(
         .start(spec(RuntimeMode::ApprovalRequired, None))
         .await
         .expect("start");
-    // The child proves it started its grandchild before the teardown is judged (bounded, 10 s).
     let started = std::time::Instant::now();
     let grandchild: i32 = loop {
         if let Some(pid) = std::fs::read_to_string(&pid_file)
@@ -2429,19 +2370,16 @@ async fn grandchild_outlives_teardown(
             started.elapsed() < Duration::from_secs(10),
             "no grandchild pid"
         );
-        // discipline-allow: test-fixed-sleep poll tick of a bounded (10 s) wait for the child's pid file
         tokio::time::sleep(Duration::from_millis(20)).await;
     };
     assert!(alive(grandchild), "the grandchild runs before the teardown");
     teardown(h).await;
     let gone_by = std::time::Instant::now() + Duration::from_secs(10);
     while alive(grandchild) && std::time::Instant::now() < gone_by {
-        // discipline-allow: test-fixed-sleep poll tick of a bounded (10 s) wait for the grandchild to end
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     let survived = alive(grandchild);
     if survived {
-        // SAFETY: ends the test's own leftover sleep so a failure leaves nothing running.
         unsafe { libc::kill(grandchild, libc::SIGKILL) };
     }
     std::fs::remove_dir_all(&root).unwrap();
@@ -2474,7 +2412,6 @@ async fn a_dropped_session_leaves_no_provider_grandchild_running() {
     );
 }
 
-/// v1: a home that cannot be laid out stops the start; the error names no path.
 #[cfg(unix)]
 #[tokio::test]
 async fn a_session_whose_home_cannot_be_laid_out_does_not_start() {
@@ -2498,8 +2435,6 @@ async fn a_session_whose_home_cannot_be_laid_out_does_not_start() {
     std::fs::remove_dir_all(&root).unwrap();
 }
 
-/// Review r1 and the owner's stderr decision: a failed start has a fixed reason; Codex's stderr
-/// (naming the private home) goes only to the diagnostics log, with the home redacted.
 #[cfg(unix)]
 #[tokio::test]
 async fn a_failed_instance_start_keeps_stderr_out_and_redacts_its_home() {
@@ -2548,15 +2483,12 @@ async fn a_failed_instance_start_keeps_stderr_out_and_redacts_its_home() {
     std::fs::remove_dir_all(&root).unwrap();
 }
 
-/// Review r2: every event reaching the host has the private home replaced: the approval's
-/// summary and waiting item, the completed command item and the rest, as Codex names it.
 #[cfg(unix)]
 #[tokio::test]
 async fn an_instance_session_redacts_its_home_from_every_event() {
     let root = instance_root("events");
     let instance = root.join("instance");
     let named = format!("touch {}/approved.txt", instance.display());
-    // The recorded approval session, with Codex naming the private home in what it sends.
     let mut t = load("codex-0.167.0/approval.json");
     for entry in &mut t.entries {
         if let Entry::EmitInbound { frame, .. } = entry {
@@ -2611,8 +2543,6 @@ async fn an_instance_session_redacts_its_home_from_every_event() {
     std::fs::remove_dir_all(&root).unwrap();
 }
 
-/// API-key review r2 P1: Codex text that quotes a key never leaves in a failed-turn reason, even
-/// without an unauthorized code (codexErrorInfo absent or null).
 #[tokio::test]
 async fn a_failed_turn_reason_never_carries_a_quoted_key() {
     let key = "sk-proj-EchoedSecret0123456789";
@@ -2652,10 +2582,8 @@ async fn a_failed_turn_reason_never_carries_a_quoted_key() {
     finish(h).await;
 }
 
-/// A bare Azure-style key (32 hex characters), which has no `sk-` prefix (API-key review r3).
 const HEX_KEY: &str = "0123456789abcdef0123456789abcdef";
 
-/// API-key review r3 P1: a key in Codex's RPC error text never leaves in a steer reason.
 #[tokio::test]
 async fn a_declined_steer_reason_never_carries_a_key() {
     let t = load("codex-0.167.0/steer.json");
@@ -2709,8 +2637,6 @@ async fn a_declined_steer_reason_never_carries_a_key() {
     finish(h).await;
 }
 
-// ---- TurnStarted (engine API: once per GOAT-started turn, before its content) ----
-
 fn turn_started_events(events: &[EngineEvent]) -> Vec<(String, String)> {
     events
         .iter()
@@ -2746,8 +2672,6 @@ fn turn_started_index(events: &[EngineEvent]) -> usize {
         .expect("a TurnStarted")
 }
 
-/// The recorded turn: Codex answers turn/start inProgress, then sends turn/started; the driver
-/// sends one TurnStarted with the host's run id, before the turn's first content.
 #[tokio::test]
 async fn turn_started_comes_once_with_the_run_before_any_content() {
     let t = load("codex-0.167.0/basic.json");
@@ -2770,15 +2694,10 @@ async fn turn_started_comes_once_with_the_run_before_any_content() {
     finish(h).await;
 }
 
-/// turn/started (and the turn's content) arriving before Codex answers turn/start, with an
-/// answer that does not say inProgress: the driver cannot know the turn is GOAT's until the
-/// answer, so TurnStarted comes when the answer arrives, still once and before the content.
 #[tokio::test]
 async fn turn_started_before_the_start_answer_waits_for_the_answer() {
     let t = load("codex-0.167.0/basic.json");
     let mut entries: Vec<Entry> = t.entries.clone();
-    // 9: the turn/start answer; 10: thread active; 11: turn/started. Answer after them, not
-    // inProgress.
     let Entry::EmitInbound {
         frame: mut answer, ..
     } = entries.remove(9)
@@ -2806,12 +2725,6 @@ async fn turn_started_before_the_start_answer_waits_for_the_answer() {
     finish(h).await;
 }
 
-/// Stop then start, through the start guard (lane E's race): run-1's turn/start times out
-/// (Unknown) and its late turn is interrupted, but it keeps running and sends content. Run-2's
-/// start then waits in the guard for that stopped turn (interrupting it again) and is sent only
-/// once it has ended. The stopped turn never gets a TurnStarted (run-1's answer was Unknown);
-/// run-2's names its own turn and comes after the old turn ended, so nothing the old turn did
-/// can count for run-2. v1 resolves only the started turn's own context (CodexAdapterV2.ts:4012-4030).
 #[tokio::test]
 async fn stop_then_start_names_each_run_only_for_its_own_turn() {
     let t = load("codex-0.167.0/basic.json");
@@ -2836,11 +2749,9 @@ async fn stop_then_start_names_each_run_only_for_its_own_turn() {
     });
     entries.push(expect(json!({"id": 6, "method": "turn/interrupt", "params": {"threadId": thread, "turnId": "late-turn"}})));
     entries.push(emit(json!({"id": 6, "result": {}})));
-    // The stopped turn keeps running and sends content.
     entries.push(emit(json!({"method": "thread/status/changed", "params": {"threadId": thread, "status": {"type": "active", "activeFlags": []}}})));
     entries.push(emit(json!({"method": "turn/started", "params": {"threadId": thread, "turn": late("inProgress")}})));
     entries.push(emit(json!({"method": "item/agentMessage/delta", "params": {"threadId": thread, "turnId": "late-turn", "itemId": "old-msg", "delta": "still here"}})));
-    // Run-2's guard stops it again, then waits for it to end.
     entries.push(expect(json!({"id": 7, "method": "turn/interrupt", "params": {"threadId": thread, "turnId": "late-turn"}})));
     entries.push(emit(json!({"id": 7, "result": {}})));
     entries.push(thread_idle(&thread));
@@ -2869,7 +2780,6 @@ async fn stop_then_start_names_each_run_only_for_its_own_turn() {
         matches!(first, TurnStartResult::Unknown { .. }),
         "{first:?}"
     );
-    // Let the late turn start running before the next start.
     tokio::time::sleep(Duration::from_millis(1000)).await;
     let second = h
         .session
@@ -2888,9 +2798,6 @@ async fn stop_then_start_names_each_run_only_for_its_own_turn() {
     finish(h).await;
 }
 
-/// Review r1 P1: GOAT stops a start while turn/start is unanswered. The turn is stopping from
-/// the moment Codex names it, so no TurnStarted comes: neither when the answer says inProgress
-/// (answer first), nor when turn/started arrives first and is held until the answer.
 async fn stopped_pending_start(name: &str, started_first: bool) {
     let t = load("codex-0.167.0/basic.json");
     let thread = recorded_thread(&t);
@@ -2947,9 +2854,6 @@ async fn a_start_stopped_before_its_answer_is_never_announced() {
     stopped_pending_start("stopped-pending-started-first", true).await;
 }
 
-/// Review r1 P1: a request the driver answers itself (full-access command approval) for a turn
-/// whose start answer did not say inProgress, with no turn/started yet, still comes after the
-/// turn's TurnStarted.
 #[tokio::test]
 async fn a_request_answered_by_the_driver_is_preceded_by_turn_started() {
     let t = load("codex-0.167.0/approval.json");
@@ -2958,7 +2862,6 @@ async fn a_request_answered_by_the_driver_is_preceded_by_turn_started() {
     let mut entries: Vec<Entry> = Vec::new();
     for (i, e) in t.entries.iter().enumerate() {
         match i {
-            // The answer does not say inProgress; no turn/started or item before the request.
             9 => {
                 let Entry::EmitInbound { frame, .. } = e else {
                     panic!("entry 9 is the turn/start answer")
@@ -3002,9 +2905,6 @@ async fn a_request_answered_by_the_driver_is_preceded_by_turn_started() {
     finish(h).await;
 }
 
-/// A goat_call's kept target and the compact output metadata reach the log only after the live
-/// output rule: the session's GOAT MCP token never shows in either; a target it touched is dropped
-/// (pen-cc-03 review of 11fdd7c).
 #[tokio::test]
 async fn a_tool_calls_kept_target_and_metadata_never_show_the_session_token() {
     let (mut entries, thread, turn) = basic_prefix("turn/started");
@@ -3046,7 +2946,6 @@ async fn a_tool_calls_kept_target_and_metadata_never_show_the_session_token() {
     finish(h).await;
 }
 
-/// Codex `thread/tokenUsage/updated` notifications for the owned turn emit `EngineEvent::TokenUsage`.
 #[tokio::test]
 async fn token_usage_updated_notification_emits_engine_token_usage() {
     let t = load("codex-0.167.0/basic.json");
@@ -3091,8 +2990,6 @@ async fn token_usage_updated_notification_emits_engine_token_usage() {
     finish(h).await;
 }
 
-// ---- native subagents (src/subagents.rs) ----
-
 fn spawn_call(id: &str, status: &str, thread: &str, receivers: &[&str], states: Value) -> Value {
     json!({"type": "collabAgentToolCall", "id": id, "tool": "spawnAgent", "status": status,
         "senderThreadId": thread, "receiverThreadIds": receivers, "prompt": "Count the files",
@@ -3120,7 +3017,6 @@ fn child_active(thread: &str) -> Entry {
     )
 }
 
-/// (live, turn, item) for every subagent item event, in order.
 fn subagent_items(events: &[EngineEvent]) -> Vec<(bool, String, goat2_contracts::TurnItem)> {
     events
         .iter()
@@ -3435,7 +3331,6 @@ async fn stopping_a_turn_stops_its_subagents_and_their_late_turns() {
     finish(h).await;
 }
 
-/// Owner data rule 2026-12-01: finished command/tool carries output with session token redacted.
 #[tokio::test]
 async fn a_finished_command_and_tool_carry_their_output_without_the_session_token() {
     let (mut entries, thread, turn) = basic_prefix("turn/started");
@@ -3470,8 +3365,6 @@ async fn a_finished_command_and_tool_carry_their_output_without_the_session_toke
     finish(h).await;
 }
 
-/// v1 approvalOwnerCodexTurn: native subagent approval routes to parent turn, uses its own thread's
-/// session allowance, and becomes a session-level request when no GOAT turn runs.
 #[tokio::test]
 async fn a_subagents_approval_reaches_the_person_in_the_running_turn_or_the_session() {
     let (mut entries, thread, turn) = basic_prefix("turn/started");
@@ -3545,8 +3438,6 @@ async fn a_subagents_approval_reaches_the_person_in_the_running_turn_or_the_sess
         matches!(end.last(), Some(EngineEvent::Exited { reason }) if reason == "shut down by GOAT")
     );
 }
-
-// ---- turns GOAT did not start: adoption and goal continuation (goat2_codex_orphan_turn) ----
 
 fn foreign_started(thread: &str, turn: &str) -> Vec<Entry> {
     vec![
@@ -3708,7 +3599,6 @@ async fn goal_stop_after_preparing_paused_goal_has_unknown_outcome() {
     finish(h).await;
 }
 
-/// What Codex was asked for one message: the goal it was told to keep, and the prompt's text.
 async fn goal_and_prompt(inputs: Vec<EngineInput>, goal: Option<&str>, prompt: &str) {
     let (mut entries, thread, _) = basic_prefix("thread/started");
     let shift = if let Some(objective) = goal {
@@ -3737,8 +3627,6 @@ async fn goal_and_prompt(inputs: Vec<EngineInput>, goal: Option<&str>, prompt: &
     finish(h).await;
 }
 
-/// The host adds blocks after a message (a quote, window records). They reach the model with the
-/// prompt, and the goal is only what the person typed.
 #[tokio::test]
 async fn a_goal_is_only_the_words_its_author_typed() {
     let mut inputs = input("goat-input-1", "/goal ship it");
@@ -3836,10 +3724,7 @@ async fn stopping_during_goal_read_cancels_without_a_mutation() {
     ]);
     let mut h = start_syn("stop-goal-read", entries).await;
     let result = interrupt_on_marker(&mut h, "first", "/goal objective").await;
-    assert!(
-        matches!(result, TurnStartResult::Declined { .. }),
-        "{result:?}"
-    );
+    assert_declined(&result);
     accepted(start_msg(&h, "second", "/goal").await);
     until(&mut h, is_finished).await;
     finish(h).await;
@@ -4120,7 +4005,6 @@ fn turn_interrupt(id: u64, thread: &str, turn: &str) -> Vec<Entry> {
     .into()
 }
 
-/// turn/steer a start sends into a running turn it adopts (input text "hi").
 fn adopting_steer(rpc: u64, thread: &str, turn: &str, input_id: &str) -> Entry {
     expect(json!({"id": rpc, "method": "turn/steer", "params": {
         "threadId": thread, "expectedTurnId": turn, "clientUserMessageId": input_id,
@@ -4131,9 +4015,6 @@ fn steer_taken(rpc: u64, turn: &str) -> Entry {
     emit(json!({"id": rpc, "result": {"turnId": turn}}))
 }
 
-/// A frame that reaches the host as its own event (ProviderUsage), so a test knows Codex's
-/// earlier frames were handled (frames are handled in order) without sleeping. While a start is
-/// unanswered its turn's frames wait for the answer and the marker, which names no turn, does not.
 fn marker(percent: u32) -> Entry {
     emit(
         json!({"method": "account/rateLimits/updated", "params": {"rateLimits": {
@@ -4150,7 +4031,6 @@ async fn until_marker(h: &mut EngineHandle) -> Vec<EngineEvent> {
     until(h, is_marker).await
 }
 
-/// A start the driver sends into the running foreign turn and that adopts it.
 async fn adopted_start(h: &mut EngineHandle, id: &str) {
     let result = tokio::time::timeout(
         Duration::from_secs(10),
@@ -4181,6 +4061,16 @@ fn turn_ids(events: &[EngineEvent]) -> Vec<(String, String)> {
             _ => None,
         })
         .collect()
+}
+
+fn foreign_adoption_prefix() -> (Vec<Entry>, String) {
+    let (mut entries, thread, _) = basic_prefix("thread/started");
+    entries.extend(foreign_started(&thread, "foreign-turn"));
+    entries.extend([
+        marker(1),
+        adopting_steer(3, &thread, "foreign-turn", "goat-input-1"),
+    ]);
+    (entries, thread)
 }
 
 #[tokio::test]
@@ -4217,13 +4107,8 @@ async fn start_onto_an_unowned_turn_steers_into_it_and_adopts_it() {
 
 #[tokio::test]
 async fn an_adopted_turn_stops_through_the_normal_interrupt() {
-    let (mut entries, thread, _) = basic_prefix("thread/started");
-    entries.extend(foreign_started(&thread, "foreign-turn"));
-    entries.extend([
-        marker(1),
-        adopting_steer(3, &thread, "foreign-turn", "goat-input-1"),
-        steer_taken(3, "foreign-turn"),
-    ]);
+    let (mut entries, thread) = foreign_adoption_prefix();
+    entries.push(steer_taken(3, "foreign-turn"));
     entries.extend(turn_interrupt(4, &thread, "foreign-turn"));
     entries.extend([
         thread_idle(&thread),
@@ -4282,10 +4167,7 @@ async fn a_stop_while_a_start_waits_behind_a_refused_steer_interrupts_that_turn(
     let mut h = start_syn("unowned-refused-stopped", entries).await;
     until_marker(&mut h).await;
     let result = interrupt_on_marker(&mut h, "goat-input-1", "hi").await;
-    assert!(
-        matches!(result, TurnStartResult::Declined { .. }),
-        "{result:?}"
-    );
+    assert_declined(&result);
     until_marker(&mut h).await;
     finish(h).await;
 }
@@ -4327,7 +4209,6 @@ async fn a_turn_that_ends_while_the_adopting_steer_is_out_still_ends_the_run() {
     finish(h).await;
 }
 
-/// The recorded basic turn, up to its turn/started, with the goal set active first.
 fn goal_turn_prefix() -> (Vec<Entry>, String, String) {
     let (mut entries, thread, turn) = basic_prefix("turn/started");
     entries.push(goal_updated(&thread, "active"));
@@ -4433,8 +4314,6 @@ async fn a_goal_turn_codex_starts_after_a_resume_is_paused_and_stopped_and_the_n
     until(&mut h, |e| matches!(e, EngineEvent::TurnStarted { .. })).await;
     finish(h).await;
 }
-
-// ---- review round 1 (goat2_codex_orphan_turn): stale listed turns and late children ----
 
 fn basic_turn_start_template(thread: &str) -> Value {
     let mut template = turn_start_template(&load("codex-0.167.0/basic.json"));
@@ -4575,8 +4454,6 @@ async fn subagents_of_a_goal_continuation_turn_report_under_the_run_even_after_i
     finish(h).await;
 }
 
-// ---- review round 2 (goat2_codex_orphan_turn) ----
-
 fn assert_hold_cleared(
     holds: &[(
         goat2_contracts::RunId,
@@ -4632,10 +4509,7 @@ async fn a_start_waiting_on_a_turn_codex_cannot_report_is_declined_after_three_f
     let result = tokio::time::timeout(Duration::from_secs(10), start_msg(&h, "goat-input-1", "hi"))
         .await
         .expect("the start settles instead of waiting forever");
-    assert!(
-        matches!(result, TurnStartResult::Declined { .. }),
-        "{result:?}"
-    );
+    assert_declined(&result);
     let mut holds = Vec::new();
     for _ in 0..2 {
         let EngineEvent::StartHoldChanged { run_id, hold } = next(&mut h).await else {
@@ -4676,10 +4550,7 @@ async fn a_stop_while_the_adopting_steer_is_out_interrupts_the_turn_codex_names(
     )
     .await;
     let result = interrupt_on_marker(&mut h, "goat-input-1", "hi").await;
-    assert!(
-        matches!(result, TurnStartResult::Declined { .. }),
-        "{result:?}"
-    );
+    assert_declined(&result);
     until_marker(&mut h).await;
     finish(h).await;
 }
@@ -4782,10 +4653,7 @@ async fn start_hold_changed_emits_unowned_turn_and_clears_on_start_and_interrupt
             }
         }
     );
-    assert!(
-        matches!(result, TurnStartResult::Declined { .. }),
-        "{result:?}"
-    );
+    assert_declined(&result);
     assert_hold_cleared(
         &seen_holds,
         "run-1",
@@ -4930,9 +4798,6 @@ async fn stop_held_turn_interrupts_only_named_unowned_turn_and_starts_held_messa
     finish(h).await;
 }
 
-// ---- P0-01.8: the memory send gate at the real turn/start (and adopting turn/steer) write ----
-
-/// A scratch folder under ~/.cache/goat2/scratch (AGENTS.md), removed when dropped.
 struct GateScratch(std::path::PathBuf);
 
 impl GateScratch {
@@ -4961,9 +4826,6 @@ impl Drop for GateScratch {
     }
 }
 
-/// What happened around a gate, in order: "acquired", "refused", "dropped" (the permit), "wrote
-/// <method>" (the transport handed a turn/start or turn/steer to the tap), and the test's own
-/// marks.
 type GateLog = Arc<std::sync::Mutex<Vec<String>>>;
 
 fn gate_log() -> GateLog {
@@ -4986,7 +4848,6 @@ impl Drop for DropMark {
     }
 }
 
-/// A gate with a fixed answer whose permit records its drop.
 struct RecordingGate {
     allow: bool,
     log: GateLog,
@@ -5014,8 +4875,6 @@ fn recording_gate(allow: bool, log: &GateLog) -> Option<Arc<dyn goat2_engine_api
     }))
 }
 
-/// The host's fence in small (goat2-host-memory send_fence): a gated write holds it shared and
-/// is refused once memory is off; a memory pause holds it exclusively, bounded.
 struct FenceGate {
     memory_on: Arc<tokio::sync::RwLock<bool>>,
     log: GateLog,
@@ -5042,7 +4901,6 @@ impl goat2_engine_api::SendGate for FenceGate {
     }
 }
 
-/// Records turn/start and turn/steer as the transport hands them to its tap.
 fn tap_turn_writes(o: &mut CodexEngineOptions, log: &GateLog) {
     let log = log.clone();
     o.tap = Some(Arc::new(move |direction, frame| {
@@ -5055,7 +4913,6 @@ fn tap_turn_writes(o: &mut CodexEngineOptions, log: &GateLog) {
     }));
 }
 
-/// The fake child appends every line it reads from its stdin to the log file.
 fn log_child_stdin(o: &mut CodexEngineOptions, log: &std::path::Path) {
     o.env_set.push((
         "GOAT2_FAKE_CODEX_STDIN_LOG".into(),
@@ -5063,7 +4920,6 @@ fn log_child_stdin(o: &mut CodexEngineOptions, log: &std::path::Path) {
     ));
 }
 
-/// The lines the fake child read from its stdin, in order, with their methods.
 fn child_read(log: &std::path::Path) -> Vec<(String, Value)> {
     let text = std::fs::read_to_string(log).unwrap_or_default();
     text.lines()
@@ -5084,7 +4940,6 @@ fn child_read_methods(log: &std::path::Path, wanted: &str) -> Vec<Value> {
         .collect()
 }
 
-/// Bounded poll (10 s) until ready() holds; fails naming what it waited for.
 async fn wait_until(what: &str, ready: impl Fn() -> bool) {
     let limit = tokio::time::Instant::now() + Duration::from_secs(10);
     while !ready() {
@@ -5102,7 +4957,18 @@ fn refused() -> TurnStartResult {
     }
 }
 
-/// The recorded config/read and its answer, renumbered to rpc id.
+fn assert_declined(result: &TurnStartResult) {
+    assert!(
+        matches!(result, TurnStartResult::Declined { .. }),
+        "{result:?}"
+    );
+}
+
+#[rustfmt::skip]
+async fn gated_start(handle: &EngineHandle, input_id: &str, text: &str, settings: &TurnSettings, allow: bool, log: &GateLog) -> TurnStartResult {
+    tokio::time::timeout(Duration::from_secs(10), handle.session.start_turn_gated(input(input_id, text), settings, recording_gate(allow, log))).await.expect("the gated start settles")
+}
+
 fn extra_config_read(recording: &Transcript, rpc: u64) -> (usize, Vec<Entry>) {
     let read = recording
         .entries
@@ -5120,8 +4986,6 @@ fn extra_config_read(recording: &Transcript, rpc: u64) -> (usize, Vec<Entry>) {
 
 #[tokio::test]
 async fn a_refused_gate_writes_no_turn_start_and_a_later_turn_still_runs() {
-    // basic.json with one more config/read before the recorded one: the refused start reads the
-    // setting, then the later start reads it again before its turn/start.
     let recording = load("codex-0.167.0/basic.json");
     let (read, extra) = extra_config_read(&recording, 900);
     let mut entries = recording.entries.clone();
@@ -5140,33 +5004,28 @@ async fn a_refused_gate_writes_no_turn_start_and_a_later_turn_still_runs() {
     )
     .await;
     let settings = settings(RuntimeMode::ApprovalRequired);
-    let result = tokio::time::timeout(
-        Duration::from_secs(10),
-        h.session.start_turn_gated(
-            input("goat-input-1", "Reply with exactly: GOAT2-OK"),
-            &settings,
-            recording_gate(false, &log),
-        ),
+    let result = gated_start(
+        &h,
+        "goat-input-1",
+        "Reply with exactly: GOAT2-OK",
+        &settings,
+        false,
+        &log,
     )
-    .await
-    .expect("the refused start settles");
+    .await;
     assert_eq!(result, refused());
     assert_eq!(logged(&log), ["acquired", "refused"]);
-    // The same input again (the host requeues it), allowed this time: it runs normally.
-    let result = tokio::time::timeout(
-        Duration::from_secs(10),
-        h.session.start_turn_gated(
-            input("goat-input-1", "Reply with exactly: GOAT2-OK"),
-            &settings,
-            recording_gate(true, &log),
-        ),
+    let result = gated_start(
+        &h,
+        "goat-input-1",
+        "Reply with exactly: GOAT2-OK",
+        &settings,
+        true,
+        &log,
     )
-    .await
-    .expect("the allowed start settles");
+    .await;
     accepted(result);
     until(&mut h, is_finished).await;
-    // What the child really read: the session's route read, two setting reads, then one
-    // turn/start.
     let read: Vec<String> = child_read(&stdin_log)
         .into_iter()
         .map(|(method, _)| method)
@@ -5222,14 +5081,11 @@ async fn an_allowed_gate_holds_its_permit_across_the_write_and_drops_it_before_t
         &settings,
         recording_gate(true, &log),
     ));
-    // The child received turn/start; it answers only once the release marker exists.
     tokio::select! {
         result = &mut turn => panic!("answered before the child got turn/start: {result:?}"),
         _ = wait_until("the child reads turn/start", || ready.exists()) => {}
     }
     assert_eq!(child_read_methods(&stdin_log, "turn/start").len(), 1);
-    // The permit is gone while the answer is still held back: it covered the write and its
-    // flush, never the wait for the reply.
     tokio::select! {
         result = &mut turn => panic!("answered before release: {result:?}"),
         _ = wait_until("the permit drops before the answer", || logged(&log).iter().any(|e| e == "dropped")) => {}
@@ -5248,8 +5104,6 @@ async fn an_allowed_gate_holds_its_permit_across_the_write_and_drops_it_before_t
 
 #[tokio::test]
 async fn a_refused_gate_keeps_the_adopting_steer_unwritten() {
-    // As a_foreign_turn_seen_while_the_setting_is_read_takes_the_start_as_a_steer, with the first
-    // start refused at the steer's write and the second allowed.
     let scratch = GateScratch::new("adopting");
     let stdin_log = scratch.path("stdin.jsonl");
     let t = load("codex-0.167.0/basic.json");
@@ -5276,28 +5130,10 @@ async fn a_refused_gate_keeps_the_adopting_steer_unwritten() {
     )
     .await;
     let settings = settings(RuntimeMode::ApprovalRequired);
-    let result = tokio::time::timeout(
-        Duration::from_secs(10),
-        h.session.start_turn_gated(
-            input("goat-input-1", "hi"),
-            &settings,
-            recording_gate(false, &log),
-        ),
-    )
-    .await
-    .expect("the refused start settles");
+    let result = gated_start(&h, "goat-input-1", "hi", &settings, false, &log).await;
     assert_eq!(result, refused());
     assert_eq!(logged(&log), ["acquired", "refused"]);
-    let result = tokio::time::timeout(
-        Duration::from_secs(10),
-        h.session.start_turn_gated(
-            input("goat-input-1", "hi"),
-            &settings,
-            recording_gate(true, &log),
-        ),
-    )
-    .await
-    .expect("the allowed start settles");
+    let result = gated_start(&h, "goat-input-1", "hi", &settings, true, &log).await;
     assert_eq!(accepted(result), "foreign-turn");
     let events = until(&mut h, |e| matches!(e, EngineEvent::TurnStarted { .. })).await;
     assert!(
@@ -5325,8 +5161,6 @@ async fn a_memory_pause_waits_for_a_slow_gated_write_then_refuses_the_next_turn(
     let stdin_log = scratch.path("stdin.jsonl");
     let holding = scratch.path("holding");
     let release = scratch.path("release");
-    // A turn/start far larger than a pipe's buffer: while the child does not read, its write
-    // blocks with the permit held.
     let big = "x".repeat(1 << 20);
     let mut t = load("codex-0.167.0/basic.json");
     for entry in &mut t.entries {
@@ -5338,7 +5172,6 @@ async fn a_memory_pause_waits_for_a_slow_gated_write_then_refuses_the_next_turn(
             wildcards.push("/params/input".into());
         }
     }
-    // The next start reads the setting, then is refused at its turn/start.
     let (_, again) = extra_config_read(&t, 901);
     t.entries.extend(again);
     let log = gate_log();
@@ -5370,13 +5203,10 @@ async fn a_memory_pause_waits_for_a_slow_gated_write_then_refuses_the_next_turn(
         &settings,
         Some(Arc::clone(&gate)),
     ));
-    // The child stopped reading before turn/start, and the writer holds the permit.
     tokio::select! {
         result = &mut turn => panic!("answered while the child does not read: {result:?}"),
         _ = wait_until("the child holds and the writer has its permit", || holding.exists() && logged(&log).iter().any(|e| e == "acquired")) => {}
     }
-    // Memory off (the exclusive side, bounded like SEND_FENCE_PAUSE_BOUND) while the write is
-    // stuck in the pipe.
     let pause_log = log.clone();
     let pause_fence = Arc::clone(&memory_on);
     let pause = tokio::spawn(async move {
@@ -5400,7 +5230,6 @@ async fn a_memory_pause_waits_for_a_slow_gated_write_then_refuses_the_next_turn(
     paused.expect("the pause ends in time").unwrap();
     accepted(result.expect("the admitted turn is answered"));
     drop(turn);
-    // The write admitted before the pause finished first; the pause waited for its permit.
     assert_eq!(
         logged(&log),
         [
@@ -5420,7 +5249,6 @@ async fn a_memory_pause_waits_for_a_slow_gated_write_then_refuses_the_next_turn(
             .map(str::len),
         Some(big.len())
     );
-    // Memory is off now: the next turn's write is refused and no turn/start reaches the child.
     let result = tokio::time::timeout(
         Duration::from_secs(10),
         h.session
@@ -5430,7 +5258,6 @@ async fn a_memory_pause_waits_for_a_slow_gated_write_then_refuses_the_next_turn(
     .expect("the refused start settles");
     assert_eq!(result, refused());
     assert_eq!(child_read_methods(&stdin_log, "turn/start").len(), 1);
-    // The session's route read and one setting read per start.
     assert_eq!(child_read_methods(&stdin_log, "config/read").len(), 3);
     finish(h).await;
 }
@@ -5595,11 +5422,8 @@ async fn direct_goal_control_resume_activates_without_turn_start_and_adopts_code
 
 #[tokio::test]
 async fn stopping_active_goal_turn_bounds_pause_to_500ms_then_sends_turn_interrupt() {
-    // ChatGPT.app parity: when thread/goal/set paused stalls, interrupt proceeds after ~500 ms
-    // instead of waiting 10 s.
     let (mut entries, thread, turn) = goal_turn_prefix();
     entries.push(marker(1));
-    // Expect thread/goal/set paused with origin:"user", but intentionally do NOT reply to id 5!
     entries.push(expect(
         json!({"id": 5, "method": "thread/goal/set", "params": {"threadId": thread, "origin": "user", "status": "paused"}}),
     ));

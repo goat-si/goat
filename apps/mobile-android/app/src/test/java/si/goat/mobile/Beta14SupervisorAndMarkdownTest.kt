@@ -40,6 +40,7 @@ import si.goat.mobile.features.threads.detail.ThreadMarkdownBlockCache
 import si.goat.mobile.features.threads.detail.buildInlineMarkdownPresentation
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
+import si.goat.mobile.testsupport.InMemorySecretStore
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)

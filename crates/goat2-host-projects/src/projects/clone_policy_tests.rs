@@ -416,12 +416,7 @@ async fn toctou_parent_swapped_for_symlink_outside_root_is_refused_without_write
     std::fs::create_dir_all(&outside).unwrap();
     std::fs::create_dir_all(&data).unwrap();
 
-    let fake_git = tmp.0.join("fake-git");
-    std::fs::write(
-        &fake_git,
-        format!("#!/bin/sh\ntouch '{}'\nexit 0\n", git_ran.display()),
-    )
-    .unwrap();
+    let fake_git = tmp.marker_git(&git_ran);
     std::fs::set_permissions(&fake_git, std::fs::Permissions::from_mode(0o755)).unwrap();
 
     let projects = Arc::new(Projects::open(ProjectsOptions::for_data_dir(&data)).unwrap());
@@ -498,6 +493,24 @@ async fn toctou_parent_swapped_for_symlink_outside_root_is_refused_without_write
 
 #[cfg(unix)]
 impl Scratch {
+    fn marker_git(&self, git_ran: &Path) -> PathBuf {
+        let fake_git = self.0.join("fake-git");
+        std::fs::write(
+            &fake_git,
+            format!("#!/bin/sh\ntouch '{}'\nexit 0\n", git_ran.display()),
+        )
+        .unwrap();
+        fake_git
+    }
+
+    fn setup_swap(&self, shared_x: &Path, victim_repo: &Path) {
+        std::fs::create_dir_all(shared_x).unwrap();
+        std::fs::create_dir_all(victim_repo.join(".git")).unwrap();
+        std::fs::write(victim_repo.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        std::fs::write(victim_repo.join("important.txt"), "do not delete\n").unwrap();
+        std::fs::create_dir_all(self.0.join("data/projects")).unwrap();
+    }
+
     fn policy(&self) -> ClonePathPolicy {
         let data = self.0.join("data");
         let named = data.join("projects");
@@ -583,12 +596,7 @@ async fn toctou_final_component_swapped_for_symlink_is_refused_without_writes() 
     std::fs::create_dir_all(&outside_target).unwrap();
     std::fs::create_dir_all(&named).unwrap();
 
-    let fake_git = tmp.0.join("fake-git");
-    std::fs::write(
-        &fake_git,
-        format!("#!/bin/sh\ntouch '{}'\nexit 0\n", git_ran.display()),
-    )
-    .unwrap();
+    let fake_git = tmp.marker_git(&git_ran);
     std::fs::set_permissions(&fake_git, std::fs::Permissions::from_mode(0o755)).unwrap();
 
     let dest = root.join("repo");
@@ -654,13 +662,7 @@ async fn toctou_after_staging_mkdir_parent_swapped_to_victim_git_repo_leaves_vic
     let shared_x_old = root.join("shared/x_old");
     let victim_parent = root.join("code");
     let victim_repo = victim_parent.join("foo");
-    let data = tmp.0.join("data");
-    let named = data.join("projects");
-    std::fs::create_dir_all(&shared_x).unwrap();
-    std::fs::create_dir_all(victim_repo.join(".git")).unwrap();
-    std::fs::write(victim_repo.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
-    std::fs::write(victim_repo.join("important.txt"), "do not delete\n").unwrap();
-    std::fs::create_dir_all(&named).unwrap();
+    tmp.setup_swap(&shared_x, &victim_repo);
 
     let fake_git = tmp.0.join("fake-git");
     std::fs::write(&fake_git, "#!/bin/sh\nexit 0\n").unwrap();
@@ -723,13 +725,7 @@ async fn toctou_before_cleanup_parent_swapped_to_victim_git_repo_deletes_only_pi
     let shared_x_old = root.join("shared/x_old");
     let victim_parent = root.join("code");
     let victim_repo = victim_parent.join("foo");
-    let data = tmp.0.join("data");
-    let named = data.join("projects");
-    std::fs::create_dir_all(&shared_x).unwrap();
-    std::fs::create_dir_all(victim_repo.join(".git")).unwrap();
-    std::fs::write(victim_repo.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
-    std::fs::write(victim_repo.join("important.txt"), "do not delete\n").unwrap();
-    std::fs::create_dir_all(&named).unwrap();
+    tmp.setup_swap(&shared_x, &victim_repo);
 
     let fake_git = tmp.0.join("fake-git");
     std::fs::write(

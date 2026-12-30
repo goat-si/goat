@@ -5,6 +5,12 @@
 //! - runOnSettle project scripts on manual and automatic thread settlement
 //! - runAsCheck project scripts on run completion (v1 ObservedCheckService)
 
+#[path = "support/settings_ws.rs"]
+pub mod settings_ws;
+
+#[path = "support/thread_created.rs"]
+mod thread_created;
+
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
 use goat2_host_mcp_dispatch::HostMcp as _;
 use goat2_host_testkit as _;
@@ -15,18 +21,16 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use futures_util::{SinkExt, StreamExt};
-use goat2_contracts::{
-    FollowUpMode, ProjectId, ProjectListInput, ProjectReadInput, RunId, ThreadCreated, ThreadId,
-    ThreadKind,
-};
+use futures_util::SinkExt;
 #[cfg(unix)]
 use goat2_contracts::{
     LogEvent, ParentRef, ProjectScript, ProjectScriptIcon, ProjectScriptIconKnown, ProjectText,
     SettledOverride, ThreadChanged, ThreadEnvMode, ThreadWorkspace,
 };
+use goat2_contracts::{
+    ProjectId, ProjectListInput, ProjectReadInput, RunId, ThreadCreated, ThreadId, ThreadKind,
+};
 use goat2_host::api::{Caller, McpHost, ProjectCreateArgs, SurfaceResult};
-use goat2_host::config::{EngineChoice, HostConfig};
 use goat2_host::core::{Host, HostOptions};
 use goat2_host::engine::fake::{FakeEngine, FakeScript};
 #[cfg(unix)]
@@ -41,36 +45,12 @@ use goat2_host::store::ThreadStore;
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message;
 
-type Socket =
-    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+use settings_ws::{Ws as Socket, connect, fake_config as host_config, until};
 
 async fn start_server(dir: &Path, script: FakeScript) -> goat2_host::server::Running {
     goat2_host::server::start_with_engine(host_config(dir), Some(Arc::new(FakeEngine::new(script))))
         .await
         .unwrap()
-}
-
-async fn connect(running: &goat2_host::server::Running) -> Socket {
-    tokio_tungstenite::connect_async(format!("{}?token=ui-secret", running.ready.ws_url))
-        .await
-        .unwrap()
-        .0
-}
-
-async fn until(ws: &mut Socket, pred: impl Fn(&Value) -> bool) -> Value {
-    loop {
-        let msg = tokio::time::timeout(Duration::from_secs(30), ws.next())
-            .await
-            .expect("frame in time")
-            .expect("open")
-            .expect("ok");
-        if let Message::Text(text) = msg {
-            let frame: Value = serde_json::from_str(&text).unwrap();
-            if pred(&frame) {
-                return frame;
-            }
-        }
-    }
 }
 
 async fn ws_cmd(ws: &mut Socket, req_id: &str, mut frame: Value) -> Value {
@@ -84,42 +64,12 @@ async fn ws_cmd(ws: &mut Socket, req_id: &str, mut frame: Value) -> Value {
     reply
 }
 
-fn host_config(data_dir: &Path) -> HostConfig {
-    HostConfig {
-        data_dir: data_dir.to_path_buf(),
-        port: 0,
-        ui_token: Some("ui-secret".into()),
-        engine: EngineChoice::Fake,
-        codex_bin: None,
-        claude_bin: None,
-        grok_bin: None,
-        fx_bin: None,
-        antigravity_bin: None,
-        exit_on_stdin_close: false,
-        owner: Default::default(),
-        owner_id: None,
-    }
-}
-
 fn project_thread(title: &str, kind: ThreadKind, project: ProjectId, cwd: &Path) -> ThreadCreated {
     ThreadCreated {
-        capability_ceiling: None,
         kind,
-        title: title.into(),
         project_id: Some(project),
-        bot_id: None,
-        parent: None,
-        launched_by: None,
-        side_chat_of: None,
-        forked_from: None,
-        engine_ref: None,
-        workspace: None,
-        client_request_id: None,
-        request_hash: None,
         engine: example_engine(cwd),
-        follow_up_mode: FollowUpMode::Steer,
-        bot_work_kind: None,
-        google_workspace_connectors: None,
+        ..thread_created::thread_created(title)
     }
 }
 

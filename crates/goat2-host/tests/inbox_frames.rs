@@ -4,45 +4,18 @@
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
 use goat2_host_testkit as _;
 
-use std::sync::Arc;
+use serde_json::{Value, json};
 use std::time::Duration;
 
-use futures_util::{SinkExt, StreamExt};
-use goat2_host::config::{EngineChoice, HostConfig};
-use goat2_host::engine::fake::{FakeEngine, FakeScript};
-use serde_json::{Value, json};
-use tokio_tungstenite::tungstenite::Message;
+#[path = "support/settings_ws.rs"]
+pub mod settings_ws;
+use settings_ws::{Ws, next_text, send as ws_send};
 
 const SENTINEL: &str = "SENTINEL-3h2-do-not-echo";
 
-type Ws =
-    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
-
 async fn connect(dir: &tempfile::TempDir) -> (goat2_host::server::Running, Ws) {
-    let cfg = HostConfig {
-        data_dir: dir.path().to_path_buf(),
-        port: 0,
-        ui_token: Some("ui-secret".into()),
-        engine: EngineChoice::Fake,
-        codex_bin: None,
-        claude_bin: None,
-        grok_bin: None,
-        fx_bin: None,
-        antigravity_bin: None,
-        exit_on_stdin_close: false,
-        owner: Default::default(),
-        owner_id: None,
-    };
-    let running = goat2_host::server::start_with_engine(
-        cfg,
-        Some(Arc::new(FakeEngine::new(FakeScript::default()))),
-    )
-    .await
-    .unwrap();
-    let (ws, _) =
-        tokio_tungstenite::connect_async(format!("{}?token=ui-secret", running.ready.ws_url))
-            .await
-            .unwrap();
+    let running = settings_ws::start(dir.path()).await;
+    let ws = settings_ws::connect(&running).await;
     (running, ws)
 }
 
@@ -279,10 +252,6 @@ async fn seen_or_until(ws: &mut Ws, all: &mut Vec<String>, pred: impl Fn(&Value)
     until(ws, all, pred).await
 }
 
-async fn ws_send(ws: &mut Ws, frame: &Value) {
-    ws.send(Message::text(frame.to_string())).await.unwrap();
-}
-
 async fn command_reply(ws: &mut Ws, all: &mut Vec<String>, req: &str) -> Value {
     until(ws, all, |f| {
         f["type"] == "command_result" && f["reqId"] == req
@@ -290,24 +259,11 @@ async fn command_reply(ws: &mut Ws, all: &mut Vec<String>, req: &str) -> Value {
     .await
 }
 
-async fn next_text(ws: &mut Ws) -> String {
-    loop {
-        let msg = tokio::time::timeout(Duration::from_secs(30), ws.next())
-            .await
-            .expect("frame in time")
-            .expect("open")
-            .expect("ok");
-        if let Message::Text(text) = msg {
-            return text.to_string();
-        }
-    }
-}
-
 /// Frames until one matches; every frame text is kept for the sentinel check.
 async fn until(ws: &mut Ws, all: &mut Vec<String>, pred: impl Fn(&Value) -> bool) -> Value {
     loop {
         let text = next_text(ws).await;
-        all.push(text.clone());
+        all.push(text.to_string());
         let frame: Value = serde_json::from_str(&text).unwrap();
         if pred(&frame) {
             return frame;

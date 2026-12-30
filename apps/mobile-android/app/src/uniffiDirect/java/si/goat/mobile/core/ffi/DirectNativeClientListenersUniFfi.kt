@@ -85,6 +85,10 @@ internal object DirectNativeClientListenersUniFfi {
         return true
     }
 
+    fun noteNetworkChanged(penTransport: Any) {
+        (penTransport as? PenTransportManager)?.directHintCache()?.use { it.noteNetworkChanged() }
+    }
+
     fun offerClientWsZstd(
         penTransport: Any,
         socketId: String,

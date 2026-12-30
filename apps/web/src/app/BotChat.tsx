@@ -707,7 +707,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
   const queueBanner =
     queued.length > 0 && bot.threadId ? (
       <QueuedMessages
-        key={bot.threadId}
+        key={`queued-${bot.threadId}`}
         queued={queued}
         threadId={bot.threadId}
         machine={bot.card?.machine}

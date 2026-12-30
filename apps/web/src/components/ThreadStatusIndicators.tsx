@@ -11,7 +11,6 @@ import {
   type ThreadPullRequestLink,
   type VcsStatusResult,
 } from "@goat2/contracts";
-import { Atom } from "effect/reactivity";
 import { FolderGitIcon as FolderGit2Icon, TerminalIcon } from "~/components/solar";
 import { useEnvironment, usePrimaryEnvironmentId } from "../state/environments";
 import { EnvironmentMachineIcon } from "./EnvironmentMachineIcon";
@@ -379,21 +378,6 @@ export interface ThreadChangeRequestSnapshot {
   readonly sourceControlProvider: VcsStatusResult["sourceControlProvider"] | undefined;
   readonly linkedPullRequest?: ThreadLinkedPullRequest;
 }
-
-/** Threads whose snapshot is kept, the last ones written. */
-export const MAX_THREAD_CHANGE_REQUEST_SNAPSHOTS = 256;
-
-type ThreadChangeRequestSnapshots = ReadonlyMap<string, ThreadChangeRequestSnapshot>;
-
-export const threadChangeRequestSnapshotsAtom = Atom.writable<ThreadChangeRequestSnapshots, ThreadChangeRequestSnapshots>(
-  () => new Map(),
-  (ctx, next) =>
-    ctx.setSelf(
-      next.size <= MAX_THREAD_CHANGE_REQUEST_SNAPSHOTS
-        ? next
-        : new Map([...next].slice(-MAX_THREAD_CHANGE_REQUEST_SNAPSHOTS)),
-    ),
-).pipe(Atom.keepAlive, Atom.withLabel("sidebar:thread-change-request-snapshots"));
 
 function linkedPullRequestsEqual(
   left: ThreadLinkedPullRequest | null | undefined,

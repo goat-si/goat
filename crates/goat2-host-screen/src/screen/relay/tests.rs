@@ -1,8 +1,23 @@
 use super::fake::{EPOCH, FakeDesktop, tab};
 use super::*;
 use goat2_contracts::screen_relay::{ScreenRelayUrl, ScreenTabUnknownReason};
-use serde_json::json;
+use serde_json::{Value, json};
 use std::time::Duration;
+
+impl FakeDesktop {
+    pub(in crate::screen) fn on_tab(
+        op: &str,
+        tab: &ScreenTabRef,
+        extra: Value,
+    ) -> ScreenTabRequest {
+        let mut request = json!({"op": op, "tabRef": tab});
+        request
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        serde_json::from_value(request).unwrap()
+    }
+}
 
 fn relay() -> Arc<TabRelay> {
     let relay = Arc::new(TabRelay::with_credential(new_credential()));
@@ -29,6 +44,11 @@ fn report_owner(relay: &TabRelay, seq: u64, tab: &ScreenTabRef, owner: ScreenTab
         None,
         Some(&owner),
     ));
+}
+
+fn report_agent(relay: &TabRelay, seq: u64) {
+    let tab = tab("env:t", "tab", 1);
+    report_owner(relay, seq, &tab, ScreenTabController::Agent);
 }
 
 #[test]
@@ -173,12 +193,7 @@ async fn a_failed_sink_fences_owners_before_reattachment() {
         ScreenRelayEpoch::new(EPOCH).unwrap(),
         Arc::new(|_, _| false),
     );
-    report_owner(
-        &relay,
-        seq,
-        &tab("env:t", "tab", 1),
-        ScreenTabController::Agent,
-    );
+    report_agent(&relay, seq);
     let (_, mut changes) = relay.watch_owners(&ThreadId::new("t"));
     assert!(matches!(
         relay.send(&ThreadId::new("t"), open(), soon()).await,
@@ -214,12 +229,7 @@ async fn failed_cancel_sink_fences_owners() {
             }
         }),
     );
-    report_owner(
-        &relay,
-        seq,
-        &tab("env:t", "tab", 1),
-        ScreenTabController::Agent,
-    );
+    report_agent(&relay, seq);
     let task = {
         let relay = relay.clone();
         tokio::spawn(async move { relay.send(&ThreadId::new("t"), open(), soon()).await })
@@ -241,12 +251,7 @@ fn failed_guide_close_sink_fences_owners() {
         ScreenRelayEpoch::new(EPOCH).unwrap(),
         Arc::new(|_, _| false),
     );
-    report_owner(
-        &relay,
-        seq,
-        &tab("env:t", "tab", 1),
-        ScreenTabController::Agent,
-    );
+    report_agent(&relay, seq);
     let guide_id = format!("{EPOCH}.host0123456789abcdef-1:1");
     relay
         .state
@@ -620,28 +625,25 @@ fn admit((mut frame, gate): (HostFrame, WriteGate)) -> Option<(Instant, u32)> {
     Some((deadline, budget_ms))
 }
 
+fn queue_frames(gates: &Held) -> RelaySink {
+    let held = gates.clone();
+    Arc::new(move |frame, gate| {
+        held.lock().unwrap().push((frame, gate));
+        true
+    })
+}
+
 fn holding(relay: &Arc<TabRelay>) -> (u64, Held) {
     let gates: Held = Arc::default();
-    let held = gates.clone();
-    let seq = relay.attach(
-        ScreenRelayEpoch::new(EPOCH).unwrap(),
-        Arc::new(move |frame, gate| {
-            held.lock().unwrap().push((frame, gate));
-            true
-        }),
-    );
+    let seq = relay.attach(ScreenRelayEpoch::new(EPOCH).unwrap(), queue_frames(&gates));
     (seq, gates)
 }
 
 fn holding_guide(relay: &Arc<TabRelay>, guide: bool) -> (u64, Held) {
     let gates: Held = Arc::default();
-    let held = gates.clone();
     let seq = relay.attach_with(
         ScreenRelayEpoch::new(EPOCH).unwrap(),
-        Arc::new(move |frame, gate| {
-            held.lock().unwrap().push((frame, gate));
-            true
-        }),
+        queue_frames(&gates),
         guide,
     );
     (seq, gates)
@@ -664,13 +666,9 @@ fn browser_policy(
 
 fn holding_caps(relay: &Arc<TabRelay>, blocked_hosts: bool) -> (u64, Held) {
     let gates: Held = Arc::default();
-    let held = gates.clone();
     let seq = relay.attach_with_caps(
         ScreenRelayEpoch::new(EPOCH).unwrap(),
-        Arc::new(move |frame, gate| {
-            held.lock().unwrap().push((frame, gate));
-            true
-        }),
+        queue_frames(&gates),
         false,
         blocked_hosts,
     );

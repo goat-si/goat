@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, createElement, useState, type ComponentProps } from "react";
-import { createRoot } from "react-dom/client";
+import { createTestDom } from "../test/virtualListLayout.ts";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { demoProviderEntries } from "../host/fakeProviders.ts";
 import { ProvidersProvider } from "./context.tsx";
@@ -13,20 +13,8 @@ import type { ServerProviderEntry } from "./wire.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
-let cleanup: (() => void) | null = null;
+const { cleanup, render } = createTestDom();
 const origScrollIntoView = HTMLElement.prototype.scrollIntoView;
-
-function render(node: ReturnType<typeof createElement>) {
-  const host = document.createElement("div");
-  document.body.appendChild(host);
-  const root = createRoot(host);
-  act(() => root.render(node));
-  cleanup = () => {
-    act(() => root.unmount());
-    host.remove();
-  };
-  return host;
-}
 
 function keyDownEvent(
   key: string,
@@ -120,8 +108,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  cleanup?.();
-  cleanup = null;
+  cleanup();
   localStorage.removeItem("goat2.favoriteModels");
   __resetFavoritesCacheForTests();
   setProvidersOpener(null);
@@ -717,8 +704,7 @@ describe("ModelChip cross-provider handoff (G16)", () => {
     expect(ready?.textContent).toBe("Context carries on next message");
     expect(document.body.textContent).not.toContain("Applying model");
 
-    cleanup?.();
-    cleanup = null;
+    cleanup();
 
     renderChip(entries, {
       selection: { instanceId: "claudeAgent", model: "claude-opus-5-5" },

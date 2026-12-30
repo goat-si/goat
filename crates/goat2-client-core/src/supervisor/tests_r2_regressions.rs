@@ -2,30 +2,13 @@
 
 use crate::contracts::AppLifecyclePhase;
 
+use super::tests_regressions::{host, lan, relay};
 use super::{
-    CatalogHostInput, ConnectionStatus, ConnectionSupervisor, DirectAddressHint, DrainState,
-    GovernorHostState, HostRole, MachineConnectionKind, NetworkConnectivity,
-    PEN_OVER_CAP_BACKOFF_MS, PEN_OVER_CAP_CLOSE_CODE, PeerReachability, RouteCandidate, RouteKind,
-    RoutePreference, STICKY_WINNER_HYSTERESIS_MS, SocketEventDisposition, SupervisorCommand,
-    SupervisorError,
+    ConnectionStatus, ConnectionSupervisor, DirectAddressHint, GovernorHostState,
+    NetworkConnectivity, PEN_OVER_CAP_BACKOFF_MS, PEN_OVER_CAP_CLOSE_CODE, RouteCandidate,
+    RouteKind, RoutePreference, STICKY_WINNER_HYSTERESIS_MS, SocketEventDisposition,
+    SupervisorCommand, SupervisorError,
 };
-
-fn host(id: &str) -> CatalogHostInput {
-    CatalogHostInput {
-        environment_id: id.into(),
-        display_name: format!("Host {id}"),
-        role: HostRole::Linked,
-        connection_kind: MachineConnectionKind::Pen,
-        is_hub: id == "home",
-        enabled: true,
-        reachability: PeerReachability::Reachable,
-        server_version: Some("0.2.0".into()),
-        drain_state: DrainState::Active,
-        route_preference: RoutePreference::Auto,
-        direct_addresses: vec![],
-        last_seen_ms: Some(1_000),
-    }
-}
 
 #[test]
 fn r2_p1_1_rejected_last_handshake_exits_connecting_and_recovers() {
@@ -36,20 +19,7 @@ fn r2_p1_1_rejected_last_handshake_exits_connecting_and_recovers() {
     let legs = sup
         .request_connect(
             "env-a",
-            vec![
-                RouteCandidate {
-                    route_id: "lan".into(),
-                    route_kind: RouteKind::DirectLan,
-                    endpoint: "192.168.1.10:8443".into(),
-                    rtt_estimate_ms: Some(10),
-                },
-                RouteCandidate {
-                    route_id: "relay".into(),
-                    route_kind: RouteKind::PenRelay,
-                    endpoint: "wss://relay.goat.si".into(),
-                    rtt_estimate_ms: Some(60),
-                },
-            ],
+            vec![lan("lan", "192.168.1.10:8443", 10), relay("relay", 60)],
             100,
         )
         .expect("race");
@@ -121,16 +91,7 @@ fn r2_p1_2_undispatched_dials_are_purged_on_replacement_revocation_and_4430() {
     // Undispatched upgrade DialSocket is purged when incumbent receives 4430.
     sup.upsert_host(host("env-2")).expect("seed 2");
     let r = sup
-        .request_connect(
-            "env-2",
-            vec![RouteCandidate {
-                route_id: "relay".into(),
-                route_kind: RouteKind::PenRelay,
-                endpoint: "wss://relay.goat.si".into(),
-                rtt_estimate_ms: Some(50),
-            }],
-            2_000,
-        )
+        .request_connect("env-2", vec![relay("relay", 50)], 2_000)
         .expect("relay");
     let _ = sup.take_commands();
     sup.on_socket_connected("env-2", &r[0], Some(50), 2_050);
@@ -139,12 +100,7 @@ fn r2_p1_2_undispatched_dials_are_purged_on_replacement_revocation_and_4430() {
     let _upg = sup
         .request_connect(
             "env-2",
-            vec![RouteCandidate {
-                route_id: "lan".into(),
-                route_kind: RouteKind::DirectLan,
-                endpoint: "192.168.1.9:8443".into(),
-                rtt_estimate_ms: Some(5),
-            }],
+            vec![lan("lan", "192.168.1.9:8443", 5)],
             2_050 + STICKY_WINNER_HYSTERESIS_MS + 100,
         )
         .expect("upgrade");
@@ -175,20 +131,7 @@ fn r2_p1_3_active_drop_during_upgrade_cancels_upgrade_before_failover() {
     let h = sup
         .request_connect(
             "home",
-            vec![
-                RouteCandidate {
-                    route_id: "lan-h".into(),
-                    route_kind: RouteKind::DirectLan,
-                    endpoint: "192.168.1.10:8443".into(),
-                    rtt_estimate_ms: Some(5),
-                },
-                RouteCandidate {
-                    route_id: "relay-h".into(),
-                    route_kind: RouteKind::PenRelay,
-                    endpoint: "wss://relay.goat.si".into(),
-                    rtt_estimate_ms: Some(50),
-                },
-            ],
+            vec![lan("lan-h", "192.168.1.10:8443", 5), relay("relay-h", 50)],
             1_000,
         )
         .expect("home race");
@@ -200,12 +143,7 @@ fn r2_p1_3_active_drop_during_upgrade_cancels_upgrade_before_failover() {
     let upg = sup
         .request_connect(
             "home",
-            vec![RouteCandidate {
-                route_id: "lan-h".into(),
-                route_kind: RouteKind::DirectLan,
-                endpoint: "192.168.1.10:8443".into(),
-                rtt_estimate_ms: Some(5),
-            }],
+            vec![lan("lan-h", "192.168.1.10:8443", 5)],
             1_050 + STICKY_WINNER_HYSTERESIS_MS + 100,
         )
         .expect("upgrade");

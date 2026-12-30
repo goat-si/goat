@@ -13,7 +13,7 @@ export function persistenceComposerBanner(props: {
   readonly actions: ReactNode;
 }) {
   return (
-    <ComposerBanner.Attachment key={props.threadId} data-persistence-banner="">
+    <ComposerBanner.Attachment key={`persistence-${props.threadId}`} data-persistence-banner="">
       <ComposerBanner.Root data-persistence-status="" placement="attached" density="comfortable" variant={props.alert ? "warning" : "default"}>
         <ComposerBanner.Row layout="inline">
           <ComposerBanner.Icon className="h-(--composer-banner-icon-column) self-start">

@@ -3,10 +3,13 @@
 //! `provider.diagnose`, `provider.addable_list`, `provider.set_enabled`, `provider.update`,
 //! `provider.set_default`, `provider.check` with `host`).
 
+#[path = "support/start_thread.rs"]
+mod start_thread;
+
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
 use goat2_host_mcp_dispatch::HostMcp as _;
 use goat2_host_testkit as _;
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -15,11 +18,9 @@ use futures_util::{SinkExt, StreamExt};
 use goat2_contracts::{
     ClientFrame, HostFrame, HostSettings, LogEvent, MachineRef, MeshHello,
     ProviderEnvironmentPatch, ProviderInstanceId, ProviderProbeResult, RequestId, RequestKind,
-    RequestOpened, RequestOrigin, RequestOutcome, RuntimeMode, ThreadId, ThreadKind, TurnItem,
+    RequestOpened, RequestOrigin, RequestOutcome, RuntimeMode, ThreadId,
 };
-use goat2_host::api::{
-    BotProfile, CardUpdate, Command, CommandReply, McpHost, StreamingItem, ThreadLive, WsHost,
-};
+use goat2_host::api::{Command, CommandReply, McpHost, WsHost};
 use goat2_host::core::{Host, HostOptions};
 use goat2_host::engine::EngineFactory;
 use goat2_host::engine::fake::{FakeCall, FakeEngine, FakeScript};
@@ -29,7 +30,7 @@ use goat2_host::mcp::remote_dispatch::{
 };
 use goat2_host::providers::ProviderList;
 use goat2_host::stall::StallRecorder;
-use goat2_host::store::{LaneAStore, ThreadStore};
+use goat2_host::store::LaneAStore;
 use goat2_host::ws::WsOptions;
 use goat2_host::ws::peer::{
     MESH_CAP_REMOTE_DISPATCH, MESH_CAP_UI_REMOTE_SETTINGS, Peer, PeerAccess, PeerIo, PeerRole,
@@ -37,7 +38,7 @@ use goat2_host::ws::peer::{
 };
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
-use tokio::sync::{broadcast, mpsc, watch};
+use tokio::sync::{mpsc, watch};
 use tokio_tungstenite::tungstenite::Message;
 
 fn sample_probe(version: &str, model: &str) -> ProviderProbeResult {
@@ -62,63 +63,14 @@ struct BoundHost {
     host: Host,
 }
 
+#[path = "support/remote_pair.rs"]
+pub mod remote_pair;
+
 #[async_trait]
 impl WsHost for BoundHost {
-    fn watch_attention(&self) -> tokio::sync::watch::Receiver<u64> {
-        WsHost::watch_attention(&self.host)
-    }
-
-    fn watch_host_status(&self) -> tokio::sync::watch::Receiver<u64> {
-        WsHost::watch_host_status(&self.host)
-    }
-
-    fn watch_project_clones(
-        &self,
-    ) -> tokio::sync::watch::Receiver<Vec<goat2_contracts::ProjectCloneSnapshot>> {
-        WsHost::watch_project_clones(&self.host)
-    }
-
-    fn watch_projects(
-        &self,
-    ) -> Result<tokio::sync::watch::Receiver<Vec<goat2_contracts::Project>>, String> {
-        WsHost::watch_projects(&self.host)
-    }
-
-    fn ui_token(&self) -> String {
-        self.host.ui_token()
-    }
-    fn store(&self) -> Arc<dyn ThreadStore> {
-        self.host.store().clone()
-    }
-    fn bots(&self) -> Vec<BotProfile> {
-        self.host.bots()
-    }
-    fn watch_cards(&self) -> broadcast::Receiver<CardUpdate> {
-        self.host.watch_cards()
-    }
-    fn watch_thread(
-        &self,
-        id: &goat2_contracts::ThreadId,
-    ) -> (broadcast::Receiver<ThreadLive>, Vec<StreamingItem>) {
-        self.host.watch_thread(id)
-    }
-    fn live_streams(&self, id: &goat2_contracts::ThreadId, streams: &[u64]) -> HashSet<u64> {
-        WsHost::live_streams(&self.host, id, streams)
-    }
-    fn running_items(&self, id: &goat2_contracts::ThreadId) -> Vec<Arc<TurnItem>> {
-        self.host.running_items(id)
-    }
-    fn item_is_running(&self, id: &goat2_contracts::ThreadId, item: &Arc<TurnItem>) -> bool {
-        self.host.item_is_running(id, item)
-    }
+    remote_pair::host_views!();
     async fn command(&self, frame: Command) -> CommandReply {
         self.host.command(frame).await
-    }
-    fn this_machine(&self) -> Option<MachineRef> {
-        self.host.this_machine()
-    }
-    fn watch_settings(&self) -> watch::Receiver<HostSettings> {
-        WsHost::watch_settings(&self.host)
     }
     fn watch_providers(&self) -> watch::Receiver<ProviderList> {
         WsHost::watch_providers(&self.host)
@@ -477,31 +429,13 @@ impl McpMesh {
         let reply = self
             .a
             .host
-            .command(ClientFrame::StartThread {
-                additional_workspace_roots: None,
-                req_id: format!("st-{title}"),
-                client_request_id: format!("st-{title}"),
-                kind: ThreadKind::User,
-                title: Some(title.to_owned()),
-                bot_id: None,
-                parent: None,
-                side_chat_of: None,
-                model_selection: Some(goat2_contracts::ModelSelection {
-                    instance_id: ProviderInstanceId::new("codex"),
-                    model: "gpt-a-model".into(),
-                    options: None,
+            .command(start_thread::start_thread(
+                &format!("st-{title}"),
+                serde_json::json!({
+                    "reqId": format!("st-{title}"), "title": title, "runtimeMode": mode, "text": "go",
+                    "modelSelection": {"instanceId": "codex", "model": "gpt-a-model"}
                 }),
-                runtime_mode: Some(mode),
-                cwd: Some("/tmp".into()),
-                text: Some("go".into()),
-                mode: None,
-                workspace_strategy: None,
-                project_id: None,
-                context_records: None,
-                interaction_mode: None,
-                attachments: None,
-                machine: None,
-            })
+            ))
             .await
             .unwrap();
         let tid = reply.thread_id.unwrap();

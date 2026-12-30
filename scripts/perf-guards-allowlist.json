@@ -1,75 +1,8 @@
 {
   "baselineCommit": "cc9d2b17b8b",
   "guards": {
-    "sqlite-wal-missing-pragmas": [
-      {
-        "file": "crates/goat2-host-mesh/src/offline_trust/store.rs",
-        "site": "crates/goat2-host-mesh/src/offline_trust/store.rs#wal:open_connection:auto_vacuum",
-        "reason": "Pre-existing baseline (SQLite WAL open in fn open_connection missing PRAGMA auto_vacuum write)"
-      },
-      {
-        "file": "crates/goat2-host-mesh/src/offline_trust/store.rs",
-        "site": "crates/goat2-host-mesh/src/offline_trust/store.rs#wal:open_connection:journal_size_limit",
-        "reason": "Pre-existing baseline (SQLite WAL open in fn open_connection missing PRAGMA journal_size_limit write)"
-      },
-      {
-        "file": "crates/goat2-host-ports/src/mcp/keys.rs",
-        "site": "crates/goat2-host-ports/src/mcp/keys.rs#wal:open_with:journal_size_limit",
-        "reason": "Pre-existing baseline (SQLite WAL open in fn open_with missing PRAGMA journal_size_limit write)"
-      },
-      {
-        "file": "crates/goat2-host-ports/src/scheduled_tasks/store.rs",
-        "site": "crates/goat2-host-ports/src/scheduled_tasks/store.rs#wal:open:journal_size_limit",
-        "reason": "Pre-existing baseline (SQLite WAL open in fn open missing PRAGMA journal_size_limit write)"
-      },
-      {
-        "file": "crates/goat2-host-screen/src/screen/site_notes.rs",
-        "site": "crates/goat2-host-screen/src/screen/site_notes.rs#wal:init_conn:auto_vacuum",
-        "reason": "Pre-existing baseline (SQLite WAL open in fn init_conn missing PRAGMA auto_vacuum write)"
-      },
-      {
-        "file": "crates/goat2-host-screen/src/screen/site_notes.rs",
-        "site": "crates/goat2-host-screen/src/screen/site_notes.rs#wal:init_conn:journal_size_limit",
-        "reason": "Pre-existing baseline (SQLite WAL open in fn init_conn missing PRAGMA journal_size_limit write)"
-      },
-      {
-        "file": "crates/goat2-host-store/src/artifacts/sqlite.rs",
-        "site": "crates/goat2-host-store/src/artifacts/sqlite.rs#wal:configure:auto_vacuum",
-        "reason": "Pre-existing baseline (SQLite WAL open in fn configure missing PRAGMA auto_vacuum write)"
-      },
-      {
-        "file": "crates/goat2-thread-store/src/limit_auto_resume.rs",
-        "site": "crates/goat2-thread-store/src/limit_auto_resume.rs#wal:open:auto_vacuum",
-        "reason": "Pre-existing baseline (SQLite WAL open in fn open missing PRAGMA auto_vacuum write)"
-      },
-      {
-        "file": "crates/goat2-thread-store/src/limit_auto_resume.rs",
-        "site": "crates/goat2-thread-store/src/limit_auto_resume.rs#wal:open:journal_size_limit",
-        "reason": "Pre-existing baseline (SQLite WAL open in fn open missing PRAGMA journal_size_limit write)"
-      }
-    ],
-    "sqlite-length-cast-blob": [
-      {
-        "file": "crates/goat2-host-screen/src/screen/journal/steps.rs",
-        "site": "crates/goat2-host-screen/src/screen/journal/steps.rs#blob:length(cast(key as blob))#1",
-        "reason": "Pre-existing baseline (Use octet_length(...) instead of length(CAST(key AS BLOB)))"
-      },
-      {
-        "file": "crates/goat2-host-store/src/artifacts/kv.rs",
-        "site": "crates/goat2-host-store/src/artifacts/kv.rs#blob:length(cast(key as blob))#1",
-        "reason": "Pre-existing baseline (Use octet_length(...) instead of length(CAST(key AS BLOB)))"
-      },
-      {
-        "file": "crates/goat2-host-store/src/artifacts/kv.rs",
-        "site": "crates/goat2-host-store/src/artifacts/kv.rs#blob:length(cast(value as blob))#1",
-        "reason": "Pre-existing baseline (Use octet_length(...) instead of length(CAST(value AS BLOB)))"
-      },
-      {
-        "file": "crates/goat2-memory/src/external.rs",
-        "site": "crates/goat2-memory/src/external.rs#blob:length(cast(content as blob))#1",
-        "reason": "Pre-existing baseline (Use octet_length(...) instead of LENGTH(CAST(content AS BLOB)))"
-      }
-    ],
+    "sqlite-wal-missing-pragmas": [],
+    "sqlite-length-cast-blob": [],
     "sort-comparator-date-parse": [
       {
         "file": "apps/web/src/agents/V1AgentsDetailsSection.tsx",

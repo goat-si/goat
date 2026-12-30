@@ -81,8 +81,6 @@ class Beta34JoinedLinkTest {
     private fun SupervisorFleetBinding.dials(nowMs: Long): Boolean =
         requestConnect(ENV, nowMs).any { it is SupervisorAction.DialSocket && it.environmentId == ENV }
 
-    // ---- The library itself ----
-
     @Test
     fun rustLinkRulesAreCompiledAndAttached() = rustSupervisor().use { sup ->
         assertTrue("src/linkHealthDirect is compiled", DirectLinkHealthUniFfi.IS_DIRECT_COMPILED)
@@ -165,8 +163,6 @@ class Beta34JoinedLinkTest {
         val again = sup.requestConnect(other, START + 12_000)
         assertTrue("${sup.hostState(other)}", again.any { it is SupervisorAction.DialSocket && it.environmentId == other })
     }
-
-    // ---- The app over it ----
 
     /** The answer to the question of the old network says nothing about the new one, so a check that runs asks again. */
     @Test
@@ -329,6 +325,94 @@ class Beta34JoinedLinkTest {
         }
         assertEquals(second, p.attached())
         assertEquals("No third", 2, p.dials())
+    }
+
+    private fun rustPhone(body: suspend TestScope.(Beta34Phone, PingBridge) -> Unit) {
+        assumeTrue("Needs the bindings of the host library", DirectLinkHealthUniFfi.IS_DIRECT_COMPILED)
+        phone(body)
+    }
+
+    @Test
+    fun rustWithdrawsASecondSocketWhoseLateOpenIsRefused() = rustPhone { p, bridge ->
+        val older = p.connect()
+        bridge.answers = false
+        p.client.onNetworkAvailable()
+        advanceTimeBy(600)
+        val second = p.lastDial()
+        p.client.onNetworkAvailable()
+        runCurrent()
+        assertEquals("One dial over the network of now", 3, p.dials())
+        assertTrue(p.isClosed(second))
+        p.opens(second)
+        assertEquals(older, p.attached())
+        val third = p.lastDial()
+        bridge.pong(older, bridge.pings.size)
+        p.opens(third)
+        assertEquals("The older one answered", older, p.attached())
+        assertTrue(p.isClosed(third) && !p.isClosed(older))
+    }
+
+    @Test
+    fun rustRestartsAFirstDialOfTheNetworkBefore() = rustPhone { p, _ ->
+        val first = p.lastDial()
+        advanceTimeBy(100)
+        p.client.onNetworkAvailable()
+        runCurrent()
+        assertEquals("Half a second belongs to it", 1, p.dials())
+        advanceTimeBy(600)
+        assertTrue(p.dials() == 2 && p.isClosed(first))
+        p.opens(first)
+        assertEquals(null, p.attached())
+        val second = p.connect()
+        advanceTimeBy(30_000)
+        assertEquals(second, p.attached())
+        assertEquals("The slot was handed over", 2, p.dials())
+    }
+
+    @Test
+    fun rustLetsAFirstDialEndInTheBackground() = rustPhone { p, _ ->
+        p.client.didEnterBackground()
+        advanceTimeBy(1_000)
+        p.opens(p.lastDial())
+        assertEquals(p.lastDial(), p.attached())
+    }
+
+    /** On a slow link Rust gives the silent socket up before the second one is open. The second one is still wanted. */
+    @Test
+    fun rustTakesASecondSocketThatOpensAfterTheOlderOneWasGivenUp() = rustPhone { p, bridge ->
+        val older = p.connect()
+        p.reconnect()
+        advanceTimeBy(8_100)
+        assertTrue("The first try stalled, so the next one gets longer", p.dials() == 2 && p.isClosed(p.lastDial()))
+        bridge.answers = false
+        p.leaveFor(20_000)
+        advanceTimeBy(15_000)
+        assertEquals(3, p.dials())
+        assertFalse("Given up", p.client.runtime.reconnect.supervisorState(Beta34Phone.HUB) is SupervisorHostState.Connected)
+        assertEquals("But it waits for the second one", older, p.attached())
+        p.client.runtime.run { reconnect.legs.await(Beta34Phone.HUB, "stale"); linkHealth.dialSecond(Beta34Phone.HUB, "stale") }
+        assertFalse("Not the dial Rust waits for", p.client.runtime.reconnect.legs[Beta34Phone.HUB]?.id == "stale")
+        bridge.answers = true
+        val second = p.lastDial()
+        p.opens(second)
+        assertEquals(second, p.attached())
+        assertTrue(p.isClosed(older) && !p.isClosed(second))
+        assertTrue("Rust counts on it", p.client.runtime.reconnect.supervisorState(Beta34Phone.HUB) is SupervisorHostState.Connected)
+        advanceTimeBy(30_000)
+        assertEquals(second, p.attached())
+        assertEquals("No further dial", 3, p.dials())
+    }
+
+    @Test
+    fun rustActionsForAnotherComputerAreNotLost() = rustSupervisor().use { sup ->
+        sup.syncCatalog(listOf(ENV, OTHER).map { SupervisorHostSpec(it, it, isHub = it == ENV, enabled = true, isDirectLan = false) }, ENV)
+        sup.requestConnect(OTHER, START)
+        sup.onSocketConnected(OTHER, START)
+        assertTrue(sup.dials(START))
+        sup.link!!.onNetworkPathChange(START + 1_000)
+        sup.onSocketClosed(OTHER, 1006, "network_error", START + 1_100)
+        val actions = sup.tick(START + 1_200).filter { ENV in "$it" }
+        assertTrue("$actions", actions.any { it is SupervisorAction.CloseSocket } && actions.any { it is SupervisorAction.DialSocket })
     }
 
     private companion object {

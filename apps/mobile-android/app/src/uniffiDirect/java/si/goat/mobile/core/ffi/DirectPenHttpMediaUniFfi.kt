@@ -65,6 +65,10 @@ internal object DirectPenHttpMediaUniFfi {
             service.cancel(requestId)
         }
 
+        override fun evict() {
+            service.evict()
+        }
+
         private fun completion(
             onSuccess: (String) -> Unit,
             onFailure: (String) -> Unit,

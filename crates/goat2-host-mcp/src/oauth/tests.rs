@@ -537,15 +537,11 @@ struct Env {
     dir: tempfile::TempDir,
 }
 
-async fn env() -> Env {
-    let fake = fake().await;
-    let dir = tempfile::tempdir().unwrap();
-    let settings = Arc::new(SettingsStore::open(dir.path()));
-    let url = format!("{}/mcp", base(&fake));
+fn register_http(settings: &SettingsStore, server: &str, url: String) {
     settings
         .update(|s| {
             s.mcp_servers.insert(
-                "fake".into(),
+                server.into(),
                 McpServerConfig::Http {
                     enabled: true,
                     url,
@@ -554,6 +550,14 @@ async fn env() -> Env {
             );
         })
         .unwrap();
+}
+
+async fn env() -> Env {
+    let fake = fake().await;
+    let dir = tempfile::tempdir().unwrap();
+    let settings = Arc::new(SettingsStore::open(dir.path()));
+    let url = format!("{}/mcp", base(&fake));
+    register_http(&settings, "fake", url);
     let broker = Arc::new(McpOAuthBroker::new(
         McpOAuthTokenStore::open(dir.path()).unwrap(),
         settings.clone(),
@@ -929,18 +933,7 @@ async fn sign_out_revokes_at_the_server_and_deletes_the_record() {
 async fn editing_the_server_url_never_sends_the_tokens_to_the_new_url() {
     let e = env().await;
     signed_in(&e).await;
-    e.settings
-        .update(|s| {
-            s.mcp_servers.insert(
-                "fake".into(),
-                McpServerConfig::Http {
-                    enabled: true,
-                    url: "https://elsewhere.example/mcp".into(),
-                    headers: BTreeMap::new(),
-                },
-            );
-        })
-        .unwrap();
+    register_http(&e.settings, "fake", "https://elsewhere.example/mcp".into());
     assert_eq!(state_of(&e), McpOAuthState::SignedOut);
     assert!(e.broker.access_token("fake").await.is_err());
     assert!(e.broker.gateway_servers(&e.settings.get()).is_empty());
@@ -1265,18 +1258,7 @@ async fn named_env() -> (Env, Arc<SwitchResolver>) {
         NetGuard::new(resolver.clone()),
     ));
     broker.set_scope(e.scope.clone());
-    e.settings
-        .update(|s| {
-            s.mcp_servers.insert(
-                "fake".into(),
-                McpServerConfig::Http {
-                    enabled: true,
-                    url: format!("{named}/mcp"),
-                    headers: BTreeMap::new(),
-                },
-            );
-        })
-        .unwrap();
+    register_http(&e.settings, "fake", format!("{named}/mcp"));
     let e = Env { broker, ..e };
     let started = e.broker.begin_login(login("fake"), REDIRECT).await.unwrap();
     let addr: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
@@ -1678,19 +1660,10 @@ impl McpOAuthScope for ScopedBindings {
     }
 }
 
-fn register_fake_gmail(e: &Env) {
-    e.settings
-        .update(|s| {
-            s.mcp_servers.insert(
-                "gmail".into(),
-                McpServerConfig::Http {
-                    enabled: true,
-                    url: format!("{}/mcp", base(&e.fake)),
-                    headers: BTreeMap::new(),
-                },
-            );
-        })
-        .unwrap();
+fn register_fake_gmail(e: &Env) -> String {
+    let upstream = format!("{}/mcp", base(&e.fake));
+    register_http(&e.settings, "gmail", upstream.clone());
+    upstream
 }
 
 fn read_only_work(policy_version: u64) -> BotConnectorBindings {
@@ -2597,19 +2570,7 @@ async fn a_google_request_is_recorded_before_it_is_sent_and_never_sent_unrecorde
     }
 
     let e = env().await;
-    let upstream = format!("{}/mcp", base(&e.fake));
-    e.settings
-        .update(|s| {
-            s.mcp_servers.insert(
-                "gmail".into(),
-                McpServerConfig::Http {
-                    enabled: true,
-                    url: upstream.clone(),
-                    headers: Default::default(),
-                },
-            );
-        })
-        .unwrap();
+    let upstream = register_fake_gmail(&e);
     let started = e
         .broker
         .begin_login(login("gmail"), REDIRECT)
@@ -2692,19 +2653,7 @@ use goat2_host_ports::connectors::ConnectorService;
 
 /// Sign in to a synthetic `gmail` server and return its connector service.
 async fn gmail_signed_in(e: &Env) -> Arc<ConnectorService> {
-    let upstream = format!("{}/mcp", base(&e.fake));
-    e.settings
-        .update(|s| {
-            s.mcp_servers.insert(
-                "gmail".into(),
-                McpServerConfig::Http {
-                    enabled: true,
-                    url: upstream,
-                    headers: Default::default(),
-                },
-            );
-        })
-        .unwrap();
+    register_fake_gmail(e);
     let svc = ConnectorService::open(e.dir.path()).unwrap();
     svc.install_from_catalog_human("gmail", ConnectorPlacement::RemoteUrl)
         .unwrap();

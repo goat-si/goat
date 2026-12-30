@@ -119,6 +119,31 @@ fn delivery(task_id: &str, id: &str, body: &str) -> crate::gateway::store::Pendi
     }
 }
 
+async fn accept(host: &Host, pending: &crate::gateway::store::PendingWebhook) {
+    host.scheduled_tasks()
+        .accept_webhook(host, pending)
+        .await
+        .unwrap();
+}
+
+fn pending_record(task_id: &str, id: &str) -> WebhookDeliveryRecord {
+    WebhookDeliveryRecord {
+        id: id.into(),
+        task_id: task_id.into(),
+        received_at_ms: 1_700_000_000_000,
+        method: "POST".into(),
+        content_type: None,
+        body_bytes: 2,
+        outcome: "pending".into(),
+        signature_verified: true,
+        pending_window: Some(true),
+        firing_accepted: Some(false),
+        missing_fields: Vec::new(),
+        error: None,
+        request: None,
+    }
+}
+
 fn create_task(
     host: &Host,
     title: &str,
@@ -199,23 +224,19 @@ async fn semantic_filter_rejects_without_a_run() {
     let seq = host.store().last_seq(&thread).unwrap_or(0);
 
     let missed = install(&host, Ok(verdict(false, 1.0)));
-    host.scheduled_tasks()
-        .accept_webhook(
-            &host,
-            &delivery(&task_id, "whdel-miss", r#"{"status":"failed"}"#),
-        )
-        .await
-        .unwrap();
+    accept(
+        &host,
+        &delivery(&task_id, "whdel-miss", r#"{"status":"failed"}"#),
+    )
+    .await;
     assert_eq!(missed.load(Ordering::SeqCst), 1);
 
     let low = install(&host, Ok(verdict(true, 0.2)));
-    host.scheduled_tasks()
-        .accept_webhook(
-            &host,
-            &delivery(&task_id, "whdel-low", r#"{"status":"failed"}"#),
-        )
-        .await
-        .unwrap();
+    accept(
+        &host,
+        &delivery(&task_id, "whdel-low", r#"{"status":"failed"}"#),
+    )
+    .await;
     assert_eq!(low.load(Ordering::SeqCst), 1);
 
     assert_eq!(host.store().last_seq(&thread).unwrap_or(0), seq);
@@ -258,10 +279,7 @@ async fn semantic_filter_pass_dispatches_the_run() {
     );
     let calls = install(&host, Ok(verdict(true, 0.91)));
     let body = r#"{"status":"deploy-failed"}"#;
-    host.scheduled_tasks()
-        .accept_webhook(&host, &delivery(&task_id, "whdel-pass", body))
-        .await
-        .unwrap();
+    accept(&host, &delivery(&task_id, "whdel-pass", body)).await;
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     let inputs = admits_input(&host, &thread);
     assert_eq!(inputs.len(), 1, "{inputs:?}");
@@ -291,13 +309,11 @@ async fn classifier_error_fails_closed() {
     );
     let seq = host.store().last_seq(&thread).unwrap_or(0);
     let calls = install(&host, Err(ClassifierError::Failed));
-    host.scheduled_tasks()
-        .accept_webhook(
-            &host,
-            &delivery(&task_id, "whdel-down", r#"{"status":"failed"}"#),
-        )
-        .await
-        .unwrap();
+    accept(
+        &host,
+        &delivery(&task_id, "whdel-down", r#"{"status":"failed"}"#),
+    )
+    .await;
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert_eq!(host.store().last_seq(&thread).unwrap_or(0), seq);
     let row = delivery_row(&host, &task_id, "whdel-down");
@@ -332,13 +348,11 @@ async fn json_filter_skips_the_classifier() {
         &cwd,
     );
     let calls = install(&host, Ok(verdict(true, 1.0)));
-    host.scheduled_tasks()
-        .accept_webhook(
-            &host,
-            &delivery(&task_id, "whdel-json", r#"{"action":"closed"}"#),
-        )
-        .await
-        .unwrap();
+    accept(
+        &host,
+        &delivery(&task_id, "whdel-json", r#"{"action":"closed"}"#),
+    )
+    .await;
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     assert!(admits_input(&host, &thread).is_empty());
     assert_eq!(run_started(&host, &thread), 0);
@@ -365,10 +379,7 @@ async fn post_mode_notifies_the_bound_thread_and_redacts_credentials() {
     let pending = delivery(&task_id, "whdel-post", r#"{"status":"shipped-7f3a"}"#);
     let (expected, missing) = webhook_template::render_post(prompt, &pending);
     assert!(missing.is_empty(), "{missing:?}");
-    host.scheduled_tasks()
-        .accept_webhook(&host, &pending)
-        .await
-        .unwrap();
+    accept(&host, &pending).await;
     let lines = host.store().read_after(&thread, 0).unwrap();
     let notices: Vec<_> = lines
         .iter()
@@ -415,14 +426,8 @@ async fn post_mode_replay_posts_once() {
         &cwd,
     );
     let pending = delivery(&task_id, "whdel-replay", r#"{"status":"once-only"}"#);
-    host.scheduled_tasks()
-        .accept_webhook(&host, &pending)
-        .await
-        .unwrap();
-    host.scheduled_tasks()
-        .accept_webhook(&host, &pending)
-        .await
-        .unwrap();
+    accept(&host, &pending).await;
+    accept(&host, &pending).await;
     let notices: Vec<_> = host
         .store()
         .read_after(&thread, 0)
@@ -460,13 +465,11 @@ async fn post_mode_restart_and_missing_target_do_not_post() {
         Some(post_routing()),
         &cwd,
     );
-    host.scheduled_tasks()
-        .accept_webhook(
-            &host,
-            &delivery(&missing_card, "whdel-nocard", r#"{"status":"x"}"#),
-        )
-        .await
-        .unwrap();
+    accept(
+        &host,
+        &delivery(&missing_card, "whdel-nocard", r#"{"status":"x"}"#),
+    )
+    .await;
     let missing = delivery_row(&host, &missing_card, "whdel-nocard");
     assert_eq!(missing.outcome, "dispatch_failed");
     assert_eq!(
@@ -489,13 +492,11 @@ async fn post_mode_restart_and_missing_target_do_not_post() {
         .unwrap_or_else(|p| p.into_inner())
         .set_webhook_routing(&unbound, Some(&post_routing()))
         .unwrap();
-    host.scheduled_tasks()
-        .accept_webhook(
-            &host,
-            &delivery(&unbound, "whdel-unbound", r#"{"status":"x"}"#),
-        )
-        .await
-        .unwrap();
+    accept(
+        &host,
+        &delivery(&unbound, "whdel-unbound", r#"{"status":"x"}"#),
+    )
+    .await;
     let unbound_row = delivery_row(&host, &unbound, "whdel-unbound");
     assert_eq!(unbound_row.outcome, "dispatch_failed");
     assert_eq!(
@@ -512,21 +513,7 @@ async fn post_mode_restart_and_missing_target_do_not_post() {
         Some(post_routing()),
         &cwd,
     );
-    let record = WebhookDeliveryRecord {
-        id: "whdel-restart".into(),
-        task_id: restart.clone(),
-        received_at_ms: 1_700_000_000_000,
-        method: "POST".into(),
-        content_type: None,
-        body_bytes: 2,
-        outcome: "pending".into(),
-        signature_verified: true,
-        pending_window: Some(true),
-        firing_accepted: Some(false),
-        missing_fields: Vec::new(),
-        error: None,
-        request: None,
-    };
+    let record = pending_record(&restart, "whdel-restart");
     {
         let mut store = host
             .scheduled_tasks()
@@ -540,13 +527,11 @@ async fn post_mode_restart_and_missing_target_do_not_post() {
                 .unwrap()
         );
     }
-    host.scheduled_tasks()
-        .accept_webhook(
-            &host,
-            &delivery(&restart, "whdel-restart", r#"{"status":"restarted"}"#),
-        )
-        .await
-        .unwrap();
+    accept(
+        &host,
+        &delivery(&restart, "whdel-restart", r#"{"status":"restarted"}"#),
+    )
+    .await;
     let restarted = delivery_row(&host, &restart, "whdel-restart");
     assert_eq!(restarted.outcome, "dispatch_failed");
     assert_eq!(
@@ -625,13 +610,11 @@ async fn task_deleted_while_classifying_never_posts() {
                 service.delete_task(&doomed, None).unwrap();
             }),
         }));
-    host.scheduled_tasks()
-        .accept_webhook(
-            &host,
-            &delivery(&task_id, "whdel-doomed", r#"{"status":"failed"}"#),
-        )
-        .await
-        .unwrap();
+    accept(
+        &host,
+        &delivery(&task_id, "whdel-doomed", r#"{"status":"failed"}"#),
+    )
+    .await;
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert_eq!(notices(&host, &thread), 0, "a deleted task never posts");
     assert!(admits_input(&host, &thread).is_empty());
@@ -679,13 +662,11 @@ async fn task_edited_while_classifying_is_held_back() {
                     .unwrap();
             }),
         }));
-    host.scheduled_tasks()
-        .accept_webhook(
-            &host,
-            &delivery(&task_id, "whdel-edited", r#"{"status":"failed"}"#),
-        )
-        .await
-        .unwrap();
+    accept(
+        &host,
+        &delivery(&task_id, "whdel-edited", r#"{"status":"failed"}"#),
+    )
+    .await;
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert_eq!(notices(&host, &thread), 0);
     assert!(admits_input(&host, &thread).is_empty());
@@ -713,10 +694,7 @@ async fn prior_admission_is_settled_before_the_classifier_runs() {
     );
     let first = install(&host, Ok(verdict(true, 0.9)));
     let pending = delivery(&task_id, "whdel-admitted", r#"{"status":"failed"}"#);
-    host.scheduled_tasks()
-        .accept_webhook(&host, &pending)
-        .await
-        .unwrap();
+    accept(&host, &pending).await;
     assert_eq!(first.load(Ordering::SeqCst), 1);
     let target = ThreadId::new("thr-whdel-admitted".to_owned());
     assert_eq!(admits_input(&host, &target).len(), 1);
@@ -730,10 +708,7 @@ async fn prior_admission_is_settled_before_the_classifier_runs() {
     .unwrap();
     // Now the classifier would reject the event: it must not even be asked.
     let second = install(&host, Ok(verdict(false, 1.0)));
-    host.scheduled_tasks()
-        .accept_webhook(&host, &pending)
-        .await
-        .unwrap();
+    accept(&host, &pending).await;
     assert_eq!(second.load(Ordering::SeqCst), 0);
     assert_eq!(admits_input(&host, &target).len(), 1);
     let (state, _) = admission(&dir, "whdel-admitted");
@@ -764,13 +739,11 @@ async fn post_to_an_archived_thread_is_refused() {
     })
     .await
     .unwrap();
-    host.scheduled_tasks()
-        .accept_webhook(
-            &host,
-            &delivery(&task_id, "whdel-archived", r#"{"status":"x"}"#),
-        )
-        .await
-        .unwrap();
+    accept(
+        &host,
+        &delivery(&task_id, "whdel-archived", r#"{"status":"x"}"#),
+    )
+    .await;
     assert_eq!(notices(&host, &thread), 0);
     let row = delivery_row(&host, &task_id, "whdel-archived");
     assert_eq!(row.outcome, "dispatch_failed");
@@ -863,13 +836,11 @@ async fn gate_script_removed_while_classifying_is_held_back() {
                     .unwrap();
             }),
         }));
-    host.scheduled_tasks()
-        .accept_webhook(
-            &host,
-            &delivery(&task_id, "whdel-gated", r#"{"status":"failed"}"#),
-        )
-        .await
-        .unwrap();
+    accept(
+        &host,
+        &delivery(&task_id, "whdel-gated", r#"{"status":"failed"}"#),
+    )
+    .await;
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     let row = delivery_row(&host, &task_id, "whdel-gated");
     assert_eq!(row.outcome, "dispatch_failed");
@@ -905,21 +876,7 @@ async fn a_stale_post_snapshot_is_refused_at_the_claim() {
     let stale = service.get_task(&task_id).unwrap().unwrap();
     let stale_routing = service.webhook_routing(&task_id).unwrap().unwrap();
     let intake = |id: &str| {
-        let record = WebhookDeliveryRecord {
-            id: id.into(),
-            task_id: task_id.clone(),
-            received_at_ms: 1_700_000_000_000,
-            method: "POST".into(),
-            content_type: None,
-            body_bytes: 2,
-            outcome: "pending".into(),
-            signature_verified: true,
-            pending_window: Some(true),
-            firing_accepted: Some(false),
-            missing_fields: Vec::new(),
-            error: None,
-            request: None,
-        };
+        let record = pending_record(&task_id, id);
         service
             .store()
             .lock()
@@ -1134,10 +1091,7 @@ async fn capture_mode_skips_the_classifier_and_the_post() {
     let calls = install(&host, Ok(verdict(true, 1.0)));
     let mut pending = delivery(&task_id, "whdel-capture", r#"{"status":"failed"}"#);
     pending.received_at_ms = u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap() + 1_000;
-    host.scheduled_tasks()
-        .accept_webhook(&host, &pending)
-        .await
-        .unwrap();
+    accept(&host, &pending).await;
     assert_eq!(calls.load(Ordering::SeqCst), 0, "capture never classifies");
     assert_eq!(notices(&host, &thread), 0, "capture never posts");
     assert!(admits_input(&host, &thread).is_empty());

@@ -6,7 +6,6 @@
 //! disk persistence and UI envelope serialization.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
@@ -14,7 +13,7 @@ use goat2_contracts::{
     MemoryFileDocument, MemoryForgetResult, MemorySearchHit, ThreadId, TurnMemoryEntryKind,
     TurnMemoryReceipt, TurnMemoryReceiptEntry,
 };
-use goat2_memory::paths::resolve_no_symlinks;
+use goat2_memory::{MemoryError, io::atomic_remove};
 use serde_json::Value;
 
 use self::entries::{
@@ -89,16 +88,28 @@ impl ThreadReceiptState {
 #[derive(Debug, Default)]
 struct ReceiptState {
     threads: HashMap<ThreadId, ThreadReceiptState>,
-    loaded_threads: HashSet<ThreadId>,
+    missing_threads: HashSet<ThreadId>,
     next_seq: u64,
 }
 
 impl ReceiptState {
+    fn is_loaded(&self, id: &ThreadId) -> bool {
+        self.threads.contains_key(id) || self.missing_threads.contains(id)
+    }
+
+    fn remember_missing(&mut self, id: &ThreadId) {
+        if self.missing_threads.len() >= MAX_RECEIPT_THREADS {
+            self.missing_threads.clear();
+        }
+        self.missing_threads.insert(id.clone());
+    }
+
     fn touch_thread(&mut self, thread_id: &ThreadId) -> &mut ThreadReceiptState {
         self.next_seq = self.next_seq.saturating_add(1);
         let seq = self.next_seq;
 
         if !self.threads.contains_key(thread_id) {
+            self.missing_threads.remove(thread_id);
             while self.threads.len() >= MAX_RECEIPT_THREADS {
                 let oldest = self
                     .threads
@@ -107,7 +118,6 @@ impl ReceiptState {
                     .map(|(tid, _)| tid.clone());
                 if let Some(evict_tid) = oldest {
                     self.threads.remove(&evict_tid);
-                    self.loaded_threads.remove(&evict_tid);
                 } else {
                     break;
                 }
@@ -597,22 +607,18 @@ impl TurnMemoryReceiptStore {
 
     /// Removes all receipts and active-turn state for `thread_id` (and deletes any persisted
     /// receipt file under the configured persistence root).
-    pub fn clear_thread(&self, thread_id: &ThreadId) {
+    pub fn clear_thread(&self, thread_id: &ThreadId) -> Result<(), MemoryError> {
         let _io = self
             .disk_io_lock
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        {
-            let mut state = self.lock_state();
-            state.threads.remove(thread_id);
-            state.loaded_threads.insert(thread_id.clone());
-        }
         if let Some(root) = self.persistence_root.get() {
-            let rel = receipt_rel_path(thread_id);
-            if let Ok(abs) = resolve_no_symlinks(root, &rel) {
-                let _ = fs::remove_file(abs);
-            }
+            atomic_remove(root, &receipt_rel_path(thread_id))?;
         }
+        let mut state = self.lock_state();
+        state.threads.remove(thread_id);
+        state.missing_threads.remove(thread_id);
+        Ok(())
     }
 }
 

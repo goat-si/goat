@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
+import { createTestDom, installSettingsLayout } from "./test/virtualListLayout.ts";
 import { act, createElement } from "react";
 import { formatPinnedWorktreeInstructions, type FleetSnapshot, type HostSettings, type MachineRef } from "@goat2/contracts-rs";
 import worktreeAgentRulesFixture from "../../../packages/contracts-rs/test/worktreeAgentRules.fixture.json";
-import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HostClient } from "./host/client.ts";
 import { demoWorld, withWorktreeCleanup } from "./host/demoWorld.ts";
@@ -30,7 +30,7 @@ import { installCleanupPort, installStorageCleanupSettingsWrite } from "./worktr
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
-let cleanupRender: (() => void) | null = null;
+const dom = createTestDom();
 let activeClient: HostClient | null = null;
 
 async function flushUi(ticks = 6) {
@@ -125,13 +125,7 @@ function storageHost(
 }
 
 function storageRoot() {
-  const container = document.createElement("div");
-  document.body.appendChild(container);
-  const root = createRoot(container);
-  cleanupRender = () => {
-    act(() => root.unmount());
-    container.remove();
-  };
+  const { host: container, root } = dom.mount();
   return { container, root };
 }
 
@@ -166,37 +160,14 @@ async function renderStorageScreen(client: HostClient | null) {
 
 beforeEach(() => {
   setGoat2Location({ pathname: SETTINGS_STORAGE_PATH, hash: "", search: {}, state: {} });
-  if (typeof globalThis.ResizeObserver === "undefined") {
-    globalThis.ResizeObserver = class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    };
-  }
+  installSettingsLayout();
   if (typeof Element !== "undefined" && typeof Element.prototype.getAnimations !== "function") {
     Element.prototype.getAnimations = () => [];
-  }
-  if (typeof window.matchMedia !== "function") {
-    Object.defineProperty(window, "matchMedia", {
-      configurable: true,
-      writable: true,
-      value: vi.fn(() => ({
-        matches: false,
-        media: "",
-        onchange: null,
-        addEventListener: () => {},
-        removeEventListener: () => {},
-        addListener: () => {},
-        removeListener: () => {},
-        dispatchEvent: () => true,
-      })),
-    });
   }
 });
 
 afterEach(() => {
-  cleanupRender?.();
-  cleanupRender = null;
+  dom.cleanup();
   installDiskUsagePort(null);
   installStorageCleanupSettingsWrite(null);
   installCleanupPort(null);
@@ -557,7 +528,7 @@ describe("Settings › Storage (Neon W8)", () => {
       await press(buttonIn(first.container, "Delete now"));
       expect(cleanupDialog()?.textContent).toContain("Days without activity: 7 or more");
       expect(cleanupDialog()?.textContent).not.toContain("The pull request is merged");
-      cleanupRender?.();
+      dom.cleanup();
 
       const second = mount(scopedClient({ worktreeCleanup: { mode: "off" } }).client);
       await second.show(MAC_B.nodeId);
@@ -609,8 +580,7 @@ describe("Settings › Storage (Neon W8)", () => {
     expect(section?.querySelectorAll("input, button, textarea")).toHaveLength(0);
     expect(section?.querySelector("[data-worktree-rules-remote]")).toBeNull();
 
-    cleanupRender?.();
-    cleanupRender = null;
+    dom.cleanup();
     setWebLocaleForTest("ko");
     await loadWebLocale("ko");
     const korean = await renderStorageScreen(client);

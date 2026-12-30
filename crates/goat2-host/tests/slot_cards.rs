@@ -2,6 +2,9 @@
 //! (GOAT2_MAX_RUNS). Its own test binary: the cap is set in this process's environment, which
 //! no other test shares.
 
+#[path = "support/settings_ws.rs"]
+pub mod settings_ws;
+
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
 use goat2_host_testkit as _;
 
@@ -9,46 +12,27 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
-use goat2_host::config::{EngineChoice, HostConfig};
 use goat2_host::engine::fake::{FakeEngine, FakeScript};
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message;
 
-/// A UI WebSocket client: frames in, and pongs out ([next_json]).
-trait Client:
-    StreamExt<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + SinkExt<Message> + Unpin
-{
-}
-impl<T> Client for T where
-    T: StreamExt<Item = Result<Message, tokio_tungstenite::tungstenite::Error>>
-        + SinkExt<Message>
-        + Unpin
-{
-}
+use settings_ws::Ws;
 
 /// The next text frame. The host's heartbeat ping is answered with the pong the app sends
 /// (apps/web/src/host/store.ts) and skipped: a run past the 30 s ping interval would otherwise
 /// read it among the frames it asserts on, and a client silent for three intervals is dropped.
-async fn next_json(ws: &mut impl Client) -> Value {
+async fn next_json(ws: &mut Ws) -> Value {
     loop {
-        let msg = tokio::time::timeout(Duration::from_secs(30), ws.next())
-            .await
-            .expect("frame in time")
-            .expect("open")
-            .expect("ok");
-        if let Message::Text(text) = msg {
-            let frame: Value = serde_json::from_str(&text).unwrap();
-            if frame["type"] == "ping" {
-                let pong = json!({"type": "pong", "at": frame["at"]}).to_string();
-                let _ = ws.send(Message::text(pong)).await;
-                continue;
-            }
+        let frame = settings_ws::next_frame(ws).await;
+        if frame["type"] != "ping" {
             return frame;
         }
+        let pong = json!({"type": "pong", "at": frame["at"]}).to_string();
+        let _ = ws.send(Message::text(pong)).await;
     }
 }
 
-async fn until(ws: &mut impl Client, pred: impl Fn(&Value) -> bool) -> (Value, Vec<Value>) {
+async fn until(ws: &mut Ws, pred: impl Fn(&Value) -> bool) -> (Value, Vec<Value>) {
     let mut seen = Vec::new();
     loop {
         let frame = next_json(ws).await;
@@ -80,27 +64,11 @@ async fn a_thread_waiting_for_a_run_slot_reads_queued_on_the_cards_stream() {
         auto_finish: false,
         ..FakeScript::default()
     });
-    let cfg = HostConfig {
-        data_dir: dir.path().to_path_buf(),
-        port: 0,
-        ui_token: Some("ui-secret".into()),
-        engine: EngineChoice::Fake,
-        codex_bin: None,
-        claude_bin: None,
-        grok_bin: None,
-        fx_bin: None,
-        antigravity_bin: None,
-        exit_on_stdin_close: false,
-        owner: Default::default(),
-        owner_id: None,
-    };
+    let cfg = settings_ws::fake_config(dir.path());
     let running = goat2_host::server::start_with_engine(cfg, Some(Arc::new(fake.clone())))
         .await
         .unwrap();
-    let (mut ws, _) =
-        tokio_tungstenite::connect_async(format!("{}?token=ui-secret", running.ready.ws_url))
-            .await
-            .unwrap();
+    let mut ws = settings_ws::connect(&running).await;
     ws.send(Message::text(
         json!({"type":"subscribe_cards","subId":"cards"}).to_string(),
     ))

@@ -1,6 +1,7 @@
 //! `host.status` (`goat_host_status`) MCP handler: live local metrics/capacity/placement and
 //! remote Pen 2 host status RPC.
 
+use crate::mcp::refusal;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -116,12 +117,7 @@ const MAX_PROVIDERS_PER_HOST: usize = 16;
 /// Execute `host.status` for local, single remote (`host`), or mesh fan-out, with optional placement ranking.
 pub async fn execute(host: &Host, args: HostStatusArgs) -> SurfaceResult {
     if args.local == Some(true) && args.host.is_some() {
-        return SurfaceResult::err(
-            ErrorCode::InvalidRequest,
-            "invalid_arguments",
-            "local cannot be combined with host",
-            false,
-        );
+        return refusal::invalid("invalid_arguments", "local cannot be combined with host");
     }
 
     // Single targeted host mode.
@@ -131,11 +127,9 @@ pub async fn execute(host: &Host, args: HostStatusArgs) -> SurfaceResult {
             || target.encode_utf16().count() > 256
             || target.chars().any(char::is_control)
         {
-            return SurfaceResult::err(
-                ErrorCode::InvalidRequest,
+            return refusal::invalid(
                 "invalid_arguments",
                 "host must be a non-empty machine identifier",
-                false,
             );
         }
 
@@ -161,30 +155,24 @@ pub async fn execute(host: &Host, args: HostStatusArgs) -> SurfaceResult {
 
         let links = host.mesh_state().pen_links_expect();
         let Some(links) = links else {
-            return SurfaceResult::err(
-                ErrorCode::Unavailable,
+            return refusal::unavailable(
                 "remote_hosts_unavailable",
                 "Remote machines over Pen 2 are not available on this host",
-                false,
             );
         };
 
         let (pen_node_id, device_id, peer_name) = match links.resolve_host_target_named(target) {
             Ok(resolved) => resolved,
             Err(PeerStatusError::NotFound) => {
-                return SurfaceResult::err(
-                    ErrorCode::NotFound,
+                return refusal::not_found(
                     "machine_not_found",
                     "No authorized remote machine matches the requested host",
-                    false,
                 );
             }
             Err(PeerStatusError::Ambiguous) => {
-                return SurfaceResult::err(
-                    ErrorCode::InvalidRequest,
+                return refusal::invalid(
                     "ambiguous_host",
                     "More than one remote machine matches that name; pass the device id",
-                    false,
                 );
             }
             Err(_) => {
@@ -214,19 +202,15 @@ pub async fn execute(host: &Host, args: HostStatusArgs) -> SurfaceResult {
                 )
             }
             Err(PeerStatusError::IdentityMismatch) => {
-                return SurfaceResult::err(
-                    ErrorCode::PermissionDenied,
+                return refusal::denied(
                     "machine_identity_mismatch",
                     "Remote machine failed Pen 2 identity verification",
-                    false,
                 );
             }
             Err(PeerStatusError::NotFound) => {
-                return SurfaceResult::err(
-                    ErrorCode::NotFound,
+                return refusal::not_found(
                     "machine_not_found",
                     "Remote machine is no longer a member of this mesh",
-                    false,
                 );
             }
             Err(PeerStatusError::VersionMismatch) => unsupported_entry(
@@ -243,12 +227,7 @@ pub async fn execute(host: &Host, args: HostStatusArgs) -> SurfaceResult {
                 &message,
             ),
             Err(PeerStatusError::Ambiguous) => {
-                return SurfaceResult::err(
-                    ErrorCode::InvalidRequest,
-                    "ambiguous_host",
-                    "Ambiguous remote host",
-                    false,
-                );
+                return refusal::invalid("ambiguous_host", "Ambiguous remote host");
             }
         };
         let local_name = local_machine.as_ref().map(|m| m.name.as_str());

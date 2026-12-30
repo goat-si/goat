@@ -1,5 +1,8 @@
 //! End-to-end host + WS overlay tests for `ThreadCard.startHold` and `ThreadCard.runStop`.
 
+#[path = "support/fake_config.rs"]
+mod fake_config;
+
 use goat2_host_testkit as _;
 
 use std::sync::Arc;
@@ -7,7 +10,6 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use goat2_contracts::{RunId, RunStartHold, RunStartHoldReason, ThreadId};
-use goat2_host::config::{EngineChoice, HostConfig};
 use goat2_host::core::{Host, HostOptions, StartDispatchHook};
 use goat2_host::engine::fake::{FakeCall, FakeEngine, FakeScript};
 use goat2_host::engine::{EngineEvent, EngineFactory};
@@ -19,22 +21,7 @@ type Ws =
 
 const WAIT: Duration = Duration::from_secs(10);
 
-fn test_config(dir: &std::path::Path) -> HostConfig {
-    HostConfig {
-        data_dir: dir.to_path_buf(),
-        port: 0,
-        ui_token: Some("ui-secret".into()),
-        engine: EngineChoice::Fake,
-        codex_bin: None,
-        claude_bin: None,
-        grok_bin: None,
-        fx_bin: None,
-        antigravity_bin: None,
-        exit_on_stdin_close: false,
-        owner: Default::default(),
-        owner_id: None,
-    }
-}
+use fake_config::fake_config as test_config;
 
 async fn connect_ws(ws_url: &str) -> Ws {
     let (ws, _) = tokio_tungstenite::connect_async(format!("{ws_url}?token=ui-secret"))

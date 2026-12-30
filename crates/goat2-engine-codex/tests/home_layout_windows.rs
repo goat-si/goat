@@ -1,6 +1,3 @@
-//! A second Codex account on Windows (goat-si/goat2-releases#2), on temporary folders only: its home
-//! shares the first account's folders and files, keeps its own sign-in, and takes nothing with it
-//! when it goes. Runs with and without the right to make symbolic links (Developer Mode).
 #![cfg(windows)]
 
 use std::collections::BTreeMap;
@@ -30,10 +27,8 @@ struct Homes {
     second: PathBuf,
 }
 
-/// A first account that is signed in and has work, and the place of a second one.
 fn homes() -> Homes {
     let dir = tempfile::tempdir().unwrap();
-    // The long local spelling: a junction takes neither a short name nor a verbatim path.
     let root = verbatim::plain_path(&dir.path().canonicalize().unwrap()).into_owned();
     let shared = root.join("shared");
     fs::create_dir_all(shared.join("sessions")).unwrap();
@@ -57,7 +52,6 @@ impl Homes {
     }
 }
 
-/// Every file below dir with its bytes. Links are not followed.
 fn files(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     let mut out = BTreeMap::new();
     let mut folders = vec![dir.to_path_buf()];
@@ -84,14 +78,12 @@ fn missing(path: &Path) -> bool {
     fs::symlink_metadata(path).is_err()
 }
 
-/// Signs the second account in as Codex does: a new file renamed onto auth.json.
 fn sign_in(second: &Path) {
     let next = second.join("auth.json.new");
     fs::write(&next, SECOND_SIGN_IN).unwrap();
     fs::rename(&next, second.join("auth.json")).unwrap();
 }
 
-/// What a second account may and may not see, whichever way its home was linked.
 fn assert_shares_work_but_not_the_sign_in(homes: &Homes, materialize: &dyn Fn()) {
     let (shared, second) = (&homes.shared, &homes.second);
     materialize();
@@ -103,14 +95,12 @@ fn assert_shares_work_but_not_the_sign_in(homes: &Homes, materialize: &dyn Fn())
     assert!(missing(&second.join("models_cache.json")));
     assert!(private_fs::is_private(second).unwrap());
 
-    // Work done as the second account is in the shared home.
     fs::write(second.join("sessions/two.jsonl"), "second work").unwrap();
     assert_eq!(
         fs::read_to_string(shared.join("sessions/two.jsonl")).unwrap(),
         "second work"
     );
 
-    // Its sign-in, a token refresh in place and further setups never reach the first account.
     sign_in(second);
     for _ in 0..3 {
         materialize();
@@ -125,7 +115,6 @@ fn assert_shares_work_but_not_the_sign_in(homes: &Homes, materialize: &dyn Fn())
         );
     }
 
-    // Signing out ends the second sign-in alone, and the next setup does not bring one back.
     fs::remove_file(second.join("auth.json")).unwrap();
     materialize();
     assert!(missing(&second.join("auth.json")));
@@ -134,7 +123,6 @@ fn assert_shares_work_but_not_the_sign_in(homes: &Homes, materialize: &dyn Fn())
         FIRST_SIGN_IN
     );
 
-    // The account is removed the way the host does it. Only links go.
     let before = files(shared);
     fs::remove_dir_all(second).unwrap();
     assert!(missing(second));
@@ -169,8 +157,6 @@ fn a_second_account_works_without_the_right_to_make_symbolic_links() {
     }
 }
 
-/// The links are symbolic where this account may make them, else a junction and a hard link: Windows
-/// itself refuses the symbolic link here (ERROR_PRIVILEGE_NOT_HELD), nothing is simulated.
 #[test]
 fn windows_itself_decides_which_links_are_made() {
     let homes = homes();
@@ -227,8 +213,6 @@ fn moving_to_another_shared_home_repoints_the_links_and_empties_neither_home() {
     assert_eq!(files(&homes.shared), before);
 }
 
-/// Codex may have made its lock folders before the first setup. Replacing one that is a link to
-/// another folder removes the link, never what it points to.
 #[test]
 fn a_replaced_lock_folder_link_keeps_the_folder_it_pointed_to() {
     let homes = homes();
@@ -238,7 +222,6 @@ fn a_replaced_lock_folder_link_keeps_the_folder_it_pointed_to() {
     fs::create_dir_all(&homes.second).unwrap();
     windows_junction::point(&homes.second.join("mcp-oauth-locks"), &elsewhere).unwrap();
     windows_junction::point(&homes.second.join("models_cache.json"), &elsewhere).unwrap();
-    // A lock of a running thread is kept until a later setup.
     fs::create_dir_all(homes.second.join("thread-writer-locks")).unwrap();
     fs::write(homes.second.join("thread-writer-locks/t1.lock"), "").unwrap();
 
@@ -282,8 +265,6 @@ fn a_sign_in_that_would_be_shared_is_refused() {
     );
 }
 
-/// SQLite keeps the log of a database beside the name it was opened by, so one database must never be
-/// open under two names. Codex opens the shared databases where they are (CODEX_SQLITE_HOME).
 #[test]
 fn databases_are_never_linked_or_copied_into_a_second_home() {
     type Setup = fn(&Homes);
@@ -312,8 +293,6 @@ fn databases_are_never_linked_or_copied_into_a_second_home() {
     }
 }
 
-/// The second account ran first and made a database, then the first account made its own. That once
-/// refused the second account for good ("already exists in the instance home").
 #[test]
 fn a_database_of_its_own_does_not_lock_a_second_account_out() {
     let homes = homes();
@@ -331,15 +310,12 @@ fn a_database_of_its_own_does_not_lock_a_second_account_out() {
     );
 }
 
-/// In new homes the second account's Codex may start first and leave its own state in its home. The
-/// first account's Codex then makes the same entries, which once locked the second account out.
 #[test]
 fn state_codex_left_in_a_second_home_does_not_lock_it_out() {
     const FILES: [&str; 3] = ["installation_id", ".sandbox_migration", "version.json"];
     let homes = homes();
     let layout = homes.layout();
     layout.materialize().unwrap();
-    // The folders Codex makes at its first start are shared before it can make them.
     for name in [".sandbox", ".sandbox-bin", ".sandbox-secrets", ".tmp"] {
         fs::write(homes.second.join(name).join("made"), "by the second").unwrap();
         assert!(homes.shared.join(name).join("made").exists(), "{name}");
@@ -360,7 +336,6 @@ fn state_codex_left_in_a_second_home_does_not_lock_it_out() {
         );
     }
 
-    // A folder an older setup let Codex make there is kept, with what it holds.
     fs::remove_dir(homes.second.join(".sandbox"))
         .or_else(|_| fs::remove_file(homes.second.join(".sandbox")))
         .unwrap();
@@ -369,7 +344,6 @@ fn state_codex_left_in_a_second_home_does_not_lock_it_out() {
     layout.materialize().unwrap();
     assert!(homes.second.join(".sandbox/own.log").exists());
 
-    // What a person wrote is still never passed over in silence.
     fs::write(homes.shared.join("AGENTS.md"), "first").unwrap();
     fs::write(homes.second.join("AGENTS.md"), "second").unwrap();
     assert!(matches!(
@@ -378,7 +352,6 @@ fn state_codex_left_in_a_second_home_does_not_lock_it_out() {
     ));
 }
 
-/// Which folder Codex is told to keep its databases in.
 fn database_home(layout: &HomeLayout) -> Option<PathBuf> {
     let mut env = vec![("CODEX_SQLITE_HOME".into(), "".into())];
     layout.push_env(&mut env);
@@ -387,15 +360,12 @@ fn database_home(layout: &HomeLayout) -> Option<PathBuf> {
     Some(PathBuf::from(folder)).filter(|folder| !folder.as_os_str().is_empty())
 }
 
-/// A second account that already has databases of its own (goals, for example, are nowhere else) goes
-/// on with them, also once the first account has some. A new one uses the shared ones.
 #[test]
 fn an_account_with_its_own_databases_goes_on_with_them() {
     let homes = homes();
     let layout = homes.layout();
     layout.materialize().unwrap();
     assert_eq!(database_home(&layout), Some(homes.shared.clone()));
-    // An empty file is not a database.
     fs::write(homes.second.join("goals_1.sqlite"), "").unwrap();
     assert_eq!(database_home(&layout), Some(homes.shared.clone()));
 
@@ -411,9 +381,6 @@ fn an_account_with_its_own_databases_goes_on_with_them() {
     );
 }
 
-/// A Codex that an older GOAT started in the second home (one in a terminal outlives the host) has a
-/// shared database open under its old name, with a log of its own. Another Codex must not open that
-/// database by its shared name meanwhile. Nothing else holds the second account up.
 #[test]
 fn a_codex_still_using_an_old_database_link_is_waited_for() {
     const READ_AND_WRITE: u32 = 0x1 | 0x2;
@@ -442,7 +409,6 @@ fn a_codex_still_using_an_old_database_link_is_waited_for() {
     assert!(refused.to_string().contains("still running"), "{refused}");
     drop(old);
 
-    // Only the first account runs. The log beside the old link is left over.
     let first = open(&homes.shared.join(database));
     layout.materialize().unwrap();
     assert!(missing(&homes.second.join(database)));
@@ -450,8 +416,6 @@ fn a_codex_still_using_an_old_database_link_is_waited_for() {
     drop(first);
 }
 
-/// A symbolic link, unlike a hard link, goes also while its database is open. So the old Codex is
-/// looked for before anything is removed. (Shared deletion stands in for the symbolic link here.)
 #[test]
 fn an_old_codex_is_looked_for_before_its_link_is_removed() {
     const EVERYTHING: u32 = 0x1 | 0x2 | 0x4;
@@ -481,8 +445,6 @@ fn an_old_codex_is_looked_for_before_its_link_is_removed() {
     assert!(missing(&link));
 }
 
-/// A home with databases of its own and an old link to a shared one goes on with its own at once, also
-/// while the first account has the shared one open.
 #[test]
 fn an_account_with_own_and_linked_databases_settles_on_its_own() {
     const READ_AND_WRITE: u32 = 0x1 | 0x2;
@@ -505,8 +467,6 @@ fn an_account_with_own_and_linked_databases_settles_on_its_own() {
     assert_eq!(database_home(&layout), Some(homes.second.clone()));
 }
 
-/// Naming the account's own home as the database folder was the same as the old default, whose files
-/// were links to the shared ones. It still leads to the same data.
 #[test]
 fn the_own_home_as_the_chosen_database_folder_keeps_its_data() {
     let homes = homes();
@@ -521,7 +481,6 @@ fn the_own_home_as_the_chosen_database_folder_keeps_its_data() {
     layout.push_env(&mut env);
     assert_eq!(env.pop().unwrap().1, homes.shared.clone().into_os_string());
 
-    // Named in the shared config.toml, both accounts open the databases there, by one name.
     fs::hard_link(&database, &link).unwrap();
     let config = format!("sqlite_home = '{}'", homes.second.display());
     fs::write(homes.shared.join("config.toml"), config).unwrap();
@@ -529,8 +488,6 @@ fn the_own_home_as_the_chosen_database_folder_keeps_its_data() {
     assert!(!missing(&link));
 }
 
-/// Homes set up before this change hold hard links to the databases. They go, also while the first
-/// account's Codex has the database open: Windows refuses only while it is open by the link's name.
 #[test]
 fn older_database_links_are_let_go_even_while_the_first_account_runs() {
     let homes = homes();
@@ -540,7 +497,6 @@ fn older_database_links_are_let_go_even_while_the_first_account_runs() {
     let link = homes.second.join("state_5.sqlite");
     fs::hard_link(&database, &link).unwrap();
 
-    // As SQLite opens it: others may read and write, nobody may delete.
     const READ_AND_WRITE: u32 = 0x1 | 0x2;
     let open = fs::OpenOptions::new()
         .read(true)
@@ -554,8 +510,6 @@ fn older_database_links_are_let_go_even_while_the_first_account_runs() {
     assert_eq!(fs::read_to_string(&database).unwrap(), "shared pages");
 }
 
-/// An older setup across drives copied a database, and Codex then wrote to the log beside the copy. The
-/// copy still has its recorded bytes, but only the two files together hold the second account's data.
 #[test]
 fn an_older_database_copy_is_kept_with_its_log() {
     use sha2::Digest as _;
@@ -586,7 +540,6 @@ fn an_older_database_copy_is_kept_with_its_log() {
     );
 }
 
-/// A shared folder that became a file is linked again as what it is now.
 #[test]
 fn a_shared_folder_that_became_a_file_is_linked_again() {
     let homes = homes();
