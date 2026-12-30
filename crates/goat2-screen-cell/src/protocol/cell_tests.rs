@@ -1,36 +1,49 @@
+fn cell_target(kind: &str, id: &str, generation: u64) -> Json {
+    json!({
+        "kind": kind, "environmentId": "env", "runId": "r1", "turnId": "t1",
+        "id": id, "generation": generation
+    })
+}
+
+fn run_screen_cell(
+    engine: &mut Engine,
+    input: &mut Input,
+    limits: Limits,
+    id: &str,
+    code: &str,
+) -> Json {
+    let frame = json!({
+        "runId": "r1", "turnId": "t1", "cellId": id, "code": code,
+        "deadlineMs": now_ms() + 5000
+    });
+    evaluate(
+        engine,
+        input,
+        &frame,
+        limits,
+        Instant::now() + Duration::from_secs(5),
+    )
+}
+
 #[test]
 fn partial_results_reset_per_cell_and_emit_journal_with_error_receipts() {
     let mut engine = Engine::new(0).unwrap();
     let limits = Limits::parse(&json!({}), CellMode::Screen).unwrap();
 
     // Cell 1: open tab, observe (recorded in __screenResults), then throw in guest code.
-    let tab_ref = json!({
-        "kind": "tab",
-        "environmentId": "env",
-        "runId": "r1",
-        "turnId": "t1",
-        "id": "target-1",
-        "generation": 1
-    });
+    let tab_ref = cell_target("tab", "target-1", 1);
     let replies_c1 = format!(
         "{}\n{}\n",
         json!({"t":"reply","cellId":"c1","callId":1,"result":{"v":{"targetRef":tab_ref}}}),
         json!({"t":"reply","cellId":"c1","callId":2,"result":{"v":{"targetRef":tab_ref,"observationId":"obs1","mode":"full","indexedText":"[1] button \"Go\"","elements":[{"index":1,"role":"button","name":"Go","ref":{"targetId":"target-1","observationId":"obs1","backendNodeId":1}}]}}}),
     );
     let mut input1 = Input::from_bytes(replies_c1.into_bytes());
-    let frame1 = json!({
-        "runId": "r1",
-        "turnId": "t1",
-        "cellId": "c1",
-        "code": "const t = await screen.openTab({url:'http://localhost:3000'}); await t.observe(); throw new Error('guest boom');",
-        "deadlineMs": now_ms() + 5000
-    });
-    let out1 = evaluate(
+    let out1 = run_screen_cell(
         &mut engine,
         &mut input1,
-        &frame1,
         limits.clone(),
-        Instant::now() + Duration::from_secs(5),
+        "c1",
+        "const t = await screen.openTab({url:'http://localhost:3000'}); await t.observe(); throw new Error('guest boom');",
     );
     assert_eq!(out1["status"], "failed", "{out1}");
     let partial1 = out1["partial"]
@@ -51,19 +64,12 @@ fn partial_results_reset_per_cell_and_emit_journal_with_error_receipts() {
 
     // Cell 2: succeeds cleanly — partial is NOT emitted and prior __screenResults are cleared.
     let mut input2 = Input::empty();
-    let frame2 = json!({
-        "runId": "r1",
-        "turnId": "t1",
-        "cellId": "c2",
-        "code": "return 'ok';",
-        "deadlineMs": now_ms() + 5000
-    });
-    let out2 = evaluate(
+    let out2 = run_screen_cell(
         &mut engine,
         &mut input2,
-        &frame2,
         limits.clone(),
-        Instant::now() + Duration::from_secs(5),
+        "c2",
+        "return 'ok';",
     );
     assert_eq!(out2["status"], "completed", "{out2}");
     assert!(out2.get("partial").is_none(), "{out2}");
@@ -71,19 +77,12 @@ fn partial_results_reset_per_cell_and_emit_journal_with_error_receipts() {
 
     // Cell 3: fails with no calls — confirms __screenResults from cell 1 did NOT leak.
     let mut input3 = Input::empty();
-    let frame3 = json!({
-        "runId": "r1",
-        "turnId": "t1",
-        "cellId": "c3",
-        "code": "throw new Error('fresh failure');",
-        "deadlineMs": now_ms() + 5000
-    });
-    let out3 = evaluate(
+    let out3 = run_screen_cell(
         &mut engine,
         &mut input3,
-        &frame3,
         limits.clone(),
-        Instant::now() + Duration::from_secs(5),
+        "c3",
+        "throw new Error('fresh failure');",
     );
     assert_eq!(out3["status"], "failed", "{out3}");
     assert!(
@@ -97,19 +96,12 @@ fn partial_results_reset_per_cell_and_emit_journal_with_error_receipts() {
         json!({"t":"reply","cellId":"c4","callId":3,"error":{"code":"unknown_outcome","message":"may have landed","effectStarted":true,"safety":{"possibleCommit":true}}}),
     );
     let mut input4 = Input::from_bytes(replies_c4.into_bytes());
-    let frame4 = json!({
-        "runId": "r1",
-        "turnId": "t1",
-        "cellId": "c4",
-        "code": "await screen.listTabs();",
-        "deadlineMs": now_ms() + 5000
-    });
-    let out4 = evaluate(
+    let out4 = run_screen_cell(
         &mut engine,
         &mut input4,
-        &frame4,
         limits,
-        Instant::now() + Duration::from_secs(5),
+        "c4",
+        "await screen.listTabs();",
     );
     assert_eq!(out4["status"], "failed", "{out4}");
     assert_eq!(out4["hostErrorsMayHaveLanded"], true, "{out4}");
@@ -124,14 +116,7 @@ fn partial_results_reset_per_cell_and_emit_journal_with_error_receipts() {
 fn aborted_cell_preserves_partial_receipts_and_poisoned() {
     let mut engine = Engine::new(0).unwrap();
     let limits = Limits::parse(&json!({}), CellMode::Screen).unwrap();
-    let tab_ref = json!({
-        "kind": "tab",
-        "environmentId": "env",
-        "runId": "r1",
-        "turnId": "t1",
-        "id": "target-1",
-        "generation": 1
-    });
+    let tab_ref = cell_target("tab", "target-1", 1);
     let replies = format!(
         "{}\n{}\n{}\n",
         json!({"t":"reply","cellId":"c-abort","callId":1,"result":{"v":{"targetRef":tab_ref}}}),
@@ -139,19 +124,12 @@ fn aborted_cell_preserves_partial_receipts_and_poisoned() {
         json!({"t":"abort","cellId":"c-abort","callId":3,"reason":"needs_human"}),
     );
     let mut input = Input::from_bytes(replies.into_bytes());
-    let frame = json!({
-        "runId": "r1",
-        "turnId": "t1",
-        "cellId": "c-abort",
-        "code": "const t = await screen.openTab({url:'http://localhost:3000'}); await t.observe(); await t.click('#go'); return 'never';",
-        "deadlineMs": now_ms() + 5000
-    });
-    let out = evaluate(
+    let out = run_screen_cell(
         &mut engine,
         &mut input,
-        &frame,
         limits,
-        Instant::now() + Duration::from_secs(5),
+        "c-abort",
+        "const t = await screen.openTab({url:'http://localhost:3000'}); await t.observe(); await t.click('#go'); return 'never';",
     );
     assert_eq!(out["status"], "aborted", "{out}");
     assert_eq!(out["poisoned"], true, "{out}");
@@ -288,14 +266,7 @@ fn host_abort_wakes_active_sleep_immediately_and_clears_timers() {
 fn bd_210_screen_tab_accepts_list_tabs_entry_and_rejects_unknown_keys() {
     let mut engine = Engine::new(0).unwrap();
     let limits = Limits::parse(&json!({}), CellMode::Screen).unwrap();
-    let tab_ref = json!({
-        "kind": "tab",
-        "environmentId": "env",
-        "runId": "r1",
-        "turnId": "t1",
-        "id": "popup-daum-1",
-        "generation": 1
-    });
+    let tab_ref = cell_target("tab", "popup-daum-1", 1);
     let replies = format!(
         "{}\n{}\n",
         json!({"t":"reply","cellId":"c-popup","callId":1,"result":{"v":{"tabs":[{
@@ -317,19 +288,12 @@ fn bd_210_screen_tab_accepts_list_tabs_entry_and_rejects_unknown_keys() {
         json!({"t":"reply","cellId":"c-popup","callId":2,"result":{"v":{"targetRef":tab_ref,"url":"https://postcode.map.daum.net/search","title":"Daum Postcode"}}}),
     );
     let mut input = Input::from_bytes(replies.into_bytes());
-    let frame = json!({
-        "runId": "r1",
-        "turnId": "t1",
-        "cellId": "c-popup",
-        "code": "const { tabs } = await screen.listTabs(); const popup = tabs.find(t => t.isPopup); const tab = await screen.tab(popup); let bogusCode = null; try { await screen.tab({ tabId: 'x', bogusKey: 1 }); } catch (e) { bogusCode = e.code; } return { bound: Boolean(tab), bogusCode };",
-        "deadlineMs": now_ms() + 5000
-    });
-    let out = evaluate(
+    let out = run_screen_cell(
         &mut engine,
         &mut input,
-        &frame,
         limits,
-        Instant::now() + Duration::from_secs(5),
+        "c-popup",
+        "const { tabs } = await screen.listTabs(); const popup = tabs.find(t => t.isPopup); const tab = await screen.tab(popup); let bogusCode = null; try { await screen.tab({ tabId: 'x', bogusKey: 1 }); } catch (e) { bogusCode = e.code; } return { bound: Boolean(tab), bogusCode };",
     );
     assert_eq!(out["status"], "completed", "{out}");
     assert_eq!(
@@ -352,25 +316,22 @@ fn screen_tab_takes_an_entry_of_every_engine_by_its_tab_id() {
          "windowMinimized": false, "agentOwned": true, "engine": "chrome", "profile": "Work"},
         {"tabId": "aside-1", "engine": "aside"}
     ]);
-    let tab_ref = json!({"kind": "tab", "environmentId": "env", "runId": "r1", "turnId": "t1", "id": "x", "generation": 1});
-    let mut replies = json!({"t":"reply","cellId":"c-list","callId":1,"result":{"v":{"tabs":entries}}}).to_string();
+    let tab_ref = cell_target("tab", "x", 1);
+    let mut replies =
+        json!({"t":"reply","cellId":"c-list","callId":1,"result":{"v":{"tabs":entries}}})
+            .to_string();
     for call in 2..=5 {
         replies.push('\n');
         replies.push_str(&json!({"t":"reply","cellId":"c-list","callId":call,"result":{"v":{"targetRef":tab_ref,"url":"https://a.example/","title":"A"}}}).to_string());
     }
     replies.push('\n');
     let mut input = Input::from_bytes(replies.into_bytes());
-    let frame = json!({
-        "runId": "r1", "turnId": "t1", "cellId": "c-list",
-        "code": "const { tabs } = await screen.listTabs(); let bound = 0; for (const entry of tabs) if (await screen.tab(entry)) bound += 1; let withoutId = null; try { await screen.tab({ url: 'https://a.example/', engine: 'chrome' }); } catch (e) { withoutId = e.code; } return { bound, withoutId };",
-        "deadlineMs": now_ms() + 5000
-    });
-    let out = evaluate(
+    let out = run_screen_cell(
         &mut engine,
         &mut input,
-        &frame,
         limits,
-        Instant::now() + Duration::from_secs(5),
+        "c-list",
+        "const { tabs } = await screen.listTabs(); let bound = 0; for (const entry of tabs) if (await screen.tab(entry)) bound += 1; let withoutId = null; try { await screen.tab({ url: 'https://a.example/', engine: 'chrome' }); } catch (e) { withoutId = e.code; } return { bound, withoutId };",
     );
     assert_eq!(out["status"], "completed", "{out}");
     assert_eq!(
@@ -384,22 +345,8 @@ fn screen_tab_takes_an_entry_of_every_engine_by_its_tab_id() {
 fn screen_phone_surface_is_frozen_updates_generation_and_rejects_copied_handles() {
     let mut engine = Engine::new(0).unwrap();
     let limits = Limits::parse(&json!({}), CellMode::Screen).unwrap();
-    let phone_ref_g1 = json!({
-        "kind": "phone",
-        "environmentId": "env",
-        "runId": "r1",
-        "turnId": "t1",
-        "id": "phone-1",
-        "generation": 1
-    });
-    let phone_ref_g2 = json!({
-        "kind": "phone",
-        "environmentId": "env",
-        "runId": "r1",
-        "turnId": "t1",
-        "id": "phone-1",
-        "generation": 2
-    });
+    let phone_ref_g1 = cell_target("phone", "phone-1", 1);
+    let phone_ref_g2 = cell_target("phone", "phone-1", 2);
     let replies = format!(
         "{}\n{}\n{}\n",
         json!({"t":"reply","cellId":"c-phone","callId":1,"result":{"v":{"deviceId":"mock-ios-01","targetRef":phone_ref_g1}}}),
@@ -407,11 +354,12 @@ fn screen_phone_surface_is_frozen_updates_generation_and_rejects_copied_handles(
         json!({"t":"reply","cellId":"c-phone","callId":3,"result":{"v":{"verdict":"confirmed","refId":"@e1"}}}),
     );
     let mut input = Input::from_bytes(replies.into_bytes());
-    let frame = json!({
-        "runId": "r1",
-        "turnId": "t1",
-        "cellId": "c-phone",
-        "code": r#"
+    let out = run_screen_cell(
+        &mut engine,
+        &mut input,
+        limits,
+        "c-phone",
+        r#"
             const phone = await screen.phone('mock-ios-01');
             const frozen = Object.isFrozen(phone);
             const genBefore = phone.generation;
@@ -426,14 +374,6 @@ fn screen_phone_surface_is_frozen_updates_generation_and_rejects_copied_handles(
             const tapRes = await phone.tap(realHandle);
             return { frozen, kind: phone.kind, deviceId: phone.deviceId, genBefore, genAfter, copyErr, forgedRefErr, tapRes };
         "#,
-        "deadlineMs": now_ms() + 5000
-    });
-    let out = evaluate(
-        &mut engine,
-        &mut input,
-        &frame,
-        limits,
-        Instant::now() + Duration::from_secs(5),
     );
     assert_eq!(out["status"], "completed", "{out}");
     assert_eq!(
@@ -456,25 +396,19 @@ fn screen_phone_surface_is_frozen_updates_generation_and_rejects_copied_handles(
 fn screen_phone_unknown_effect_triggers_taint_abort_piercing_try_catch() {
     let mut engine = Engine::new(0).unwrap();
     let limits = Limits::parse(&json!({}), CellMode::Screen).unwrap();
-    let phone_ref = json!({
-        "kind": "phone",
-        "environmentId": "env",
-        "runId": "r1",
-        "turnId": "t1",
-        "id": "phone-1",
-        "generation": 1
-    });
+    let phone_ref = cell_target("phone", "phone-1", 1);
     let replies = format!(
         "{}\n{}\n",
         json!({"t":"reply","cellId":"c-phone-taint","callId":1,"result":{"v":{"deviceId":"mock-ios-01","targetRef":phone_ref}}}),
         json!({"t":"reply","cellId":"c-phone-taint","callId":2,"error":{"code":"unknown_outcome","message":"wire dropped","effectStarted":true,"safety":{"possibleCommit":true}}}),
     );
     let mut input = Input::from_bytes(replies.into_bytes());
-    let frame = json!({
-        "runId": "r1",
-        "turnId": "t1",
-        "cellId": "c-phone-taint",
-        "code": r#"
+    let out = run_screen_cell(
+        &mut engine,
+        &mut input,
+        limits,
+        "c-phone-taint",
+        r#"
             const phone = await screen.phone();
             let caught = false;
             try {
@@ -484,14 +418,6 @@ fn screen_phone_unknown_effect_triggers_taint_abort_piercing_try_catch() {
             }
             return { caught };
         "#,
-        "deadlineMs": now_ms() + 5000
-    });
-    let out = evaluate(
-        &mut engine,
-        &mut input,
-        &frame,
-        limits,
-        Instant::now() + Duration::from_secs(5),
     );
     assert_eq!(out["status"], "aborted", "{out}");
     assert_eq!(out["abortReason"], "taint_abort", "{out}");
@@ -508,25 +434,19 @@ fn screen_phone_unknown_effect_triggers_taint_abort_piercing_try_catch() {
 fn screen_phone_claim_control_rejects_any_arguments_including_preempt_and_owner() {
     let mut engine = Engine::new(0).unwrap();
     let limits = Limits::parse(&json!({}), CellMode::Screen).unwrap();
-    let phone_ref = json!({
-        "kind": "phone",
-        "environmentId": "env",
-        "runId": "r1",
-        "turnId": "t1",
-        "id": "phone-1",
-        "generation": 1
-    });
+    let phone_ref = cell_target("phone", "phone-1", 1);
     let replies = format!(
         "{}\n{}\n",
         json!({"t":"reply","cellId":"c-phone-claim","callId":1,"result":{"v":{"deviceId":"mock-ios-01","targetRef":phone_ref}}}),
         json!({"t":"reply","cellId":"c-phone-claim","callId":2,"result":{"v":{"deviceId":"mock-ios-01","owner":"screen-cell:t1","controlEpoch":2}}}),
     );
     let mut input = Input::from_bytes(replies.into_bytes());
-    let frame = json!({
-        "runId": "r1",
-        "turnId": "t1",
-        "cellId": "c-phone-claim",
-        "code": r#"
+    let out = run_screen_cell(
+        &mut engine,
+        &mut input,
+        limits,
+        "c-phone-claim",
+        r#"
             const phone = await screen.phone();
             let preemptErr = null;
             try { await phone.claimControl({ preempt: true }); }
@@ -543,14 +463,6 @@ fn screen_phone_claim_control_rejects_any_arguments_including_preempt_and_owner(
             const lease = await phone.claimControl();
             return { preemptErr, ownerErr, emptyObjErr, extraArgErr, epoch: lease.controlEpoch };
         "#,
-        "deadlineMs": now_ms() + 5000
-    });
-    let out = evaluate(
-        &mut engine,
-        &mut input,
-        &frame,
-        limits,
-        Instant::now() + Duration::from_secs(5),
     );
     assert_eq!(out["status"], "completed", "{out}");
     assert_eq!(
@@ -570,14 +482,7 @@ fn screen_phone_claim_control_rejects_any_arguments_including_preempt_and_owner(
 fn screen_phone_tap_and_type_accept_element_ref_and_estop_supports_all_option() {
     let mut engine = Engine::new(0).unwrap();
     let limits = Limits::parse(&json!({}), CellMode::Screen).unwrap();
-    let phone_ref = json!({
-        "kind": "phone",
-        "environmentId": "env",
-        "runId": "r1",
-        "turnId": "t1",
-        "id": "phone-1",
-        "generation": 1
-    });
+    let phone_ref = cell_target("phone", "phone-1", 1);
     let replies = format!(
         "{}\n{}\n{}\n{}\n{}\n{}\n",
         json!({"t":"reply","cellId":"c-dx","callId":1,"result":{"v":{"deviceId":"sim-1","targetRef":phone_ref}}}),
@@ -588,11 +493,12 @@ fn screen_phone_tap_and_type_accept_element_ref_and_estop_supports_all_option() 
         json!({"t":"reply","cellId":"c-dx","callId":6,"result":{"v":{"stoppedDevices":2,"privacyCurtainActive":true}}}),
     );
     let mut input = Input::from_bytes(replies.into_bytes());
-    let frame = json!({
-        "runId": "r1",
-        "turnId": "t1",
-        "cellId": "c-dx",
-        "code": r#"
+    let out = run_screen_cell(
+        &mut engine,
+        &mut input,
+        limits,
+        "c-dx",
+        r#"
             const phone = await screen.phone('sim-1');
             const obs = await phone.observe();
             const el = obs.elements[0];
@@ -605,14 +511,6 @@ fn screen_phone_tap_and_type_accept_element_ref_and_estop_supports_all_option() 
             const estopAll = await phone.emergencyStop({ all: true });
             return { tapElRef, typeElRef, conflictErr, estopDev, estopAll };
         "#,
-        "deadlineMs": now_ms() + 5000
-    });
-    let out = evaluate(
-        &mut engine,
-        &mut input,
-        &frame,
-        limits,
-        Instant::now() + Duration::from_secs(5),
     );
     assert_eq!(out["status"], "completed", "{out}");
     assert_eq!(out["value"]["tapElRef"]["refId"], json!("@e6"));
@@ -629,14 +527,7 @@ fn screen_phone_tap_and_type_accept_element_ref_and_estop_supports_all_option() 
 fn screen_phone_wait_press_key_and_release_hid_send_their_wire_methods_and_check_args() {
     let mut engine = Engine::new(0).unwrap();
     let limits = Limits::parse(&json!({}), CellMode::Screen).unwrap();
-    let phone_ref = json!({
-        "kind": "phone",
-        "environmentId": "env",
-        "runId": "r1",
-        "turnId": "t1",
-        "id": "phone-1",
-        "generation": 1
-    });
+    let phone_ref = cell_target("phone", "phone-1", 1);
     let mut replies = String::new();
     replies.push_str(&format!("{}\n", json!({"t":"reply","cellId":"c-pw","callId":1,"result":{"v":{"deviceId":"sim-1","targetRef":phone_ref}}})));
     for call_id in 2..=6 {
@@ -646,11 +537,12 @@ fn screen_phone_wait_press_key_and_release_hid_send_their_wire_methods_and_check
         ));
     }
     let mut input = Input::from_bytes(replies.into_bytes());
-    let frame = json!({
-        "runId": "r1",
-        "turnId": "t1",
-        "cellId": "c-pw",
-        "code": r#"
+    let out = run_screen_cell(
+        &mut engine,
+        &mut input,
+        limits,
+        "c-pw",
+        r#"
             const phone = await screen.phone('sim-1');
             const bad = [];
             for (const call of [
@@ -673,14 +565,6 @@ fn screen_phone_wait_press_key_and_release_hid_send_their_wire_methods_and_check
             await phone.releaseHid();
             throw new Error(JSON.stringify({ bad, caps: phone.capabilities }));
         "#,
-        "deadlineMs": now_ms() + 5000
-    });
-    let out = evaluate(
-        &mut engine,
-        &mut input,
-        &frame,
-        limits,
-        Instant::now() + Duration::from_secs(5),
     );
     assert_eq!(out["status"], "failed", "{out}");
     let methods: Vec<&str> = out["journal"]
@@ -719,14 +603,7 @@ fn screen_phone_wait_press_key_and_release_hid_send_their_wire_methods_and_check
 fn screen_phone_wait_auth_sends_its_wire_method_and_checks_args() {
     let mut engine = Engine::new(0).unwrap();
     let limits = Limits::parse(&json!({}), CellMode::Screen).unwrap();
-    let phone_ref = json!({
-        "kind": "phone",
-        "environmentId": "env",
-        "runId": "r1",
-        "turnId": "t1",
-        "id": "phone-1",
-        "generation": 1
-    });
+    let phone_ref = cell_target("phone", "phone-1", 1);
     let replies = [
         json!({"t":"reply","cellId":"c-wa","callId":1,"result":{"v":{"deviceId":"sim-1","targetRef":phone_ref}}}),
         json!({"t":"reply","cellId":"c-wa","callId":2,"result":{"v":{"authenticated":true}}}),
@@ -735,11 +612,12 @@ fn screen_phone_wait_auth_sends_its_wire_method_and_checks_args() {
     .map(|reply| format!("{reply}\n"))
     .collect::<String>();
     let mut input = Input::from_bytes(replies.into_bytes());
-    let frame = json!({
-        "runId": "r1",
-        "turnId": "t1",
-        "cellId": "c-wa",
-        "code": r#"
+    let out = run_screen_cell(
+        &mut engine,
+        &mut input,
+        limits,
+        "c-wa",
+        r#"
             const phone = await screen.phone('sim-1');
             const bad = [];
             for (const call of [
@@ -757,14 +635,6 @@ fn screen_phone_wait_auth_sends_its_wire_method_and_checks_args() {
             const done = await phone.waitAuth(' Unlock with Face ID ', { timeoutMs: 30000 });
             return { bad, done, caps: phone.capabilities };
         "#,
-        "deadlineMs": now_ms() + 5000
-    });
-    let out = evaluate(
-        &mut engine,
-        &mut input,
-        &frame,
-        limits,
-        Instant::now() + Duration::from_secs(5),
     );
     assert_eq!(out["status"], "completed", "{out}");
     let methods: Vec<&str> = out["journal"]
@@ -792,30 +662,9 @@ fn screen_phone_wait_auth_sends_its_wire_method_and_checks_args() {
 fn screen_emit_image_accepts_phone_observe_batch_and_explains_withheld_screenshots() {
     let mut engine = Engine::new(0).unwrap();
     let limits = Limits::parse(&json!({}), CellMode::Screen).unwrap();
-    let phone_ref_g1 = json!({
-        "kind": "phone",
-        "environmentId": "env",
-        "runId": "r1",
-        "turnId": "t1",
-        "id": "phone-1",
-        "generation": 1
-    });
-    let phone_ref_g2 = json!({
-        "kind": "phone",
-        "environmentId": "env",
-        "runId": "r1",
-        "turnId": "t1",
-        "id": "phone-1",
-        "generation": 2
-    });
-    let phone_ref_g3 = json!({
-        "kind": "phone",
-        "environmentId": "env",
-        "runId": "r1",
-        "turnId": "t1",
-        "id": "phone-1",
-        "generation": 3
-    });
+    let phone_ref_g1 = cell_target("phone", "phone-1", 1);
+    let phone_ref_g2 = cell_target("phone", "phone-1", 2);
+    let phone_ref_g3 = cell_target("phone", "phone-1", 3);
     let replies = [
         json!({"t":"reply","cellId":"c-emit-phone","callId":1,"result":{"v":{"deviceId":"00008130-IOS273","targetRef":phone_ref_g1}}}),
         // Full realistic phone_observe reply with screenshot attached.
@@ -874,11 +723,12 @@ fn screen_emit_image_accepts_phone_observe_batch_and_explains_withheld_screensho
     .map(|reply| format!("{reply}\n"))
     .collect::<String>();
     let mut input = Input::from_bytes(replies.into_bytes());
-    let frame = json!({
-        "runId": "r1",
-        "turnId": "t1",
-        "cellId": "c-emit-phone",
-        "code": r#"
+    let out = run_screen_cell(
+        &mut engine,
+        &mut input,
+        limits,
+        "c-emit-phone",
+        r#"
             const phone = await screen.phone();
             const obs = await phone.observe({ screenshot: true });
             screen.emitImage(obs);
@@ -896,14 +746,6 @@ fn screen_emit_image_accepts_phone_observe_batch_and_explains_withheld_screensho
             }
             return { obsRef: obs.imageRef, withheldErr };
         "#,
-        "deadlineMs": now_ms() + 5000
-    });
-    let out = evaluate(
-        &mut engine,
-        &mut input,
-        &frame,
-        limits,
-        Instant::now() + Duration::from_secs(5),
     );
     assert_eq!(out["status"], "completed", "{out}");
     assert_eq!(
@@ -931,11 +773,12 @@ fn screen_emit_image_accepts_phone_observe_batch_and_explains_withheld_screensho
 fn withheld_screenshot_diagnostic_names_flag_secure_windows() {
     let mut engine = Engine::new(0).unwrap();
     let limits = Limits::parse(&json!({}), CellMode::Screen).unwrap();
-    let frame = json!({
-        "runId": "r1",
-        "turnId": "t1",
-        "cellId": "c-withheld",
-        "code": r#"
+    let out = run_screen_cell(
+        &mut engine,
+        &mut Input::from_bytes(Vec::new()),
+        limits,
+        "c-withheld",
+        r#"
             const explain = (fields) => {
                 try {
                     screen.emitImage({ imageIncluded: false, privacyCurtainActive: false,
@@ -953,14 +796,6 @@ fn withheld_screenshot_diagnostic_names_flag_secure_windows() {
                 none: explain({ flagSecureWindow: 'true' }),
             };
         "#,
-        "deadlineMs": now_ms() + 5000
-    });
-    let out = evaluate(
-        &mut engine,
-        &mut Input::from_bytes(Vec::new()),
-        &frame,
-        limits,
-        Instant::now() + Duration::from_secs(5),
     );
     assert_eq!(out["status"], "completed", "{out}");
     let withheld = |reason: &str| {
