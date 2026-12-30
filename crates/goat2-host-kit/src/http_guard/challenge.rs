@@ -94,7 +94,7 @@ pub fn challenge_required_response() -> Response {
 
 struct StoredChallenge {
     nonce: String,
-    token_fingerprint: [u8; 32],
+    token_fingerprint: hmac::Tag,
     issued_at: Instant,
     expires_at: Instant,
 }
@@ -104,7 +104,7 @@ struct StoredChallenge {
 /// Raw caller tokens are never stored; each challenge records only an ephemeral-keyed HMAC
 /// fingerprint of the bearer token that requested it.
 pub struct McpChallengeStore {
-    server_key: [u8; 32],
+    server_key: hmac::Key,
     ttl: Duration,
     max_entries: usize,
     entries: Mutex<HashMap<String, StoredChallenge>>,
@@ -131,8 +131,9 @@ impl McpChallengeStore {
     }
 
     pub fn with_limits(ttl: Duration, max_entries: usize) -> Self {
-        let mut server_key = [0u8; 32];
-        rand::rng().fill_bytes(&mut server_key);
+        let mut raw_key = Zeroizing::new([0u8; 32]);
+        rand::rng().fill_bytes(&mut *raw_key);
+        let server_key = hmac::Key::new(hmac::HMAC_SHA256, &*raw_key);
         Self {
             server_key,
             ttl,
@@ -141,11 +142,14 @@ impl McpChallengeStore {
         }
     }
 
-    fn fingerprint(&self, token: &str) -> [u8; 32] {
-        let mut mac =
-            HmacSha256::new_from_slice(&self.server_key).expect("HMAC accepts 32-byte key");
-        mac.update(token.as_bytes());
-        mac.finalize().into_bytes().into()
+    fn lock_entries(&self) -> std::sync::MutexGuard<'_, HashMap<String, StoredChallenge>> {
+        self.entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn fingerprint(&self, token: &str) -> hmac::Tag {
+        hmac::sign(&self.server_key, token.as_bytes())
     }
 
     /// Mint a fresh single-use runtime challenge bound to `token`.
@@ -160,7 +164,7 @@ impl McpChallengeStore {
         let nonce = random_hex(32);
         let token_fingerprint = self.fingerprint(token);
 
-        let mut entries = self.entries.lock().expect("mcp challenges");
+        let mut entries = self.lock_entries();
         entries.retain(|_, entry| entry.expires_at > now);
         while entries.len() >= self.max_entries {
             let Some(oldest) = entries
@@ -216,7 +220,7 @@ impl McpChallengeStore {
 
         // Single-use atomic remove: prevents concurrent replay and online oracle retries.
         let entry = {
-            let mut entries = self.entries.lock().expect("mcp challenges");
+            let mut entries = self.lock_entries();
             entries.remove(challenge_id)
         };
         let Some(entry) = entry else {
@@ -228,20 +232,20 @@ impl McpChallengeStore {
         }
 
         // Verify caller bearer token matches the token that requested this challenge.
-        let mut fp_mac =
-            HmacSha256::new_from_slice(&self.server_key).expect("HMAC accepts 32-byte key");
-        fp_mac.update(token.as_bytes());
-        if fp_mac.verify_slice(&entry.token_fingerprint).is_err() {
+        if hmac::verify(
+            &self.server_key,
+            token.as_bytes(),
+            entry.token_fingerprint.as_ref(),
+        )
+        .is_err()
+        {
             return Err(ChallengeError::TokenMismatch);
         }
 
         // Verify HMAC-SHA256(token, canonical_message) in constant time.
-        let mut proof_mac =
-            HmacSha256::new_from_slice(token.as_bytes()).map_err(|_| ChallengeError::InvalidMac)?;
-        update_challenge_message(&mut proof_mac, challenge_id, &entry.nonce, method, path);
-        proof_mac
-            .verify_slice(&presented_mac)
-            .map_err(|_| ChallengeError::InvalidMac)
+        let proof_key = hmac::Key::new(hmac::HMAC_SHA256, token.as_bytes());
+        let msg = challenge_message(challenge_id, &entry.nonce, method, path);
+        hmac::verify(&proof_key, &msg, &presented_mac).map_err(|_| ChallengeError::InvalidMac)
     }
 
     /// Inspect `/mcp` request headers and verify a runtime challenge when present or required.
@@ -305,27 +309,25 @@ pub fn compute_runtime_challenge_mac(
     method: &str,
     path: &str,
 ) -> String {
-    let mut mac = HmacSha256::new_from_slice(token.as_bytes()).expect("HMAC accepts any key");
-    update_challenge_message(&mut mac, challenge_id, nonce, method, path);
-    encode_hex(&mac.finalize().into_bytes())
+    let key = hmac::Key::new(hmac::HMAC_SHA256, token.as_bytes());
+    let msg = challenge_message(challenge_id, nonce, method, path);
+    encode_hex(hmac::sign(&key, &msg).as_ref())
 }
 
-fn update_challenge_message(
-    mac: &mut HmacSha256,
-    challenge_id: &str,
-    nonce: &str,
-    method: &str,
-    path: &str,
-) {
-    mac.update(CHALLENGE_DOMAIN.as_bytes());
-    mac.update(b"\n");
-    mac.update(challenge_id.as_bytes());
-    mac.update(b"\n");
-    mac.update(nonce.as_bytes());
-    mac.update(b"\n");
-    mac.update(method.to_ascii_uppercase().as_bytes());
-    mac.update(b"\n");
-    mac.update(path.as_bytes());
+fn challenge_message(challenge_id: &str, nonce: &str, method: &str, path: &str) -> Vec<u8> {
+    let mut msg = Vec::with_capacity(
+        CHALLENGE_DOMAIN.len() + challenge_id.len() + nonce.len() + method.len() + path.len() + 4,
+    );
+    msg.extend_from_slice(CHALLENGE_DOMAIN.as_bytes());
+    msg.push(b'\n');
+    msg.extend_from_slice(challenge_id.as_bytes());
+    msg.push(b'\n');
+    msg.extend_from_slice(nonce.as_bytes());
+    msg.push(b'\n');
+    msg.extend_from_slice(method.to_ascii_uppercase().as_bytes());
+    msg.push(b'\n');
+    msg.extend_from_slice(path.as_bytes());
+    msg
 }
 
 fn random_hex(num_bytes: usize) -> String {
@@ -370,4 +372,34 @@ fn now_unix_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+#[cfg(test)]
+mod poison_tests {
+    use super::*;
+
+    #[test]
+    fn issue_and_verify_recover_from_poisoned_entries_mutex() {
+        let store = McpChallengeStore::new();
+        let _ = std::thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    let _guard = store.entries.lock().unwrap();
+                    panic!("poison challenge store");
+                })
+                .join()
+        });
+
+        let token = "tok_test_recovery";
+        let ch = store.issue(token);
+        let mac = compute_runtime_challenge_mac(token, &ch.challenge_id, &ch.nonce, "POST", "/mcp");
+        assert_eq!(
+            store.verify(&ch.challenge_id, &mac, token, "POST", "/mcp"),
+            Ok(())
+        );
+        assert_eq!(
+            store.verify(&ch.challenge_id, &mac, token, "POST", "/mcp"),
+            Err(ChallengeError::UnknownChallenge)
+        );
+    }
 }

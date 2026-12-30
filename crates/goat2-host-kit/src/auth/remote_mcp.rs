@@ -2,9 +2,7 @@
 //! and token redaction helpers (`#363` / Lane M5-B).
 
 use std::fmt;
-use std::sync::OnceLock;
 
-use regex::Regex;
 use serde::{Deserialize, Serialize};
 use url::Url;
 
@@ -238,14 +236,48 @@ pub fn validate_trusted_remote_mcp_gateway_url(
     ))
 }
 
+fn is_remote_mcp_token_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_' || b == b'-'
+}
+
 /// Redact any `g2mcp_<id>.<secret>` bearer tokens from log or error strings.
 pub fn redact_remote_mcp_tokens(text: &str) -> String {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    let re = RE.get_or_init(|| {
-        Regex::new(r"g2mcp_[A-Za-z0-9_-]{1,64}\.[A-Za-z0-9_-]{8,}")
-            .expect("valid remote mcp token regex")
-    });
-    re.replace_all(text, "[REDACTED_G2MCP_TOKEN]").into_owned()
+    if !text.contains(REMOTE_MCP_TOKEN_PREFIX) {
+        return text.to_owned();
+    }
+    let bytes = text.as_bytes();
+    let prefix_len = REMOTE_MCP_TOKEN_PREFIX.len();
+    let mut out = String::with_capacity(text.len());
+    let mut cursor = 0;
+    while let Some(rel) = text[cursor..].find(REMOTE_MCP_TOKEN_PREFIX) {
+        let start = cursor + rel;
+        let id_start = start + prefix_len;
+        let mut id_end = id_start;
+        while id_end < bytes.len()
+            && id_end - id_start <= 64
+            && is_remote_mcp_token_byte(bytes[id_end])
+        {
+            id_end += 1;
+        }
+        let id_len = id_end - id_start;
+        if (1..=64).contains(&id_len) && bytes.get(id_end) == Some(&b'.') {
+            let secret_start = id_end + 1;
+            let mut secret_end = secret_start;
+            while secret_end < bytes.len() && is_remote_mcp_token_byte(bytes[secret_end]) {
+                secret_end += 1;
+            }
+            if secret_end - secret_start >= 8 {
+                out.push_str(&text[cursor..start]);
+                out.push_str("[REDACTED_G2MCP_TOKEN]");
+                cursor = secret_end;
+                continue;
+            }
+        }
+        out.push_str(&text[cursor..id_start]);
+        cursor = id_start;
+    }
+    out.push_str(&text[cursor..]);
+    out
 }
 
 #[cfg(test)]
@@ -353,5 +385,25 @@ mod tests {
         let redacted = redact_remote_mcp_tokens(raw);
         assert!(!redacted.contains("g2mcp_grt123"));
         assert!(redacted.contains("[REDACTED_G2MCP_TOKEN]"));
+
+        assert_eq!(
+            redact_remote_mcp_tokens("g2mcp_a.1234567"),
+            "g2mcp_a.1234567"
+        );
+        assert_eq!(
+            redact_remote_mcp_tokens(&format!("토큰 g2mcp_{}.12345678 끝", "a".repeat(64))),
+            "토큰 [REDACTED_G2MCP_TOKEN] 끝"
+        );
+        let overlong = format!("g2mcp_{}.12345678", "a".repeat(65));
+        assert_eq!(redact_remote_mcp_tokens(&overlong), overlong);
+        assert_eq!(
+            redact_remote_mcp_tokens("g2mcp_bad.short g2mcp_ok-1.secret_99"),
+            "g2mcp_bad.short [REDACTED_G2MCP_TOKEN]"
+        );
+
+        // The 65-byte cap on the ID scan keeps repeated prefixes linear.
+        let repeated = format!("{} g2mcp_tail.secret1234", "g2mcp_".repeat(16_384));
+        let expected = format!("{} [REDACTED_G2MCP_TOKEN]", "g2mcp_".repeat(16_384));
+        assert_eq!(redact_remote_mcp_tokens(&repeated), expected);
     }
 }

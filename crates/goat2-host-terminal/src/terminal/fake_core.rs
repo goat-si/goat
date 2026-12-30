@@ -18,7 +18,6 @@ use super::frame;
 #[path = "fake_core/programs.rs"]
 mod programs;
 
-#[derive(Default)]
 struct FakeState {
     terminals: Vec<Value>,
     next: u32,
@@ -32,7 +31,7 @@ struct FakeState {
     /// fake `hc server restart` writes the next core's version there).
     version_file: Option<PathBuf>,
     /// Bumped by [FakeCore::drop_clients]: every open connection ends (the core restarted).
-    kick: Option<Arc<tokio::sync::watch::Sender<u64>>>,
+    kick: Arc<tokio::sync::watch::Sender<u64>>,
     /// The version each `hello` reported, in connection order.
     hellos: Vec<Option<String>>,
     /// Never answer `server.status` (a core that hangs).
@@ -59,7 +58,7 @@ struct FakeState {
     /// missing (a core whose `hc` file an update replaced; the fake `hc server restart` makes it).
     holder_mismatch_until: Option<PathBuf>,
     /// How many `terminal.list` calls were answered.
-    lists: Option<Arc<tokio::sync::watch::Sender<usize>>>,
+    lists: Arc<tokio::sync::watch::Sender<usize>>,
     /// Holds the reply to the next `terminal.get`: tells the first sender once it is held and sends
     /// the reply when the second is fired, so a test can order two callers exactly.
     hold_get: Option<(
@@ -81,6 +80,47 @@ struct FakeState {
     read_result: Option<Value>,
     /// Set when `terminal.run` starts real programs: the folder for their output.
     programs: Option<PathBuf>,
+}
+
+impl Default for FakeState {
+    fn default() -> Self {
+        Self {
+            terminals: Vec::new(),
+            next: 0,
+            streams: Vec::new(),
+            event_streams: Vec::new(),
+            hello_version: None,
+            version_file: None,
+            kick: Arc::new(tokio::sync::watch::channel(0).0),
+            hellos: Vec::new(),
+            hang_status: false,
+            status_result: None,
+            list_result: None,
+            refuse_attach: false,
+            refuse_next: 0,
+            modern: false,
+            decline_notifications: false,
+            refuse_hellos: 0,
+            log: Vec::new(),
+            tui_runs: Vec::new(),
+            run_envs: Vec::new(),
+            fail_runs: false,
+            lose_runs: false,
+            holder_mismatch_until: None,
+            lists: Arc::new(tokio::sync::watch::channel(0).0),
+            hold_get: None,
+            hold_kill: None,
+            hold_read: None,
+            read_result: None,
+            programs: None,
+        }
+    }
+}
+
+fn lock_state(state: &Mutex<FakeState>) -> std::sync::MutexGuard<'_, FakeState> {
+    state
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 #[derive(Clone)]
@@ -110,15 +150,22 @@ impl FakeCore {
     }
 
     pub async fn start_with_version(preload: Vec<Value>, hello_version: Option<String>) -> Self {
-        let dir = tempfile::tempdir().unwrap();
+        Self::try_start_with_version(preload, hello_version)
+            .await
+            .expect("start fake herdr-core")
+    }
+
+    pub async fn try_start_with_version(
+        preload: Vec<Value>,
+        hello_version: Option<String>,
+    ) -> std::io::Result<Self> {
+        let dir = tempfile::tempdir()?;
         let socket = dir.path().join("c.sock");
-        let listener = UnixListener::bind(&socket).unwrap();
+        let listener = UnixListener::bind(&socket)?;
         let state = Arc::new(Mutex::new(FakeState {
             next: preload.len() as u32 + 1,
             terminals: preload,
             hello_version,
-            lists: Some(Arc::new(tokio::sync::watch::channel(0).0)),
-            kick: Some(Arc::new(tokio::sync::watch::channel(0).0)),
             ..Default::default()
         }));
         let shared = state.clone();
@@ -129,35 +176,35 @@ impl FakeCore {
                 let (shared, ended) = (shared.clone(), ended_tx.clone());
                 tokio::spawn(async move {
                     serve(stream, shared.clone()).await;
-                    shared.lock().unwrap().log.push("eof".into());
+                    lock_state(&shared).log.push("eof".into());
                     ended.notify_one();
                 });
             }
         });
-        Self {
+        Ok(Self {
             socket,
             state,
             ended,
             _dir: dir,
-        }
+        })
     }
 
     pub fn log(&self) -> Vec<String> {
-        self.state.lock().unwrap().log.clone()
+        self.locked().log.clone()
     }
 
     pub fn tui_runs(&self) -> Vec<TuiRun> {
-        self.state.lock().unwrap().tui_runs.clone()
+        self.locked().tui_runs.clone()
     }
 
     /// The `env` each `terminal.run` asked for, in call order.
     pub fn run_envs(&self) -> Vec<Value> {
-        self.state.lock().unwrap().run_envs.clone()
+        self.locked().run_envs.clone()
     }
 
     /// From now on every `terminal.run` fails.
     pub fn fail_runs(&self) {
-        self.state.lock().unwrap().fail_runs = true;
+        self.locked().fail_runs = true;
     }
 
     /// Whether every `terminal.run` from now on starts its program but answers with an error, as when the answer is lost.
@@ -168,60 +215,50 @@ impl FakeCore {
     /// Every `terminal.run` fails as hc 0.1.22 does when its `hc` file was replaced under it
     /// (`runtime/holders.rs` `take_over`), until `path` exists.
     pub fn refuse_holders_until(&self, path: PathBuf) {
-        self.state.lock().unwrap().holder_mismatch_until = Some(path);
+        self.locked().holder_mismatch_until = Some(path);
     }
 
     /// From now on `hello` reports the trimmed contents of `path` as the core's version (the
     /// configured version while the file is missing or empty).
     pub fn set_version_file(&self, path: PathBuf) {
-        self.state.lock().unwrap().version_file = Some(path);
+        self.locked().version_file = Some(path);
     }
 
     /// The version each `hello` reported, in connection order.
     pub fn hellos(&self) -> Vec<Option<String>> {
-        self.state.lock().unwrap().hellos.clone()
+        self.locked().hellos.clone()
     }
 
     /// From now on `server.status` gets no reply.
     pub fn hang_status(&self) {
-        self.state.lock().unwrap().hang_status = true;
+        self.locked().hang_status = true;
     }
 
     /// From now on `server.status` answers with `result`.
     pub fn status_result(&self, result: Value) {
-        self.state.lock().unwrap().status_result = Some(result);
+        self.locked().status_result = Some(result);
     }
 
     /// From now on `terminal.list` answers with `result`, or with the terminals again.
     pub fn list_result(&self, result: Option<Value>) {
-        self.state.lock().unwrap().list_result = result;
+        self.locked().list_result = result;
     }
 
     /// Ends every open connection, as a core that stops or restarts does.
     pub fn drop_clients(&self) {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.locked();
         st.streams.clear();
         st.event_streams.clear();
-        if let Some(kick) = &st.kick {
-            kick.send_modify(|n| *n += 1);
-        }
+        st.kick.send_modify(|n| *n += 1);
     }
 
     /// The count of answered `terminal.list` calls; each answer is fixed when it is counted.
     pub fn lists(&self) -> tokio::sync::watch::Receiver<usize> {
-        self.state
-            .lock()
-            .unwrap()
-            .lists
-            .as_ref()
-            .unwrap()
-            .subscribe()
+        self.locked().lists.subscribe()
     }
 
     fn locked(&self) -> std::sync::MutexGuard<'_, FakeState> {
-        self.state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        lock_state(&self.state)
     }
 
     pub fn refuse_next_hellos(&self, count: usize) {
@@ -274,7 +311,7 @@ impl FakeCore {
     /// Another client of the core (a second host, `hc attach`) resized the terminal: the core tells
     /// every attach that asked for resize notifications.
     pub fn resized_elsewhere(&self, address: &str, cols: u16, rows: u16) {
-        for (a, out, channel) in &self.state.lock().unwrap().streams {
+        for (a, out, channel) in &self.locked().streams {
             if a == address {
                 let _ = out.send(frame::encode(
                     *channel,
@@ -287,13 +324,13 @@ impl FakeCore {
 
     /// Someone (a person with `hc label`) changes a terminal's labels: the core tells subscribers.
     pub fn relabel(&self, address: &str, labels: Value) {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.locked();
         if let Some(t) = st.terminals.iter_mut().find(|t| t["address"] == address) {
             t["labels"] = labels.clone();
         }
         let event = json!({"jsonrpc": "2.0", "method": "event",
             "params": {"seq": 2, "type": "labels", "terminal": address, "data": {"labels": labels}}});
-        let mut line = serde_json::to_vec(&event).unwrap();
+        let mut line = event.to_string().into_bytes();
         line.push(b'\n');
         for (out, channel) in &st.event_streams {
             // Split the line in two frames: the client must reassemble lines.
@@ -303,7 +340,7 @@ impl FakeCore {
     }
 
     pub fn refuse_attach(&self, refuse: bool) {
-        self.state.lock().unwrap().refuse_attach = refuse;
+        self.locked().refuse_attach = refuse;
     }
 
     /// Holds the reply to the next `terminal.get` (answered from the state at the time it arrived):
@@ -316,7 +353,7 @@ impl FakeCore {
     ) {
         let (held_tx, held_rx) = tokio::sync::oneshot::channel();
         let (release_tx, release_rx) = tokio::sync::oneshot::channel();
-        self.state.lock().unwrap().hold_get = Some((held_tx, release_rx));
+        self.locked().hold_get = Some((held_tx, release_rx));
         (held_rx, release_tx)
     }
 
@@ -329,7 +366,7 @@ impl FakeCore {
     ) {
         let (held_tx, held_rx) = tokio::sync::oneshot::channel();
         let (release_tx, release_rx) = tokio::sync::oneshot::channel();
-        self.state.lock().unwrap().hold_kill = Some((held_tx, release_rx));
+        self.locked().hold_kill = Some((held_tx, release_rx));
         (held_rx, release_tx)
     }
 
@@ -363,7 +400,7 @@ impl FakeCore {
 
     /// The core gives up on a terminal (keep turned off while it waited for a new shell).
     pub fn finish(&self, address: &str, reason: &str, exit_code: Option<i32>) {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.locked();
         if let Some(t) = st.terminals.iter_mut().find(|t| t["address"] == address) {
             t["state"] = json!("finished");
             t["reason"] = json!(reason);
@@ -377,10 +414,10 @@ impl FakeCore {
     }
 
     pub fn event_with(&self, kind: &str, address: &str, data: Value) {
-        let st = self.state.lock().unwrap();
+        let st = self.locked();
         let event = json!({"jsonrpc": "2.0", "method": "event",
             "params": {"seq": 3, "type": kind, "terminal": address, "data": data}});
-        let mut line = serde_json::to_vec(&event).unwrap();
+        let mut line = event.to_string().into_bytes();
         line.push(b'\n');
         for (out, channel) in &st.event_streams {
             let _ = out.send(frame::encode(*channel, frame::DATA, &line));
@@ -390,8 +427,8 @@ impl FakeCore {
     /// The core closes every attach of a terminal that stays live (a kept terminal lost its program
     /// and gets a new shell, herdr-core runtime.rs "Loss closes existing attach streams").
     pub fn close_streams(&self, address: &str, reason: Value) {
-        let mut st = self.state.lock().unwrap();
-        let payload = serde_json::to_vec(&reason).unwrap();
+        let mut st = self.locked();
+        let payload = reason.to_string().into_bytes();
         st.streams.retain(|(a, out, channel)| {
             if a == address {
                 let _ = out.send(frame::encode(*channel, frame::CLOSE, &payload));
@@ -410,16 +447,18 @@ fn error(id: &Value, kind: &str, message: String) -> Value {
 async fn serve(stream: tokio::net::UnixStream, state: Arc<Mutex<FakeState>>) {
     let (read, mut write) = stream.into_split();
     let mut reader = BufReader::new(read);
-    let mut kick = state.lock().unwrap().kick.as_ref().unwrap().subscribe();
+    let mut kick = lock_state(&state).kick.subscribe();
     let mut line = String::new();
     if reader.read_line(&mut line).await.unwrap_or(0) == 0 {
         return;
     }
-    let hello: Value = serde_json::from_str(&line).unwrap();
+    let Ok(hello) = serde_json::from_str::<Value>(&line) else {
+        return;
+    };
     let mut result = json!({"framed": true, "generation": 1,
         "core": {"id": "x", "name": "fake"}, "methods": ["events.subscribe","terminal.get","terminal.list","terminal.attach","terminal.run","terminal.kill","terminal.rm","terminal.read"], "features": ["framed"]});
     {
-        let mut st = state.lock().unwrap();
+        let mut st = lock_state(&state);
         let from_file = st
             .version_file
             .as_ref()
@@ -440,10 +479,13 @@ async fn serve(stream: tokio::net::UnixStream, state: Arc<Mutex<FakeState>>) {
         }
     }
     let reply = json!({"jsonrpc": "2.0", "id": hello["id"], "result": result});
-    write
+    if write
         .write_all(format!("{reply}\n").as_bytes())
         .await
-        .unwrap();
+        .is_err()
+    {
+        return;
+    }
     let (out, mut out_rx) = mpsc::unbounded_channel::<Vec<u8>>();
     let mut writer_kick = kick.clone();
     tokio::spawn(async move {
@@ -469,7 +511,7 @@ async fn serve(stream: tokio::net::UnixStream, state: Arc<Mutex<FakeState>>) {
         };
         if f.channel != 0 {
             let address = channels.get(&f.channel).cloned().unwrap_or_default();
-            let mut st = state.lock().unwrap();
+            let mut st = lock_state(&state);
             match f.kind {
                 frame::AUTOMATIC_INPUT => st.log.push(format!(
                     "automatic input {address} {}",
@@ -485,8 +527,9 @@ async fn serve(stream: tokio::net::UnixStream, state: Arc<Mutex<FakeState>>) {
                     let _ = out.send(frame::encode(f.channel, frame::DATA, &echo));
                 }
                 frame::RESIZE => {
-                    let (c, r) = frame::parse_resize(&f.payload).unwrap();
-                    st.log.push(format!("resize {address} {c}x{r}"));
+                    if let Some((c, r)) = frame::parse_resize(&f.payload) {
+                        st.log.push(format!("resize {address} {c}x{r}"));
+                    }
                 }
                 frame::CREDIT if address.is_empty() => st.log.push("credit events".into()),
                 frame::CREDIT => st.log.push(format!("credit {address}")),
@@ -494,38 +537,46 @@ async fn serve(stream: tokio::net::UnixStream, state: Arc<Mutex<FakeState>>) {
             }
             continue;
         }
-        let msg: Value = serde_json::from_slice(&f.payload).unwrap();
+        let Ok(msg) = serde_json::from_slice::<Value>(&f.payload) else {
+            break;
+        };
         let id = msg["id"].clone();
         let params = &msg["params"];
         let method = msg["method"].as_str().unwrap_or_default();
         // hc refuses a run it has no holder for before anything starts, so the launcher never
         // reaches the relay.
         let refused_holder = method == "terminal.run"
-            && state
-                .lock()
-                .unwrap()
+            && lock_state(&state)
                 .holder_mismatch_until
                 .as_ref()
                 .is_some_and(|path| !path.exists());
-        let tui_run = if method == "terminal.run"
+        let tui_run: Result<Option<TuiRun>, String> = if method == "terminal.run"
             && !refused_holder
             && let Some(path) = params["env"][super::tui::LAUNCH_SOCKET].as_str()
         {
-            let mut stream = tokio::net::UnixStream::connect(path).await.unwrap();
-            let mut bytes = Vec::new();
-            stream.read_to_end(&mut bytes).await.unwrap();
-            let payload: super::tui::Payload = serde_json::from_slice(&bytes).unwrap();
-            Some(TuiRun {
-                params: params.clone(),
-                args: payload.args,
-                env: payload.env.into_iter().collect(),
-            })
+            match tokio::net::UnixStream::connect(path).await {
+                Ok(mut stream) => {
+                    let mut bytes = Vec::new();
+                    match stream.read_to_end(&mut bytes).await {
+                        Ok(_) => match serde_json::from_slice::<super::tui::Payload>(&bytes) {
+                            Ok(payload) => Ok(Some(TuiRun {
+                                params: params.clone(),
+                                args: payload.args,
+                                env: payload.env.into_iter().collect(),
+                            })),
+                            Err(err) => Err(format!("invalid tui launch payload: {err}")),
+                        },
+                        Err(err) => Err(format!("read tui launch socket failed: {err}")),
+                    }
+                }
+                Err(err) => Err(format!("connect tui launch socket failed: {err}")),
+            }
         } else {
-            None
+            Ok(None)
         };
         let mut after: Option<Vec<u8>> = None;
         let reply = {
-            let mut st = state.lock().unwrap();
+            let mut st = lock_state(&state);
             let find =
                 |st: &FakeState, a: &str| st.terminals.iter().position(|t| t["address"] == a);
             match method {
@@ -544,43 +595,47 @@ async fn serve(stream: tokio::net::UnixStream, state: Arc<Mutex<FakeState>>) {
                             .into(),
                     )
                 }
-                "terminal.run" => {
-                    st.tui_runs.extend(tui_run);
-                    st.run_envs.push(params["env"].clone());
-                    let address = format!("t{}", st.next);
-                    st.next += 1;
-                    st.log.push(format!("run {address}"));
-                    let mut r = record(&address, params["labels"].clone(), "live");
-                    if params["argv"]
-                        .as_array()
-                        .is_some_and(|argv| !argv.is_empty())
-                    {
-                        r["argv"] = params["argv"].clone();
+                "terminal.run" => match tui_run {
+                    Err(msg) => {
+                        st.log.push(format!("run failed: {msg}"));
+                        error(&id, "internal", msg)
                     }
-                    r["cwd"] = params["cwd"].clone();
-                    r["cols"] = params["size"]["cols"].clone();
-                    r["rows"] = params["size"]["rows"].clone();
-                    if let Some(dir) = st.programs.clone() {
-                        match programs::start(&state, &dir, &address, params) {
-                            Ok(pid) => r["pid"] = json!(pid),
-                            Err(error) => r["reason"] = json!(error.to_string()),
+                    Ok(tui_run) => {
+                        st.tui_runs.extend(tui_run);
+                        st.run_envs.push(params["env"].clone());
+                        let address = format!("t{}", st.next);
+                        st.next += 1;
+                        st.log.push(format!("run {address}"));
+                        let mut r = record(&address, params["labels"].clone(), "live");
+                        if params["argv"]
+                            .as_array()
+                            .is_some_and(|argv| !argv.is_empty())
+                        {
+                            r["argv"] = params["argv"].clone();
+                        }
+                        r["cwd"] = params["cwd"].clone();
+                        r["cols"] = params["size"]["cols"].clone();
+                        r["rows"] = params["size"]["rows"].clone();
+                        if let Some(dir) = st.programs.clone() {
+                            match programs::start(&state, &dir, &address, params) {
+                                Ok(pid) => r["pid"] = json!(pid),
+                                Err(error) => r["reason"] = json!(error.to_string()),
+                            }
+                        }
+                        st.terminals.push(r.clone());
+                        if st.lose_runs {
+                            error(&id, "internal", "the answer was lost".into())
+                        } else {
+                            json!({"jsonrpc": "2.0", "id": id, "result": r})
                         }
                     }
-                    st.terminals.push(r.clone());
-                    if st.lose_runs {
-                        error(&id, "internal", "the answer was lost".into())
-                    } else {
-                        json!({"jsonrpc": "2.0", "id": id, "result": r})
-                    }
-                }
+                },
                 "terminal.list" if st.list_result.is_some() => {
                     json!({"jsonrpc": "2.0", "id": id, "result": st.list_result.clone()})
                 }
                 "terminal.list" => {
                     st.log.push("list".into());
-                    if let Some(lists) = &st.lists {
-                        lists.send_modify(|n| *n += 1);
-                    }
+                    st.lists.send_modify(|n| *n += 1);
                     json!({"jsonrpc": "2.0", "id": id, "result": {"terminals": st.terminals, "hidden_finished": 0, "machines": []}})
                 }
                 // hc 0.1.22 `server.status`: `live` counts live terminals, `holders` the processes
@@ -676,7 +731,9 @@ async fn serve(stream: tokio::net::UnixStream, state: Arc<Mutex<FakeState>>) {
                                         programs::kill(&st.terminals[i]);
                                     }
                                     st.terminals[i]["state"] = json!("finished");
-                                    let close = serde_json::to_vec(&json!({"reason": "killed", "exit_code": null, "signal": null})).unwrap();
+                                    let close = json!({"reason": "killed", "exit_code": null, "signal": null})
+                                        .to_string()
+                                        .into_bytes();
                                     for (sa, so, ch) in &st.streams {
                                         if *sa == a {
                                             let _ =
@@ -693,14 +750,10 @@ async fn serve(stream: tokio::net::UnixStream, state: Arc<Mutex<FakeState>>) {
             }
         };
         let hold = match method {
-            "terminal.get" => state.lock().unwrap().hold_get.take(),
-            "terminal.kill" => state.lock().unwrap().hold_kill.take(),
-            "terminal.read" => state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .hold_read
-                .take(),
-            "server.status" if state.lock().unwrap().hang_status => continue,
+            "terminal.get" => lock_state(&state).hold_get.take(),
+            "terminal.kill" => lock_state(&state).hold_kill.take(),
+            "terminal.read" => lock_state(&state).hold_read.take(),
+            "server.status" if lock_state(&state).hang_status => continue,
             _ => None,
         };
         if let Some((held, release)) = hold {
@@ -708,19 +761,11 @@ async fn serve(stream: tokio::net::UnixStream, state: Arc<Mutex<FakeState>>) {
             tokio::spawn(async move {
                 let _ = held.send(());
                 let _ = release.await;
-                let _ = out.send(frame::encode(
-                    0,
-                    frame::DATA,
-                    &serde_json::to_vec(&reply).unwrap(),
-                ));
+                let _ = out.send(frame::encode(0, frame::DATA, reply.to_string().as_bytes()));
             });
             continue;
         }
-        let _ = out.send(frame::encode(
-            0,
-            frame::DATA,
-            &serde_json::to_vec(&reply).unwrap(),
-        ));
+        let _ = out.send(frame::encode(0, frame::DATA, reply.to_string().as_bytes()));
         if let Some(bytes) = after {
             let _ = out.send(bytes);
         }

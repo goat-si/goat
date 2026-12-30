@@ -416,7 +416,52 @@ fn hard_reason(source: HardSource, sample: &Sample, s: &Settings) -> Reason {
         .1
         .into_iter()
         .find(|r| r.level == Level::Critical)
-        .expect("critical source has a reason")
+        .unwrap_or_else(|| fallback_hard_reason(source))
+}
+
+fn fallback_hard_reason(source: HardSource) -> Reason {
+    match source {
+        HardSource::Kernel => reason(
+            Signal::Memory,
+            Level::Critical,
+            "kernel memory pressure critical".to_owned(),
+        ),
+        HardSource::Swap => reason(
+            Signal::Memory,
+            Level::Critical,
+            "swap pressure critical".to_owned(),
+        ),
+        HardSource::Available => reason(
+            Signal::Memory,
+            Level::Critical,
+            "available memory critical".to_owned(),
+        ),
+        HardSource::Psi => reason(
+            Signal::Memory,
+            Level::Critical,
+            "memory PSI critical".to_owned(),
+        ),
+        HardSource::LowMemory => reason(
+            Signal::Memory,
+            Level::Critical,
+            "low-memory condition critical".to_owned(),
+        ),
+        HardSource::Commit => reason(
+            Signal::Memory,
+            Level::Critical,
+            "memory commit charge critical".to_owned(),
+        ),
+        HardSource::Disk => reason(
+            Signal::Disk,
+            Level::Critical,
+            "disk free space critical".to_owned(),
+        ),
+        HardSource::Thermal => reason(
+            Signal::Thermal,
+            Level::Critical,
+            "thermal pressure critical".to_owned(),
+        ),
+    }
 }
 
 /// v1 classify: the level one sample's machine readings show. A scale below 1 loosens every
@@ -653,3 +698,30 @@ mod tests;
 #[cfg(test)]
 #[path = "pressure_linux_tests.rs"]
 mod pressure_linux_tests;
+
+#[cfg(test)]
+mod hard_reason_fallback_tests {
+    use super::*;
+
+    #[test]
+    fn hard_reason_falls_back_without_panicking_for_every_source() {
+        let sample = Sample::default();
+        let settings = Settings::default();
+        let cases = [
+            (HardSource::Kernel, Signal::Memory),
+            (HardSource::Swap, Signal::Memory),
+            (HardSource::Available, Signal::Memory),
+            (HardSource::Psi, Signal::Memory),
+            (HardSource::LowMemory, Signal::Memory),
+            (HardSource::Commit, Signal::Memory),
+            (HardSource::Disk, Signal::Disk),
+            (HardSource::Thermal, Signal::Thermal),
+        ];
+        for (source, expected_signal) in cases {
+            let r = hard_reason(source, &sample, &settings);
+            assert_eq!(r.level, Level::Critical);
+            assert_eq!(r.signal, expected_signal);
+            assert!(!r.message.is_empty());
+        }
+    }
+}
