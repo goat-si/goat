@@ -721,7 +721,7 @@ fn sent_text_follows_the_rules_both_phones_had() {
         kept("[a](thread:thr_a) [b](app:com.b)"),
         kept("[@L](app:https://e.x) [@M](app:a:)"),
         kept("[Thread: x](thread:a%2Fb) [Thread: y](thread:n%20o:c)"),
-        kept("`[@S](app:s)` `a [@x`](app:s)"),
+        kept("`[@S](app:s)` [@x ` y](app:s) `"),
     ];
     for (text, known, expected, count) in rows {
         let sent = send(text, known.as_slice());
