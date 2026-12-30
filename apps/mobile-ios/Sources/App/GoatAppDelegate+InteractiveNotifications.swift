@@ -724,12 +724,11 @@ public enum UniversalLinkActivityRouter {
     @discardableResult
     public static func handle(
         userActivity: NSUserActivity,
-        allowedHosts: Set<String> = GoatDeepLink.universalLinkAllowedHosts,
         deliver: (GoatDeepLink) -> Void
     ) -> Bool {
         guard userActivity.activityType == NSUserActivityTypeBrowsingWeb,
               let webpageURL = userActivity.webpageURL,
-              let link = GoatDeepLink.parseUniversalLink(webpageURL, allowedHosts: allowedHosts)
+              let link = GoatDeepLink.parseUniversalLink(webpageURL)
         else {
             return false
         }

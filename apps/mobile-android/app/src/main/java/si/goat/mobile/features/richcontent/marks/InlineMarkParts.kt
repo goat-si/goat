@@ -1,13 +1,12 @@
 package si.goat.mobile.features.richcontent.marks
 
+import si.goat.mobile.core.ffi.DirectInlineMarksUniFfi
 import si.goat.mobile.features.richcontent.markdown.RustRichMarkdownInlineRun
 import si.goat.mobile.features.richcontent.markdown.RustRichMarkdownRunKind
 import si.goat.mobile.features.richcontent.markdown.RustRichMarkdownText
 import si.goat.mobile.features.richcontent.markdown.splitInlineAtMedia
 import si.goat.mobile.features.richcontent.media.MarkdownParagraphSegment
 import si.goat.mobile.features.richcontent.media.splitMarkdownParagraphMedia
-
-private const val MAX_DEPTH = 8
 
 /** One part of a paragraph that is drawn on its own. [inline] is the parsed text of a text segment. */
 internal data class ParagraphPart(val segment: MarkdownParagraphSegment, val inline: RustRichMarkdownText? = null)
@@ -24,38 +23,21 @@ internal fun paragraphParts(source: String, inline: RustRichMarkdownText?): List
         return segments.mapIndexed { index, segment -> ParagraphPart(segment, parsed?.get(index)) }
     }
     val parsed = inline?.let { splitInlineAtMedia(it.repairedForMarks(), segments) }?.filterNotNull()
-    val wraps = markWraps(texts, isSource = true)
-    val parsedWraps = parsed?.let { parts -> markWraps(parts.map { it.maskedForMarks() }, isSource = false) }
+    val wraps = DirectInlineMarksUniFfi.wrap(texts, parsed = false)
+    val parsedWraps = parsed?.let { parts -> DirectInlineMarksUniFfi.wrap(parts.map { it.maskedForMarks() }, parsed = true) }
     var next = 0
     return segments.mapNotNull { segment ->
         if (segment !is MarkdownParagraphSegment.Text) return@mapNotNull ParagraphPart(segment)
         val index = next++
         // Every image would repeat every open mark.
-        val text = if (wraps == null) InlineMarkScanner.strip(segment.text, excerpt = true) else wraps[index].around(segment.text)
+        val text = if (wraps == null) InlineMarkScanner.strip(segment.text, excerpt = true) else wraps[index].first + segment.text + wraps[index].second
         if (InlineMarkScanner.strip(text).isBlank()) return@mapNotNull null
         ParagraphPart(MarkdownParagraphSegment.Text(text), if (parsedWraps == null) null else parsed[index].wrapped(parsedWraps[index]))
     }
 }
 
-/** What closes and opens the marks around one text again. */
-private data class MarkWrap(val before: String, val after: String) {
-    fun around(text: String) = before + text + after
-}
-
-/** Null when marks are nested too deep. */
-private fun markWraps(texts: List<String>, isSource: Boolean): List<MarkWrap>? {
-    val joined = texts.joinToString(InlineMarkScanner.BLANK.toString())
-    val scan = InlineMarkScan(joined, isSource = isSource)
-    scan.readBlock(0, joined.length)
-    var end = -1
-    val open = scan.openMarks(texts.map { text -> (end + text.length + 1).also { end = it } }, MAX_DEPTH) ?: return null
-    return texts.indices.map { index ->
-        MarkWrap(
-            before = InlineMarkScanner.OPENER.repeat(if (index > 0) open[index - 1].size else 0),
-            after = open[index].asReversed().joinToString("") { "]{rank=${it.rank} tone=${it.tone.wireName}}" },
-        )
-    }
-}
+/** What opens the marks in front of one text again and closes them behind it. */
+private typealias MarkWrap = Pair<String, String>
 
 private fun RustRichMarkdownText.textOf(run: RustRichMarkdownInlineRun): String {
     val start = run.displayUtf16Start.coerceIn(0, text.length)
@@ -70,16 +52,16 @@ private fun RustRichMarkdownText.maskedForMarks(): String = runs.joinToString(""
 }
 
 private fun RustRichMarkdownText.wrapped(wrap: MarkWrap): RustRichMarkdownText {
-    val text = StringBuilder(wrap.before)
+    val text = StringBuilder(wrap.first)
     val shown = ArrayList<RustRichMarkdownInlineRun>(runs.size + 2)
-    if (wrap.before.isNotEmpty()) shown += RustRichMarkdownInlineRun(RustRichMarkdownRunKind.TEXT, displayUtf16End = text.length)
+    if (wrap.first.isNotEmpty()) shown += RustRichMarkdownInlineRun(RustRichMarkdownRunKind.TEXT, displayUtf16End = text.length)
     for (run in runs) {
         val start = text.length
         text.append(textOf(run))
         shown += run.copy(displayUtf16Start = start, displayUtf16End = text.length)
     }
     val end = text.length
-    text.append(wrap.after)
-    if (wrap.after.isNotEmpty()) shown += RustRichMarkdownInlineRun(RustRichMarkdownRunKind.TEXT, displayUtf16Start = end, displayUtf16End = text.length)
+    text.append(wrap.second)
+    if (wrap.second.isNotEmpty()) shown += RustRichMarkdownInlineRun(RustRichMarkdownRunKind.TEXT, displayUtf16Start = end, displayUtf16End = text.length)
     return copy(text = text.toString(), runs = shown)
 }

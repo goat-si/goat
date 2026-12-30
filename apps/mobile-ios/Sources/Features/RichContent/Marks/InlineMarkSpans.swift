@@ -13,7 +13,7 @@ enum InlineMarkSpans {
             starts.append(bytes.count)
             if let prose = prose(span.span) { bytes.append(contentsOf: prose.utf8) } else { bytes.append(0) }
         }
-        guard let pieces = InlineMarkScanner.pieces(bytes) else { return spans }
+        guard let pieces = InlineMarkScanner.pieces(String(decoding: bytes, as: UTF8.self)) else { return spans }
 
         var result: [RichMarkdownSpan] = []
         var next = 0

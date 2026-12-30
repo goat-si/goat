@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use goat2_client_core::diagnostics::{DiagnosticEntry, DiagnosticSeverity, DiagnosticsError};
 use goat2_client_core::links::{
-    AppLinkScheme, BlockedLinkReason, DeepLinkError, DeepLinkPrompt, DeepLinkTarget,
+    AppLink, AppLinkScheme, BlockedLinkReason, DeepLinkError, DeepLinkPrompt, DeepLinkTarget,
     DispatchOutcome, ParsedDeepLink, PendingNavigation, PendingNavigationSource,
     RefusedPromptReason,
 };
@@ -12,11 +12,11 @@ use goat2_client_core::preferences::{
 };
 
 use super::types::{
-    FfiAgentVisibilityScope, FfiAppLinkScheme, FfiBlockedLinkReason, FfiClientPreferences,
-    FfiCorePlatformError, FfiDeepLinkPrompt, FfiDeepLinkTarget, FfiDiagnosticEntry,
-    FfiDiagnosticField, FfiDiagnosticSeverity, FfiDispatchOutcome, FfiNotificationPrivacyMode,
-    FfiParsedDeepLink, FfiPendingNavigation, FfiPendingNavigationSource, FfiRefusedPromptReason,
-    FfiThemePreference,
+    FfiAgentVisibilityScope, FfiAppLink, FfiAppLinkScheme, FfiBlockedLinkReason,
+    FfiClientPreferences, FfiCorePlatformError, FfiDeepLinkPrompt, FfiDeepLinkTarget,
+    FfiDiagnosticEntry, FfiDiagnosticField, FfiDiagnosticSeverity, FfiDispatchOutcome,
+    FfiNotificationPrivacyMode, FfiParsedDeepLink, FfiPendingNavigation,
+    FfiPendingNavigationSource, FfiRefusedPromptReason, FfiThemePreference,
 };
 
 impl From<AppLinkScheme> for FfiAppLinkScheme {
@@ -193,6 +193,18 @@ impl From<ParsedDeepLink> for FfiParsedDeepLink {
         Self {
             scheme: value.scheme.into(),
             target: value.target.into(),
+            prompt: value.prompt.map(Into::into),
+        }
+    }
+}
+
+impl From<AppLink> for FfiAppLink {
+    fn from(value: AppLink) -> Self {
+        Self {
+            path: value.path,
+            query: value.query,
+            address: value.address,
+            names_machine: value.names_machine,
             prompt: value.prompt.map(Into::into),
         }
     }

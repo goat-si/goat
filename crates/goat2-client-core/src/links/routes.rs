@@ -331,7 +331,7 @@ fn query_relay_hint(parsed: &Url) -> Result<Option<String>, DeepLinkError> {
     Ok(Some(val))
 }
 
-fn validate_relay_hint_str(val: &str) -> Result<(), DeepLinkError> {
+pub(super) fn validate_relay_hint_str(val: &str) -> Result<(), DeepLinkError> {
     if val.is_empty() || val.len() > MAX_RELAY_HINT_BYTES {
         return Err(DeepLinkError::Blocked {
             reason: BlockedLinkReason::MalformedTarget,

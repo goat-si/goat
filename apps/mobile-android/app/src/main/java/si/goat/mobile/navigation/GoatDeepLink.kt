@@ -1,17 +1,19 @@
 package si.goat.mobile.navigation
 
-import java.net.URLDecoder
 import java.net.URLEncoder
 import java.util.concurrent.atomic.AtomicInteger
 import org.json.JSONObject
 import si.goat.mobile.BuildConfig
+import si.goat.mobile.core.ffi.DirectAppLinkUniFfi
 import si.goat.mobile.core.ffi.DirectWave19BinaryWsAndPushUniFfi
+import si.goat.mobile.core.ffi.RustAppLink
 import si.goat.mobile.core.ffi.RustCanonicalPushRoute
 import si.goat.mobile.core.ffi.RustNormalizedPushNotification
-import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.push.RustPushPlatform
 
-/** What an app link opens, resolved the way RN's linking config does (App.tsx:231-257, lib/appLinking.ts). */
+private const val MAX_NOTIFICATION_URL_LENGTH = 2048
+
+/** What an app link or a push opens. Rust checks and reads both, this maps them to screens. */
 sealed interface GoatDeepLink {
     data class Tab(val tab: WorkspaceTab) : GoatDeepLink
     data object SettingsTab : GoatDeepLink
@@ -24,7 +26,7 @@ sealed interface GoatDeepLink {
             internal set
     }
 
-    /** Canonical push metadata + deep-link resolved via Rust `normalize_push_payload_map` (`R-19D`). */
+    /** Canonical push metadata + deep-link resolved of a push. */
     data class ResolvedPushNotification(
         val isSilentDismiss: Boolean,
         val deepLinkUrl: String?,
@@ -46,147 +48,61 @@ sealed interface GoatDeepLink {
 
     companion object {
         val schemes: Set<String> = setOf("goat2", "goat2-dev", "goat2-preview", BuildConfig.APP_SCHEME)
-        /** Allowlisted HTTPS App Link hosts matching `crates/goat2-client-core/src/links/parser.rs`. */
-        val allowedHttpsHosts: Set<String> = setOf("goat.si", "app.goat.si", "trygoat.ai", "app.trygoat.ai")
+
+        /** GOAT's own sites, as in Rust `links/parser.rs`. */
+        internal val ownSites = setOf("app.trygoat.ai", "nightly.app.trygoat.ai", "trygoat.ai", "app.goat.si", "goat.si", "www.goat.si")
+
+        /** Sites that only pair, as in Rust `PEN_PAIRING_HOSTS`. */
+        internal val pairingSites = setOf("goat2.app", "pair.goat.si")
         val appScheme: String get() = BuildConfig.APP_SCHEME
         internal val PAIRING_ROUTES = setOf(GoatRouteName.Pair, GoatRouteName.ConnectionsNew, GoatRouteName.SettingsEnvironmentNew)
         private val PAIRING_TARGET_KEYS = setOf("routeFor", "preferRoute", "intent", "replaceEnvironmentId")
-        private const val MAX_HTTPS_APP_LINK_LENGTH: Int = 2048
 
-        /** Cold-start deep-link buffer backed by Rust `DeepLinkRouterHandle`. */
-        val coldStartRouter: RustDeepLinkRouter = RustDeepLinkRouterBridge.createRouter(maxEntries = 16)
+        /** Whether this build can read links at all. A check that has to refuse what it cannot read asks for it. */
+        internal val isReadable: Boolean by lazy { DirectAppLinkUniFfi.read("goat2://inbox") != null }
 
         @Volatile
         internal var directPushNormalizer: (RustPushPlatform?, Map<String, String>) -> RustNormalizedPushNotification? =
             DirectWave19BinaryWsAndPushUniFfi::normalizePushPayloadMap
 
-        @Volatile
-        internal var directPushAvailableProbe: () -> Boolean = {
-            DirectWave19BinaryWsAndPushUniFfi.penIsDeviceStreamRoute("/ws/device-stream") != null
-        }
-
         internal fun resetPushNormalizerForTests() {
             directPushNormalizer = DirectWave19BinaryWsAndPushUniFfi::normalizePushPayloadMap
-            directPushAvailableProbe = { DirectWave19BinaryWsAndPushUniFfi.penIsDeviceStreamRoute("/ws/device-stream") != null }
         }
 
-        fun parse(url: String): GoatDeepLink? {
-            val colon = url.indexOf(':')
-            if (colon <= 0 || url.substring(0, colon).lowercase() !in schemes) return null
-            val rest = url.substring(colon + 1).substringBefore('#')
-            return parse(rest.substringBefore('?'), parseQuery(rest.substringAfter('?', "")))
-        }
+        private fun schemeOf(url: String): String = url.trim().substringBefore(':', "").lowercase()
 
-        /**
-         * Parses an incoming OS link across both custom GOAT schemes and allowlisted `https://`
-         * App Links (`U-P0-11`), failing closed on untrusted hosts, ports, userinfo, traversal,
-         * control characters, or blocked routes.
-         */
-        fun parseAppLink(url: String): GoatDeepLink? =
-            parse(url) ?: parseHttpsAppLink(url)
+        /** The page of a link of this build's schemes. Rust checks the link, and without the core none opens. */
+        fun parse(url: String): GoatDeepLink? = if (schemeOf(url) in schemes) DirectAppLinkUniFfi.read(url)?.let(::link) else null
 
-        /** Parses an allowlisted `https://` App Link (`goat.si`, `app.goat.si`, `trygoat.ai`, `app.trygoat.ai`). */
-        fun parseHttpsAppLink(url: String): GoatDeepLink? =
-            normalizeHttpsAppLink(url)?.let(::parse)
+        /** Parses an incoming OS link: one of this build's schemes, or an `https://` App Link of [ownSites] (`U-P0-11`). */
+        fun parseAppLink(url: String): GoatDeepLink? = parse(url) ?: parseHttpsAppLink(url)
 
-        /**
-         * Validates an `https://` App Link against [allowedHttpsHosts] and strict fail-closed
-         * URI security checks, normalizing it to `${appScheme}://<path>[?<query>]` for routing.
-         * Returns `null` for non-HTTPS schemes, untrusted hosts, custom ports, userinfo, unsafe
-         * percent escapes, path traversal, blocked routes, or unroutable web paths.
-         */
+        fun parseHttpsAppLink(url: String): GoatDeepLink? = if (schemeOf(url) == "https") DirectAppLinkUniFfi.read(url)?.let(::link) else null
+
+        /** Whether Rust refuses the web address of a page of [ownSites]. Without the core it is always so. */
+        internal fun isRefused(url: String): Boolean = DirectAppLinkUniFfi.read(url) == null
+
+        /** The same page under [appScheme], or null for a web link that opens nothing here. */
         fun normalizeHttpsAppLink(rawUrl: String): String? {
-            if (rawUrl.isEmpty() || rawUrl.length > MAX_HTTPS_APP_LINK_LENGTH) return null
-            if (rawUrl.any { it.isISOControl() || it == '\\' }) return null
-            val trimmed = rawUrl.trim()
-            if (trimmed.isEmpty() || !trimmed.startsWith("https://", ignoreCase = true)) return null
-            val lower = trimmed.lowercase()
-            if (hasEncodedControlOrBackslash(lower)) return null
-            val afterScheme = trimmed.substring("https://".length)
-            if (afterScheme.isEmpty() || afterScheme.startsWith("/")) return null
-            val beforeFragment = afterScheme.substringBefore('#')
-            val authorityAndPath = beforeFragment.substringBefore('?')
-            val lowerAuthorityAndPath = authorityAndPath.lowercase()
-            if (hasUnsafePercentEscape(lowerAuthorityAndPath) || (lowerAuthorityAndPath.contains("%2f") && !hasSlashOnlyInRepository(lowerAuthorityAndPath))) return null
-            if (authorityAndPath.contains('@')) return null
-            val rawAuthority = authorityAndPath.substringBefore('/')
-            if (rawAuthority.isEmpty() || rawAuthority.contains(':') || rawAuthority.any(Char::isWhitespace)) return null
-            val host = rawAuthority.lowercase()
-            if (host !in allowedHttpsHosts) return null
-            val rawPath = authorityAndPath.substringAfter('/', "")
-            if (rawPath.isEmpty()) return null
-            val normalizedPath = rawPath.trim('/')
-            if (normalizedPath.isEmpty() || isBlockedNotificationPath(normalizedPath)) return null
-            for ((index, rawSegment) in normalizedPath.split('/').withIndex()) {
-                if (rawSegment.isEmpty() || rawSegment == "." || rawSegment == "..") return null
-                val decoded = GoatLinkMatcher.decodePathSegment(rawSegment)
-                if (index == REPOSITORY_SEGMENT && '/' in decoded && REPOSITORY.matches(decoded)) continue
-                if (decoded.isEmpty() || decoded == "." || decoded == ".." ||
-                    decoded.any { it.isISOControl() || it == '/' || it == '\\' }
-                ) {
-                    return null
-                }
-            }
-            val parsedUri = runCatching { java.net.URI(trimmed) }.getOrNull() ?: return null
-            if (!"https".equals(parsedUri.scheme, ignoreCase = true)) return null
-            if (parsedUri.host?.lowercase() != host) return null
-            if (parsedUri.port != -1 || !parsedUri.rawUserInfo.isNullOrEmpty()) return null
-            val rawQuery = beforeFragment.substringAfter('?', "")
-            if (rawQuery.isNotEmpty()) {
-                val parsedQuery = parseQuery(rawQuery)
-                if (parsedQuery.entries.any { (k, v) -> k.any(Char::isISOControl) || v.any(Char::isISOControl) }) {
-                    return null
-                }
-            }
-            val candidate = buildString {
-                append(appScheme)
-                append("://")
-                append(normalizedPath)
-                if (rawQuery.isNotEmpty()) {
-                    append('?')
-                    append(rawQuery)
-                }
-            }
-            return candidate.takeIf { parse(it) != null }
+            if (schemeOf(rawUrl) != "https") return null
+            val page = DirectAppLinkUniFfi.read(rawUrl) ?: return null
+            return link(page)?.let { "$appScheme://" + page.address }
         }
 
-        /** Rejects encoded ASCII controls (`%00`-`%1f`, `%7f`), UTF-8 C1 controls (`%c2%80`-`%c2%9f`), and `%5c`. */
-        private fun hasEncodedControlOrBackslash(lower: String): Boolean {
-            if (lower.contains("%5c") || lower.contains("%7f")) return true
-            var i = lower.indexOf('%')
-            while (i >= 0 && i + 2 < lower.length) {
-                val hi = Character.digit(lower[i + 1], 16)
-                val lo = Character.digit(lower[i + 2], 16)
-                if (hi >= 0 && lo >= 0) {
-                    val byteVal = (hi shl 4) or lo
-                    if (byteVal < 0x20 || byteVal == 0x7F) return true
-                    if (byteVal == 0xC2 && i + 5 < lower.length && lower[i + 3] == '%') {
-                        val b2Hi = Character.digit(lower[i + 4], 16)
-                        val b2Lo = Character.digit(lower[i + 5], 16)
-                        if (b2Hi >= 0 && b2Lo >= 0 && (((b2Hi shl 4) or b2Lo) in 0x80..0x9F)) return true
-                    }
-                }
-                i = lower.indexOf('%', i + 1)
-            }
-            return false
-        }
+        /** A path of the app, without scheme. */
+        fun parsePath(path: String): GoatDeepLink? = parse("goat2://" + path.trim('/'))
 
-        fun parse(rawPath: String, query: Map<String, String> = emptyMap()): GoatDeepLink? {
-            val path = rawPath.trim('/')
-            if (path.isEmpty() || RustDeepLinkRouterBridge.isBlockedPath(path)) return null
-            val segments = path.split("/")
-            if (segments.size == 1) WorkspaceTab.entries.firstOrNull { it.route == segments[0].lowercase() }?.let { return Tab(it) }
-            if (segments[0].lowercase() == "threads" && segments.size >= 2 && (segments.size == 2 || segments[1].isEmpty() || segments[2].isEmpty())) {
-                return Tab(WorkspaceTab.THREADS)
-            }
-            if (segments.size >= 2 && segments[0] == "new" && segments[1] == "draft") return draftLink(segments, query)
-            val match = GoatLinkMatcher.match(segments) ?: return null
-            val route = withoutPairingTarget(GoatLinkMatcher.route(match, query) ?: return null)
+        private fun link(page: RustAppLink): GoatDeepLink? {
+            val path = page.path
+            if (path.size == 1) WorkspaceTab.entries.firstOrNull { it.route == path[0] }?.let { return Tab(it) }
+            if (path.size >= 2 && path[0] == "new" && path[1] == "draft") return draftLink(path, page.query)
+            val match = GoatLinkMatcher.match(path) ?: return null
+            val route = withoutPairingTarget(GoatLinkMatcher.route(match, page.query, page.prompt) ?: return null)
             return when {
                 route.name == GoatRouteName.Settings -> SettingsTab
                 route.name in GoatNavigator.WORKSPACE_PAGES -> Detail(route)
                 route.name.isSettingsPage -> SettingsPage(route)
-                route.name == GoatRouteName.Decisions -> Route(route).apply { decisionTarget = GoatDecisionTarget.from(query) }
+                route.name == GoatRouteName.Decisions -> Route(route).apply { decisionTarget = GoatDecisionTarget.from(page.query) }
                 else -> Route(route)
             }
         }
@@ -212,34 +128,7 @@ sealed interface GoatDeepLink {
             return route.withPairingParams(GoatRouteParams(params))
         }
 
-        private fun parseQuery(query: String): Map<String, String> {
-            if (query.isEmpty()) return emptyMap()
-            val result = LinkedHashMap<String, String>()
-            for (pair in query.split('&')) {
-                if (pair.isEmpty()) continue
-                val key = decodeQuery(pair.substringBefore('='))
-                if (key !in result) result[key] = decodeQuery(pair.substringAfter('=', ""))
-            }
-            return result
-        }
-
-        private fun decodeQuery(value: String): String = runCatching { URLDecoder.decode(value, Charsets.UTF_8.name()) }.getOrDefault(value)
         private fun encodeUriPart(value: String): String = URLEncoder.encode(value, Charsets.UTF_8.name()).replace("+", "%20")
-
-        private val DISMISS_KINDS = setOf("dismiss", "notification_dismissed", "silent_dismiss")
-        private val DISMISS_REASONS = setOf("request_resolved", "thread_read")
-        private val EXPLICIT_URL_KEYS = listOf("url", "deepLink", "deep_link", "link")
-        private val ENV_KEYS = listOf("environmentId", "environment_id", "machineId", "machine_id", "nodeId", "node_id")
-        private val THREAD_KEYS = listOf("threadId", "thread_id", "taskId", "task_id")
-        private val EVENT_KEYS = listOf("eventId", "event_id", "google.message_id")
-        private val BOT_KEYS = listOf("botId", "bot_id")
-        private val REQUEST_KEYS = listOf("requestId", "request_id", "decisionId", "decision_id", "handoffId", "handoff_id")
-        private val ARTIFACT_KEYS = listOf("artifactId", "artifact_id")
-        private val PROJECT_KEYS = listOf("projectId", "project_id")
-        private val REPO_KEYS = listOf("repository", "repo")
-        private val PR_NUM_KEYS = listOf("prNumber", "pr_number", "pullRequestNumber", "number")
-        private val VERSION_KEYS = listOf("version", "artifactVersion")
-        private val LABEL_KEYS = listOf("machineLabel", "machine_label", "environmentName")
 
         internal fun flattenNotificationPayload(raw: Map<String, String>): Map<String, String> {
             val out = LinkedHashMap<String, String>()
@@ -255,86 +144,24 @@ sealed interface GoatDeepLink {
             return out
         }
 
-        private fun validOpaqueId(raw: String?): String? = raw?.trim()?.takeIf { s ->
-            s.isNotEmpty() && s.length <= 256 && s != "." && s != ".." && !s.contains("..") && s.none { it.isWhitespace() || it.isISOControl() || it == '\\' }
-        }
-
-        private fun firstId(p: Map<String, String>, keys: List<String>): String? = keys.firstNotNullOfOrNull { validOpaqueId(p[it]) }
-        private fun firstPosInt(p: Map<String, String>, keys: List<String>): Int? = keys.firstNotNullOfOrNull { p[it]?.trim()?.toIntOrNull()?.takeIf { n -> n > 0 } }
-        private fun firstCleanText(p: Map<String, String>, keys: List<String>, maxLen: Int = 256): String? =
-            keys.firstNotNullOfOrNull { k -> p[k]?.trim()?.takeIf { it.isNotEmpty() && it.length <= maxLen && !it.contains("..") && it.none(Char::isISOControl) } }
-
         private fun buildQuery(params: List<Pair<String, String?>>): String {
             val pairs = params.mapNotNull { (k, v) -> v?.trim()?.takeIf(String::isNotEmpty)?.let { "${encodeUriPart(k)}=${encodeUriPart(it)}" } }
             return if (pairs.isEmpty()) "" else "?" + pairs.joinToString("&")
         }
 
-        private fun isBlockedNotificationPath(rawPath: String): Boolean {
-            val t = rawPath.trim('/').lowercase()
-            if (t.isEmpty() || RustDeepLinkRouterBridge.isBlockedPath(t)) return true
-            val idx = t.indexOf("/--/")
-            return idx >= 0 && t.substring(idx + 4).let { it.isEmpty() || RustDeepLinkRouterBridge.isBlockedPath(it) }
-        }
-
+        /** A link of a push or a widget that this build can open. It may leave out the scheme. */
         internal fun validateNotificationExplicitUrl(rawUrl: String): String? {
-            val t = rawUrl.trim()
-            val low = t.lowercase()
-            if (t.isEmpty() || t.length > 2048 || t.any { it.isISOControl() || it == '\\' } || hasUnsafePercentEscape(low)) return null
-            val candidate = when {
-                t.startsWith("/") -> {
-                    val p = t.substringBefore('#').substringBefore('?')
-                    if (t.startsWith("//") || p.contains('@') || isBlockedNotificationPath(p)) return null
-                    "${appScheme}://${t.removePrefix("/")}"
-                }
-                t.startsWith("https://", ignoreCase = true) -> {
-                    return normalizeHttpsAppLink(t)
-                }
-                t.contains("://") -> {
-                    val scheme = t.substringBefore("://").lowercase()
-                    val body = t.substringAfter("://").substringBefore('#').substringBefore('?')
-                    if (scheme !in schemes || body.isEmpty() || body.contains('@') || isBlockedNotificationPath(body)) return null
-                    t
-                }
-                else -> return null
+            val url = rawUrl.trim()
+            return when {
+                url.length > MAX_NOTIFICATION_URL_LENGTH -> null
+                schemeOf(url) == "https" -> normalizeHttpsAppLink(url)
+                url.startsWith("/") && !url.startsWith("//") -> "$appScheme:/$url".takeIf { parse(it) != null }
+                else -> url.takeIf { parse(it) != null }
             }
-            val parsedUri = runCatching { java.net.URI(candidate) }.getOrNull() ?: return null
-            if (parsedUri.port != -1 || !parsedUri.rawUserInfo.isNullOrEmpty()) return null
-            return candidate.takeIf { parse(it) != null }
         }
 
-        private const val REPOSITORY_SEGMENT = 3
-        private val REPOSITORY = Regex("""^[\w-][\w.-]*(?:/[\w-][\w.-]*)+$""")
-
-        /** A repository is `owner/name`, so the link of a pull request has to carry its slash encoded. No other link may. */
-        private fun hasSlashOnlyInRepository(lowerAuthorityAndPath: String): Boolean {
-            val segments = lowerAuthorityAndPath.substringAfter('/', "").trim('/').split('/')
-            return segments.size == 5 && segments[0] == "pull-requests" &&
-                segments.withIndex().none { (index, segment) -> index != REPOSITORY_SEGMENT && "%2f" in segment } && "%2f" !in lowerAuthorityAndPath.substringBefore('/')
-        }
-
-        private fun hasUnsafePercentEscape(lower: String): Boolean {
-            if (lower.contains("%2e") || lower.contains("%5c") || lower.contains("%25") || lower.contains("%7f")) return true
-            var i = lower.indexOf('%')
-            while (i >= 0 && i + 2 < lower.length) {
-                val hi = Character.digit(lower[i + 1], 16)
-                val lo = Character.digit(lower[i + 2], 16)
-                if (hi >= 0 && lo >= 0 && ((hi shl 4) or lo) < 0x20) return true
-                i = lower.indexOf('%', i + 1)
-            }
-            return false
-        }
-
-        private fun isForeignNativeFlavorScheme(rawUrl: String): Boolean {
-            val scheme = rawUrl.trim().substringBefore("://", "").lowercase()
-            return (scheme == "goat2-native" || scheme == "goat2-native-dev") && scheme != appScheme.lowercase()
-        }
-
-        fun isSilentNotificationDismiss(data: Map<String, String>): Boolean {
-            directPushNormalizer(RustPushPlatform.FCM, data)?.let { return it.route is RustCanonicalPushRoute.SilentDismiss }
-            if (directPushAvailableProbe()) return false
-            val p = flattenNotificationPayload(data)
-            return (p["type"] ?: p["kind"]).orEmpty().trim().lowercase() in DISMISS_KINDS || p["reason"].orEmpty().trim().lowercase() in DISMISS_REASONS
-        }
+        fun isSilentNotificationDismiss(data: Map<String, String>): Boolean =
+            directPushNormalizer(RustPushPlatform.FCM, data)?.route is RustCanonicalPushRoute.SilentDismiss
 
         private fun alertKindFor(rawKind: String?): String = when (rawKind?.trim()?.lowercase().orEmpty()) {
             "bot_reply", "goat-bot-attention", "bot" -> "bot_reply"
@@ -347,7 +174,7 @@ sealed interface GoatDeepLink {
 
         private fun threadDeepLink(env: String?, rawThread: String?, reqId: String?): String? {
             if (env == null || rawThread == null) return null
-            val unwrapped = RustWave2WireAndFindAdapter.unwrapThreadId(rawThread, env).takeIf { validOpaqueId(it) != null } ?: return null
+            val unwrapped = RustWave2WireAndFindAdapter.unwrapThreadId(rawThread, env).ifEmpty { return null }
             return "${appScheme}://threads/${encodeUriPart(env)}/${encodeUriPart(unwrapped)}${buildQuery(listOf("requestId" to reqId))}"
         }
 
@@ -359,48 +186,28 @@ sealed interface GoatDeepLink {
             threadDeepLink(env, thread, reqId)
                 ?: if (bot != null) "${appScheme}://bot${buildQuery(listOf("botId" to bot, "rosterEnvironmentId" to env))}" else "${appScheme}://bot"
 
-        /**
-         * Resolves a push payload via canonical Rust `normalize_push_payload_map` (`R-19D`),
-         * failing closed on invalid/blocked payloads when native Rust `.so` is loaded.
-         */
+        /** What a push opens and names. Null when Rust refuses it, and without the core. */
         internal fun resolvePushNotification(data: Map<String, String>): ResolvedPushNotification? {
-            val flat = flattenNotificationPayload(data)
-            val rawExplicitUrl = EXPLICIT_URL_KEYS.firstNotNullOfOrNull { flat[it]?.trim()?.takeIf(String::isNotEmpty) }
-            val projectId = firstId(flat, PROJECT_KEYS)
-            val version = firstPosInt(flat, VERSION_KEYS)?.toString()
-            val machineLabel = firstCleanText(flat, LABEL_KEYS, maxLen = 128)
-            val preview = flat["preview"]?.trim()?.takeIf(String::isNotEmpty)
-
-            fun makeResolved(
-                dismiss: Boolean, url: String?, kind: String?, env: String?, thread: String?,
-                event: String?, bot: String?, req: String?, art: String?, repo: String?, prNum: String?,
-            ) = ResolvedPushNotification(dismiss, url, alertKindFor(kind), env, thread, event, bot, req, art, projectId, repo, prNum, version, machineLabel, rawExplicitUrl, preview)
-
-            directPushNormalizer(RustPushPlatform.FCM, data)?.let { norm ->
-                val topEnv = norm.environmentId ?: norm.machineId
-                if (norm.route is RustCanonicalPushRoute.SilentDismiss) {
-                    return makeResolved(true, null, norm.kind, topEnv, norm.threadId, norm.eventId, norm.botId, norm.requestId, null, null, null)
-                }
-                if (norm.route is RustCanonicalPushRoute.Ignore) return null
-                if (rawExplicitUrl != null && isForeignNativeFlavorScheme(rawExplicitUrl)) return null
-                val rendered = renderCanonicalRoute(norm, projectId, version, machineLabel)
-                val safeUrl = rendered.url?.takeIf { parse(it) != null } ?: return null
-                return makeResolved(
-                    false, safeUrl, norm.kind, rendered.envId ?: topEnv, rendered.threadId,
-                    norm.eventId ?: firstId(flat, EVENT_KEYS), rendered.botId, rendered.reqId,
-                    rendered.artifactId, rendered.repo, rendered.prNum,
-                )
+            val push = directPushNormalizer(RustPushPlatform.FCM, data) ?: return null
+            val details = push.details
+            val environmentId = push.environmentId ?: push.machineId
+            fun resolved(route: RenderedRoute, isSilentDismiss: Boolean = false) = ResolvedPushNotification(
+                isSilentDismiss, route.url, alertKindFor(push.kind), route.envId ?: environmentId, route.threadId, push.eventId, route.botId, route.reqId,
+                route.artifactId, details.projectId, route.repo, route.prNum, details.version?.toString(), details.machineLabel, details.explicitUrl, details.preview,
+            )
+            if (push.route is RustCanonicalPushRoute.SilentDismiss) {
+                return resolved(RenderedRoute(null, null, null, null, null, push.requestId, push.botId, push.threadId), isSilentDismiss = true)
             }
-
-            // Fail closed unconditionally when native Rust .so rejected the push payload.
-            if (directPushAvailableProbe()) return null
-
-            return resolvePushFallbackJvm(flat, rawExplicitUrl, projectId, version, machineLabel, preview)
+            // Rust reads the links of every build. This one opens its own.
+            val scheme = details.explicitUrl?.takeUnless { it.startsWith("/") }?.let(::schemeOf)
+            if (scheme != null && scheme != "https" && scheme !in schemes) return null
+            return resolved(renderCanonicalRoute(push)).takeIf { it.deepLinkUrl != null && parse(it.deepLinkUrl) != null }
         }
 
         private data class RenderedRoute(val url: String?, val envId: String?, val artifactId: String?, val repo: String?, val prNum: String?, val reqId: String?, val botId: String?, val threadId: String?)
 
-        private fun renderCanonicalRoute(norm: RustNormalizedPushNotification, projectId: String?, version: String?, machineLabel: String?): RenderedRoute {
+        private fun renderCanonicalRoute(norm: RustNormalizedPushNotification): RenderedRoute {
+            val (_, projectId, version, machineLabel) = norm.details
             val env = norm.environmentId ?: norm.machineId
             val kind = norm.kind?.trim()?.lowercase().orEmpty()
             return when (val r = norm.route) {
@@ -431,7 +238,7 @@ sealed interface GoatDeepLink {
                     val pEnv = r.environmentId ?: r.machineId ?: env
                     val prNumStr = r.number?.toString()
                     val prThread = (r.threadId ?: norm.threadId)?.let { tid ->
-                        if (pEnv != null) RustWave2WireAndFindAdapter.unwrapThreadId(tid, pEnv).takeIf { validOpaqueId(it) != null } else null
+                        if (pEnv != null) RustWave2WireAndFindAdapter.unwrapThreadId(tid, pEnv).ifEmpty { null } else null
                     }
                     val u = when {
                         pEnv != null && projectId != null && r.repository != null && r.number != null ->
@@ -444,7 +251,7 @@ sealed interface GoatDeepLink {
                 }
                 is RustCanonicalPushRoute.Artifact -> {
                     val aEnv = r.environmentId ?: r.machineId ?: env
-                    val u = if (aEnv != null) "${appScheme}://artifacts/${encodeUriPart(aEnv)}/${encodeUriPart(r.artifactId)}${buildQuery(listOf("version" to version, "machineLabel" to machineLabel))}"
+                    val u = if (aEnv != null) "${appScheme}://artifacts/${encodeUriPart(aEnv)}/${encodeUriPart(r.artifactId)}${buildQuery(listOf("version" to version?.toString(), "machineLabel" to machineLabel))}"
                     else threadDeepLink(aEnv, r.threadId ?: norm.threadId, norm.requestId) ?: "${appScheme}://library"
                     RenderedRoute(u, aEnv, r.artifactId, null, null, norm.requestId, norm.botId, r.threadId ?: norm.threadId)
                 }
@@ -455,52 +262,12 @@ sealed interface GoatDeepLink {
                 }
                 is RustCanonicalPushRoute.Pairing -> RenderedRoute("${appScheme}://pair${buildQuery(listOf("code" to r.inviteCode))}", env, null, null, null, norm.requestId, norm.botId, norm.threadId)
                 is RustCanonicalPushRoute.Settings -> {
-                    val sec = r.section?.trim()?.takeIf { it.isNotEmpty() }
-                    val u = when {
-                        sec == null -> "${appScheme}://settings"
-                        sec.lowercase() in setOf("auth", "waitlist") -> null
-                        else -> "${appScheme}://settings/${encodeUriPart(sec)}"
-                    }
+                    val u = "$appScheme://settings" + r.section?.let { "/" + encodeUriPart(it) }.orEmpty()
                     RenderedRoute(u, env, null, null, null, norm.requestId, norm.botId, norm.threadId)
                 }
+                is RustCanonicalPushRoute.Page -> RenderedRoute("$appScheme://" + r.address, env, null, null, null, norm.requestId, norm.botId, norm.threadId)
                 is RustCanonicalPushRoute.SilentDismiss, is RustCanonicalPushRoute.Ignore -> RenderedRoute(null, null, null, null, null, null, null, null)
             }
-        }
-
-        private fun resolvePushFallbackJvm(
-            p: Map<String, String>, rawUrl: String?, projectId: String?, version: String?, machineLabel: String?, preview: String?,
-        ): ResolvedPushNotification? {
-            val dismiss = (p["type"] ?: p["kind"]).orEmpty().trim().lowercase() in DISMISS_KINDS || p["reason"].orEmpty().trim().lowercase() in DISMISS_REASONS
-            val rawEnv = firstId(p, ENV_KEYS); val rawThr = firstId(p, THREAD_KEYS)
-            val scoped = rawThr?.let { HostScopedThreadId.parse(it, rawEnv.orEmpty()) }
-            val env = rawEnv ?: scoped?.environmentId?.takeIf(String::isNotEmpty)
-            val thr = rawThr?.let { if (env != null) RustWave2WireAndFindAdapter.unwrapThreadId(it, env) else scoped?.threadId?.takeIf(String::isNotEmpty) ?: it }?.takeIf { validOpaqueId(it) != null }
-            val bot = firstId(p, BOT_KEYS); val req = firstId(p, REQUEST_KEYS); val art = firstId(p, ARTIFACT_KEYS)
-            val repo = firstCleanText(p, REPO_KEYS); val prNum = firstPosInt(p, PR_NUM_KEYS); val evId = firstId(p, EVENT_KEYS)
-            val kind = p["kind"].orEmpty().trim().lowercase()
-            if (dismiss) return ResolvedPushNotification(true, null, alertKindFor(kind), env, thr, evId, bot, req, art, projectId, repo, prNum?.toString(), version, machineLabel, rawUrl, preview)
-            if (kind == "settings_test") return null
-            val url = if (rawUrl != null) validateNotificationExplicitUrl(rawUrl) else when (kind) {
-                "artifact" -> if (env != null && art != null) "${appScheme}://artifacts/${encodeUriPart(env)}/${encodeUriPart(art)}${buildQuery(listOf("version" to version, "machineLabel" to machineLabel))}" else threadDeepLink(env, thr, req) ?: "${appScheme}://library"
-                "pr", "pull_request", "pull-request" -> when {
-                    env != null && projectId != null && repo != null && prNum != null -> "${appScheme}://pull-requests/${encodeUriPart(env)}/${encodeUriPart(projectId)}/${encodeUriPart(repo)}/$prNum"
-                    env != null && thr != null -> "${appScheme}://threads/${encodeUriPart(env)}/${encodeUriPart(thr)}/pull-requests"
-                    else -> "${appScheme}://pull-requests"
-                }
-                // A task id is no chat, so only a real thread id names one here, as in push_normalizer.rs.
-                "bot_reply", "goat-bot-attention" -> botDeepLink(env, thr.takeIf { firstId(p, listOf("threadId", "thread_id")) != null }, req, bot)
-                "decision", "handoff" -> threadDeepLink(env, thr, req) ?: "${appScheme}://decisions${buildQuery(listOf("requestId" to req, "environmentId" to env, "threadId" to thr, "kind" to kind))}"
-                "needs_you" -> threadDeepLink(env, thr, req) ?: "${appScheme}://decisions${buildQuery(listOf("requestId" to req, "environmentId" to env, "threadId" to thr))}"
-                "turn_completed", "turn_failed" -> threadDeepLink(env, thr, req) ?: "${appScheme}://threads"
-                else -> when {
-                    env != null && art != null && thr == null -> "${appScheme}://artifacts/${encodeUriPart(env)}/${encodeUriPart(art)}${buildQuery(listOf("version" to version, "machineLabel" to machineLabel))}"
-                    threadDeepLink(env, thr, req) != null -> threadDeepLink(env, thr, req)
-                    bot != null -> "${appScheme}://bot${buildQuery(listOf("botId" to bot, "rosterEnvironmentId" to env))}"
-                    req != null -> "${appScheme}://decisions${buildQuery(listOf("requestId" to req, "environmentId" to env, "threadId" to thr))}"
-                    else -> null
-                }
-            }
-            return url?.let { ResolvedPushNotification(false, it, alertKindFor(kind), env, thr, evId, bot, req, art, projectId, repo, prNum?.toString(), version, machineLabel, rawUrl, preview) }
         }
 
         fun buildNotificationDeepLinkUrl(data: Map<String, String>): String? =

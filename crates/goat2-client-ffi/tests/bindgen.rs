@@ -221,6 +221,8 @@ fn swift_and_kotlin_bindings_generate_deterministically() {
         "public func richValidateGenuiCardJson(raw: String, streaming: Bool) -> String",
         "public func richBuildLiveHtmlDocumentJson(fragment: String, optionsJson: String) -> String",
         "public func richBuildLiveHtmlScriptJson(fragment: String, optionsJson: String) -> String",
+        "public func readAppLink(rawUrl: String)",
+        "public func parsedMarkPieces(text: String) -> [FfiInlineMarkPiece]?",
         "public func richNavigationDecisionJson(inputJson: String) -> String",
         "public func richParseChartJson(raw: String, streaming: Bool) -> String",
         // Wave 19-R R-19A: Remote command gates & canonical routed RPC envelope builder.
@@ -370,6 +372,8 @@ fn swift_and_kotlin_bindings_generate_deterministically() {
         "fun `richValidateGenuiCardJson`(`raw`: kotlin.String, `streaming`: kotlin.Boolean): kotlin.String",
         "fun `richBuildLiveHtmlDocumentJson`(`fragment`: kotlin.String, `optionsJson`: kotlin.String): kotlin.String",
         "fun `richBuildLiveHtmlScriptJson`(`fragment`: kotlin.String, `optionsJson`: kotlin.String): kotlin.String",
+        "fun `readAppLink`(`rawUrl`: kotlin.String): FfiAppLink",
+        "fun `parsedMarkPieces`(`text`: kotlin.String): List<FfiInlineMarkPiece>?",
         "fun `richNavigationDecisionJson`(`inputJson`: kotlin.String): kotlin.String",
         "fun `richParseChartJson`(`raw`: kotlin.String, `streaming`: kotlin.Boolean): kotlin.String",
         // Wave 19-R R-19A: Remote command gates & canonical routed RPC envelope builder.

@@ -6,7 +6,7 @@ use crate::links::{DeepLinkTarget, validate_target};
 use crate::preferences::NotificationPrivacyMode;
 
 pub use super::push_normalizer::{
-    CanonicalPushRoute, MAX_PUSH_PAYLOAD_BYTES, NormalizedPushNotification,
+    CanonicalPushRoute, MAX_PUSH_PAYLOAD_BYTES, NormalizedPushNotification, PushDetails,
     normalize_push_payload_json, normalize_push_payload_map,
 };
 

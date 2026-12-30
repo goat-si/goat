@@ -50,19 +50,15 @@ import si.goat.mobile.features.usage.UsageFormatting
 import si.goat.mobile.features.usage.widget.SubscriptionUsageWidgetSnapshot
 import si.goat.mobile.features.usage.widget.sanitizeWidgetDeepLink
 import si.goat.mobile.navigation.CompactJson
-import si.goat.mobile.navigation.GoatDeepLink
-import si.goat.mobile.navigation.RustDeepLinkDispatchOutcome
-import si.goat.mobile.navigation.RustDeepLinkRouterBridge
 import si.goat.mobile.navigation.RustWave2ConversationFindHandle
 import si.goat.mobile.navigation.RustWave2WireAndFindAdapter
-import si.goat.mobile.navigation.WorkspaceTab
 import si.goat.mobile.navigation.threadRefFor
 import si.goat.mobile.core.models.CoreConnectionState
 import si.goat.mobile.core.models.WorkspaceSnapshot
 
 /**
  * Focused regression and contract tests for Wave-Arch-Android-MIG11-18:
- * - Direct UniFFI handle bridges (MemoryStoreHandle, DeepLinkRouterHandle,
+ * - Direct UniFFI handle bridges (MemoryStoreHandle,
  *   DiagnosticsCollectorHandle, NotificationCoordinatorHandle)
  * - Zero-reflection R8-safe Wave-2 adapters (ArtifactStoreHandle, UsageAndQueueOpsHandle,
  *   ConversationFindHandle, wire_rich_ffi helpers)
@@ -185,37 +181,6 @@ class WaveArchAndroidMig1118Test {
         assertEquals(1, ready!!.files.size)
         assertNull(ready.status)
         controller.cancel()
-    }
-
-    @Test
-    fun deepLinkRouterHandle_parsesBlocksUnsafeAndBuffersColdStartLinks() {
-        val router = RustDeepLinkRouterBridge.createRouter(maxEntries = 4)
-        assertFalse(router.isReady())
-
-        val first = router.submitUrl("goat2://threads/env-1/thr-9", receivedAtMs = 100L)
-        assertTrue(first is RustDeepLinkDispatchOutcome.Buffered)
-        assertEquals(1, router.pendingCount())
-
-        // Duplicate URL before ready deduplicates cleanly.
-        val dup = router.submitUrl("goat2://threads/env-1/thr-9", receivedAtMs = 105L)
-        assertTrue(dup is RustDeepLinkDispatchOutcome.Deduplicated)
-        assertEquals(1, router.pendingCount())
-
-        // External approval, untrusted https host, double-encoded traversal, and dangerous schemes fail closed.
-        assertTrue(runCatching { router.submitUrl("goat2://approve/req-1", 110L) }.isFailure)
-        assertTrue(runCatching { router.submitUrl("javascript:alert(1)", 115L) }.isFailure)
-        assertFalse(RustDeepLinkRouterBridge.validateUrlSecurity("https://evil.com/inbox"))
-        assertFalse(RustDeepLinkRouterBridge.validateUrlSecurity("goat2://threads/%252e%252e/thr-1"))
-        assertNull(GoatDeepLink.parse("goat2://approve/req-1"))
-        assertEquals(GoatDeepLink.Tab(WorkspaceTab.INBOX), GoatDeepLink.parse("goat2://inbox"))
-
-        val drained = router.markReady()
-        assertTrue(router.isReady())
-        assertEquals(1, drained.size)
-        assertEquals(0, router.pendingCount())
-
-        val immediate = router.submitUrl("goat2://inbox", receivedAtMs = 200L)
-        assertTrue(immediate is RustDeepLinkDispatchOutcome.Immediate)
     }
 
     @Test

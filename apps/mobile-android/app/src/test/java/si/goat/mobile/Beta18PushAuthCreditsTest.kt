@@ -37,7 +37,6 @@ import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.core.storage.SecureSecretStore
 import si.goat.mobile.core.transport.LiveGoatCoreClientPairing
 import si.goat.mobile.core.transport.PenChannel
-import si.goat.mobile.features.artifacts.parseArtifactViewerRoute
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.library.projects.ApprovalCodec
 import si.goat.mobile.features.settings.LiveSettingsSuiteRuntimeBindings
@@ -55,6 +54,7 @@ import si.goat.mobile.features.usage.UsageResetCreditStatus
 import si.goat.mobile.features.usage.UsageWindowRequest
 import si.goat.mobile.navigation.GoatDeepLink
 import si.goat.mobile.navigation.GoatRoute
+import si.goat.mobile.navigation.GoatRouteParams
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.GoatThreadTarget
 import si.goat.mobile.navigation.WorkspaceTab
@@ -83,89 +83,70 @@ class Beta18PushAuthCreditsTest {
 
     // ---- P0-C1: FCM Push non-thread delivery & deep-link extraction ----
 
+    private fun linkOf(vararg extras: Pair<String, String>): String? =
+        GoatPushMessageHandler.extractDeepLinkFromPushExtras(Bundle().apply { extras.forEach { (name, value) -> putString(name, value) } })
+
+    private fun thread(environmentId: String, threadId: String) =
+        GoatDeepLink.Detail(GoatRoute.Thread(GoatThreadTarget.Existing(GoatThreadRef(environmentId, threadId))))
+
     @Test
     fun p0c1_onPushDataPostsNonThreadBotReplyNeedsYouDecisionHandoffPrAndArtifactWithExactPendingIntents() {
         val manager = context.getSystemService(NotificationManager::class.java)!!
         manager.cancelAll()
         GoatPushMessageHandler.isAppInForeground = { false }
-
-        GoatPushMessageHandler.onPushData(
-            context,
-            mapOf("kind" to "bot_reply", "machineId" to "env-1", "botId" to "bot-7", "eventId" to "ev-bot-1"),
+        val decisions = GoatDeepLink.Route(GoatRoute.Decisions)
+        val viewer = GoatRouteParams(mapOf("environmentId" to "env-1", "artifactId" to "art-55", "version" to "3", "eventId" to "ev-artifact"))
+        val alerts = listOf(
+            mapOf("kind" to "bot_reply", "machineId" to "env-1", "botId" to "bot-7") to GoatDeepLink.Detail(GoatRoute.GoatBot("bot-7", "env-1")),
+            mapOf("kind" to "needs_you", "nodeId" to "env-1", "requestId" to "req-99") to decisions,
+            mapOf("kind" to "decision", "environmentId" to "env-1", "requestId" to "dec-42") to decisions,
+            mapOf("kind" to "handoff", "machineId" to "env-1", "requestId" to "hnd-12") to decisions,
+            mapOf("kind" to "pr", "environmentId" to "env-1", "projectId" to "proj-1", "repository" to "goat-si/goat", "prNumber" to "6974") to
+                GoatDeepLink.Detail(GoatRoute.PullRequest("env-1", "proj-1", "goat-si/goat", 6974)),
+            mapOf("kind" to "artifact", "environmentId" to "env-1", "artifactId" to "art-55", "version" to "3") to
+                GoatDeepLink.Route(GoatRoute.ArtifactViewer(viewer)),
         )
-        GoatPushMessageHandler.onPushData(
-            context,
-            mapOf("kind" to "needs_you", "nodeId" to "env-1", "requestId" to "req-99", "eventId" to "ev-needs-1"),
-        )
-        GoatPushMessageHandler.onPushData(
-            context,
-            mapOf("kind" to "decision", "environmentId" to "env-1", "requestId" to "dec-42", "eventId" to "ev-dec-1"),
-        )
-        GoatPushMessageHandler.onPushData(
-            context,
-            mapOf("kind" to "handoff", "machineId" to "env-1", "requestId" to "hnd-12", "eventId" to "ev-hnd-1"),
-        )
-        GoatPushMessageHandler.onPushData(
-            context,
-            mapOf(
-                "kind" to "pr",
-                "environmentId" to "env-1",
-                "projectId" to "proj-1",
-                "repository" to "goat",
-                "prNumber" to "6974",
-                "eventId" to "ev-pr-1",
-            ),
-        )
-        GoatPushMessageHandler.onPushData(
-            context,
-            mapOf("kind" to "artifact", "environmentId" to "env-1", "artifactId" to "art-55", "version" to "3", "eventId" to "ev-art-1"),
-        )
-
-        val active = manager.phoneAlerts()
-        assertEquals("All 6 non-thread push kinds must post notifications", 6, active.size)
-
-        fun tapLinkFor(eventId: String): GoatDeepLink? {
-            val sbn = manager.alertOf(eventId)
-            val intent = shadowOf(sbn.notification.contentIntent).savedIntent
-            val dataUri = intent.dataString
-            assertNotNull("PendingIntent must carry canonical data URI for $eventId", dataUri)
-            return GoatDeepLink.parse(dataUri!!)
+        for ((data, _) in alerts) GoatPushMessageHandler.onPushData(context, data + ("eventId" to "ev-${data["kind"]}"))
+        assertEquals("All 6 non-thread push kinds must post notifications", 6, manager.phoneAlerts().size)
+        for ((data, link) in alerts) {
+            val intent = shadowOf(manager.alertOf("ev-${data["kind"]}").notification.contentIntent).savedIntent
+            assertEquals("$data", link, GoatDeepLink.parse(checkNotNull(intent.dataString)))
         }
+    }
 
-        assertEquals(GoatDeepLink.Detail(GoatRoute.GoatBot("bot-7", "env-1")), tapLinkFor("ev-bot-1"))
-        assertEquals(GoatDeepLink.Route(GoatRoute.Decisions), tapLinkFor("ev-needs-1"))
-        assertEquals(GoatDeepLink.Route(GoatRoute.Decisions), tapLinkFor("ev-dec-1"))
-        assertEquals(GoatDeepLink.Route(GoatRoute.Decisions), tapLinkFor("ev-hnd-1"))
-        assertEquals(GoatDeepLink.Detail(GoatRoute.PullRequest("env-1", "proj-1", "goat", 6974)), tapLinkFor("ev-pr-1"))
-
-        val artLink = tapLinkFor("ev-art-1") as? GoatDeepLink.Route
-        assertNotNull("Artifact PendingIntent must route to ArtifactViewer", artLink)
-        val artArgs = parseArtifactViewerRoute(artLink!!.route as GoatRoute.ArtifactViewer)
-        assertEquals("env-1", artArgs?.environmentId)
-        assertEquals("art-55", artArgs?.artifactId)
-        assertEquals(3, artArgs?.version)
+    /** Rust reads the payload (push_normalizer.rs). This is where each of its routes leads in the app. */
+    @Test
+    fun p0c1_aPushOpensThePageOfEveryRouteWithoutUrl() {
+        val decisions = GoatDeepLink.Route(GoatRoute.Decisions)
+        val library = GoatDeepLink.Tab(WorkspaceTab.LIBRARY)
+        for ((payload, link) in listOf(
+            "kind=needs_you machine_id=env-1 thread_id=slack::C123::ts request_id=r" to thread("env-1", "slack::C123::ts"),
+            "kind=turn_completed threadId=t" to GoatDeepLink.Tab(WorkspaceTab.THREADS),
+            "kind=turn_completed" to GoatDeepLink.Tab(WorkspaceTab.THREADS),
+            "kind=system_alert" to GoatDeepLink.Tab(WorkspaceTab.INBOX),
+            "kind=bot_reply environmentId=env-1 botId=ops threadId=tab-2" to thread("env-1", "tab-2"),
+            "kind=bot_reply" to GoatDeepLink.Detail(GoatRoute.GoatBot()),
+            "kind=decision machineId=env-1 threadId=t" to thread("env-1", "t"),
+            "kind=handoff nodeId=env-1 threadId=t" to thread("env-1", "t"),
+            "handoffId=h-9" to decisions,
+            "kind=pr_review nodeId=env-1 threadId=t" to GoatDeepLink.Route(GoatRoute.ThreadPullRequests(GoatThreadRef("env-1", "t"))),
+            "kind=pr prNumber=77" to GoatDeepLink.Route(GoatRoute.PullRequests),
+            "kind=artifact artifactId=art-9" to library,
+            "kind=artifact" to library,
+            "kind=dismiss environmentId=env-1 threadId=t" to null,
+            "reason=request_resolved environmentId=env-1 threadId=t" to null,
+            "reason=thread_read environmentId=env-1 threadId=t" to null,
+            "kind=settings_test environmentId=env-1" to null,
+        )) {
+            val extras = payload.split(' ').map { it.substringBefore('=') to it.substringAfter('=') }
+            assertEquals(payload, link, linkOf(*extras.toTypedArray())?.let(GoatDeepLink::parse))
+        }
+        val decision = linkOf("kind" to "decision", "machine_id" to "env-1", "thread_id" to "t-5", "request_id" to "req-77")
+        assertTrue("Thread URL must preserve requestId", decision!!.contains("requestId=req-77"))
     }
 
     @Test
     fun p0c1_extractDeepLinkParsesUrlDeepLinkRequestIdMachineIdNodeIdAndRejectsBlockedSchemes() {
-        // Explicit full URL
-        val explicitUrl = GoatPushMessageHandler.extractDeepLinkFromPushExtras(
-            Bundle().apply { putString("url", "goat2://threads/env-1/t-9") },
-        )
-        assertEquals(
-            GoatDeepLink.Detail(GoatRoute.Thread(GoatThreadTarget.Existing(GoatThreadRef("env-1", "t-9")))),
-            GoatDeepLink.parse(explicitUrl!!),
-        )
-
-        // Explicit relative RN path deepLink
-        val relUrl = GoatPushMessageHandler.extractDeepLinkFromPushExtras(
-            Bundle().apply { putString("deepLink", "/threads/env-2/t-88") },
-        )
-        assertEquals(
-            GoatDeepLink.Detail(GoatRoute.Thread(GoatThreadTarget.Existing(GoatThreadRef("env-2", "t-88")))),
-            GoatDeepLink.parse(relUrl!!),
-        )
-
         // Blocked external approval / dangerous schemes / Expo / foreign native flavor schemes must FAIL CLOSED
         val foreignScheme = (setOf("goat2-native", "goat2-native-dev") - BuildConfig.APP_SCHEME).first()
         for (bad in listOf(
@@ -187,74 +168,34 @@ class Beta18PushAuthCreditsTest {
             "goat2://user@threads/env-1/t-9",
             "goat2:threads/env-1/t-9",
         )) {
-            val blocked = GoatPushMessageHandler.extractDeepLinkFromPushExtras(
-                Bundle().apply {
-                    putString("deepLink", bad)
-                    putString("environmentId", "env-1")
-                    putString("threadId", "t-9")
-                },
-            )
+            val blocked = linkOf("deepLink" to bad, "environmentId" to "env-1", "threadId" to "t-9")
             assertNull("Dangerous/blocked deepLink '$bad' must fail closed", blocked)
         }
 
-        // Valid extended RN routes & owner/repo PR slugs pass explicit URL validation
-        for (good in listOf(
-            "/artifacts/env-1/art-9?version=2",
-            "/library",
-            "/handoffs",
-            "/pull-requests/env-1/proj-1/goat-si%2Fgoat/42",
-            "goat2://artifacts/env-1/art-9",
-            "goat2://threads/env-1/t-9/pull-requests",
+        // Full URLs, paths of the app and owner/repo PR slugs open their page
+        fun viewer(vararg more: Pair<String, String>) =
+            GoatDeepLink.Route(GoatRoute.ArtifactViewer(GoatRouteParams(mapOf("environmentId" to "env-1", "artifactId" to "art-9") + more)))
+        for ((good, link) in listOf(
+            "goat2://threads/env-1/t-9" to thread("env-1", "t-9"),
+            "/threads/env-2/t-88" to thread("env-2", "t-88"),
+            "/artifacts/env-1/art-9" to viewer(),
+            "/library" to GoatDeepLink.Tab(WorkspaceTab.LIBRARY),
+            "/handoffs" to GoatDeepLink.Route(GoatRoute.Decisions),
+            "/pull-requests/env-1/proj-1/goat-si%2Fgoat/42" to GoatDeepLink.Detail(GoatRoute.PullRequest("env-1", "proj-1", "goat-si/goat", 42)),
+            "goat2://threads/env-1/t-9/pull-requests" to GoatDeepLink.Route(GoatRoute.ThreadPullRequests(GoatThreadRef("env-1", "t-9"))),
         )) {
-            val validUrl = GoatPushMessageHandler.extractDeepLinkFromPushExtras(
-                Bundle().apply { putString("url", good) },
-            )
-            assertNotNull("Valid extended route '$good' must be accepted", validUrl)
-            assertNotNull("Valid extended route '$good' must parse via GoatDeepLink.parse", GoatDeepLink.parse(validUrl!!))
-        }
-
-        // Real GitHub owner/repo slug in structured PR push
-        val slashRepoPr = GoatPushMessageHandler.extractDeepLinkFromPushExtras(
-            Bundle().apply {
-                putString("kind", "pr")
-                putString("machineId", "env-1")
-                putString("projectId", "proj-1")
-                putString("repository", "goat-si/goat")
-                putString("prNumber", "6974")
-            },
-        )
-        assertEquals(
-            GoatDeepLink.Detail(GoatRoute.PullRequest("env-1", "proj-1", "goat-si/goat", 6974)),
-            GoatDeepLink.parse(slashRepoPr!!),
-        )
-
-        // Silent dismiss returns null for dismiss, request_resolved, and thread_read
-        for (dismissBundle in listOf(
-            Bundle().apply { putString("kind", "dismiss"); putString("environmentId", "env-1"); putString("threadId", "t-9") },
-            Bundle().apply { putString("reason", "request_resolved"); putString("environmentId", "env-1"); putString("threadId", "t-9") },
-            Bundle().apply { putString("reason", "thread_read"); putString("environmentId", "env-1"); putString("threadId", "t-9") },
-        )) {
-            assertNull("Silent dismiss payload must never navigate", GoatPushMessageHandler.extractDeepLinkFromPushExtras(dismissBundle))
+            assertEquals(good, link, linkOf("url" to good)?.let(GoatDeepLink::parse))
         }
 
         // A decision and a handoff say what they wait for
         val manager = context.getSystemService(NotificationManager::class.java)!!
         manager.cancelAll()
         val poster = PhoneAlertPoster(context, foreground = { false })
-        poster.onFrame(
-            "env-1",
-            """{"type":"phone_alert","eventId":"ev-dec-full","kind":"decision","requestId":"r-1","preview":"Approve deploy?","viaPush":false}""",
-            NotificationPrivacyMode.FULL,
-        )
-        poster.onFrame(
-            "env-1",
-            """{"type":"phone_alert","eventId":"ev-hnd-full","kind":"handoff","requestId":"r-2","preview":"Finish 2FA","viaPush":false}""",
-            NotificationPrivacyMode.FULL,
-        )
-        val decTitle = manager.alertOf("ev-dec-full").notification.extras.getString("android.subText")
-        val hndTitle = manager.alertOf("ev-hnd-full").notification.extras.getString("android.subText")
-        assertEquals("Choice needed", decTitle)
-        assertEquals("Needs you", hndTitle)
+        for ((kind, title) in listOf("decision" to "Choice needed", "handoff" to "Needs you")) {
+            val frame = """{"type":"phone_alert","eventId":"ev-$kind-full","kind":"$kind","requestId":"r-1","preview":"Approve deploy?","viaPush":false}"""
+            poster.onFrame("env-1", frame, NotificationPrivacyMode.FULL)
+            assertEquals(title, manager.alertOf("ev-$kind-full").notification.extras.getString("android.subText"))
+        }
 
         // Push without environmentId must NOT leak synthetic "fcm" into PendingIntent URI
         manager.cancelAll()
@@ -268,54 +209,6 @@ class Beta18PushAuthCreditsTest {
             "Synthetic fcm tag must never be synthesized as environmentId in tap URI: ${noEnvIntent.dataString}",
             noEnvIntent.dataString.orEmpty().contains("environmentId=fcm"),
         )
-
-        // PR push using machineId
-        val prLink = GoatPushMessageHandler.extractDeepLinkFromPushExtras(
-            Bundle().apply {
-                putString("kind", "pr")
-                putString("machineId", "env-1")
-                putString("projectId", "proj-1")
-                putString("repository", "goat")
-                putString("number", "42")
-            },
-        )
-        assertEquals(GoatDeepLink.Detail(GoatRoute.PullRequest("env-1", "proj-1", "goat", 42)), GoatDeepLink.parse(prLink!!))
-
-        // Artifact push using nodeId
-        val artLink = GoatPushMessageHandler.extractDeepLinkFromPushExtras(
-            Bundle().apply {
-                putString("kind", "artifact")
-                putString("nodeId", "env-1")
-                putString("artifactId", "art-55")
-            },
-        )
-        val parsedArt = GoatDeepLink.parse(artLink!!)
-        assertTrue(parsedArt is GoatDeepLink.Route && parsedArt.route is GoatRoute.ArtifactViewer)
-
-        // Decision & handoff with threadId preserve requestId query param on thread URL
-        val decThreadUrl = GoatPushMessageHandler.extractDeepLinkFromPushExtras(
-            Bundle().apply {
-                putString("kind", "decision")
-                putString("machine_id", "env-1")
-                putString("thread_id", "t-5")
-                putString("request_id", "req-77")
-            },
-        )
-        assertNotNull(decThreadUrl)
-        assertTrue("Thread URL must preserve requestId", decThreadUrl!!.contains("requestId=req-77"))
-        assertEquals(
-            GoatDeepLink.Detail(GoatRoute.Thread(GoatThreadTarget.Existing(GoatThreadRef("env-1", "t-5")))),
-            GoatDeepLink.parse(decThreadUrl),
-        )
-
-        // Decision without threadId lands on Decisions
-        val decNoThread = GoatPushMessageHandler.extractDeepLinkFromPushExtras(
-            Bundle().apply {
-                putString("kind", "handoff")
-                putString("requestId", "req-7")
-            },
-        )
-        assertEquals(GoatDeepLink.Route(GoatRoute.Decisions), GoatDeepLink.parse(decNoThread!!))
 
         // iOS-parity bot/<env>/<botId> path alias
         assertEquals(

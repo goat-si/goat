@@ -33,8 +33,8 @@ pub use registry::{
 };
 pub use router::{
     CanonicalPushRoute, DEFAULT_COALESCE_WINDOW_MS, MAX_HANDLED_TAPS, MAX_PUSH_PAYLOAD_BYTES,
-    MAX_SEEN_EVENTS, NormalizedPushNotification, NotificationCoordinator, TapRouteOutcome,
-    normalize_push_payload_json, normalize_push_payload_map,
+    MAX_SEEN_EVENTS, NormalizedPushNotification, NotificationCoordinator, PushDetails,
+    TapRouteOutcome, normalize_push_payload_json, normalize_push_payload_map,
 };
 
 use crate::contracts::CoreContractError;

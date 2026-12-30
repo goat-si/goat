@@ -188,9 +188,9 @@ class LauncherShortcutsTest {
         assertTrue(nav.openLauncherShortcut("/new"))
         assertEquals(GoatRoute.NewTaskProject(defaultMachine = false), nav.topRoute)
 
-        assertTrue(nav.openLauncherShortcut("/threads/env%201/thread%2F2"))
+        assertTrue(nav.openLauncherShortcut("/threads/env%201/slack%3A%3AC2"))
         assertEquals(
-            GoatRoute.Thread(GoatThreadTarget.Existing(GoatThreadRef("env 1", "thread/2"))),
+            GoatRoute.Thread(GoatThreadTarget.Existing(GoatThreadRef("env 1", "slack::C2"))),
             nav.topRoute,
         )
         assertEquals(WorkspaceTab.THREADS, nav.selectedTab)
@@ -199,7 +199,7 @@ class LauncherShortcutsTest {
         assertFalse(nav.openLauncherShortcut("https://evil.example"))
         assertFalse(nav.openLauncherShortcut("/threads/a/b?x=1"))
         assertEquals(
-            GoatRoute.Thread(GoatThreadTarget.Existing(GoatThreadRef("env 1", "thread/2"))),
+            GoatRoute.Thread(GoatThreadTarget.Existing(GoatThreadRef("env 1", "slack::C2"))),
             nav.topRoute,
         )
 

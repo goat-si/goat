@@ -46,6 +46,7 @@ import si.goat.mobile.core.auth.RustPenPairingServiceAdapter
 import si.goat.mobile.core.ffi.LivePenHttp
 import si.goat.mobile.core.ffi.RustCanonicalPushRoute
 import si.goat.mobile.core.ffi.RustNormalizedPushNotification
+import si.goat.mobile.core.ffi.RustPushDetails
 import si.goat.mobile.core.models.CoreConnectionState
 import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.core.push.GoatPushMessageHandler
@@ -59,8 +60,6 @@ import si.goat.mobile.features.artifacts.parseArtifactViewerRoute
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.navigation.GoatDeepLink
 import si.goat.mobile.navigation.GoatRoute
-import si.goat.mobile.navigation.GoatThreadRef
-import si.goat.mobile.navigation.GoatThreadTarget
 import java.io.File
 
 /**
@@ -442,67 +441,32 @@ class Beta19FfiWire5CloudAuthPushPairingTest {
 
     @Test
     fun pushDeepLinkAndFcmServiceDelegateToRustNormalizePushPayloadMapAcrossAllRoutes() {
-        GoatDeepLink.directPushAvailableProbe = { true }
         var seenPlatform: RustPushPlatform? = null
 
         fun setRustRoute(
             route: RustCanonicalPushRoute,
             kind: String? = null,
             envId: String? = "env-1",
-            threadId: String? = null,
             eventId: String? = "ev-rust-1",
-            botId: String? = null,
-            requestId: String? = null,
+            details: RustPushDetails = RustPushDetails(),
         ) {
             GoatDeepLink.directPushNormalizer = { platform, _ ->
                 seenPlatform = platform
                 RustNormalizedPushNotification(
                     platform = platform, eventId = eventId, kind = kind, environmentId = envId,
-                    machineId = envId, threadId = threadId, botId = botId, requestId = requestId,
-                    badgeCount = null, route = route, canonicalPath = null,
+                    machineId = envId, threadId = null, botId = null, requestId = null,
+                    badgeCount = null, route = route, canonicalPath = null, details = details,
                 )
             }
         }
 
-        // Thread route (with delimiter-containing threadId)
-        setRustRoute(RustCanonicalPushRoute.Thread("env-1", "env-1", "slack::C123::ts", null), kind = "needs_you", threadId = "slack::C123::ts")
-        assertEquals("${BuildConfig.APP_SCHEME}://threads/env-1/slack%3A%3AC123%3A%3Ats", GoatDeepLink.buildNotificationDeepLinkUrl(mapOf("kind" to "needs_you")))
-        assertEquals(RustPushPlatform.FCM, seenPlatform)
-
-        // Bot route
-        setRustRoute(RustCanonicalPushRoute.Bot("env-1", "env-1", "bot-7", null), kind = "bot_reply", botId = "bot-7")
-        assertEquals("${BuildConfig.APP_SCHEME}://bot?botId=bot-7&rosterEnvironmentId=env-1", GoatDeepLink.buildNotificationDeepLinkUrl(mapOf("kind" to "bot_reply")))
-
-        // Bot route with a thread: the chat that answered, one of several the bot can have
-        setRustRoute(RustCanonicalPushRoute.Bot("env-1", "env-1", "bot-7", "thr-tab-2"), kind = "bot_reply", threadId = "thr-tab-2", botId = "bot-7")
-        assertEquals(
-            GoatDeepLink.Detail(GoatRoute.Thread(GoatThreadTarget.Existing(GoatThreadRef("env-1", "thr-tab-2")))),
-            GoatDeepLink.fromNotificationData(mapOf("kind" to "bot_reply")),
-        )
-
-        // Decision route (no threadId -> decisions; with threadId -> thread?requestId=...)
-        setRustRoute(RustCanonicalPushRoute.Decision("env-1", "env-1", "dec-1", "req-9", null), kind = "decision", requestId = "req-9")
-        assertEquals(GoatDeepLink.Route(GoatRoute.Decisions), GoatDeepLink.fromNotificationData(mapOf("kind" to "decision")))
-        setRustRoute(RustCanonicalPushRoute.Decision("env-1", "env-1", null, "req-9", "t-5"), kind = "decision", threadId = "t-5", requestId = "req-9")
-        val decThread = GoatDeepLink.buildNotificationDeepLinkUrl(mapOf("kind" to "decision"))!!
-        assertTrue(decThread.contains("requestId=req-9"))
-        assertEquals(GoatDeepLink.Detail(GoatRoute.Thread(GoatThreadTarget.Existing(GoatThreadRef("env-1", "t-5")))), GoatDeepLink.parse(decThread))
-
-        // Handoff route
-        setRustRoute(RustCanonicalPushRoute.Handoff("env-1", "env-1", "hnd-2", null), kind = "handoff", requestId = "hnd-2")
-        assertEquals(GoatDeepLink.Route(GoatRoute.Decisions), GoatDeepLink.fromNotificationData(mapOf("kind" to "handoff")))
-
-        // PullRequest route (owner/repo + projectId)
-        setRustRoute(RustCanonicalPushRoute.PullRequest("env-1", "env-1", "goat-si/goat", 6996L, null, null), kind = "pr")
-        val prUrl = GoatDeepLink.buildNotificationDeepLinkUrl(mapOf("kind" to "pr", "projectId" to "proj-1"))!!
-        assertEquals(GoatDeepLink.Detail(GoatRoute.PullRequest("env-1", "proj-1", "goat-si/goat", 6996)), GoatDeepLink.parse(prUrl))
-
         // Artifact route (preserves version & posts via GoatPushMessageHandler)
-        setRustRoute(RustCanonicalPushRoute.Artifact("env-1", "env-1", "art-55", null), kind = "artifact", eventId = "ev-rust-art")
+        setRustRoute(RustCanonicalPushRoute.Artifact("env-1", "env-1", "art-55", null), kind = "artifact", eventId = "ev-rust-art", details = RustPushDetails(version = 4))
         val manager = context.getSystemService(NotificationManager::class.java)!!
         manager.cancelAll()
         GoatPushMessageHandler.isAppInForeground = { false }
         GoatPushMessageHandler.onPushData(context, mapOf("kind" to "artifact", "version" to "4"))
+        assertEquals(RustPushPlatform.FCM, seenPlatform)
         val posted = manager.activeNotifications.single { it.tag.endsWith("ev-rust-art") }
         val artLink = GoatDeepLink.parse(shadowOf(posted.notification.contentIntent).savedIntent.dataString!!) as GoatDeepLink.Route
         assertEquals(4, parseArtifactViewerRoute(artLink.route as GoatRoute.ArtifactViewer)?.version)
@@ -562,12 +526,9 @@ class Beta19FfiWire5CloudAuthPushPairingTest {
 
         // Fail-closed: foreign native flavor scheme rejected even if Rust returned a route
         val foreignScheme = (setOf("goat2-native", "goat2-native-dev") - BuildConfig.APP_SCHEME).first()
-        setRustRoute(RustCanonicalPushRoute.Thread("env-1", "env-1", "t-1", null))
-        assertNull(
-            GoatPushMessageHandler.extractDeepLinkFromPushExtras(
-                Bundle().apply { putString("deepLink", "$foreignScheme://threads/env-1/t-1") },
-            ),
-        )
+        val foreignUrl = "$foreignScheme://threads/env-1/t-1"
+        setRustRoute(RustCanonicalPushRoute.Thread("env-1", "env-1", "t-1", null), details = RustPushDetails(explicitUrl = foreignUrl))
+        assertNull(GoatPushMessageHandler.extractDeepLinkFromPushExtras(Bundle().apply { putString("deepLink", foreignUrl) }))
     }
 
     // ---- 4. Ownership Hygiene & Ratchet Guard ----

@@ -190,6 +190,7 @@ internal object DirectWave19BinaryWsMappers {
             badgeCount = raw.badgeCount?.toInt(),
             route = mapPushRoute(raw.route),
             canonicalPath = raw.canonicalPath,
+            details = raw.details.run { RustPushDetails(explicitUrl, projectId, version?.toLong(), machineLabel, preview) },
         )
 
     private fun mapPushRoute(route: FfiCanonicalPushRoute): RustCanonicalPushRoute = when (route) {
@@ -213,6 +214,7 @@ internal object DirectWave19BinaryWsMappers {
             RustCanonicalPushRoute.Pairing(route.inviteCode, route.relayHint)
         is FfiCanonicalPushRoute.Settings ->
             RustCanonicalPushRoute.Settings(route.section)
+        is FfiCanonicalPushRoute.Page -> RustCanonicalPushRoute.Page(route.address)
         is FfiCanonicalPushRoute.SilentDismiss ->
             RustCanonicalPushRoute.SilentDismiss(
                 route.environmentId, route.machineId, route.threadId, route.requestId, route.badgeCount?.toInt(),

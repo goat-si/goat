@@ -15,6 +15,7 @@
 //! - Buffers cold-start deep links and notification taps until the native UI signals
 //!   [`ColdStartLinkBuffer::mark_ready`].
 
+mod app_link;
 mod approval_qr;
 mod buffer;
 mod parser;
@@ -26,6 +27,8 @@ mod approval_qr_tests;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use app_link::APP_SCHEMES;
+pub use app_link::{AppLink, read_app_link};
 pub use approval_qr::{
     ApprovalQrScan, ApprovalQrTarget, ApprovalTranscriptError, MESH_JOIN_QR_MAX_PARSE_TTL_SEC,
     MeshJoinApproveV1, MeshJoinQrPayload, TEMP_WEB_ALLOWED_ORIGINS, TEMP_WEB_QR_MAX_PARSE_TTL_SEC,

@@ -161,36 +161,13 @@ class Beta20AppLinksBgSyncWidgetFoldTest {
         // Custom-scheme 1-arg GoatDeepLink.parse stays custom-scheme-only (preserves GoatDeepLinkTest contract).
         assertNull(GoatDeepLink.parse("https://goat.si/inbox"))
 
-        // Allowlisted HTTPS App Links parse cleanly across all 4 canonical hosts.
-        assertEquals(
-            GoatDeepLink.Detail(GoatRoute.Thread(GoatThreadTarget.Existing(GoatThreadRef("env-1", "t-42")))),
-            GoatDeepLink.parseHttpsAppLink("https://app.goat.si/threads/env-1/t-42"),
-        )
-        assertEquals(
-            GoatDeepLink.Tab(WorkspaceTab.INBOX),
-            GoatDeepLink.parseHttpsAppLink("https://goat.si/inbox"),
-        )
-        assertEquals(
-            GoatDeepLink.Tab(WorkspaceTab.BOTS),
-            GoatDeepLink.parseAppLink("https://trygoat.ai/bots"),
-        )
-        assertEquals(
-            "${BuildConfig.APP_SCHEME}://settings/usage?tab=limits",
-            GoatDeepLink.normalizeHttpsAppLink("https://app.trygoat.ai/settings/usage?tab=limits#section"),
-        )
-        // Encoded path/percent values in query parameters must remain allowed (P1-5).
-        assertEquals(
-            "${BuildConfig.APP_SCHEME}://new?cwd=%2FUsers%2Fjun%2Frepo&prompt=100%25",
-            GoatDeepLink.normalizeHttpsAppLink("https://app.goat.si/new?cwd=%2FUsers%2Fjun%2Frepo&prompt=100%25"),
-        )
-        assertEquals(
-            "${BuildConfig.APP_SCHEME}://threads/env-1/t-42",
-            MainActivity.resolveIncomingDeepLinkUrl("https://app.goat.si/threads/env-1/t-42"),
-        )
-        assertNotNull(
-            "Allowlisted HTTPS explicit notification URL must validate",
-            GoatDeepLink.validateNotificationExplicitUrl("https://app.goat.si/threads/env-1/t-42"),
-        )
+        val thread = GoatDeepLink.Detail(GoatRoute.Thread(GoatThreadTarget.Existing(GoatThreadRef("env-1", "t-42"))))
+        assertEquals(thread, GoatDeepLink.parseHttpsAppLink("https://app.goat.si/threads/env-1/t-42"))
+        assertEquals(GoatDeepLink.Tab(WorkspaceTab.BOTS), GoatDeepLink.parseAppLink("https://trygoat.ai/bots"))
+        val own = BuildConfig.APP_SCHEME
+        assertEquals("$own://settings/usage?tab=limits", GoatDeepLink.normalizeHttpsAppLink("https://app.trygoat.ai/settings/usage?tab=limits#section"))
+        assertEquals("$own://threads/env-1/t-42", MainActivity.resolveIncomingDeepLinkUrl("https://app.goat.si/threads/env-1/t-42"))
+        assertEquals("$own://threads/env-1/t-42", GoatDeepLink.validateNotificationExplicitUrl("https://app.goat.si/threads/env-1/t-42"))
 
         val registry = GoatDestinationRegistry().apply {
             GoatRouteName.entries.forEach { register(it) {} }

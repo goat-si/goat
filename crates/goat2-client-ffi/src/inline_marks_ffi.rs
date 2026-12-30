@@ -2,10 +2,13 @@
 //! feeds read marks as the host does and paint them by one table. Synchronous and panic-contained: a failure reads as
 //! text without marks.
 
+use std::borrow::Cow;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use goat2_client_core::inline_marks as core;
-use goat2_contracts::inline_marks::{InlineMarkShape, InlineMarkTone, InlineMarksThemeConfig};
+use goat2_contracts::inline_marks::{
+    InlineMarkRank, InlineMarkShape, InlineMarkTone, InlineMarksThemeConfig, feed,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum FfiInlineMarkTone {
@@ -65,6 +68,32 @@ pub struct FfiInlineMarkSegment {
     pub mark: Option<FfiInlineMark>,
 }
 
+impl From<(InlineMarkRank, InlineMarkTone)> for FfiInlineMark {
+    fn from((rank, tone): (InlineMarkRank, InlineMarkTone)) -> Self {
+        Self {
+            rank: rank.number(),
+            tone: tone.into(),
+        }
+    }
+}
+
+/// A part of a parsed text that stays, by its UTF-8 bytes and its UTF-16 units there.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiInlineMarkPiece {
+    pub utf8_start: u32,
+    pub utf8_end: u32,
+    pub utf16_start: u32,
+    pub utf16_end: u32,
+    pub mark: Option<FfiInlineMark>,
+}
+
+/// What opens and closes marks around one part of a paragraph.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiInlineMarkWrap {
+    pub before: String,
+    pub after: String,
+}
+
 /// A message without mark syntax. The segments cover all of it, in order.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FfiInlineMarkedText {
@@ -109,6 +138,66 @@ pub fn strip_inline_marks(text: String) -> String {
     .unwrap_or(text)
 }
 
+/// [strip_inline_marks] for a feed: an excerpt may start inside a mark and end in one before its "…".
+#[uniffi::export]
+pub fn strip_feed_marks(text: String, excerpt: bool) -> String {
+    contained(text, |text| feed::strip_feed_marks(text, excerpt))
+}
+
+/// The source of a message that is still being written, without the start of a mark at its end.
+#[uniffi::export]
+pub fn hold_back_unfinished_mark(text: String) -> String {
+    contained(text, feed::hold_back_unfinished_mark)
+}
+
+/// The source for the Markdown parser, with U+0001 for each backslash that [parsed_mark_pieces] needs.
+#[uniffi::export]
+pub fn keep_mark_escapes(text: String) -> String {
+    contained(text, feed::keep_mark_escapes)
+}
+
+/// Code or a formula of the Markdown parser with those backslashes back.
+#[uniffi::export]
+pub fn restore_mark_escapes(text: String) -> String {
+    contained(text, feed::restore_mark_escapes)
+}
+
+/// What stays of parsed text and the marks on it. U+0000 stands for code, a formula or a link. None without mark syntax.
+#[uniffi::export]
+pub fn parsed_mark_pieces(text: String) -> Option<Vec<FfiInlineMarkPiece>> {
+    let pieces = catch_unwind(AssertUnwindSafe(|| feed::parsed_mark_pieces(&text))).ok()??;
+    Some(
+        pieces
+            .into_iter()
+            .map(|piece| FfiInlineMarkPiece {
+                utf8_start: units(piece.bytes.start),
+                utf8_end: units(piece.bytes.end),
+                utf16_start: units(piece.utf16.start),
+                utf16_end: units(piece.utf16.end),
+                mark: piece.mark.map(Into::into),
+            })
+            .collect(),
+    )
+}
+
+/// What goes around the texts between the images of a paragraph, so each has whole marks. None when they nest too deep.
+#[uniffi::export]
+pub fn wrap_marks_around_parts(parts: Vec<String>, parsed: bool) -> Option<Vec<FfiInlineMarkWrap>> {
+    let wraps = catch_unwind(AssertUnwindSafe(|| {
+        feed::wrap_marks_around_parts(&parts, parsed)
+    }))
+    .ok()??;
+    Some(
+        wraps
+            .into_iter()
+            .map(|wrap| FfiInlineMarkWrap {
+                before: wrap.before,
+                after: wrap.after,
+            })
+            .collect(),
+    )
+}
+
 /// The style of every rank and tone, rank by rank (1, 2, 3 with neutral, good, warn, danger). `marks_json` is the `marks`
 /// of the theme, `variant_marks_json` the one of its variant for the appearance on screen. JSON that cannot be read counts
 /// as absent. Resolve once per theme and keep the result.
@@ -139,6 +228,10 @@ pub fn resolve_mark_palette(
             .collect()
     }))
     .unwrap_or_default()
+}
+
+fn contained(text: String, read: impl Fn(&str) -> Cow<'_, str>) -> String {
+    catch_unwind(AssertUnwindSafe(|| read(&text).into_owned())).unwrap_or(text)
 }
 
 fn marked(text: String, parse: fn(&str) -> core::InlineMarkedText<'_>) -> FfiInlineMarkedText {

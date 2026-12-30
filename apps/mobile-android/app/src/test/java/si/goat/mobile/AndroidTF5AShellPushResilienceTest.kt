@@ -5,7 +5,6 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
-import android.os.Bundle
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
@@ -144,43 +143,6 @@ class AndroidTF5AShellPushResilienceTest {
         }
         GoatPushMessageHandler.onNewToken(ctx, "fcm-tok-abc123", clientOverride = fakePushClient)
         assertEquals("fcm-tok-abc123", GoatPushMessageHandler.readPersistedToken(ctx))
-
-        val botDeepLink = GoatPushMessageHandler.extractDeepLinkFromPushExtras(
-            Bundle().apply {
-                putString("kind", "bot_reply")
-                putString("environmentId", "env-1")
-                putString("botId", "goat")
-            },
-        )
-        assertEquals("${BuildConfig.APP_SCHEME}://bot?botId=goat&rosterEnvironmentId=env-1", botDeepLink)
-
-        val threadDeepLink = GoatPushMessageHandler.extractDeepLinkFromPushExtras(
-            Bundle().apply {
-                putString("kind", "needs_you")
-                putString("environmentId", "env-1")
-                putString("threadId", "thr-77")
-            },
-        )
-        assertEquals("${BuildConfig.APP_SCHEME}://threads/env-1/thr-77", threadDeepLink)
-
-        // P1-4: Delimiter-containing raw threadIds (e.g. `slack::C123::ts`) must NOT be mangled
-        val delimiterDeepLink = GoatPushMessageHandler.extractDeepLinkFromPushExtras(
-            Bundle().apply {
-                putString("kind", "needs_you")
-                putString("environmentId", "env-1")
-                putString("threadId", "slack::C123::ts")
-            },
-        )
-        assertEquals("${BuildConfig.APP_SCHEME}://threads/env-1/slack%3A%3AC123%3A%3Ats", delimiterDeepLink)
-
-        val dismissLink = GoatPushMessageHandler.extractDeepLinkFromPushExtras(
-            Bundle().apply {
-                putString("kind", "dismiss")
-                putString("environmentId", "env-1")
-                putString("threadId", "thr-77")
-            },
-        )
-        assertNull("Silent dismiss payload must not produce a navigation link", dismissLink)
     }
 
     // ---- S1-03: Incoming share ACTION_SEND / ACTION_SEND_MULTIPLE merges into LiveGoatCoreClient ----

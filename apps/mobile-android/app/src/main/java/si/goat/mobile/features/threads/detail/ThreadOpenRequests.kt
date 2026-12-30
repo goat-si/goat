@@ -13,8 +13,6 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withTimeoutOrNull
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.rpc.ThreadItemIds
-import si.goat.mobile.features.threads.newtask.PROMPT_LINK_MAX_PROMPT_LENGTH
-import si.goat.mobile.features.threads.newtask.sanitizeLinkedPrompt
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.LocalGoatEntryKey
 import si.goat.mobile.navigation.LocalGoatNavigator
@@ -27,10 +25,6 @@ internal object ThreadPendingJumps {
     fun request(rawThreadId: String, messageId: String) = _requests.update { it + (rawThreadId to messageId) }
     fun finish(rawThreadId: String, messageId: String) = _requests.update { if (it[rawThreadId] == messageId) it - rawThreadId else it }
 }
-
-/** The prompt of a thread link as RN reads it: no hidden characters, and nothing at all when it is too long. */
-internal fun threadLinkPrompt(raw: String?): String? =
-    raw?.takeIf { it.length <= PROMPT_LINK_MAX_PROMPT_LENGTH }?.let { sanitizeLinkedPrompt(it).text }?.ifBlank { null }
 
 /** The draft with a linked prompt in it. The person's own text stays, and the same prompt is never added twice. */
 internal fun mergeLinkedPrompt(draft: String, prompt: String): String {

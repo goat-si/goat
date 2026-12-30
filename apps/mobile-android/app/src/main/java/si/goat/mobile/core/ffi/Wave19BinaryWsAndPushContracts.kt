@@ -278,6 +278,9 @@ sealed interface RustCanonicalPushRoute {
     ) : RustCanonicalPushRoute
     data class Pairing(val inviteCode: String?, val relayHint: String?) : RustCanonicalPushRoute
     data class Settings(val section: String?) : RustCanonicalPushRoute
+
+    /** A page only the app knows: path and query, without the scheme. */
+    data class Page(val address: String) : RustCanonicalPushRoute
     data class SilentDismiss(
         val environmentId: String?,
         val machineId: String?,
@@ -300,4 +303,17 @@ data class RustNormalizedPushNotification(
     val badgeCount: Int?,
     val route: RustCanonicalPushRoute,
     val canonicalPath: String?,
+    val details: RustPushDetails = RustPushDetails(),
 )
+
+/** What else a push says about the page it opens. */
+data class RustPushDetails(
+    val explicitUrl: String? = null,
+    val projectId: String? = null,
+    val version: Long? = null,
+    val machineLabel: String? = null,
+    val preview: String? = null,
+)
+
+/** A link that passed every check of Rust `links/app_link.rs`. [address] is its path and query as written. */
+data class RustAppLink(val path: List<String>, val query: Map<String, String>, val address: String, val prompt: String?)

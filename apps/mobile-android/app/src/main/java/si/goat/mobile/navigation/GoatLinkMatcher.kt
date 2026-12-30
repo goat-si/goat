@@ -1,10 +1,8 @@
 package si.goat.mobile.navigation
 
-import si.goat.mobile.features.threads.detail.threadLinkPrompt
-import java.net.URLDecoder
 import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserSurface
 
-/** Matches a link path against the RN `linking` patterns in [GoatRouteName.linkingPath]. */
+/** Matches the decoded path of a checked link against the RN `linking` patterns in [GoatRouteName.linkingPath]. */
 internal object GoatLinkMatcher {
     data class Match(val name: GoatRouteName, val params: Map<String, String>, val pattern: String)
 
@@ -36,13 +34,13 @@ internal object GoatLinkMatcher {
                 if (key.endsWith("*")) {
                     val rest = segments.drop(index).joinToString("/")
                     if (rest.isEmpty()) return null
-                    params[key.dropLast(1)] = decodePathSegment(rest)
+                    params[key.dropLast(1)] = rest
                     return params
                 }
                 val optional = key.endsWith("?")
                 if (optional) key = key.dropLast(1)
                 if (index < segments.size && segments[index].isNotEmpty()) {
-                    params[key] = decodePathSegment(segments[index])
+                    params[key] = segments[index]
                     index += 1
                 } else if (!optional) {
                     return null
@@ -56,7 +54,7 @@ internal object GoatLinkMatcher {
     }
 
     /** The typed route for a match, or null when a required typed param is missing or invalid. */
-    fun route(match: Match, query: Map<String, String>): GoatRoute? {
+    fun route(match: Match, query: Map<String, String>, prompt: String? = null): GoatRoute? {
         val p = match.params
         val bag = GoatRouteParams(query)
         fun ref(): GoatThreadRef? {
@@ -108,7 +106,7 @@ internal object GoatLinkMatcher {
                     ?: query["node_id"],
             )
             // `new/draft` links are rebuilt by GoatDeepLink before matching.
-            GoatRouteName.Thread -> ref()?.let { GoatRoute.Thread(GoatThreadTarget.Existing(it), prompt = threadLinkPrompt(query["prompt"])) }
+            GoatRouteName.Thread -> ref()?.let { GoatRoute.Thread(GoatThreadTarget.Existing(it), prompt = prompt) }
             // The link's other params (prompt, repo, pr, provider, model, ...) ride along (NewTaskRouteScreen.tsx:56-70).
             GoatRouteName.NewTaskProject -> GoatRoute.NewTaskProject(query["defaultMachine"] == "1", GoatRouteParams(query - "defaultMachine"))
             GoatRouteName.NewTaskEnvironment -> GoatRoute.NewTaskEnvironment
@@ -183,10 +181,6 @@ internal object GoatLinkMatcher {
             else -> GoatRoute.settingsPageRoute(match.name, bag)
         }
     }
-
-    /** `decodeURIComponent` for a path segment: percent escapes only, a `+` stays a plus. */
-    fun decodePathSegment(segment: String): String =
-        runCatching { URLDecoder.decode(segment.replace("+", "%2B"), Charsets.UTF_8.name()) }.getOrDefault(segment)
 
     /** RN's string `sizeBytes` param (AttachmentFileScreen.tsx:63): a whole number of bytes, else none. */
     private fun attachmentSizeParam(raw: String?): Long? = raw?.toLongOrNull()?.takeIf { it >= 0 }

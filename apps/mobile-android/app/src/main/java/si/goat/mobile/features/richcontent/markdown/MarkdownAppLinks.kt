@@ -38,12 +38,21 @@ internal fun messageAppLink(href: String): GoatDeepLink? =
 
 /**
  * Whether [url] is a web address that Android hands back to this app, where it would open one of those pages. The app reads such an
- * address with the same function when it arrives. An `http` address counts too, because the site sends it on to `https`.
+ * address with the same function when it arrives. An `http` address counts too, because the site sends it on to `https`. What the core
+ * refuses on GOAT's own sites stays here too, since a browser may read it more freely. A page that only the site has opens there.
  */
 internal fun isWebLinkNeverFromAMessage(url: String): Boolean {
     val address = url.trim()
     val https = if (address.startsWith("http://", ignoreCase = true)) "https://" + address.substring("http://".length) else address
-    return GoatDeepLink.parseHttpsAppLink(https)?.isNeverFromAMessage() == true
+    val authority = https.substringAfter("://", "").takeWhile { it !in "/\\?#" }
+    val host = authority.substringAfterLast('@').substringBefore(':').trimEnd('.').lowercase()
+    val isHome = https.substringAfter("://", "").substring(authority.length).substringBefore('#').trimStart('/', '\\').let { it.isEmpty() || it.startsWith('?') }
+    return when (host) {
+        in GoatDeepLink.pairingSites -> !isHome || '?' in https
+        in GoatDeepLink.ownSites -> !GoatDeepLink.isReadable ||
+            !isHome && (GoatDeepLink.isRefused(https) || GoatDeepLink.parseHttpsAppLink(https)?.isNeverFromAMessage() == true)
+        else -> false
+    }
 }
 
 private fun GoatDeepLink.isNeverFromAMessage(): Boolean {

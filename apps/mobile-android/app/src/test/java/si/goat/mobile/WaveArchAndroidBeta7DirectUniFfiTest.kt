@@ -41,14 +41,12 @@ import si.goat.mobile.features.settings.RustPreferencesStoreAdapter
 import si.goat.mobile.features.settings.RustWave2SettingsAdapter
 import si.goat.mobile.features.usage.RustWave2UsageQueueAdapter
 import si.goat.mobile.features.voice.live.RustWave2LiveVoiceAdapter
-import si.goat.mobile.navigation.RustDeepLinkDispatchOutcome
-import si.goat.mobile.navigation.RustDeepLinkRouterBridge
 import si.goat.mobile.navigation.RustWave2WireAndFindAdapter
 
 /**
  * Beta .7 direct compile-time Wave-2 UniFFI regression suite covering all C-Gate R1 P0/P1/P2 fixes
  * (`DirectLiveViewStoreAdapter`, `DirectFilesStoreAdapter`, `DirectTerminalStoreAdapter`,
- * `DirectDeepLinkRouter`, and smoke checks across all 16 directly bound Wave-2 adapters).
+ * and smoke checks across all 16 directly bound Wave-2 adapters).
  */
 class WaveArchAndroidBeta7DirectUniFfiTest {
     @Before
@@ -182,27 +180,6 @@ class WaveArchAndroidBeta7DirectUniFfiTest {
         )
         assertEquals(42, exited.exitCode)
         assertEquals(1, exited.outputLines.size)
-    }
-
-    @Test
-    fun deepLinkValidationAcceptsAliasSchemesAndRouterPreservesPairingQueryParams() {
-        assertTrue("goat2-dev scheme must validate", RustDeepLinkRouterBridge.validateUrlSecurity("goat2-dev://threads/env-1/thr-1"))
-        assertTrue("goat2-preview scheme must validate", RustDeepLinkRouterBridge.validateUrlSecurity("goat2-preview://settings/usage"))
-        assertFalse("javascript scheme must be blocked", RustDeepLinkRouterBridge.validateUrlSecurity("javascript:alert(1)"))
-        assertFalse("traversal path must be blocked", RustDeepLinkRouterBridge.validateUrlSecurity("goat2://threads/../approve"))
-
-        val router = RustDeepLinkRouterBridge.createRouter(maxEntries = 8)
-        val pairUrl = "goat2-preview://pair?pen=invite123&relay=wss://relay.goat.si"
-        val outcome = router.submitUrl(pairUrl, receivedAtMs = 1_000L)
-        assertTrue(outcome is RustDeepLinkDispatchOutcome.Buffered)
-        val drained = router.markReady()
-        assertEquals(1, drained.size)
-        assertEquals(pairUrl, drained.first().rawUrl)
-
-        val immediate = router.submitUrl("goat2-dev://threads/env-1/thr-2?messageId=m9", receivedAtMs = 2_000L)
-        assertTrue(immediate is RustDeepLinkDispatchOutcome.Immediate)
-        assertEquals("goat2-dev://threads/env-1/thr-2?messageId=m9", (immediate as RustDeepLinkDispatchOutcome.Immediate).navigation.rawUrl)
-        router.close()
     }
 
     @Test

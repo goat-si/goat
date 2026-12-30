@@ -9,15 +9,20 @@ func readPrompt(_ params: SearchParams) -> Result<LinkedPrompt?, PromptLinkError
     }
     // URLSearchParams length is UTF-16 units, counted before hidden characters are removed.
     if raw.utf16.count > PromptLinksResolver.maxPromptLength {
-        return .failure(PromptLinkError(promptTooLongMessage()))
+        return .failure(.promptTooLong)
     }
     let prompt = PromptLinksResolver.sanitize(raw)
     if prompt.text.isEmpty, prompt.hiddenCharacters > 0 {
-        return .failure(
-            PromptLinkError("This prompt had only hidden characters, so it may be malicious. GOAT did not open it.")
-        )
+        return .failure(.promptOnlyHidden)
     }
     return .success(prompt.text.isEmpty ? nil : prompt)
+}
+
+extension PromptLinkError {
+    static var promptTooLong: Self { Self(promptTooLongMessage()) }
+    static var promptOnlyHidden: Self {
+        Self("This prompt had only hidden characters, so it may be malicious. GOAT did not open it.")
+    }
 }
 
 func promptTooLongMessage() -> GoatL10nSourceText {

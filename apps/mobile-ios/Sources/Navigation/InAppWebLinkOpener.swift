@@ -112,11 +112,14 @@ public enum InAppWebLinkOpener {
     /// page it quotes, can write any link into a message, and the browser could lead such a page back into the app. An `http`
     /// address counts too, because the site sends it on to `https`. The same rule as Android's `isWebLinkNeverFromAMessage`.
     static func actsOnTheApp(_ url: URL) -> Bool {
-        guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: false), let host = parts.host?.lowercased(),
-              GoatDeepLink.universalLinkAllowedHosts.contains(host.hasSuffix(".") ? String(host.dropLast()) : host) else { return false }
+        guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: false), var host = parts.host?.lowercased() else { return false }
+        if host.hasSuffix(".") { host.removeLast() }
+        if GoatDeepLink.pairingSites.contains(host) { return parts.query != nil || !["", "/"].contains(parts.path) }
+        guard GoatDeepLink.ownSites.contains(host) else { return false }
+        guard GoatDeepLink.isReadable else { return true }
         // Read as the app would read it, whatever the address adds around the page.
         parts.scheme = "https"
-        parts.host = host.hasSuffix(".") ? String(host.dropLast()) : host
+        parts.host = host
         parts.port = nil
         parts.user = nil
         parts.password = nil
@@ -136,8 +139,12 @@ public enum InAppWebLinkOpener {
         parts.path = "/" + segments.joined(separator: "/")
         if let first = segments.first, ["approve", "web-login", "mesh-join", "connect-onboarding", "oauth", "pair"].contains(first) { return true }
         if segments.starts(with: ["settings", "auth"]) { return true }
-        // Only the page counts, not what a query or a doubled slash does to the strict parser.
-        guard let page = GoatDeepLink.parse(path: segments.joined(separator: "/")) ?? parts.url.flatMap({ GoatDeepLink.parseUniversalLink($0) }) else { return false }
+        if segments.isEmpty { return false }
+        // Only the page counts, not what a query or a doubled slash does to the strict parser. What the core refuses stays here,
+        // and a page that only the site has opens there.
+        guard let page = GoatDeepLink.parse(path: segments.joined(separator: "/")) ?? parts.url.flatMap(GoatDeepLink.parse) else {
+            return parts.url.flatMap { GoatDeepLink.page(of: $0.absoluteString) } == nil
+        }
         let route: GoatRoute? = switch page {
         case .route(let route), .detail(let route), .settingsPage(let route): route
         default: nil

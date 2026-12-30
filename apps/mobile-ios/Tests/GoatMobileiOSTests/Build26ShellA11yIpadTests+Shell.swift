@@ -8,12 +8,12 @@ extension Build26ShellA11yIpadTests {
 
     func testQuickActionLinksGoThroughTheDeepLinkMatcherAndNothingElsePasses() {
         XCTAssertEqual(GoatQuickActions.link(href: "/new"), .route(.newTaskProject(defaultMachine: false)))
-        let spaced = GoatRecentThread(environmentID: "env 1", threadID: "env 1::thread/2", title: "Spaced")
+        let spaced = GoatRecentThread(environmentID: "env 1", threadID: "env 1::thread 2", title: "Spaced")
         let href = GoatQuickActions.actions(recents: [spaced], locale: Locale(identifier: "en")).last?.href ?? ""
-        XCTAssertEqual(href, "/threads/env%201/env%201%3A%3Athread%2F2")
+        XCTAssertEqual(href, "/threads/env%201/env%201%3A%3Athread%202")
         XCTAssertEqual(
             GoatQuickActions.link(href: href),
-            .detail(.thread(.existing(GoatThreadRef(environmentId: "env 1", threadId: "env 1::thread/2"))))
+            .detail(.thread(.existing(GoatThreadRef(environmentId: "env 1", threadId: "env 1::thread 2"))))
         )
         for bad in ["https://evil.example", "//evil.example", "/settings", "/threads/one", "/threads/a/b/c", "/threads//x",
                     "/threads/a/b?prompt=x", "/threads/a/b#f", "/new/extra", "/new?prompt=hi", "", "/approve/x"] {

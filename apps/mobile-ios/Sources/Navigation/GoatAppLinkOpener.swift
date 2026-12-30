@@ -22,12 +22,11 @@ enum GoatAppLink {
     /// Places the app has and its deep link parser does not name: an artifact, and one decision or handoff, which waits in
     /// the Inbox.
     private static func sharedPlace(_ url: URL) -> GoatDeepLink? {
-        guard let parts = URLComponents(url: url, resolvingAgainstBaseURL: false), let head = parts.host?.lowercased() else { return nil }
-        let ids = parts.percentEncodedPath.split(separator: "/").compactMap { String($0).removingPercentEncoding }
-        switch head {
+        guard let path = GoatDeepLink.page(of: url.absoluteString)?.path else { return nil }
+        switch path[0] {
         case "artifact", "artifacts":
-            guard ids.count == 2 else { return nil }
-            return .route(ArtifactViewerDestination.route(for: ArtifactViewerRoute(machineID: ids[0], machineLabel: "", artifactID: ids[1])))
+            guard path.count == 3 else { return nil }
+            return .route(ArtifactViewerDestination.route(for: ArtifactViewerRoute(machineID: path[1], machineLabel: "", artifactID: path[2])))
         case "approvals", "decisions", "handoff", "handoffs": return .tab(.inbox)
         default: return nil
         }

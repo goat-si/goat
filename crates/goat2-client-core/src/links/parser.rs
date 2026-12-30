@@ -24,7 +24,7 @@ pub const ALLOWED_UNIVERSAL_HOSTS: &[&str] = &[
 /// HTTPS hosts trusted for a Pen pairing link only, never for navigation.
 pub const PEN_PAIRING_HOSTS: &[&str] = &["pair.goat.si", "goat2.app"];
 
-const DANGEROUS_SCHEMES: &[&str] = &[
+pub(super) const DANGEROUS_SCHEMES: &[&str] = &[
     "javascript",
     "data",
     "vbscript",
@@ -177,6 +177,19 @@ fn parse_strict(raw_url: &str) -> Result<ParsedDeepLink, DeepLinkError> {
     })
 }
 
+pub(super) fn blocked(reason: BlockedLinkReason, detail: &str) -> DeepLinkError {
+    DeepLinkError::Blocked {
+        reason,
+        detail: detail.into(),
+    }
+}
+
+pub(super) fn malformed(reason: &str) -> DeepLinkError {
+    DeepLinkError::Malformed {
+        reason: reason.into(),
+    }
+}
+
 pub(super) fn contains_control_char(s: &str) -> bool {
     s.chars().any(char::is_control)
 }
@@ -198,7 +211,7 @@ pub(super) fn contains_dangerous_residual_escape(s: &str) -> bool {
     false
 }
 
-fn contains_encoded_control_char(s: &str) -> bool {
+pub(super) fn contains_encoded_control_char(s: &str) -> bool {
     let bytes = s.as_bytes();
     let mut i = 0;
     while i + 2 < bytes.len() {
@@ -213,7 +226,7 @@ fn contains_encoded_control_char(s: &str) -> bool {
     false
 }
 
-fn contains_encoded_backslash(s: &str) -> bool {
+pub(super) fn contains_encoded_backslash(s: &str) -> bool {
     let bytes = s.as_bytes();
     let mut i = 0;
     while i + 2 < bytes.len() {
@@ -225,7 +238,7 @@ fn contains_encoded_backslash(s: &str) -> bool {
     false
 }
 
-fn extract_raw_scheme(s: &str) -> Result<&str, DeepLinkError> {
+pub(super) fn extract_raw_scheme(s: &str) -> Result<&str, DeepLinkError> {
     let Some(colon_idx) = s.find(':') else {
         return Err(DeepLinkError::Malformed {
             reason: "URL is missing a scheme".into(),
@@ -270,7 +283,7 @@ fn check_raw_traversal(raw_authority_and_path: &str) -> Result<(), DeepLinkError
     Ok(())
 }
 
-fn percent_decode_segment(raw: &str) -> Result<String, DeepLinkError> {
+pub(super) fn percent_decode_segment(raw: &str) -> Result<String, DeepLinkError> {
     let bytes = raw.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;

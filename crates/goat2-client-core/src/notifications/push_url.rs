@@ -4,13 +4,13 @@ use std::collections::BTreeMap;
 
 use url::Url;
 
-use crate::links::{
-    ALLOWED_UNIVERSAL_HOSTS, BlockedLinkReason, DeepLinkError, DeepLinkTarget, parse_deep_link,
-};
+use crate::links::{APP_SCHEMES, DeepLinkTarget, parse_deep_link, read_app_link};
 
 use super::NotificationError;
 use super::push_normalizer::CanonicalPushRoute;
 use super::router::{canonicalize_id, has_residual_path_escape};
+
+const MAX_PUSH_URL_BYTES: usize = 2048;
 
 pub(super) fn parse_push_url_route(
     raw_url: &str,
@@ -18,32 +18,31 @@ pub(super) fn parse_push_url_route(
     machine_id: Option<&str>,
 ) -> Result<CanonicalPushRoute, NotificationError> {
     let trimmed = raw_url.trim();
-    if trimmed.is_empty()
-        || trimmed.len() > 2048
-        || trimmed.chars().any(char::is_control)
-        || trimmed.contains('\\')
-        || has_residual_path_escape(trimmed)
-    {
+    if trimmed.len() > MAX_PUSH_URL_BYTES {
         return Err(NotificationError::InvalidPayload {
-            reason: "push deep link URL failed safety validation".into(),
+            reason: "push deep link URL is too long".into(),
         });
     }
-
+    // Schemes of other builds mean the same pages. Which of them this app takes is its own check.
     let canonical_for_core = if trimmed.starts_with('/') && !trimmed.starts_with("//") {
         format!("goat2:/{trimmed}")
-    } else if let Some((scheme_raw, rest)) = trimmed.split_once("://") {
-        let lower_scheme = scheme_raw.to_ascii_lowercase();
-        if matches!(
-            lower_scheme.as_str(),
-            "goat2-dev" | "goat2-preview" | "goat2-native-preview"
-        ) {
-            format!("goat2://{rest}")
-        } else {
-            trimmed.to_owned()
-        }
+    } else if let Some((scheme, rest)) = trimmed.split_once("://")
+        && APP_SCHEMES.contains(&scheme.to_ascii_lowercase().as_str())
+    {
+        format!("goat2://{rest}")
     } else {
         trimmed.to_owned()
     };
+    let link =
+        read_app_link(&canonical_for_core).map_err(|_| NotificationError::InvalidPayload {
+            reason: "push deep link URL blocked by security policy".into(),
+        })?;
+
+    if acts_on_the_app(&link.path) {
+        return Err(NotificationError::InvalidPayload {
+            reason: "push deep link opens a page that needs the person".into(),
+        });
+    }
 
     let url = Url::parse(&canonical_for_core).map_err(|_| NotificationError::InvalidPayload {
         reason: "malformed push deep link URL".into(),
@@ -63,71 +62,30 @@ pub(super) fn parse_push_url_route(
         Ok(None)
     };
 
-    match parse_deep_link(&canonical_for_core) {
-        Ok(parsed) => {
-            return route_from_deep_link_target(parsed.target, &q_id, fallback_env, machine_id);
-        }
-        Err(DeepLinkError::Blocked {
-            reason: BlockedLinkReason::MalformedTarget,
-            ..
-        }) => {}
-        Err(DeepLinkError::Blocked { .. }) => {
-            return Err(NotificationError::InvalidPayload {
-                reason: "push deep link URL blocked by security policy".into(),
-            });
-        }
-        Err(DeepLinkError::Malformed { .. } | DeepLinkError::Contract(_)) => {
-            return Err(NotificationError::InvalidPayload {
-                reason: "malformed push deep link URL".into(),
-            });
-        }
+    if let Ok(parsed) = parse_deep_link(&canonical_for_core) {
+        return route_from_deep_link_target(parsed.target, &q_id, fallback_env, machine_id);
     }
 
-    // Fail closed on userinfo or any custom port across ALL schemes (app and universal links alike).
-    if !url.username().is_empty() || url.password().is_some() || url.port().is_some() {
-        return Err(NotificationError::InvalidPayload {
-            reason: "userinfo and custom ports are blocked in push deep links".into(),
-        });
-    }
-    let scheme = url.scheme().to_ascii_lowercase();
-    if scheme == "https" {
-        let host = url.host_str().map(str::to_ascii_lowercase);
-        if !host
-            .as_deref()
-            .is_some_and(|h| ALLOWED_UNIVERSAL_HOSTS.contains(&h))
-        {
-            return Err(NotificationError::InvalidPayload {
-                reason: "untrusted universal link host in push payload".into(),
-            });
-        }
-    }
-
-    let mut segments: Vec<String> = Vec::new();
-    if scheme != "https"
-        && let Some(host) = url.host_str()
-        && !host.is_empty()
-    {
-        segments.push(decode_push_segment(host)?);
-    }
-    if let Some(path_segs) = url.path_segments() {
-        for seg in path_segs {
-            if !seg.is_empty() {
-                segments.push(decode_push_segment(seg)?);
-            }
-        }
-    }
+    let page = CanonicalPushRoute::Page {
+        address: link.address,
+    };
+    let host = url
+        .host_str()
+        .filter(|host| url.scheme() != "https" && !host.is_empty());
+    let path = url.path_segments().into_iter().flatten();
+    // A repository or a file name may hold what no id does. Such a page is the app's to open.
+    let Ok(segments) = host
+        .into_iter()
+        .chain(path.filter(|segment| !segment.is_empty()))
+        .map(decode_push_segment)
+        .collect::<Result<Vec<String>, _>>()
+    else {
+        return Ok(page);
+    };
     let head = segments
         .first()
         .map(|s| s.to_ascii_lowercase())
         .unwrap_or_default();
-    if matches!(
-        head.as_str(),
-        "approve" | "mesh-join" | "web-login" | "oauth"
-    ) {
-        return Err(NotificationError::InvalidPayload {
-            reason: "external approval or oauth link blocked in push payload".into(),
-        });
-    }
     let rest = if segments.len() > 1 {
         &segments[1..]
     } else {
@@ -138,7 +96,7 @@ pub(super) fn parse_push_url_route(
 
     match head.as_str() {
         "thread" | "threads" if rest.len() == 1 => Ok(CanonicalPushRoute::Thread {
-            environment_id: env_or(q_id(&["env", "environmentId"])?),
+            environment_id: env_or(q_id(&["machine", "env", "environmentId"])?),
             machine_id: mach,
             thread_id: canonicalize_id("thread_id", &rest[0])?,
             message_id: q_id(&["message", "messageId"])?,
@@ -234,10 +192,20 @@ pub(super) fn parse_push_url_route(
             host: q_id(&["host"])?,
             thread_id: q_id(&["thread", "threadId"])?,
         }),
-        _ => Err(NotificationError::InvalidPayload {
-            reason: "unrecognized deep link route in push payload".into(),
-        }),
+        _ => Ok(page),
     }
+}
+
+/// Pages that prepare a Git action, add a computer or delete the account. A person goes there, a push does not lead there.
+fn acts_on_the_app(path: &[String]) -> bool {
+    let is = |index: usize, name: &str| {
+        path.get(index)
+            .is_some_and(|segment| segment.eq_ignore_ascii_case(name))
+    };
+    is(path.len() - 1, "git-confirm")
+        || (is(0, "connections") && is(1, "new"))
+        || (is(0, "settings")
+            && (is(1, "environment-new") || (is(1, "account") && is(2, "delete"))))
 }
 
 fn route_from_deep_link_target(
@@ -471,6 +439,7 @@ pub(super) fn build_canonical_path(route: &CanonicalPushRoute) -> Option<String>
             Some(sec) => Some(format!("settings/{sec}")),
             None => Some("settings".into()),
         },
+        CanonicalPushRoute::Page { address } => Some(address.clone()),
         CanonicalPushRoute::SilentDismiss { .. } | CanonicalPushRoute::Ignore { .. } => None,
     }
 }
@@ -491,13 +460,15 @@ pub(super) fn parse_positive_u64(raw: &str) -> Result<u64, NotificationError> {
 
 pub(super) fn validate_repo_slug(raw: &str) -> Result<String, NotificationError> {
     let trimmed = raw.trim();
-    let mut parts = trimmed.split('/');
-    let (Some(owner), Some(name), None) = (parts.next(), parts.next(), parts.next()) else {
+    // GitLab puts a repository into groups: "group/subgroup/name".
+    let parts = trimmed
+        .split('/')
+        .map(|part| canonicalize_id("repository", part))
+        .collect::<Result<Vec<_>, _>>()?;
+    if parts.len() < 2 || trimmed.len() > 256 {
         return Err(NotificationError::InvalidPayload {
             reason: "pull request repository must be `owner/name`".into(),
         });
-    };
-    let o = canonicalize_id("repository.owner", owner)?;
-    let n = canonicalize_id("repository.name", name)?;
-    Ok(format!("{o}/{n}"))
+    }
+    Ok(parts.join("/"))
 }

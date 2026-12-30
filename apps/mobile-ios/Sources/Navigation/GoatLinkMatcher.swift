@@ -1,6 +1,6 @@
 import Foundation
 
-/// Matches a link path against the RN `linking` patterns in `GoatRouteName.linkingPath`.
+/// Matches the decoded path of a checked link against the RN `linking` patterns in `GoatRouteName.linkingPath`.
 enum GoatLinkMatcher {
     struct Match: Equatable {
         let name: GoatRouteName
@@ -39,13 +39,13 @@ enum GoatLinkMatcher {
                     key.removeLast()
                     let rest = segments[index...].joined(separator: "/")
                     guard !rest.isEmpty else { return nil }
-                    params[key] = rest.removingPercentEncoding ?? rest
+                    params[key] = rest
                     return params
                 }
                 let optional = key.hasSuffix("?")
                 if optional { key.removeLast() }
                 if index < segments.count, !segments[index].isEmpty {
-                    params[key] = segments[index].removingPercentEncoding ?? segments[index]
+                    params[key] = segments[index]
                     index += 1
                 } else if !optional {
                     return nil
@@ -89,9 +89,7 @@ enum GoatLinkMatcher {
         case .pullRequests: return .pullRequests
         case .pullRequest:
             guard let environmentId = p["environmentId"], let projectId = p["projectId"],
-                  let repository = p["repository"], let number = p["number"].flatMap(Int.init),
-                  // A repository may hold encoded slashes (GitLab groups), but never climb out of its place.
-                  !repository.split(whereSeparator: { $0 == "/" || $0 == "\\" }).contains(where: { $0 == ".." || $0 == "." })
+                  let repository = p["repository"], let number = p["number"].flatMap(Int.init)
             else { return nil }
             return .pullRequest(environmentId: environmentId, projectId: projectId, repository: repository, number: number)
         case .goatBot:

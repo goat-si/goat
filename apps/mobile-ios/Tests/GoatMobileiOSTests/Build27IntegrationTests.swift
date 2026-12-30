@@ -171,22 +171,6 @@ final class Build27IntegrationTests: XCTestCase {
         XCTAssertNotNil(try journal.unanswered(GoatThreadRef(environmentId: kept, threadId: "thr")))
     }
 
-    // MARK: - Links the Rust parser refuses
-
-    func testRustChecksANoteInAFolderAndAnUnreadableComputerNameWithoutWhatItRefuses() throws {
-        func checked(_ text: String) throws -> String { GoatDeepLink.urlForCoreCheck(try XCTUnwrap(URL(string: text))).absoluteString }
-        XCTAssertEqual(try checked("goat2://notes/env-1/folder%2Fdeep%2fnote.md"), "goat2://notes/env-1/folder-deep-note.md")
-        XCTAssertEqual(try checked("goat2://threads/thr_1?machine=a%5Cb"), "goat2://threads/thr_1")
-        XCTAssertEqual(try checked("goat2://threads/thr_1?machine=a%5Cb&message=m1"), "goat2://threads/thr_1?message=m1")
-        for text in [
-            "goat2://notes/env-1/..%2Fnote.md", "goat2://notes/env-1/a%2F%2Fb", "goat2://notes/env%2F1/note.md", "goat2://notes/env-1/note.md",
-            "goat2://threads/thr_1?machine=node%3Ab", "goat2://threads/a%5Cb", "goat2://pair?machine=a%5Cb",
-            "goat2://threads/env-1/thr_1?machine=a%0Ab", "goat2://threads/thr_1?machine=a%00",
-        ] {
-            XCTAssertEqual(try checked(text), text, "Rust sees the link as it came")
-        }
-    }
-
     // MARK: - One chip on six screens
 
     private func image(_ view: some View, width: CGFloat? = nil) throws -> CGImage {

@@ -4,7 +4,7 @@ use goat2_client_core::notifications::{
     CanonicalPushRoute, DismissDirective, IncomingNotification, LiveActivityInput,
     NormalizedPushNotification, NotificationActionKind, NotificationCategory, NotificationDecision,
     NotificationDecisionReason, NotificationError, NotificationSource, NotificationTap,
-    ProjectedLiveActivity, ProjectedNotification, PushPlatform, PushRegistrationKey,
+    ProjectedLiveActivity, ProjectedNotification, PushDetails, PushPlatform, PushRegistrationKey,
     PushRegistrationRecord, RegisterPushInput, TapRouteOutcome,
 };
 
@@ -508,6 +508,10 @@ pub enum FfiCanonicalPushRoute {
     Settings {
         section: Option<String>,
     },
+    /// A page only the app knows: path and query, without the scheme.
+    Page {
+        address: String,
+    },
     SilentDismiss {
         environment_id: Option<String>,
         machine_id: Option<String>,
@@ -534,6 +538,33 @@ pub struct FfiNormalizedPushNotification {
     pub badge_count: Option<u32>,
     pub route: FfiCanonicalPushRoute,
     pub canonical_path: Option<String>,
+    pub details: FfiPushDetails,
+}
+
+/// What else a push says about the page it opens. A value the app cannot use is left out.
+#[derive(Debug, Clone, Default, PartialEq, Eq, uniffi::Record)]
+pub struct FfiPushDetails {
+    pub explicit_url: Option<String>,
+    pub project_id: Option<String>,
+    pub version: Option<u64>,
+    pub machine_label: Option<String>,
+    pub show_actions: bool,
+    pub navigation_url: Option<String>,
+    pub preview: Option<String>,
+}
+
+impl From<PushDetails> for FfiPushDetails {
+    fn from(value: PushDetails) -> Self {
+        Self {
+            explicit_url: value.explicit_url,
+            project_id: value.project_id,
+            version: value.version,
+            machine_label: value.machine_label,
+            show_actions: value.show_actions,
+            navigation_url: value.navigation_url,
+            preview: value.preview,
+        }
+    }
 }
 
 impl From<CanonicalPushRoute> for FfiCanonicalPushRoute {
@@ -628,6 +659,7 @@ impl From<CanonicalPushRoute> for FfiCanonicalPushRoute {
                 relay_hint,
             },
             CanonicalPushRoute::Settings { section } => Self::Settings { section },
+            CanonicalPushRoute::Page { address } => Self::Page { address },
             CanonicalPushRoute::SilentDismiss {
                 environment_id,
                 machine_id,
@@ -660,6 +692,7 @@ impl From<NormalizedPushNotification> for FfiNormalizedPushNotification {
             badge_count: value.badge_count,
             route: value.route.into(),
             canonical_path: value.canonical_path,
+            details: value.details.into(),
         }
     }
 }

@@ -22,6 +22,8 @@ use std::ops::Range;
 
 use super::{InlineMarkRank, InlineMarkTone};
 
+pub mod feed;
+
 const OPENER: &str = ":mark[";
 /// Code spans with longer backtick runs are read as text.
 const MAX_BACKTICKS: usize = 32;
@@ -124,15 +126,7 @@ fn scan(text: &str, streaming: bool) -> Option<Scanner<'_>> {
         Some(length) => text.len() - length,
         None => text.rfind(OPENER)?,
     };
-    let mut scanner = Scanner {
-        text,
-        bytes: text.as_bytes(),
-        streaming,
-        cuts: Vec::new(),
-        removed: 0,
-        marks: Vec::new(),
-        unfinished: None,
-    };
+    let mut scanner = Scanner::new(text, streaming);
     scanner.blocks(last_opener);
     Some(scanner)
 }
@@ -148,6 +142,14 @@ struct Scanner<'a> {
     marks: Vec<InlineMarkSpan>,
     /// Where the outermost mark starts that the end of the text cuts off.
     unfinished: Option<usize>,
+    /// Only for a feed. The fields below stay empty without it.
+    feed: Option<feed::FeedMode>,
+    /// Where the part of a streamed text starts that waits for the rest, and what its cut attributes set so far.
+    held: Option<(usize, Option<(InlineMarkRank, InlineMarkTone)>)>,
+    /// Backslashes the marks need.
+    escapes: Vec<usize>,
+    /// Where each closed mark opens and closes in the source, inner ones too.
+    pairs: Vec<(usize, usize, (InlineMarkRank, InlineMarkTone))>,
 }
 
 /// A mark that is not closed yet.
@@ -157,6 +159,8 @@ struct Open {
     start: usize,
     /// Brackets of the label that are open.
     brackets: usize,
+    /// A "\\[" in the label that no "\\]" has followed yet.
+    escaped_bracket: Option<usize>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -170,7 +174,23 @@ struct Attributes {
     cut_off: bool,
 }
 
-impl Scanner<'_> {
+impl<'a> Scanner<'a> {
+    fn new(text: &'a str, streaming: bool) -> Self {
+        Self {
+            text,
+            bytes: text.as_bytes(),
+            streaming,
+            cuts: Vec::new(),
+            removed: 0,
+            marks: Vec::new(),
+            unfinished: None,
+            feed: None,
+            held: None,
+            escapes: Vec::new(),
+            pairs: Vec::new(),
+        }
+    }
+
     /// Splits the text into the blocks a mark cannot leave, and skips code.
     fn blocks(&mut self, last_opener: usize) {
         let mut at = 0;
@@ -227,7 +247,12 @@ impl Scanner<'_> {
     fn block(&mut self, start: Option<usize>, end: usize, table_row: bool) {
         let Some(start) = start else { return };
         let at_text_end = self.streaming && end == self.bytes.len();
-        if !at_text_end && !self.text[start..end].contains(OPENER) {
+        let feed::FeedMode { parsed, excerpt } = self.feed.unwrap_or_default();
+        let block = &self.text[start..end];
+        let may_hold = |text: &str| {
+            text.contains(OPENER) || self.feed.is_some() && text.contains(feed::KEPT_ESCAPE)
+        };
+        if !at_text_end && !excerpt && !may_hold(block) {
             return;
         }
         let mut open: Vec<Open> = Vec::new();
@@ -237,23 +262,36 @@ impl Scanner<'_> {
         let mut i = start;
         while i < end {
             match self.bytes[i] {
-                b'\\' if i + 1 < end && self.bytes[i + 1].is_ascii_punctuation() => i += 2,
-                b'`' => {
+                b'\\' if !parsed && i + 1 < end && self.bytes[i + 1].is_ascii_punctuation() => {
+                    if self.feed.is_some() {
+                        self.note_escape(i, end, open.last_mut());
+                    }
+                    i += 2;
+                }
+                b'\x01' if self.feed.is_some() => {
+                    self.cut(i..i + 1);
+                    let guards = |b: &u8| matches!(b, b':' | b'[' | b']' | b'{');
+                    i += 1 + usize::from(self.bytes[i + 1..end].first().is_some_and(guards));
+                }
+                b'`' if !parsed => {
                     let ticks = run_length(&self.bytes[i..end]);
                     let last =
                         last_runs.get_or_insert_with(|| last_backtick_runs(self.bytes, i, end));
                     if last.get(ticks).is_some_and(|&run| run > i) {
                         i = after_backtick_run(self.bytes, i + ticks, end, ticks);
                     } else {
-                        maybe_code |= at_text_end;
+                        maybe_code |= at_text_end && !excerpt;
                         i += ticks;
                     }
                 }
                 b':' if i == 0 || self.bytes[i - 1] != b':' => {
                     let rest = &self.bytes[i..end];
                     let opens = rest.starts_with(OPENER.as_bytes());
-                    if (opens && maybe_code) || (at_text_end && OPENER.as_bytes().starts_with(rest))
-                    {
+                    // A colon in front of the "…" of an excerpt is one of the message.
+                    let is_cut_off = at_text_end
+                        && OPENER.as_bytes().starts_with(rest)
+                        && (!excerpt || rest.len() > 1);
+                    if (opens && maybe_code) || is_cut_off {
                         self.hold(i, end);
                         i = end;
                     } else if opens {
@@ -273,7 +311,7 @@ impl Scanner<'_> {
                     self.hold(i, end);
                     i = end;
                 }
-                b']' if !open.is_empty() => i = self.close_bracket(&mut open, i, end),
+                b']' if !open.is_empty() || excerpt => i = self.close_bracket(&mut open, i, end),
                 b'|' if table_row => {
                     open.clear();
                     i += 1;
@@ -290,6 +328,7 @@ impl Scanner<'_> {
     /// Holds back the rest of a streamed text: what it means depends on what comes next.
     fn hold(&mut self, at: usize, end: usize) {
         self.unfinished.get_or_insert(at);
+        self.held = Some((at, None));
         self.cut(at..end);
     }
 
@@ -304,6 +343,7 @@ impl Scanner<'_> {
             source: at,
             start: at + OPENER.len() - self.removed,
             brackets: 0,
+            escaped_bracket: None,
         });
     }
 
@@ -311,6 +351,11 @@ impl Scanner<'_> {
     fn close_bracket(&mut self, open: &mut Vec<Open>, at: usize, end: usize) -> usize {
         let attributes = self.attributes(at + 1, end);
         let Some(mark) = open.last_mut() else {
+            // The end of a mark whose start the excerpt has lost.
+            if attributes.recognized || (attributes.cut_off && end - at > 2) {
+                self.cut(at..attributes.end);
+                return attributes.end;
+            }
             return at + 1;
         };
         // `]{rank=1}` ends the mark even when the label left a bracket open.
@@ -340,8 +385,15 @@ impl Scanner<'_> {
         }
         if attributes.cut_off {
             self.unfinished = open.first().map(|mark| mark.source);
+            self.held = Some((at, Some((attributes.rank, attributes.tone))));
         }
-        open.pop();
+        if let Some(mark) = open.pop()
+            && self.feed.is_some()
+        {
+            self.escapes.extend(mark.escaped_bracket);
+            let look = (attributes.rank, attributes.tone);
+            self.pairs.push((mark.source, at, look));
+        }
         self.cut(at..attributes.end);
         attributes.end
     }
@@ -367,7 +419,9 @@ impl Scanner<'_> {
             _ => return nothing,
         }
         let is_separator = |b: u8| matches!(b, b' ' | b'\t' | b'\r' | b'\n' | b',');
-        let ends_word = |b: u8| is_separator(b) || matches!(b, b'{' | b'}' | b'[' | b']');
+        let is_blank = |b: u8| b == 0 && self.feed.is_some();
+        let ends_word =
+            |b: u8| is_separator(b) || is_blank(b) || matches!(b, b'{' | b'}' | b'[' | b']');
         let until = |from: usize, stop: &dyn Fn(u8) -> bool| {
             bytes[from..]
                 .iter()
@@ -383,6 +437,7 @@ impl Scanner<'_> {
             match bytes.get(i) {
                 Some(b'}') => break true,
                 None | Some(b'{' | b'[' | b']') => break false,
+                Some(&b) if is_blank(b) => break false,
                 Some(b'=' | b':') => {
                     i += 1;
                     continue;
@@ -408,7 +463,7 @@ impl Scanner<'_> {
             if let Some(&quote @ (b'"' | b'\'')) = bytes.get(value.start) {
                 value.start += 1;
                 let close = until(value.start, &|b| {
-                    b == quote || matches!(b, b'{' | b'}' | b'\n')
+                    b == quote || is_blank(b) || matches!(b, b'{' | b'}' | b'\n')
                 });
                 if bytes.get(close) == Some(&quote) {
                     value.end = close;

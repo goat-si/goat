@@ -18,7 +18,7 @@ internal fun GoatCoreClient.pairedMachineId(id: String): String? {
 private val MACHINE_PATHS = setOf("threads", "artifacts", "pull-requests")
 
 private val MACHINE_KEYS = setOf(
-    "environmentId", "environment_id", "machineId", "machine_id", "nodeId", "node_id", "rosterEnvironmentId", "originEnvironmentId",
+    "environmentId", "environment_id", "machineId", "machine_id", "nodeId", "node_id", "rosterEnvironmentId", "originEnvironmentId", "machine",
 )
 
 private val THREAD_KEYS = setOf("threadId", "thread_id", "taskId", "task_id")

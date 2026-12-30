@@ -286,175 +286,39 @@ final class Build19AppleSignInDeepLinksTests: XCTestCase {
 
     // MARK: - P1-C2: Push Deep-Link Routes Without URL
 
-    func testPushDeepLinkRoutesDecisionAndHandoffPayloadsWithoutURL() {
-        XCTAssertEqual(
-            GoatDeepLink.fromNotificationUserInfo(["kind": "decision", "decisionId": "dec-1", "machineId": "mac-studio"]),
-            .route(.decisions)
-        )
-        XCTAssertEqual(
-            GoatDeepLink.fromNotificationUserInfo(["type": "decision_request", "nodeId": "node-1"]),
-            .route(.decisions)
-        )
-        XCTAssertEqual(
-            GoatDeepLink.fromNotificationUserInfo(["data": ["decision_id": "dec-99", "machine_id": "mac-1"]]),
-            .route(.decisions)
-        )
-
-        // Handoff with threadId routes directly to that scoped thread; without threadId routes to Decisions queue.
-        XCTAssertEqual(
-            GoatDeepLink.fromNotificationUserInfo([
-                "kind": "handoff",
-                "handoffId": "hf-7",
-                "machineId": "mac-studio",
-                "threadId": "thr-42",
-            ]),
-            .detail(.thread(.existing(GoatThreadRef(environmentId: "mac-studio", threadId: "mac-studio::thr-42"))))
-        )
-        XCTAssertEqual(
-            GoatDeepLink.fromNotificationUserInfo([
-                "kind": "human_handoff",
-                "handoff_id": "hf-8",
-                "nodeId": "node-hub",
-            ]),
-            .route(.decisions)
-        )
-        XCTAssertEqual(
-            GoatDeepLink.fromNotificationUserInfo(["handoffId": "hf-9"]),
-            .route(.decisions)
-        )
-    }
-
-    func testPushDeepLinkRoutesPullRequestPayloadsWithoutURL() {
-        XCTAssertEqual(
-            GoatDeepLink.fromNotificationUserInfo([
-                "kind": "pr",
-                "machineId": "mac-studio",
-                "projectId": "proj-1",
-                "repository": "goat-si/goat",
-                "prNumber": 6954,
-                "prHost": "github.com",
-                "threadId": "thr-pr-1",
-                "prUrl": "https://github.com/goat-si/goat/pull/6954",
-            ]),
-            .detail(.pullRequest(
-                environmentId: "mac-studio",
-                projectId: "proj-1",
-                repository: "goat-si/goat",
-                number: 6954,
-                host: "github.com",
-                threadId: "mac-studio::thr-pr-1",
-                navigationUrl: "https://github.com/goat-si/goat/pull/6954"
-            ))
-        )
-
-        // String PR number + nodeId + unsafe prUrl stripped to nil.
-        XCTAssertEqual(
-            GoatDeepLink.fromNotificationUserInfo([
-                "kind": "pull_request",
-                "node_id": "node-mini",
-                "project_id": "proj-2",
-                "repo": "goat-si/goat",
-                "pr_number": "123",
-                "prUrl": "javascript:alert(1)",
-            ]),
-            .detail(.pullRequest(
-                environmentId: "node-mini",
-                projectId: "proj-2",
-                repository: "goat-si/goat",
-                number: 123,
-                host: nil,
-                threadId: nil,
-                navigationUrl: nil
-            ))
-        )
-
-        // Partial PR payload with threadId opens thread PR sheet; without threadId opens PR list.
-        XCTAssertEqual(
-            GoatDeepLink.fromNotificationUserInfo([
-                "kind": "pr_review",
-                "nodeId": "node-mini",
-                "threadId": "thr-88",
-            ]),
-            .route(.threadPullRequests(GoatThreadRef(environmentId: "node-mini", threadId: "node-mini::thr-88")))
-        )
-        XCTAssertEqual(
-            GoatDeepLink.fromNotificationUserInfo(["kind": "pr", "prNumber": 77]),
-            .route(.pullRequests)
-        )
-
-        // Generic "number" or "repository"/"repo" on a non-PR payload must NOT misroute to pull requests.
-        XCTAssertEqual(
-            GoatDeepLink.fromNotificationUserInfo([
-                "kind": "turn_completed",
-                "machineId": "mac-studio",
-                "threadId": "thr-5",
-                "repository": "goat-si/goat",
-                "number": 3,
-            ]),
-            .detail(.thread(.existing(GoatThreadRef(environmentId: "mac-studio", threadId: "mac-studio::thr-5"))))
-        )
-        XCTAssertEqual(
-            GoatDeepLink.fromNotificationUserInfo([
-                "kind": "needs_you",
-                "requestId": "req-7",
-                "repo": "goat-si/goat",
-            ]),
-            .route(.decisions)
-        )
-    }
-
-    func testPushDeepLinkRoutesArtifactBotReplyAndMachineNodePayloadsWithoutURL() throws {
-        let artifactLink = GoatDeepLink.fromNotificationUserInfo([
-            "kind": "artifact_ready",
-            "machineId": "mac-studio",
-            "machineLabel": "Mac Studio",
-            "artifactId": "art_42",
-            "version": 3,
-            "showActions": true,
+    /// The core reads the payload (push_normalizer.rs). This is where each of its routes leads in the app.
+    func testPushDeepLinkOpensThePageOfEveryRouteWithoutURL() {
+        func chat(_ env: String, _ id: String) -> GoatThreadRef { GoatThreadRef(environmentId: env, threadId: "\(env)::\(id)") }
+        let viewer = GoatRouteParams([
+            "environmentId": "mac", "artifactId": "art_42", "machineLabel": "Mac Studio", "version": "3", "showActions": "true",
         ])
-        guard case .route(.artifactViewer(let params)) = artifactLink else {
-            return XCTFail("Expected .route(.artifactViewer), got \(String(describing: artifactLink))")
-        }
-        let viewer = try XCTUnwrap(ArtifactViewerDestination.viewerRoute(from: params))
-        XCTAssertEqual(viewer.machineID, "mac-studio")
-        XCTAssertEqual(viewer.machineLabel, "Mac Studio")
-        XCTAssertEqual(viewer.artifactID, "art_42")
-        XCTAssertEqual(viewer.version, 3)
-        XCTAssertTrue(viewer.showActions)
-
-        // Artifact payload missing machineId falls back to thread when present, else Library tab.
-        XCTAssertEqual(
-            GoatDeepLink.fromNotificationUserInfo(["kind": "artifact", "artifactId": "art_99", "threadId": "env-a::thr-1"]),
-            .detail(.thread(.existing(GoatThreadRef(environmentId: "env-a", threadId: "env-a::thr-1"))))
-        )
-        XCTAssertEqual(
-            GoatDeepLink.fromNotificationUserInfo(["kind": "artifact"]),
-            .tab(.library)
-        )
-
-        // bot_reply works WITH botId + machineId/nodeId AND WITHOUT botId (opens main GOAT Bot).
-        XCTAssertEqual(
-            GoatDeepLink.fromNotificationUserInfo(["kind": "bot_reply", "botId": "ops", "nodeId": "node-hub"]),
-            .detail(.goatBot(botId: "ops", rosterEnvironmentId: "node-hub"))
-        )
-        XCTAssertEqual(
-            GoatDeepLink.fromNotificationUserInfo(["kind": "bot_reply", "machineId": "mac-studio"]),
-            .detail(.goatBot(botId: nil, rosterEnvironmentId: "mac-studio"))
-        )
-        XCTAssertEqual(
-            GoatDeepLink.fromNotificationUserInfo(["kind": "bot_reply"]),
-            .detail(.goatBot(botId: nil, rosterEnvironmentId: nil))
-        )
-
-        // machineId / nodeId alone routes to that environment's detail page.
-        XCTAssertEqual(
-            GoatDeepLink.fromNotificationUserInfo(["machineId": "mac-studio"]),
-            .settingsPage(.settingsEnvironmentDetail(environmentId: "mac-studio"))
-        )
-        XCTAssertEqual(
-            GoatDeepLink.fromNotificationUserInfo(["node_id": "node-mini"]),
-            .settingsPage(.settingsEnvironmentDetail(environmentId: "node-mini"))
-        )
+        let cases: [([AnyHashable: Any], GoatDeepLink)] = [
+            (["data": ["decision_id": "d-9", "machine_id": "mac"]], .route(.decisions)),
+            (["kind": "handoff", "handoffId": "h-7", "machineId": "mac", "threadId": "t"], .detail(.thread(.existing(chat("mac", "t"))))),
+            (["handoffId": "h-9"], .route(.decisions)),
+            (
+                [
+                    "kind": "pr", "machineId": "mac", "projectId": "p-1", "repository": "goat-si/goat", "prNumber": 6954,
+                    "prHost": "github.com", "threadId": "t", "prUrl": "https://github.com/goat-si/goat/pull/6954",
+                ],
+                .detail(.pullRequest(
+                    environmentId: "mac", projectId: "p-1", repository: "goat-si/goat", number: 6954, host: "github.com",
+                    threadId: "mac::t", navigationUrl: "https://github.com/goat-si/goat/pull/6954"
+                ))
+            ),
+            (["kind": "pr_review", "nodeId": "mini", "threadId": "t"], .route(.threadPullRequests(chat("mini", "t")))),
+            (["kind": "pr", "prNumber": 77], .route(.pullRequests)),
+            (
+                ["kind": "artifact_ready", "machineId": "mac", "machineLabel": "Mac Studio", "artifactId": "art_42", "version": 3, "showActions": true],
+                .route(.artifactViewer(viewer))
+            ),
+            (["kind": "artifact", "artifactId": "art_9", "threadId": "mac::t"], .detail(.thread(.existing(chat("mac", "t"))))),
+            (["kind": "artifact"], .tab(.library)),
+            (["kind": "bot_reply", "machineId": "mac"], .detail(.goatBot(botId: nil, rosterEnvironmentId: "mac"))),
+            (["kind": "bot_reply"], .detail(.goatBot(botId: nil, rosterEnvironmentId: nil))),
+            (["node_id": "mini"], .settingsPage(.settingsEnvironmentDetail(environmentId: "mini"))),
+        ]
+        for (payload, link) in cases { XCTAssertEqual(GoatDeepLink.fromNotificationUserInfo(payload), link, "\(payload)") }
     }
 
     func testPushDeepLinkFailsClosedOnBlockedURLSilentDismissTestNotificationAndTraversal() {

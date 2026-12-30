@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 /// Unified error surface for `M1-G` core platform FFI handles.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, uniffi::Error)]
 pub enum FfiCorePlatformError {
@@ -100,6 +102,18 @@ pub enum FfiDeepLinkPrompt {
 pub struct FfiParsedDeepLink {
     pub scheme: FfiAppLinkScheme,
     pub target: FfiDeepLinkTarget,
+    pub prompt: Option<FfiDeepLinkPrompt>,
+}
+
+/// A link that passed every check, for the route table of the app ([goat2_client_core::links::AppLink]).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiAppLink {
+    /// Decoded, never empty. An empty segment matches no route.
+    pub path: Vec<String>,
+    pub query: HashMap<String, String>,
+    /// Path and query as written, for the same link under another scheme.
+    pub address: String,
+    pub names_machine: bool,
     pub prompt: Option<FfiDeepLinkPrompt>,
 }
 

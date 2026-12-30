@@ -346,11 +346,11 @@ class AndroidBlindSpotCoreTest {
         assertEquals("결론", under.text.substring(uBold.start, uBold.end))
 
         // Bare URL must NOT swallow trailing Korean particle
-        val bareUrl = inlineMarkdown("문서는 https://goat.si/docs에서 확인하세요", colors)
-        assertEquals("문서는 https://goat.si/docs에서 확인하세요", bareUrl.text)
+        val bareUrl = inlineMarkdown("문서는 https://example.com/docs에서 확인하세요", colors)
+        assertEquals("문서는 https://example.com/docs에서 확인하세요", bareUrl.text)
         val urlAnn = bareUrl.getStringAnnotations(LINK_TAG, 0, bareUrl.length).single()
-        assertEquals("https://goat.si/docs", urlAnn.item)
-        assertEquals("https://goat.si/docs", bareUrl.text.substring(urlAnn.start, urlAnn.end))
+        assertEquals("https://example.com/docs", urlAnn.item)
+        assertEquals("https://example.com/docs", bareUrl.text.substring(urlAnn.start, urlAnn.end))
 
         // Balanced parentheses URL + Korean particle
         val wiki = inlineMarkdown("참고 https://en.wikipedia.org/wiki/Kotlin_(programming_language)를 보세요", colors)
@@ -358,10 +358,10 @@ class AndroidBlindSpotCoreTest {
         assertEquals("https://en.wikipedia.org/wiki/Kotlin_(programming_language)", wikiAnn.item)
 
         // Bold markdown link + Korean particle
-        val boldLink = inlineMarkdown("**[가이드](https://goat.si/docs)**를 읽으세요", colors)
+        val boldLink = inlineMarkdown("**[가이드](https://example.com/docs)**를 읽으세요", colors)
         assertEquals("가이드를 읽으세요", boldLink.text)
         val blAnn = boldLink.getStringAnnotations(LINK_TAG, 0, boldLink.length).single()
-        assertEquals("https://goat.si/docs", blAnn.item)
+        assertEquals("https://example.com/docs", blAnn.item)
         assertEquals("가이드", boldLink.text.substring(blAnn.start, blAnn.end))
     }
 

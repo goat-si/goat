@@ -30,14 +30,15 @@ final class Build27ParityTests: XCTestCase {
         XCTAssertEqual(open("https://user:pw@goat.si/pair?code=abc"), .refused)
         XCTAssertEqual(open("https://goat.si//pair?code=abc"), .refused)
         XCTAssertEqual(open("https://goat.si/%70air?code=abc"), .refused)
+        for link in ["https://pair.goat.si/?pen=abc", "https://goat2.app/pair?pen=abc"] { XCTAssertEqual(open(link), .refused, link) }
         for hidden in ["./pair?code=abc", "x/../pair?code=abc", "%2e/pair?code=abc", "x/%2E%2e/approve/1", "../web-login?token=x", "threads/env-1/x/../thr-1/git-confirm",
-                       "pair//..?code=abc", "pair/x%2f../..?code=abc", "pair/x%5c../..?code=abc", "approve//../", "x%2f..%2fpair"] {
+                       "pair//..?code=abc", "pair/x%2f../..?code=abc", "pair/x%5c../..?code=abc", "approve//../", "x%2f..%2fpair", "x/--/approve", "threads/env-1//thr-1/git-confirm", "expo-sharing"] {
             XCTAssertEqual(open("https://goat.si/\(hidden)"), .refused, hidden)
         }
     }
 
     func testOtherWebLinksStillOpen() {
-        for link in ["https://goat.si", "https://goat.si/blog/pairing", "https://goat.si/pair/../blog", "https://example.com/pair?code=abc", "https://github.com/a/b/pull/3", "https://goat.si/threads/env-1/thr-1"] {
+        for link in ["https://goat.si", "https://goat.si/?from=chat", "https://goat2.app", "https://goat.si/blog/pairing", "https://goat.si/pair/../blog", "https://example.com/pair?code=abc", "https://github.com/a/b/pull/3", "https://goat.si/threads/env-1/thr-1"] {
             guard case .external = open(link) else { XCTFail("\(link) is refused"); continue }
         }
     }

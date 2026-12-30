@@ -120,16 +120,4 @@ final class Build26InAppLinksTests: XCTestCase {
             .detail(.thread(.existing(GoatThreadRef(environmentId: "env-1", threadId: "a%b"))))
         )
     }
-
-    /// Rust `links/parser.rs` refuses any segment with an encoded slash, and it only runs on a device.
-    func testRustChecksANestedRepositoryLinkWithoutItsSlashes() throws {
-        func checked(_ text: String) throws -> String { GoatDeepLink.urlForCoreCheck(try url(text)).absoluteString }
-        XCTAssertEqual(try checked("goat2://pull-requests/env%201/p1/group%2Fsub%2fapp/7?x=1"), "goat2://pull-requests/env%201/p1/group-sub-app/7?x=1")
-        for text in [
-            "goat2://pull-requests/e/p/..%2F..%2Fapp/7", "goat2://pull-requests/e/p/a%2F%2Fapp/7", "goat2://pull-requests/e%2Fx/p/app/7",
-            "goat2://pull-requests/e/p/app/7", "goat2://threads/e/a%2Fb", "goat2://approve/e/p/a%2Fb/7",
-        ] {
-            XCTAssertEqual(try checked(text), text, "Rust sees the link as it came")
-        }
-    }
 }

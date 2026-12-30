@@ -29,8 +29,7 @@ import si.goat.mobile.navigation.open
  */
 fun GoatNavigator.openLauncherShortcut(href: String): Boolean {
     val allowedHref = shortcutHref(href) ?: return false
-    // The path overload: the one-argument parse(url) expects a scheme.
-    val link = GoatDeepLink.parse(allowedHref.trimStart('/'), emptyMap()) ?: return false
+    val link = GoatDeepLink.parsePath(allowedHref) ?: return false
     return open(link)
 }
 

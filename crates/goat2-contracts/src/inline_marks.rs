@@ -18,6 +18,7 @@ mod parse;
 #[cfg(test)]
 mod tests;
 
+pub use parse::feed;
 pub use parse::{
     InlineMarkSpan, InlineMarkedText, inline_mark_safe_prefix_len, parse_inline_marks,
     parse_inline_marks_streaming, strip_inline_marks, strip_inline_marks_streaming,

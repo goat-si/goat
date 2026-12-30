@@ -1,23 +1,18 @@
 package si.goat.mobile.core.ffi
 
 import expo.modules.goatpenrs.core.ConversationFindHandle
-import expo.modules.goatpenrs.core.DeepLinkRouterHandle
 import expo.modules.goatpenrs.core.DiagnosticsCollectorHandle
-import expo.modules.goatpenrs.core.FfiAgentVisibilityScope
 import expo.modules.goatpenrs.core.FfiClientPreferences
-import expo.modules.goatpenrs.core.FfiCorePlatformException
 import expo.modules.goatpenrs.core.FfiDeepLinkTarget
 import expo.modules.goatpenrs.core.FfiDiagnosticEntry
 import expo.modules.goatpenrs.core.FfiDiagnosticField
 import expo.modules.goatpenrs.core.FfiDiagnosticSeverity
 import expo.modules.goatpenrs.core.FfiDismissDirective
-import expo.modules.goatpenrs.core.FfiDispatchOutcome
 import expo.modules.goatpenrs.core.FfiIncomingNotification
 import expo.modules.goatpenrs.core.FfiMemoryBucket
 import expo.modules.goatpenrs.core.FfiMemoryEntry
 import expo.modules.goatpenrs.core.FfiMemoryEntryKind
 import expo.modules.goatpenrs.core.FfiMemoryScope
-import expo.modules.goatpenrs.core.FfiNotificationActionKind
 import expo.modules.goatpenrs.core.FfiNotificationCategory
 import expo.modules.goatpenrs.core.FfiNotificationPrivacyMode
 import expo.modules.goatpenrs.core.FfiNotificationSource
@@ -32,12 +27,10 @@ import expo.modules.goatpenrs.core.FfiSettingsMachineRef
 import expo.modules.goatpenrs.core.FfiSettingsSection
 import expo.modules.goatpenrs.core.FfiSettingsSnapshotEnvelope
 import expo.modules.goatpenrs.core.FfiTapRouteOutcome
-import expo.modules.goatpenrs.core.FfiThemePreference
 import expo.modules.goatpenrs.core.MemoryStoreHandle
 import expo.modules.goatpenrs.core.NotificationCoordinatorHandle
 import expo.modules.goatpenrs.core.PreferencesStoreHandle
 import expo.modules.goatpenrs.core.SettingsSuiteStoreHandle
-import expo.modules.goatpenrs.core.parseDeepLinkUrl
 import expo.modules.goatpenrs.core.redactDiagnosticText as nativeRedactDiagnosticText
 import expo.modules.goatpenrs.core.wireClassifyRpcErrorJson as nativeWireClassifyRpcErrorJson
 import expo.modules.goatpenrs.core.wireFormatRelativeTimeJson as nativeWireFormatRelativeTimeJson
@@ -45,7 +38,6 @@ import expo.modules.goatpenrs.core.wireParseHostScopedIdJson as nativeWireParseH
 import expo.modules.goatpenrs.core.wireRedactDiagnosticsJson as nativeWireRedactDiagnosticsJson
 import expo.modules.goatpenrs.core.wireRedactDiagnosticsText as nativeWireRedactDiagnosticsText
 import expo.modules.goatpenrs.core.wireSortPriorityThreadsJson as nativeWireSortPriorityThreadsJson
-import java.net.URLEncoder
 import si.goat.mobile.core.push.RustDiagnosticEntry
 import si.goat.mobile.core.push.RustDiagnosticSeverity
 import si.goat.mobile.core.push.RustDiagnosticsCollector
@@ -56,7 +48,6 @@ import si.goat.mobile.core.push.RustNotificationCategory
 import si.goat.mobile.core.push.RustNotificationCoordinator
 import si.goat.mobile.core.push.RustNotificationDecision
 import si.goat.mobile.core.push.RustNotificationPrivacyMode
-import si.goat.mobile.core.push.RustNotificationSource
 import si.goat.mobile.core.push.RustNotificationTap
 import si.goat.mobile.core.push.RustProjectedNotification
 import si.goat.mobile.core.push.RustPushPlatform
@@ -80,10 +71,6 @@ import si.goat.mobile.features.settings.RustSettingsSection
 import si.goat.mobile.features.settings.RustSettingsSnapshotEnvelope
 import si.goat.mobile.features.settings.RustSettingsSuiteStoreBinding
 import si.goat.mobile.features.settings.RustThemePreference
-import si.goat.mobile.navigation.GoatDeepLink
-import si.goat.mobile.navigation.RustDeepLinkDispatchOutcome
-import si.goat.mobile.navigation.RustDeepLinkRouter
-import si.goat.mobile.navigation.RustPendingDeepLink
 import si.goat.mobile.navigation.RustWave2ConversationFindHandle
 import si.goat.mobile.features.settings.RustNotificationPrivacyMode as SettingsPrivacyMode
 
@@ -128,40 +115,6 @@ internal object Wave2DirectCorePlatformUniFfi {
 
     fun openSettingsSuiteStore(): RustSettingsSuiteStoreBinding? =
         try { DirectSettingsSuiteStoreBinding(SettingsSuiteStoreHandle()) } catch (_: LinkageError) { null }
-
-    fun createDeepLinkRouter(maxEntries: Int): RustDeepLinkRouter? =
-        try {
-            DirectDeepLinkRouter(DeepLinkRouterHandle.withCapacity(maxEntries.coerceAtLeast(1).toUInt()))
-        } catch (_: LinkageError) {
-            null
-        }
-
-    /**
-     * Canonicalizes Android RN legacy alias schemes (`goat2-dev://`, `goat2-preview://`) onto the
-     * Rust-accepted native scheme names before invoking Rust `parse_deep_link` so every scheme in
-     * `GoatDeepLink.schemes` gets full Rust parser & security-blocklist validation.
-     */
-    internal fun canonicalizeSchemeForRust(rawUrl: String): String {
-        val colon = rawUrl.indexOf(':')
-        if (colon <= 0) return rawUrl
-        val scheme = rawUrl.substring(0, colon)
-        return when {
-            scheme.equals("goat2-dev", ignoreCase = true) -> "goat2-native-dev" + rawUrl.substring(colon)
-            scheme.equals("goat2-preview", ignoreCase = true) -> "goat2-native" + rawUrl.substring(colon)
-            else -> rawUrl
-        }
-    }
-
-    /** Returns `true` if Rust accepted, `false` on authoritative Rust rejection, `null` ONLY on [LinkageError]. */
-    fun validateDeepLinkUrl(rawUrl: String): Boolean? =
-        try {
-            parseDeepLinkUrl(canonicalizeSchemeForRust(rawUrl))
-            true
-        } catch (_: LinkageError) {
-            null
-        } catch (_: FfiCorePlatformException) {
-            false
-        }
 
     fun createConversationFindHandle(): RustWave2ConversationFindHandle? =
         try { DirectConversationFindHandle(ConversationFindHandle()) } catch (_: LinkageError) { null }
@@ -600,94 +553,6 @@ private class DirectSettingsSuiteStoreBinding(
         RustSettingsSnapshotEnvelope(schemaVersion, environmentId, revision, payloadJson)
     private fun FfiSettingsFrameEnvelope.toDomain() =
         RustSettingsFrameEnvelope(schemaVersion, frameType, reqId, clientRequestId, frameJson)
-}
-
-private class DirectDeepLinkRouter(private val handle: DeepLinkRouterHandle) : RustDeepLinkRouter {
-    private val lock = Any()
-    private val bufferedRawUrls = ArrayDeque<String>()
-
-    override fun submitUrl(rawUrl: String, receivedAtMs: Long): RustDeepLinkDispatchOutcome {
-        val canonical = Wave2DirectCorePlatformUniFfi.canonicalizeSchemeForRust(rawUrl)
-        return synchronized(lock) {
-            when (val res = handle.submitUrl(canonical, receivedAtMs.coerceAtLeast(0L).toULong())) {
-                is FfiDispatchOutcome.Immediate -> RustDeepLinkDispatchOutcome.Immediate(
-                    RustPendingDeepLink(rawUrl, res.navigation.receivedAtMs.toLong()),
-                )
-                is FfiDispatchOutcome.Buffered -> {
-                    val count = res.pendingCount.toInt()
-                    bufferedRawUrls.addLast(rawUrl)
-                    while (bufferedRawUrls.size > count) bufferedRawUrls.removeFirst()
-                    RustDeepLinkDispatchOutcome.Buffered(count)
-                }
-                is FfiDispatchOutcome.Deduplicated -> RustDeepLinkDispatchOutcome.Deduplicated(res.pendingCount.toInt())
-            }
-        }
-    }
-
-    override fun markReady(): List<RustPendingDeepLink> = synchronized(lock) {
-        val items = handle.markReady()
-        val preserved = bufferedRawUrls.toList()
-        bufferedRawUrls.clear()
-        items.mapIndexed { idx, item ->
-            val url = preserved.getOrNull(idx) ?: reconstructUrl(item.target)
-            RustPendingDeepLink(url, item.receivedAtMs.toLong())
-        }
-    }
-
-    override fun markNotReady() = synchronized(lock) { handle.markNotReady() }
-    override fun isReady(): Boolean = handle.isReady()
-    override fun pendingCount(): Int = handle.pendingCount().toInt()
-    override fun clear() = synchronized(lock) {
-        bufferedRawUrls.clear()
-        handle.clear()
-    }
-    override fun close() { runCatching { handle.close() } }
-
-    private fun enc(v: String): String = URLEncoder.encode(v, Charsets.UTF_8.name()).replace("+", "%20")
-
-    private fun appendQuery(base: String, params: List<Pair<String, String?>>): String {
-        val encoded = params.mapNotNull { (k, v) -> v?.takeIf { it.isNotBlank() }?.let { "$k=${enc(it)}" } }
-        return if (encoded.isEmpty()) base else "$base?${encoded.joinToString("&")}"
-    }
-
-    private fun reconstructUrl(target: FfiDeepLinkTarget): String {
-        val s = GoatDeepLink.appScheme
-        return when (target) {
-            is FfiDeepLinkTarget.Thread -> appendQuery(
-                "$s://threads/${enc(target.environmentId)}/${enc(target.threadId)}",
-                listOf("messageId" to target.messageId),
-            )
-            is FfiDeepLinkTarget.Bot -> appendQuery(
-                "$s://bot",
-                listOf("botId" to target.botId, "rosterEnvironmentId" to target.environmentId, "taskId" to target.taskId),
-            )
-            is FfiDeepLinkTarget.Inbox -> appendQuery(
-                "$s://inbox",
-                listOf("environmentId" to target.environmentId, "filter" to target.filter),
-            )
-            is FfiDeepLinkTarget.Pairing -> appendQuery(
-                "$s://pair",
-                listOf("pen" to target.inviteCode, "relay" to target.relayHint),
-            )
-            is FfiDeepLinkTarget.Approval -> {
-                val base = target.threadId?.takeIf { it.isNotBlank() }?.let {
-                    "$s://threads/${enc(target.environmentId)}/${enc(it)}"
-                } ?: "$s://inbox"
-                appendQuery(base, listOf("requestId" to target.requestId, "environmentId" to target.environmentId))
-            }
-            is FfiDeepLinkTarget.PullRequest -> {
-                val repoParts = target.repository.split('/', limit = 2)
-                val projectSeg = if (repoParts.size == 2) enc(repoParts[0]) else "_"
-                val repoSeg = if (repoParts.size == 2) enc(repoParts[1]) else enc(target.repository)
-                appendQuery(
-                    "$s://pull-requests/${enc(target.environmentId)}/$projectSeg/$repoSeg/${target.number}",
-                    listOf("host" to target.host),
-                )
-            }
-            is FfiDeepLinkTarget.Settings ->
-                target.section?.takeIf { it.isNotBlank() }?.let { "$s://settings/${enc(it)}" } ?: "$s://settings"
-        }
-    }
 }
 
 private class DirectConversationFindHandle(

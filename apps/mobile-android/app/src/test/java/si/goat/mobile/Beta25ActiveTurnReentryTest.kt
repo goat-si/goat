@@ -776,7 +776,8 @@ class Beta25ActiveTurnReentryTest : Beta22ThreadSteerSyncHarness() {
         val colors = InlineMarkdownColors(Color.Blue, Color.Black, Color.LightGray)
         val refused = listOf(
             "https://goat.si/pair?pen=${"a".repeat(43)}", "HTTPS://GOAT.SI/pair", "http://goat.si/pair", "https://app.goat.si/connections/new",
-            "https://trygoat.ai/settings/environment-new", "https://app.trygoat.ai/threads/env-1/t2/git-confirm?confirmAction=push",
+            "https://trygoat.ai/settings/environment-new", "https://app.trygoat.ai/threads/env-1/t2/git-confirm?confirmAction=push", "https://goat.si//pair",
+            "https://goat.si./pair", "https://goat.si/x/../pair", "https://goat.si/approve/r", "https://pair.goat.si/?pen=a",
         )
         val harmless = listOf("https://goat.si/threads/env-1/t2", "https://goat.si/blog", "https://example.com/pair")
         fun links(markdown: String) = inlineMarkdown(markdown, colors, canOpenAppLink = { true }, canOpenThreadLink = { true })
@@ -785,8 +786,7 @@ class Beta25ActiveTurnReentryTest : Beta22ThreadSteerSyncHarness() {
         for (href in refused) for (markdown in listOf("[docs]($href)", "<$href>", "See $href now")) assertEquals(markdown, emptyList<String>(), links(markdown))
         for (href in harmless) for (markdown in listOf("[docs]($href)", "<$href>", "See $href now")) assertEquals(markdown, listOf(href), links(markdown))
         RustRichMarkdownBridge.setRuntimeParserOverrideForTests { text, _ -> rustDocument(text.substringAfter('(').substringBeforeLast(')'), blockedReason = null) }
-        for (href in refused) assertEquals("Rust: $href", emptyList<String>(), links("[docs]($href)"))
-        for (href in harmless) assertEquals("Rust: $href", listOf(href), links("[docs]($href)"))
+        for (href in refused + harmless) assertEquals("Rust: $href", listOf(href) - refused.toSet(), links("[docs]($href)"))
 
         // A page, a picture or a card in the message has links of its own, which only meet the tap.
         val opened = ArrayList<String>()

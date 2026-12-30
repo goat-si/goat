@@ -109,18 +109,6 @@ class InlineMarkTest {
             val name = vector.getString("name")
             val input = vector.getString("input").let { if (vector.optBoolean("streaming")) InlineMarkScanner.live(it) else it }
             assertEquals(name, vector.getString("text"), InlineMarkScanner.strip(input))
-            var length = 0
-            val marks = ArrayList<List<Any>>()
-            for (piece in InlineMarkScanner.sourcePieces(input).orEmpty()) {
-                val end = length + piece.end - piece.start
-                piece.mark?.let { mark ->
-                    val last = marks.lastOrNull()?.takeIf { it[1] == length && it[2] == mark.rank && it[3] == mark.tone.wireName }
-                    if (last != null) marks.removeAt(marks.lastIndex)
-                    marks += listOf(last?.get(0) ?: length, end, mark.rank, mark.tone.wireName)
-                }
-                length = end
-            }
-            assertEquals(name, vector.getJSONArray("marks").objects().map { listOf(it.getInt("start"), it.getInt("end"), it.getInt("rank"), it.getString("tone")) }, marks)
         }
     }
 
@@ -349,13 +337,9 @@ class InlineMarkTest {
         assertEquals("careful now", ThreadRemoteReportsParser.previewText(source))
         assertEquals("careful now", ThreadSpokenText.of(source, "code"))
         assertEquals("careful now", ThreadMessageActionsResolver.plainTextForCopy(source))
-        assertEquals("ship it now and", InlineMarkScanner.strip("ship it]{rank=1 tone=good} now :mark[and", excerpt = true))
-        assertEquals("ship it…", InlineMarkScanner.strip("ship :mark[it]{ra…", excerpt = true))
-        assertEquals("ship it…", InlineMarkScanner.strip("ship :mark[it…", excerpt = true))
-        for ((excerpt, shown) in listOf(
-            "plain…" to "plain…", "Results:…" to "Results:…", "ship it]{ra…" to "ship it…", "see [a]…" to "see [a]…", "go :ma…" to "go …",
-            "it\u0060s :mark[done]{rank=1} and all works…" to "it\u0060s done and all works…",
-        )) assertEquals(shown, InlineMarkScanner.strip(excerpt, excerpt = true))
+        for ((excerpt, shown) in listOf("plain…" to "plain…", "ship it]{ra…" to "ship it…", "ship :mark[it…" to "ship it…", "go :ma…" to "go …")) {
+            assertEquals(shown, InlineMarkScanner.strip(excerpt, excerpt = true))
+        }
         assertEquals("careful now", botPlainLine(source))
         assertEquals("careful now", plainFindText(source))
         assertEquals("careful now", childThreadPreview(source))

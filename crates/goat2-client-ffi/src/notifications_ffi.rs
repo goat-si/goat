@@ -26,6 +26,7 @@ pub use types::{
     FfiLiveActivityInput, FfiNormalizedPushNotification, FfiNotificationActionKind,
     FfiNotificationCategory, FfiNotificationDecision, FfiNotificationDecisionReason,
     FfiNotificationError, FfiNotificationSource, FfiNotificationTap, FfiProjectedLiveActivity,
-    FfiProjectedNotification, FfiPushPlatform, FfiPushRegistrationKey, FfiPushRegistrationOutcome,
-    FfiPushRegistrationRecord, FfiRegisterPushInput, FfiTapRouteOutcome,
+    FfiProjectedNotification, FfiPushDetails, FfiPushPlatform, FfiPushRegistrationKey,
+    FfiPushRegistrationOutcome, FfiPushRegistrationRecord, FfiRegisterPushInput,
+    FfiTapRouteOutcome,
 };

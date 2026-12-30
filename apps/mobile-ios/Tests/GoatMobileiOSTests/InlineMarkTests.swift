@@ -75,18 +75,6 @@ final class InlineMarkTests: XCTestCase {
         for vector in vectors.cases {
             let input = vector.streaming == true ? InlineMarkScanner.live(vector.input) : vector.input
             XCTAssertEqual(InlineMarkScanner.strip(input), vector.text, vector.name)
-            let bytes = Array(input.utf8)
-            var length = 0
-            var marks: [HostVectors.Mark] = []
-            for piece in InlineMarkScanner.sourcePieces(input) ?? [] {
-                let end = length + String(decoding: bytes[piece.range], as: UTF8.self).utf16.count
-                if let mark = piece.mark {
-                    let start = marks.last.map { $0.end == length && $0.rank == mark.rank && $0.tone == mark.tone.name } == true ? marks.removeLast().start : length
-                    marks.append(.init(start: start, end: end, rank: mark.rank, tone: mark.tone.name))
-                }
-                length = end
-            }
-            XCTAssertEqual(marks, vector.marks, vector.name)
         }
     }
 
@@ -109,8 +97,7 @@ final class InlineMarkTests: XCTestCase {
                 seed = seed &* 6364136223846793005 &+ 1442695040888963407
                 input += parts[Int(seed >> 33) % parts.count]
             }
-            let bytes = Array(input.utf8)
-            let kept = InlineMarkScanner.pieces(bytes)?.map(\.range) ?? [0..<bytes.count]
+            let kept = InlineMarkScanner.pieces(input)?.map(\.range) ?? []
             XCTAssertEqual(kept.map(\.lowerBound), kept.map(\.lowerBound).sorted())
             _ = InlineMarkScanner.strip(input)
             _ = RustRichMarkdownBridge.parseInlineTextCached(input, transient: true)

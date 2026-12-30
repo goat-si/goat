@@ -30,12 +30,12 @@ pub use approval_qr::{
 };
 pub use handles::{
     DeepLinkRouterHandle, DiagnosticsCollectorHandle, PreferencesStoreHandle, parse_deep_link_url,
-    redact_diagnostic_text,
+    read_app_link, redact_diagnostic_text,
 };
 pub use types::{
-    FfiAgentVisibilityScope, FfiAppLinkScheme, FfiBlockedLinkReason, FfiClientPreferences,
-    FfiCorePlatformError, FfiDeepLinkPrompt, FfiDeepLinkTarget, FfiDiagnosticEntry,
-    FfiDiagnosticField, FfiDiagnosticSeverity, FfiDispatchOutcome, FfiNotificationPrivacyMode,
-    FfiParsedDeepLink, FfiPendingNavigation, FfiPendingNavigationSource, FfiRefusedPromptReason,
-    FfiThemePreference,
+    FfiAgentVisibilityScope, FfiAppLink, FfiAppLinkScheme, FfiBlockedLinkReason,
+    FfiClientPreferences, FfiCorePlatformError, FfiDeepLinkPrompt, FfiDeepLinkTarget,
+    FfiDiagnosticEntry, FfiDiagnosticField, FfiDiagnosticSeverity, FfiDispatchOutcome,
+    FfiNotificationPrivacyMode, FfiParsedDeepLink, FfiPendingNavigation,
+    FfiPendingNavigationSource, FfiRefusedPromptReason, FfiThemePreference,
 };

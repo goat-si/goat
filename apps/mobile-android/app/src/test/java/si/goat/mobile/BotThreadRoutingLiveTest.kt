@@ -33,12 +33,15 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import si.goat.mobile.core.auth.RustCloudAuthManagerAdapter
+import si.goat.mobile.core.ffi.DirectCloudAuthUniFfi
 import si.goat.mobile.core.ffi.NativeChangeKind
 import si.goat.mobile.core.ffi.NativeClientChange
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
@@ -73,8 +76,17 @@ class BotThreadRoutingLiveTest {
     /** What the computer answers, by method. */
     private val answers = HashMap<String, (JSONObject) -> String>()
 
+    /** The library keeps a cloud vault for the whole process and refuses it to the folder of the next test, so each test has its own. */
+    @Before
+    fun openAVaultOfItsOwn() {
+        RustCloudAuthManagerAdapter.directOpener = { store, signer, config ->
+            DirectCloudAuthUniFfi.openCloudAuthManager(store, signer, config.copy(vaultNamespace = "test.${System.nanoTime()}"))
+        }
+    }
+
     @After
     fun tearDown() {
+        RustCloudAuthManagerAdapter.resetForTests()
         ThreadPendingJumps.requests.value.forEach { (thread, message) -> ThreadPendingJumps.finish(thread, message) }
     }
 

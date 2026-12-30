@@ -2,12 +2,12 @@ use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use goat2_client_core::diagnostics::{DiagnosticsCollector, redact_text};
-use goat2_client_core::links::{ColdStartLinkBuffer, parse_deep_link};
+use goat2_client_core::links::{self, ColdStartLinkBuffer, parse_deep_link};
 use goat2_client_core::preferences::PreferencesStore;
 
 use super::convert::fields_to_map;
 use super::types::{
-    FfiClientPreferences, FfiCorePlatformError, FfiDeepLinkTarget, FfiDiagnosticEntry,
+    FfiAppLink, FfiClientPreferences, FfiCorePlatformError, FfiDeepLinkTarget, FfiDiagnosticEntry,
     FfiDiagnosticField, FfiDiagnosticSeverity, FfiDispatchOutcome, FfiParsedDeepLink,
     FfiPendingNavigation,
 };
@@ -29,6 +29,16 @@ fn run_contained<T>(
 pub fn parse_deep_link_url(raw_url: String) -> Result<FfiParsedDeepLink, FfiCorePlatformError> {
     run_contained(|| {
         parse_deep_link(&raw_url)
+            .map(Into::into)
+            .map_err(Into::into)
+    })
+}
+
+/// Checks a link to any page of the app and splits it. An error means it must not open.
+#[uniffi::export]
+pub fn read_app_link(raw_url: String) -> Result<FfiAppLink, FfiCorePlatformError> {
+    run_contained(|| {
+        links::read_app_link(&raw_url)
             .map(Into::into)
             .map_err(Into::into)
     })

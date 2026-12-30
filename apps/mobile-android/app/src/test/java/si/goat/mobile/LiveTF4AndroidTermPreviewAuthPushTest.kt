@@ -1113,9 +1113,9 @@ class LiveTF4AndroidTermPreviewAuthPushTest {
                 .let { doubleBacktick.text.substring(it.start, it.end) },
         )
 
-        val linkWithCodeBracket = inlineMarkdown("[`arr[0]` doc](https://goat.si/ref)", colors)
+        val linkWithCodeBracket = inlineMarkdown("[`arr[0]` doc](https://example.com/ref)", colors)
         assertEquals("arr[0] doc", linkWithCodeBracket.text)
-        assertEquals("https://goat.si/ref", linkWithCodeBracket.getStringAnnotations(LINK_TAG, 0, linkWithCodeBracket.length).single().item)
+        assertEquals("https://example.com/ref", linkWithCodeBracket.getStringAnnotations(LINK_TAG, 0, linkWithCodeBracket.length).single().item)
     }
 
     @Test
