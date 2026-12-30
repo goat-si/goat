@@ -40,10 +40,7 @@ import {
 } from "./hooks/useAppearancePrefs";
 import { updateClientSettings, useClientSettings } from "./hooks/useSettings";
 import { useTheme, type ThemeMode } from "./hooks/useTheme";
-import {
-  DEFAULT_THEME_PALETTE_ID,
-  getThemeSwatchColors,
-} from "./appearanceThemeImport.ts";
+import { DEFAULT_THEME_PALETTE_ID, getThemeSwatchColors } from "./appearanceThemeImport.ts";
 import {
   applyShownPalette,
   connectAppearanceHost,
@@ -58,6 +55,7 @@ import { ThemeImportRow } from "./ThemeImportRow.tsx";
 import { ThemeSearchRow } from "./ThemeSearchRow.tsx";
 import { isImeComposingEvent } from "./ui-state/ime.ts";
 import { FallbackToastProviders } from "./V1AppRootOverlay";
+import { reachableEnvironmentTheme } from "./appearance/paletteSnapshot.ts";
 import { AppearanceHistoryRows, AppearancePromptRow } from "./appearance/AppearanceCustomizeRows.tsx";
 import { ThemeStudioRow } from "./appearance/ThemeStudioRow.tsx";
 import { AppearanceAgentFontsRow } from "./appearance/AppearanceAgentFontsRow.tsx";
@@ -231,7 +229,7 @@ export function AppearanceSettingsScreen() {
   const reducedMotion = useReducedMotion();
   const brightness = useDarkBrightness();
   const foldLongBotAnswers = useFoldLongBotAnswers();
-  const { activePaletteId, customThemes, environmentTheme } = useAppearancePaletteState();
+  const palette = useAppearancePaletteState(), { activePaletteId, customThemes } = palette, environmentTheme = reachableEnvironmentTheme(palette);
 
   const [storageWarning, setStorageWarning] = useState<string | null>(null);
   const [agentThemeSaving, setAgentThemeSaving] = useState(false);

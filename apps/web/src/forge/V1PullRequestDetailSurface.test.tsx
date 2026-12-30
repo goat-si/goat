@@ -7,7 +7,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PullRequestDetail } from "@goat2/contracts-rs";
 import { V1Boundary } from "../V1Boundary.tsx";
-import { installForgePort } from "./forgePort.ts";
+import { installForgePort, type ForgePort } from "./forgePort.ts";
 import { createTestForgePort, PR_DETAIL, PR_OPEN } from "./forgeUi.fixtures.ts";
 import { V1PullRequestDetailSurface } from "./V1PullRequestDetailSurface.tsx";
 
@@ -208,24 +208,37 @@ describe("PR detail header and actions (GOAT 1 parity)", () => {
 });
 
 
-it("purges an old detail and title as soon as a refresh is denied", async () => {
-  const base = createTestForgePort({ enabled: true, detail: PR_DETAIL });
+async function renderRefreshable(getPullRequest: (version: number) => ReturnType<ForgePort["getPullRequest"]>) {
   const listeners = new Set<() => void>();
   let version = 0;
   installForgePort({
-    ...base,
+    ...createTestForgePort({ enabled: true, detail: PR_DETAIL }),
     subscribe(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; },
     getVersion: () => version,
-    getPullRequest: async () => {
-      if (version) throw Object.assign(new Error("denied"), { code: "permission_denied" });
-      return { summary: PR_OPEN, detail: PR_DETAIL };
-    },
+    getPullRequest: () => getPullRequest(version),
   });
   await act(async () => root.render(<V1Boundary><V1PullRequestDetailSurface cwd="/repo" threadId="t1" reference={PR_OPEN} visible detailTab="summary" onChangeDetailTab={() => {}} onBackToList={() => {}} /></V1Boundary>));
   await flush();
+  return async () => { await act(async () => { version++; for (const l of listeners) l(); }); await flush(); };
+}
+
+it("keeps one assignees row and one milestone row when the reviewers row goes away", async () => {
+  const { reviewers, ...rest } = PR_DETAIL;
+  const people = { ...rest, assignees: [], milestone: { current: null } };
+  const refresh = await renderRefreshable(async (version) => ({ summary: PR_OPEN, detail: version ? people : { ...people, reviewers } } as never));
+  const rows = () => ["[data-pr-detail-assignees]", "[data-pr-detail-milestone]"].map((row) => container.querySelectorAll(row).length);
+  expect(rows()).toEqual([1, 1]);
+  await refresh();
+  expect(rows()).toEqual([1, 1]);
+});
+
+it("purges an old detail and title as soon as a refresh is denied", async () => {
+  const refresh = await renderRefreshable(async (version) => {
+    if (version) throw Object.assign(new Error("denied"), { code: "permission_denied" });
+    return { summary: PR_OPEN, detail: PR_DETAIL };
+  });
   expect(container.textContent).toContain(PR_OPEN.title);
-  await act(async () => { version++; for (const l of listeners) l(); });
-  await flush();
+  await refresh();
   expect(container.textContent).toContain("denied");
   expect(container.textContent).not.toContain(PR_OPEN.title);
   expect(container.textContent).not.toContain(PR_DETAIL.body);

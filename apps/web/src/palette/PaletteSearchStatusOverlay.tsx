@@ -89,10 +89,19 @@ export function PaletteSearchStatusOverlay() {
     let bodyObserver: MutationObserver | null = null;
     let popupObserver: MutationObserver | null = null;
 
-    const attachPopupObserver = (popup: Element) => {
-      if (observedPopup === popup || typeof MutationObserver === "undefined") return;
+    // The popup outlives command mode, so clean the element that was decorated: a query for command mode misses it.
+    const releasePopup = () => {
       popupObserver?.disconnect();
+      popupObserver = null;
+      cleanupPopupMarkers(observedPopup);
+      observedPopup = null;
+    };
+
+    const attachPopupObserver = (popup: Element) => {
+      if (observedPopup === popup) return;
+      releasePopup();
       observedPopup = popup;
+      if (typeof MutationObserver === "undefined") return;
       popupObserver = new MutationObserver(() => {
         attachAndSync();
       });
@@ -113,10 +122,7 @@ export function PaletteSearchStatusOverlay() {
     const attachAndSync = () => {
       const popup = document.querySelector(PALETTE_SELECTOR);
       if (!popup || !status.active) {
-        if (popup) cleanupPopupMarkers(popup);
-        popupObserver?.disconnect();
-        popupObserver = null;
-        observedPopup = null;
+        releasePopup();
         setPortalTarget((prev) => (prev === null ? prev : null));
         setVisibleCount((prev) => (prev === 0 ? prev : 0));
         if (status.active) ensureBodyObserver();
@@ -135,8 +141,7 @@ export function PaletteSearchStatusOverlay() {
 
     return () => {
       bodyObserver?.disconnect();
-      popupObserver?.disconnect();
-      cleanupPopupMarkers(document.querySelector(PALETTE_SELECTOR));
+      releasePopup();
     };
   }, [status.active]);
 
