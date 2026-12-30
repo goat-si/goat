@@ -120,11 +120,11 @@ impl CuaAppEngine {
                 ));
             }
         };
-        let mut apps = self
-            .driver_for_thread(inner, None, Some(&ctx.thread), ctx.deadline)
-            .await?
-            .call_envelope("list_apps", json!({}), ctx.deadline)
-            .await;
+        let mut apps =
+            on_heap(|| self.driver_for_thread(inner, None, Some(&ctx.thread), ctx.deadline))
+                .await?
+                .call_envelope("list_apps", json!({}), ctx.deadline)
+                .await;
         let mut person_stopped = self.dispatch_embedded_daemon_signals(inner, &apps.envelope);
         Self::record_driver_call_outcome(inner, &apps.envelope);
         if is_driver_connection_lost(&apps.envelope)
@@ -251,14 +251,15 @@ impl CuaAppEngine {
         if let Some(app) = &app_bundle {
             self.approved(inner, ctx, app).await?;
         }
-        let driver = self
-            .driver_for_thread(
+        let driver = on_heap(|| {
+            self.driver_for_thread(
                 inner,
                 app_bundle.as_deref(),
                 Some(&ctx.thread),
                 ctx.deadline,
             )
-            .await?;
+        })
+        .await?;
         let pids: BTreeSet<u64> = listed
             .as_ref()
             .and_then(Value::as_array)
@@ -383,14 +384,15 @@ impl CuaAppEngine {
                 self.approved(inner, ctx, &app_id).await?;
             }
             if row_bundle != app_bundle {
-                let _ = self
-                    .driver_for_thread(
+                let _ = on_heap(|| {
+                    self.driver_for_thread(
                         inner,
                         row_bundle.as_deref(),
                         Some(&ctx.thread),
                         ctx.deadline,
                     )
-                    .await?;
+                })
+                .await?;
             }
             let app_name = app_row
                 .and_then(|r| r.get("name").and_then(Value::as_str))

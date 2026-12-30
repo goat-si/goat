@@ -463,15 +463,15 @@ impl CuaAppEngine {
         }
         match method {
             AppMethod::ListApps | AppMethod::ListWindows => {
-                self.list(inner, &ctx, method, &args).await
+                on_heap(|| self.list(inner, &ctx, method, &args)).await
             }
-            AppMethod::BindApp => self.bind(inner, &ctx, &args).await,
+            AppMethod::BindApp => on_heap(|| self.bind(inner, &ctx, &args)).await,
             AppMethod::GetWindowState
             | AppMethod::GetAccessibilityTree
             | AppMethod::VerifyState => {
                 let window_id = ctx.binding.map(|binding| binding.window_id);
                 let person_inputs = self.window_yield.person_inputs();
-                let mut reply = self.observe(inner, &ctx, &args, false).await?;
+                let mut reply = on_heap(|| self.observe(inner, &ctx, &args, false)).await?;
                 if Self::result_names_sheet(&reply.value) {
                     self.invalidate_foreground_lease(inner, &ctx);
                 }
@@ -480,7 +480,7 @@ impl CuaAppEngine {
                     && (self.refuse_window_yield(window_id).is_err()
                         || self.window_yield.person_inputs() != person_inputs)
                 {
-                    reply = self.observe(inner, &ctx, &args, false).await?;
+                    reply = on_heap(|| self.observe(inner, &ctx, &args, false)).await?;
                 }
                 // Only a read of the window counts as having looked at it.
                 if !answered_from_notifications(&reply.value) {
@@ -498,7 +498,7 @@ impl CuaAppEngine {
                 let used_by_person = self
                     .refuse_window_yield(ctx.binding.map(|binding| binding.window_id))
                     .is_err();
-                let reply = self.observe(inner, &ctx, &args, true).await?;
+                let reply = on_heap(|| self.observe(inner, &ctx, &args, true)).await?;
                 if Self::result_names_sheet(&reply.value) {
                     self.invalidate_foreground_lease(inner, &ctx);
                 }
@@ -524,34 +524,35 @@ impl CuaAppEngine {
                 Ok(reply)
             }
             AppMethod::EndForeground | AppMethod::WaitFor => unreachable!("handled above"),
-            AppMethod::ListMenuBarExtras => self.list_menu_bar_extras(inner, &ctx, &args).await,
+            AppMethod::ListMenuBarExtras => {
+                on_heap(|| self.list_menu_bar_extras(inner, &ctx, &args)).await
+            }
             AppMethod::Hover => {
                 if !hover::hover_route_exists(std::env::consts::OS) {
                     Self::bound_window(inner, &ctx)?;
                     return Ok(hover::hover_unavailable_on_this_os());
                 }
-                self.input_guarded(inner, &ctx, "move_cursor", &args, batch_info)
+                on_heap(|| self.input_guarded(inner, &ctx, "move_cursor", &args, batch_info))
                     .await
                     .map(hover::hover_reply)
             }
-            AppMethod::InvokeMenu => self.invoke_menu(inner, &ctx, &args).await,
-            AppMethod::LaunchApp => self.launch(inner, &ctx, &args).await,
-            AppMethod::SelectText => self.select_text(inner, &ctx, &args).await,
-            AppMethod::SelectOption => self.select_option(inner, &ctx, &args).await,
+            AppMethod::InvokeMenu => on_heap(|| self.invoke_menu(inner, &ctx, &args)).await,
+            AppMethod::LaunchApp => on_heap(|| self.launch(inner, &ctx, &args)).await,
+            AppMethod::SelectText => on_heap(|| self.select_text(inner, &ctx, &args)).await,
+            AppMethod::SelectOption => on_heap(|| self.select_option(inner, &ctx, &args)).await,
             AppMethod::FindText => {
-                let reply = self.find_text(inner, &ctx, &args).await?;
+                let reply = on_heap(|| self.find_text(inner, &ctx, &args)).await?;
                 let points = foreign_input::found_points(&reply.value);
                 if !points.is_empty() {
                     inner.note_seen(&ctx, foreign_input::SeenRead::Found(points));
                 }
                 Ok(reply)
             }
-            AppMethod::FillSecret => self.fill_secret(inner, &ctx, &args).await,
-            AppMethod::FillLogin => self.fill_login(inner, &ctx, &args).await,
+            AppMethod::FillSecret => on_heap(|| self.fill_secret(inner, &ctx, &args)).await,
+            AppMethod::FillLogin => on_heap(|| self.fill_login(inner, &ctx, &args)).await,
             other => match input_tool(other) {
                 Some(tool) => {
-                    self.input_guarded(inner, &ctx, tool, &args, batch_info)
-                        .await
+                    on_heap(|| self.input_guarded(inner, &ctx, tool, &args, batch_info)).await
                 }
                 None => Err(not_sent(
                     "unsupported",

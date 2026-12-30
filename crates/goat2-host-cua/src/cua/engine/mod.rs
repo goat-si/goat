@@ -87,6 +87,13 @@ use crate::screen::app_port::{
     AppMethod, AppReadiness, AppReply, CuaActivityState, Effect, TurnEndReason,
 };
 
+/// Builds a step's future in a frame of its own and leaves it on the heap. Built in the caller, each step of a method
+/// holds stack there for the whole call, which overflowed the 2 MiB worker stack in unoptimized Windows builds.
+#[inline(never)]
+fn on_heap<F: Future>(step: impl FnOnce() -> F) -> std::pin::Pin<Box<F>> {
+    Box::pin(step())
+}
+
 mod action_batch;
 mod activity_stop;
 mod app_engine;

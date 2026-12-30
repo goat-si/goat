@@ -85,7 +85,7 @@ impl CuaAppEngine {
         {
             self.promote_live_target(&ctx.thread, pid32, target_window_id);
         }
-        self.driver_for_thread(inner, Some(&app), Some(&ctx.thread), ctx.deadline)
+        on_heap(|| self.driver_for_thread(inner, Some(&app), Some(&ctx.thread), ctx.deadline))
             .await?;
         let key = Self::bound_key(ctx).ok_or_else(super::errors_redaction::not_bound)?;
         // Pixels of the picture the agent was given become capture pixels before anything reads them.
@@ -427,8 +427,8 @@ impl CuaAppEngine {
             });
         let mut ambiguous_error: Option<Box<crate::cua::screen_error::ScreenRunError>> = None;
         let mut activation_warning = None;
-        let (dispatch, recovered_evidence_tag, recovered_token) = self
-            .send_input_with_stale_recovery_locked(
+        let (dispatch, recovered_evidence_tag, recovered_token) = on_heap(|| {
+            self.send_input_with_stale_recovery_locked(
                 inner,
                 ctx,
                 &key,
@@ -447,7 +447,8 @@ impl CuaAppEngine {
                 set_value_has_it,
                 &driver_version,
             )
-            .await?;
+        })
+        .await?;
         if let (Some(pre), Some(new_tok)) = (pre_write_ax.as_mut(), recovered_token) {
             pre.element_token = new_tok;
         }
