@@ -10,6 +10,7 @@ use goat2_contracts::{
     ServerProviderCli, ServerProviderModel, ServerProviderState,
 };
 use goat2_engine_api::EngineError;
+pub(crate) use goat2_engine_api::terminal_text::{MAX_VERSION_SCAN_BYTES, parse_cli_version};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashSet},
@@ -17,146 +18,14 @@ use std::{
     process::ExitStatus,
     time::Duration,
 };
-use tokio::io::AsyncReadExt;
 
 /// v1 status.ts:77 `PI_RPC_DISCOVERY_TIMEOUT_MS`.
 const PI_RPC_DISCOVERY_TIMEOUT: Duration = Duration::from_secs(30);
 const VERSION_TIMEOUT: Duration = Duration::from_secs(10);
-const MAX_VERSION_SCAN_BYTES: usize = 64 * 1024;
-const MAX_VERSION_LEN: usize = 64;
 
 fn trim_non_empty(text: &str) -> Option<String> {
     let trimmed = text.trim();
     (!trimmed.is_empty()).then(|| trimmed.to_owned())
-}
-
-/// Strip ANSI CSI escape sequences before scanning CLI output for a version token.
-fn strip_ansi(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch == '\x1b' && chars.peek() == Some(&'[') {
-            chars.next();
-            for c in chars.by_ref() {
-                if ('\x40'..='\x7e').contains(&c) {
-                    break;
-                }
-            }
-            continue;
-        }
-        out.push(ch);
-    }
-    out
-}
-
-/// Extract a bounded semver token matching GOAT v1 `parseGenericCliVersion`
-/// (`packages/provider-core/src/server/snapshotProbe.ts:222-228 @ 916b5ccc1b2`). Never relays arbitrary
-/// diagnostics, ANSI sequences, or secrets as a provider version.
-pub(crate) fn parse_cli_version(text: &str) -> Option<String> {
-    let bounded = match text
-        .char_indices()
-        .take_while(|(i, _)| *i < MAX_VERSION_SCAN_BYTES)
-        .last()
-    {
-        Some((i, c)) => &text[..i + c.len_utf8()],
-        None => return None,
-    };
-    let clean = strip_ansi(bounded);
-    let bytes = clean.as_bytes();
-    let is_before_edge =
-        |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'+' | b'-');
-    let is_after_edge = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'+' | b'-');
-    let is_ident = |b: u8| b.is_ascii_alphanumeric() || b == b'-';
-
-    let mut i = 0;
-    while i < bytes.len() {
-        if i > 0 && is_before_edge(bytes[i - 1]) {
-            i += 1;
-            continue;
-        }
-        let mut cursor = i;
-        if matches!(bytes.get(cursor), Some(b'v' | b'V')) {
-            cursor += 1;
-        }
-        let ver_start = cursor;
-        let mut ok = true;
-        for part in 0..3 {
-            let start = cursor;
-            while cursor < bytes.len() && bytes[cursor].is_ascii_digit() {
-                cursor += 1;
-            }
-            if cursor == start {
-                ok = false;
-                break;
-            }
-            if part < 2 {
-                if bytes.get(cursor) != Some(&b'.') {
-                    ok = false;
-                    break;
-                }
-                cursor += 1;
-            }
-        }
-        if !ok {
-            i += 1;
-            continue;
-        }
-        if bytes.get(cursor) == Some(&b'-') {
-            let mut sub = cursor + 1;
-            let valid = loop {
-                let seg_start = sub;
-                while sub < bytes.len() && is_ident(bytes[sub]) {
-                    sub += 1;
-                }
-                if sub == seg_start {
-                    break false;
-                }
-                if bytes.get(sub) == Some(&b'.') && bytes.get(sub + 1).is_some_and(|&b| is_ident(b))
-                {
-                    sub += 1;
-                } else {
-                    break true;
-                }
-            };
-            if valid {
-                cursor = sub;
-            }
-        }
-        if bytes.get(cursor) == Some(&b'+') {
-            let mut sub = cursor + 1;
-            let valid = loop {
-                let seg_start = sub;
-                while sub < bytes.len() && is_ident(bytes[sub]) {
-                    sub += 1;
-                }
-                if sub == seg_start {
-                    break false;
-                }
-                if bytes.get(sub) == Some(&b'.') && bytes.get(sub + 1).is_some_and(|&b| is_ident(b))
-                {
-                    sub += 1;
-                } else {
-                    break true;
-                }
-            };
-            if valid {
-                cursor = sub;
-            }
-        }
-        let after_blocked = bytes.get(cursor).is_some_and(|&b| is_after_edge(b));
-        let dotted_word = bytes.get(cursor) == Some(&b'.')
-            && bytes
-                .get(cursor + 1)
-                .is_some_and(|&b| b.is_ascii_alphanumeric());
-        if !after_blocked && !dotted_word {
-            let candidate = &clean[ver_start..cursor];
-            if !candidate.is_empty() && candidate.len() <= MAX_VERSION_LEN {
-                return Some(candidate.to_owned());
-            }
-        }
-        i += 1;
-    }
-    None
 }
 
 /// Extract a bounded version token from stdout, falling back to stderr; return `None` if absent.
@@ -212,24 +81,13 @@ async fn run_version_probe(
     child.take_stdin();
     let stdout_pipe = child.take_stdout();
     let read_and_wait = async {
-        let mut stdout_buf = Vec::new();
-        let read_stdout = async {
-            if let Some(mut stdout) = stdout_pipe {
-                let mut chunk = [0u8; 4096];
-                loop {
-                    match stdout.read(&mut chunk).await {
-                        Ok(0) | Err(_) => break,
-                        Ok(n) => {
-                            let remaining = MAX_VERSION_SCAN_BYTES.saturating_sub(stdout_buf.len());
-                            if remaining > 0 {
-                                stdout_buf.extend_from_slice(&chunk[..n.min(remaining)]);
-                            }
-                        }
-                    }
-                }
-            }
-        };
-        let ((), status) = tokio::join!(read_stdout, child.wait());
+        let (stdout_buf, status) = tokio::join!(
+            goat2_engine_api::output_cap::read_bounded_stdout_bytes(
+                stdout_pipe,
+                MAX_VERSION_SCAN_BYTES,
+            ),
+            child.wait()
+        );
         status.map(|status| (status, stdout_buf))
     };
     let (status, stdout) = match tokio::time::timeout(timeout, read_and_wait).await {

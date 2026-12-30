@@ -6,8 +6,83 @@
 //! a line a program reads in cooked mode, and a CLI may print a pasted code itself, so drivers
 //! mask the values the person typed.
 
-/// Removes ANSI CSI and OSC sequences (an OSC 8 hyperlink keeps only its visible text) and other
-/// two-character escapes.
+/// How much CLI output [parse_cli_version] scans.
+pub const MAX_VERSION_SCAN_BYTES: usize = 64 * 1024;
+const MAX_VERSION_LEN: usize = 64;
+
+/// Skips the escape sequence after a consumed `\x1b`, leaving `\n` and a following `\x1b` so an
+/// unterminated one never swallows the next line or sequence.
+fn skip_escape<I>(chars: &mut std::iter::Peekable<I>, next_char: impl Fn(&I::Item) -> char)
+where
+    I: Iterator,
+{
+    match chars.peek().map(&next_char) {
+        Some('[') => {
+            chars.next();
+            while let Some(ch) = chars.peek().map(&next_char) {
+                if ch == '\n' {
+                    break;
+                }
+                chars.next();
+                if ('@'..='~').contains(&ch) {
+                    break;
+                }
+            }
+        }
+        Some(']') => {
+            chars.next();
+            while let Some(ch) = chars.peek().map(&next_char) {
+                if ch == '\n' {
+                    break;
+                }
+                chars.next();
+                if ch == '\x07' {
+                    break;
+                }
+                if ch == '\x1b' && chars.peek().map(&next_char) == Some('\\') {
+                    chars.next();
+                    break;
+                }
+            }
+        }
+        Some('P' | 'X' | '^' | '_') => {
+            chars.next();
+            while let Some(ch) = chars.peek().map(&next_char) {
+                if ch == '\n' {
+                    break;
+                }
+                chars.next();
+                if ch == '\x1b' && chars.peek().map(&next_char) == Some('\\') {
+                    chars.next();
+                    break;
+                }
+            }
+        }
+        Some(ch) if (' '..='/').contains(&ch) => {
+            while chars
+                .peek()
+                .map(&next_char)
+                .is_some_and(|b| (' '..='/').contains(&b))
+            {
+                chars.next();
+            }
+            if chars
+                .peek()
+                .map(&next_char)
+                .is_some_and(|b| ('0'..='~').contains(&b))
+            {
+                chars.next();
+            }
+        }
+        Some('\n' | '\x1b') | None => {}
+        Some(_) => {
+            chars.next();
+        }
+    }
+}
+
+/// Removes ANSI escapes: CSI, OSC (an OSC 8 hyperlink keeps only its visible text), DCS/SOS/PM/APC,
+/// charset designations (`ESC ( B`) and other two-character escapes.
 pub fn strip_ansi(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut chars = input.chars().peekable();
@@ -16,34 +91,104 @@ pub fn strip_ansi(input: &str) -> String {
             out.push(c);
             continue;
         }
-        match chars.peek().copied() {
-            Some('[') => {
-                chars.next();
-                for ch in chars.by_ref() {
-                    if ('@'..='~').contains(&ch) {
-                        break;
-                    }
-                }
-            }
-            Some(']') => {
-                chars.next();
-                while let Some(ch) = chars.next() {
-                    if ch == '\x07' {
-                        break;
-                    }
-                    if ch == '\x1b' && chars.peek() == Some(&'\\') {
-                        chars.next();
-                        break;
-                    }
-                }
-            }
-            Some(_) => {
-                chars.next();
-            }
-            None => {}
-        }
+        skip_escape(&mut chars, |&ch| ch);
     }
     out
+}
+
+/// The first semver token of CLI output (v1 `parseGenericCliVersion`, snapshotProbe.ts:222-228), such
+/// as `2.1.332` in `2.1.332 (Claude Code)`. Diagnostics and secrets are never relayed as a version.
+pub fn parse_cli_version(text: &str) -> Option<String> {
+    if text.is_empty() {
+        return None;
+    }
+    let bounded = if text.len() > MAX_VERSION_SCAN_BYTES {
+        &text[..text.floor_char_boundary(MAX_VERSION_SCAN_BYTES)]
+    } else {
+        text
+    };
+    let clean = strip_ansi(bounded);
+    let bytes = clean.as_bytes();
+    let is_before_edge =
+        |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'+' | b'-');
+    let is_after_edge = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'+' | b'-');
+
+    let mut i = 0;
+    while i < bytes.len() {
+        if i > 0 && is_before_edge(bytes[i - 1]) {
+            i += 1;
+            continue;
+        }
+        let mut cursor = i;
+        if matches!(bytes.get(cursor), Some(b'v' | b'V')) {
+            cursor += 1;
+        }
+        let ver_start = cursor;
+        let mut ok = true;
+        for part in 0..3 {
+            let start = cursor;
+            while cursor < bytes.len() && bytes[cursor].is_ascii_digit() {
+                cursor += 1;
+            }
+            if cursor == start {
+                ok = false;
+                break;
+            }
+            if part < 2 {
+                if bytes.get(cursor) != Some(&b'.') {
+                    ok = false;
+                    break;
+                }
+                cursor += 1;
+            }
+        }
+        if !ok {
+            i += 1;
+            continue;
+        }
+        if bytes.get(cursor) == Some(&b'-')
+            && let Some(end) = scan_dotted_ident(bytes, cursor + 1)
+        {
+            cursor = end;
+        }
+        if bytes.get(cursor) == Some(&b'+')
+            && let Some(end) = scan_dotted_ident(bytes, cursor + 1)
+        {
+            cursor = end;
+        }
+        let after_blocked = bytes.get(cursor).is_some_and(|&b| is_after_edge(b));
+        let dotted_word = bytes.get(cursor) == Some(&b'.')
+            && bytes
+                .get(cursor + 1)
+                .is_some_and(|&b| b.is_ascii_alphanumeric());
+        if !after_blocked && !dotted_word {
+            let candidate = &clean[ver_start..cursor];
+            if !candidate.is_empty() && candidate.len() <= MAX_VERSION_LEN {
+                return Some(candidate.to_owned());
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+fn scan_dotted_ident(bytes: &[u8], start: usize) -> Option<usize> {
+    let is_ident = |b: u8| b.is_ascii_alphanumeric() || b == b'-';
+    let mut sub = start;
+    loop {
+        let seg_start = sub;
+        while sub < bytes.len() && is_ident(bytes[sub]) {
+            sub += 1;
+        }
+        if sub == seg_start {
+            return None;
+        }
+        if bytes.get(sub) == Some(&b'.') && bytes.get(sub + 1).is_some_and(|&b| is_ident(b)) {
+            sub += 1;
+        } else {
+            return Some(sub);
+        }
+    }
 }
 
 /// What the person typed into a sign-in terminal, whole lines or one key at a time, each value with
@@ -191,39 +336,14 @@ impl TypedInput {
     }
 }
 
-/// The printable characters of terminal output with their byte indexes: escape sequences (CSI, OSC
-/// and two-character escapes) and control characters (line breaks included) left out.
+/// The printable characters of terminal output with their byte indexes: escape sequences
+/// (matching [strip_ansi]) and control characters (line breaks included) left out.
 fn printable(text: &str) -> Vec<(usize, char)> {
     let mut out = Vec::new();
     let mut chars = text.char_indices().peekable();
     while let Some((i, c)) = chars.next() {
         if c == '\x1b' {
-            match chars.peek().map(|(_, n)| *n) {
-                Some('[') => {
-                    chars.next();
-                    for (_, ch) in chars.by_ref() {
-                        if ('@'..='~').contains(&ch) {
-                            break;
-                        }
-                    }
-                }
-                Some(']') => {
-                    chars.next();
-                    while let Some((_, ch)) = chars.next() {
-                        if ch == '\x07' {
-                            break;
-                        }
-                        if ch == '\x1b' && chars.peek().map(|(_, n)| *n) == Some('\\') {
-                            chars.next();
-                            break;
-                        }
-                    }
-                }
-                Some(_) => {
-                    chars.next();
-                }
-                None => {}
-            }
+            skip_escape(&mut chars, |&(_, ch)| ch);
             continue;
         }
         if !c.is_control() {
@@ -336,5 +456,59 @@ mod tests {
         assert_eq!(typed.mask("abc", 3), "***");
         typed.push("\r", 3);
         assert!(!typed.is_empty());
+    }
+
+    #[test]
+    fn parse_cli_version_strips_csi_and_osc_escapes_and_enforces_bounds() {
+        let overlong = format!("0.73.1-{}", "a".repeat(70));
+        let beyond = "한".repeat(MAX_VERSION_SCAN_BYTES / 3 + 1) + " 1.2.3";
+        for (text, version) in [
+            ("2.1.332 (Claude Code)", "2.1.332"),
+            ("pi v0.73.1-beta.2+build.1\n", "0.73.1-beta.2+build.1"),
+            (
+                "12:00:00Z WARN token=sk-secret\n\x1b[32m0.73.1\x1b[0m\n",
+                "0.73.1",
+            ),
+            ("\x1b]0;claude 9.9.9\x072.1.332 (Claude Code)", "2.1.332"),
+            (
+                "\x1b]8;;a.test/v9.9.9\x1b\\2.1.332\x1b]8;;\x1b\\",
+                "2.1.332",
+            ),
+            ("\x1b[32m2.1.332\x1b(B\x1b[m", "2.1.332"),
+            ("\x1b]0;bogus 9.9.9\n2.1.332\n", "2.1.332"),
+            ("\x1bP+q544e\x1b\\2.1.332", "2.1.332"),
+            ("foo\x1b\n2.1.332", "2.1.332"),
+            ("\x1b\x1b[32m2.1.332", "2.1.332"),
+        ] {
+            assert_eq!(
+                parse_cli_version(text).as_deref(),
+                Some(version),
+                "{text:?}"
+            );
+        }
+        for text in [
+            "Error: Bearer sk-secret-12345\n",
+            "1.2.3.4",
+            "node_1.2.3",
+            "",
+            &overlong,
+            &beyond,
+        ] {
+            assert_eq!(parse_cli_version(text), None, "{text:.80?}");
+        }
+    }
+
+    #[test]
+    fn typed_mask_and_strip_ansi_share_escape_rules() {
+        let mut typed = TypedInput::default();
+        typed.push("hunter42\r", 0);
+        for output in [
+            "hun\x1b(Bter42 ok",
+            "\x1b]0;title\nhunter42 ok",
+            "\x1b[12\nhunter42 ok",
+        ] {
+            let shown = strip_ansi(&typed.mask(output, units(output)));
+            assert_eq!(shown.trim_start(), "******** ok", "{output:?}");
+        }
     }
 }

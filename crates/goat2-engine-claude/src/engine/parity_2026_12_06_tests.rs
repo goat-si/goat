@@ -1,5 +1,46 @@
 use super::*;
 
+fn on_task(inner: &Inner, subtype: &str, id: &str, kind: &str, extra: Value) {
+    let mut frame = json!({"type": "system", "subtype": subtype, "task_id": id, "task_type": kind});
+    frame
+        .as_object_mut()
+        .unwrap()
+        .extend(extra.as_object().unwrap().clone());
+    inner.on_system(&mut inner.state.lock().unwrap(), &frame);
+}
+
+fn answer(outcome: RequestOutcome, answers: Option<Map<String, Value>>) -> RequestAnswer {
+    RequestAnswer {
+        outcome,
+        text: None,
+        answers,
+    }
+}
+
+#[cfg(unix)]
+fn spec_in(dir: &std::path::Path) -> SessionSpec {
+    let instance = ProviderInstanceId::from("claudeAgent");
+    SessionSpec::new(
+        ThreadId::from("thr-claude-ctrl"),
+        goat2_contracts::EngineConfig {
+            additional_workspace_roots: None,
+            interaction_mode: None,
+            provider_instance_id: instance.clone(),
+            model_selection: goat2_contracts::ModelSelection {
+                instance_id: instance,
+                model: "claude-sonnet-4-5".into(),
+                options: None,
+            },
+            runtime_mode: goat2_contracts::RuntimeMode::ApprovalRequired,
+            cwd: dir.display().to_string(),
+        },
+        goat2_engine_api::McpEndpoint {
+            url: "http://127.0.0.1:4242/mcp".into(),
+            bearer_token: "goat-ctrl-tok-987654".into(),
+        },
+    )
+}
+
 /// `#49438` parity + `track_background_commands` bugfix:
 /// - active background commands/subagents pin idle cleanup even past 4 hours because closing
 ///   Claude's process would kill process-bound background work;
@@ -18,19 +59,8 @@ fn four_hour_idle_cleanup_protects_live_background_work_and_clears_on_terminal_t
     assert!(!session.should_defer_idle_cleanup(Duration::from_secs(60), MAX_IDLE_PIN));
 
     // Background command starts -> pins idle cleanup even beyond 4 hours.
-    {
-        let mut state = inner.state.lock().unwrap();
-        inner.on_system(
-            &mut state,
-            &json!({
-                "type": "system",
-                "subtype": "task_started",
-                "task_id": "cmd-bg-1",
-                "task_type": "local_bash",
-                "is_backgrounded": true
-            }),
-        );
-    }
+    let extra = json!({"is_backgrounded": true});
+    on_task(&inner, "task_started", "cmd-bg-1", "local_bash", extra);
     assert!(session.has_pending_background_work());
     assert!(
         session.should_defer_idle_cleanup(Duration::from_secs(5 * 60 * 60), MAX_IDLE_PIN),
@@ -38,19 +68,8 @@ fn four_hour_idle_cleanup_protects_live_background_work_and_clears_on_terminal_t
     );
 
     // Terminal `task_updated` clears the background command (bugfix: previously leaked in set).
-    {
-        let mut state = inner.state.lock().unwrap();
-        inner.on_system(
-            &mut state,
-            &json!({
-                "type": "system",
-                "subtype": "task_updated",
-                "task_id": "cmd-bg-1",
-                "task_type": "local_bash",
-                "patch": { "status": "completed" }
-            }),
-        );
-    }
+    let extra = json!({"patch": {"status": "completed"}});
+    on_task(&inner, "task_updated", "cmd-bg-1", "local_bash", extra);
     assert!(
         !session.has_pending_background_work(),
         "terminal task_updated must clear background_commands"
@@ -58,30 +77,11 @@ fn four_hour_idle_cleanup_protects_live_background_work_and_clears_on_terminal_t
     assert!(!session.should_defer_idle_cleanup(Duration::from_secs(5 * 60 * 60), MAX_IDLE_PIN));
 
     // Foreground command later backgrounded via `task_updated { is_backgrounded: true }`.
-    {
-        let mut state = inner.state.lock().unwrap();
-        inner.on_system(
-            &mut state,
-            &json!({
-                "type": "system",
-                "subtype": "task_started",
-                "task_id": "cmd-bg-2",
-                "task_type": "local_bash",
-                "is_backgrounded": false
-            }),
-        );
-        assert!(!state.background_commands.contains("cmd-bg-2"));
-        inner.on_system(
-            &mut state,
-            &json!({
-                "type": "system",
-                "subtype": "task_updated",
-                "task_id": "cmd-bg-2",
-                "task_type": "local_bash",
-                "patch": { "is_backgrounded": true }
-            }),
-        );
-    }
+    let extra = json!({"is_backgrounded": false});
+    on_task(&inner, "task_started", "cmd-bg-2", "local_bash", extra);
+    assert!(!session.has_pending_background_work());
+    let patch = json!({"patch": {"is_backgrounded": true}});
+    on_task(&inner, "task_updated", "cmd-bg-2", "local_bash", patch);
     assert!(session.has_pending_background_work());
 }
 
@@ -133,28 +133,8 @@ for line in sys.stdin:
     options.launch.binary = fake_cli;
     let factory = ClaudeEngineFactory::new(options);
 
-    let spec = SessionSpec::new(
-        ThreadId::from("thr-claude-ctrl"),
-        goat2_contracts::EngineConfig {
-            additional_workspace_roots: None,
-            interaction_mode: None,
-            provider_instance_id: goat2_contracts::ProviderInstanceId::from("claudeAgent"),
-            model_selection: goat2_contracts::ModelSelection {
-                instance_id: goat2_contracts::ProviderInstanceId::from("claudeAgent"),
-                model: "claude-sonnet-4-5".into(),
-                options: None,
-            },
-            runtime_mode: goat2_contracts::RuntimeMode::ApprovalRequired,
-            cwd: dir.to_string_lossy().into_owned(),
-        },
-        goat2_engine_api::McpEndpoint {
-            url: "http://127.0.0.1:4242/mcp".into(),
-            bearer_token: "goat-ctrl-tok-987654".into(),
-        },
-    );
-
     let (session, _events, _ref) = factory
-        .start_claude_session(spec)
+        .start_claude_session(spec_in(&dir))
         .await
         .expect("start claude session");
 
@@ -271,19 +251,14 @@ fn redact_control_response_scrubs_secret_containers_and_keys_while_preserving_to
     );
     assert_eq!(obj.get("header [REDACTED]"), Some(&json!("v2")));
     let serialized = scrubbed.to_string();
-    assert!(
-        !serialized.contains("plain-secret-inside-object"),
-        "{serialized}"
-    );
-    assert!(
-        !serialized.contains("plain-secret-inside-array"),
-        "{serialized}"
-    );
-    assert!(!serialized.contains("goat-tok-secret-999"), "{serialized}");
-    assert!(
-        !serialized.contains("sk-proj-ABCDEFGHIJKLMNOP1234"),
-        "{serialized}"
-    );
+    for secret in [
+        "plain-secret-inside-object",
+        "plain-secret-inside-array",
+        "goat-tok-secret-999",
+        "sk-proj-ABCDEFGHIJKLMNOP1234",
+    ] {
+        assert!(!serialized.contains(secret), "{serialized}");
+    }
 }
 
 #[tokio::test]
@@ -334,14 +309,7 @@ async fn claude_mcp_elicitation_bridges_interactively_and_tells_decline_from_can
         "elicitation must wait for user instead of auto-declining"
     );
     session
-        .answer_request(
-            "elicit-url-1",
-            RequestAnswer {
-                outcome: RequestOutcome::Decline,
-                text: None,
-                answers: None,
-            },
-        )
+        .answer_request("elicit-url-1", answer(RequestOutcome::Decline, None))
         .await
         .unwrap();
     assert_eq!(
@@ -382,11 +350,7 @@ async fn claude_mcp_elicitation_bridges_interactively_and_tells_decline_from_can
     session
         .answer_request(
             "elicit-form-2",
-            RequestAnswer {
-                outcome: RequestOutcome::Answered,
-                text: None,
-                answers: Some(answers),
-            },
+            answer(RequestOutcome::Answered, Some(answers)),
         )
         .await
         .unwrap();
@@ -414,14 +378,7 @@ async fn claude_mcp_elicitation_bridges_interactively_and_tells_decline_from_can
             let key = format!("elicit-{answered}");
             session.inner.on_control_request(&key, &request);
             session
-                .answer_request(
-                    &key,
-                    RequestAnswer {
-                        outcome,
-                        text: None,
-                        answers: None,
-                    },
-                )
+                .answer_request(&key, answer(outcome, None))
                 .await
                 .unwrap();
             assert_eq!(
@@ -439,8 +396,6 @@ async fn claude_mcp_elicitation_bridges_interactively_and_tells_decline_from_can
 #[cfg(unix)]
 #[tokio::test]
 async fn claude_session_survives_non_utf8_stdout_line() {
-    use std::os::unix::fs::PermissionsExt;
-
     let dir = std::env::temp_dir().join(format!(
         "goat2-claude-nonutf8-{}-{}",
         std::process::id(),
@@ -461,40 +416,18 @@ for line in sys.stdin:
         if sub == "initialize":
             # Emit a raw non-UTF-8 byte line before the valid initialize control_response.
             sys.stdout.buffer.write(b"noise \xff\xfe bytes\n")
-            resp = {"type": "control_response", "response": {"subtype": "success", "request_id": rid, "response": {}}}
-        else:
-            resp = {"type": "control_response", "response": {"subtype": "success", "request_id": rid, "response": {}}}
+        resp = {"type": "control_response", "response": {"subtype": "success", "request_id": rid, "response": {}}}
         sys.stdout.buffer.write((json.dumps(resp) + "\n").encode("utf-8"))
         sys.stdout.buffer.flush()
 "#;
-    std::fs::write(&fake_cli, script).unwrap();
-    std::fs::set_permissions(&fake_cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::test_script::write_script(&fake_cli, script);
 
     let mut opts = ClaudeEngineOptions::default();
     opts.launch.binary = fake_cli;
     opts.boot_timeout = Duration::from_secs(5);
     opts.mcp_registration_timeout = Duration::from_secs(5);
     let factory = ClaudeEngineFactory::new(opts);
-    let spec = SessionSpec::new(
-        ThreadId::from("thread-nonutf8"),
-        goat2_contracts::EngineConfig {
-            additional_workspace_roots: None,
-            interaction_mode: None,
-            provider_instance_id: ProviderInstanceId::from("claudeAgent"),
-            model_selection: goat2_contracts::ModelSelection {
-                instance_id: ProviderInstanceId::from("claudeAgent"),
-                model: "claude-sonnet-5-5".into(),
-                options: None,
-            },
-            runtime_mode: goat2_contracts::RuntimeMode::FullAccess,
-            cwd: dir.display().to_string(),
-        },
-        goat2_engine_api::McpEndpoint {
-            url: "http://127.0.0.1:4555/mcp".into(),
-            bearer_token: "test-token".into(),
-        },
-    );
-    let started = factory.start(spec).await;
+    let started = factory.start(spec_in(&dir)).await;
     let err = match started {
         Ok(handle) => {
             handle.session.shutdown().await;
@@ -506,41 +439,6 @@ for line in sys.stdin:
     assert!(
         err.is_none(),
         "Claude session must survive a non-UTF-8 byte line on stdout: {err:?}"
-    );
-}
-
-#[tokio::test]
-async fn bounded_stdout_reader_drops_oversized_lines_and_handles_invalid_utf8() {
-    let mut payload = Vec::new();
-    // 1. Oversized line (> 64 bytes) spanning multiple chunks, terminated by \n.
-    payload.extend_from_slice(&[b'x'; 200]);
-    payload.push(b'\n');
-    // 2. Valid JSON line after oversized line (with CRLF).
-    payload.extend_from_slice(b"{\"type\":\"system\",\"ok\":1}\r\n");
-    // 3. Valid-length line containing invalid UTF-8 bytes.
-    payload.extend_from_slice(b"{\"raw\":\"hi\xff\xfethere\"}\n");
-    // 4. Trailing valid line without final newline.
-    payload.extend_from_slice(b"{\"type\":\"result\",\"ok\":2}");
-
-    let mut lines = Vec::new();
-    let mut oversized = Vec::new();
-    read_bounded_lines(
-        std::io::Cursor::new(payload),
-        64,
-        |line| lines.push(line.to_owned()),
-        |dropped| oversized.push(dropped),
-    )
-    .await
-    .unwrap();
-
-    assert_eq!(oversized, vec![200]);
-    assert_eq!(
-        lines,
-        vec![
-            "{\"type\":\"system\",\"ok\":1}",
-            "{\"raw\":\"hi\u{FFFD}\u{FFFD}there\"}",
-            "{\"type\":\"result\",\"ok\":2}",
-        ]
     );
 }
 
@@ -706,18 +604,7 @@ fn scheduled_cron_tasks_hold_background_work_and_block_generation_bump() {
     let session = ClaudeSession {
         inner: Arc::clone(&inner),
     };
-    {
-        let mut state = inner.state.lock().unwrap();
-        inner.on_system(
-            &mut state,
-            &json!({
-                "type": "system",
-                "subtype": "task_started",
-                "task_id": "cron-job-1",
-                "task_type": "cron"
-            }),
-        );
-    }
+    on_task(&inner, "task_started", "cron-job-1", "cron", json!({}));
     assert!(
         session.has_pending_background_work(),
         "active cron task must count as pending background work"
@@ -726,19 +613,8 @@ fn scheduled_cron_tasks_hold_background_work_and_block_generation_bump() {
         inner.bump_generation_unless_background().is_none(),
         "active cron task must prevent generation bump"
     );
-    {
-        let mut state = inner.state.lock().unwrap();
-        inner.on_system(
-            &mut state,
-            &json!({
-                "type": "system",
-                "subtype": "task_updated",
-                "task_id": "cron-job-1",
-                "task_type": "cron",
-                "patch": { "status": "completed" }
-            }),
-        );
-    }
+    let extra = json!({"patch": {"status": "completed"}});
+    on_task(&inner, "task_updated", "cron-job-1", "cron", extra);
     assert!(!session.has_pending_background_work());
     assert!(inner.bump_generation_unless_background().is_some());
 }

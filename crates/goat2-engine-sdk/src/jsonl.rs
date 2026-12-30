@@ -26,15 +26,11 @@ use std::time::Duration;
 
 use goat2_engine_api::{SEND_REFUSED_MEMORY_WITHDRAWN, SendGate, SendPermit, SendRefused};
 use serde_json::Value;
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio::process::{ChildStdin, ChildStdout};
 use tokio::sync::{mpsc, oneshot, watch};
 
-/// v1 caps a Pi record at two image budgets plus 8 MiB. A helper item may carry a tool's whole
-/// output up to the store's read bound ([goat2_contracts::limits::TOOL_OUTPUT_READ_MAX_BYTES], as
-/// JSON; engine-helper items.ts), so a record gets 16 MiB more for the rest of that item line.
-pub const MAX_RECORD_BYTES: usize =
-    goat2_contracts::limits::TOOL_OUTPUT_READ_MAX_BYTES + 16 * 1024 * 1024;
+pub use goat2_engine_api::output_cap::MAX_RECORD_BYTES;
 
 /// [CallError::NotSent] reason of a cancellable call ([Connection::call_gated_until],
 /// [Connection::call_bounded_until]) whose cancel won before its write began: nothing was written.
@@ -305,38 +301,23 @@ impl Connection {
         dialect: &impl Dialect,
         tx: &mpsc::UnboundedSender<Inbound>,
     ) -> String {
-        let mut reader = BufReader::with_capacity(64 * 1024, stdout);
-        let mut line: Vec<u8> = Vec::new();
-        let mut dropping = false;
-        loop {
-            let available = match reader.fill_buf().await {
-                Ok([]) => return "engine closed its output".to_string(),
-                Ok(bytes) => bytes,
-                Err(error) => return format!("reading engine output failed: {error}"),
-            };
-            let (chunk, newline) = match available.iter().position(|byte| *byte == b'\n') {
-                Some(at) => (&available[..at], true),
-                None => (available, false),
-            };
-            if !dropping {
-                if line.len() + chunk.len() > MAX_RECORD_BYTES {
-                    line.clear();
-                    dropping = true;
-                } else {
-                    line.extend_from_slice(chunk);
-                }
-            }
-            let consumed = chunk.len() + usize::from(newline);
-            reader.consume(consumed);
-            if !newline {
-                continue;
-            }
-            if !dropping {
-                if line.last() == Some(&b'\r') {
-                    line.pop();
-                }
-                if !line.iter().all(u8::is_ascii_whitespace) {
-                    match serde_json::from_slice::<Value>(&line) {
+        self.read_loop_with_max_line_bytes(stdout, MAX_RECORD_BYTES, dialect, tx)
+            .await
+    }
+
+    async fn read_loop_with_max_line_bytes<R: AsyncRead + Unpin>(
+        &self,
+        stdout: R,
+        max_line_bytes: usize,
+        dialect: &impl Dialect,
+        tx: &mpsc::UnboundedSender<Inbound>,
+    ) -> String {
+        let result = goat2_engine_api::output_cap::read_bounded_lines(
+            stdout,
+            max_line_bytes,
+            |line| {
+                if !line.as_bytes().iter().all(u8::is_ascii_whitespace) {
+                    match serde_json::from_str::<Value>(line) {
                         Ok(Value::Object(map)) => {
                             let record = Value::Object(map);
                             let delivered =
@@ -351,11 +332,15 @@ impl Connection {
                         Err(_) => dialect.malformed("record is not JSON"),
                     }
                 }
-            } else {
+            },
+            |_dropped_bytes| {
                 dialect.malformed("record exceeds size limit");
-            }
-            line.clear();
-            dropping = false;
+            },
+        )
+        .await;
+        match result {
+            Ok(()) => "engine closed its output".to_string(),
+            Err(error) => format!("reading engine output failed: {error}"),
         }
     }
 

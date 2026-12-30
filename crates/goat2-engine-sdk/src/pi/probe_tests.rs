@@ -14,23 +14,6 @@ fn version_from_streams_prefers_stdout_falls_back_to_stderr_and_drops_blank() {
         version_from_streams(b"  \t\n", b"pi v0.73.1-beta.2+build.1\n").as_deref(),
         Some("0.73.1-beta.2+build.1")
     );
-    // Diagnostics, ANSI colors, timestamps, and secrets on stderr must never be relayed raw.
-    assert_eq!(
-        version_from_streams(
-            b"",
-            b"2026-12-04T12:00:00Z WARN token=sk-secret-123\n\x1b[32m0.73.1\x1b[0m\n"
-        )
-        .as_deref(),
-        Some("0.73.1")
-    );
-    assert_eq!(
-        version_from_streams(b"", b"Error: Bearer sk-secret-12345\n"),
-        None
-    );
-    assert_eq!(version_from_streams(b"", b"1.2.3.4"), None);
-    assert_eq!(version_from_streams(b"", b"node_1.2.3"), None);
-    let overlong = format!("0.73.1-{}", "a".repeat(70));
-    assert_eq!(version_from_streams(b"", overlong.as_bytes()), None);
     assert_eq!(version_from_streams(b"", b""), None);
     assert_eq!(version_from_streams(b" \n\t ", b"  "), None);
 }

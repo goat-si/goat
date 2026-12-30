@@ -29,9 +29,7 @@ impl SendGate for Closed {
 
 #[tokio::test]
 async fn bounded_calls_pass_a_gated_record_waiting_for_its_permit() {
-    let (stdin, child_in) = tokio::io::duplex(1 << 16);
-    let (mut child_out, stdout) = tokio::io::duplex(1 << 16);
-    let (connection, _inbound) = Connection::start_io(stdin, stdout, Answers);
+    let (connection, child_in, mut child_out) = connection(1 << 16);
     let gated = tokio::spawn({
         let connection = Arc::clone(&connection);
         async move {
@@ -56,11 +54,8 @@ async fn bounded_calls_pass_a_gated_record_waiting_for_its_permit() {
     let mut lines = tokio::io::BufReader::new(child_in).lines();
     let first = lines.next_line().await.unwrap().unwrap();
     assert_eq!(first, r#"{"id":"b"}"#);
-    child_out
-        .write_all(br#"{"id":"b","result":1}"#)
-        .await
-        .unwrap();
-    child_out.write_all(b"\n").await.unwrap();
+    let answer = b"{\"id\":\"b\",\"result\":1}\n";
+    child_out.write_all(answer).await.unwrap();
     assert_eq!(bounded.await.unwrap(), Ok(json!(1)));
     gated.abort();
 }
@@ -68,9 +63,7 @@ async fn bounded_calls_pass_a_gated_record_waiting_for_its_permit() {
 #[tokio::test]
 async fn a_bounded_call_abandoned_before_its_write_is_never_written() {
     // A child that reads nothing: the first record fills the pipe and holds the writer.
-    let (stdin, mut child_in) = tokio::io::duplex(64);
-    let (_child_out, stdout) = tokio::io::duplex(1024);
-    let (connection, _inbound) = Connection::start_io(stdin, stdout, Answers);
+    let (connection, mut child_in, _child_out) = connection(64);
     let big = json!({"id":"first","pad":"x".repeat(256)});
     let small = json!({"id":"second"});
     // join! polls in order: "first" is queued (synchronously, on its first poll) before "second".
@@ -97,9 +90,7 @@ async fn a_bounded_call_abandoned_before_its_write_is_never_written() {
 
 #[tokio::test]
 async fn an_aborted_bounded_call_never_written_leaves_no_pending_entry() {
-    let (stdin, _child_in) = tokio::io::duplex(64);
-    let (_child_out, stdout) = tokio::io::duplex(1024);
-    let (connection, _inbound) = Connection::start_io(stdin, stdout, Answers);
+    let (connection, _child_in, _child_out) = connection(64);
     let big = json!({"id":"first","pad":"x".repeat(256)});
     let small = json!({"id":"second"});
     {
@@ -133,25 +124,8 @@ async fn a_late_answer_to_a_timed_out_bounded_call_is_taken_quietly() {
         lines.next_line().await.unwrap().unwrap(),
         r#"{"id":"late"}"#
     );
-    child_out
-        .write_all(br#"{"id":"late","result":1}"#)
-        .await
-        .unwrap();
-    child_out
-        .write_all(
-            b"
-",
-        )
-        .await
-        .unwrap();
-    child_out.write_all(br#"{"note":"after"}"#).await.unwrap();
-    child_out
-        .write_all(
-            b"
-",
-        )
-        .await
-        .unwrap();
+    let output = b"{\"id\":\"late\",\"result\":1}\n{\"note\":\"after\"}\n";
+    child_out.write_all(output).await.unwrap();
     // The late answer completed nothing visible; the next record is the first one handed on.
     match tokio::time::timeout(Duration::from_secs(5), inbound.recv())
         .await
@@ -164,15 +138,6 @@ async fn a_late_answer_to_a_timed_out_bounded_call_is_taken_quietly() {
 
 #[tokio::test]
 async fn malformed_hook_reports_only_dropped_nonempty_records() {
-    struct Reporting(mpsc::UnboundedSender<&'static str>);
-    impl Dialect for Reporting {
-        fn response(&self, _: &Value) -> Option<(String, Result<Value, RemoteError>)> {
-            None
-        }
-        fn malformed(&self, reason: &'static str) {
-            let _ = self.0.send(reason);
-        }
-    }
     let (stdin, _child_in) = tokio::io::duplex(64);
     let (mut child_out, stdout) = tokio::io::duplex(1024);
     let (tx, mut errors) = mpsc::unbounded_channel();
@@ -224,6 +189,15 @@ async fn bounded<T>(what: &str, future: impl Future<Output = T>) -> T {
     tokio::time::timeout(Duration::from_secs(10), future)
         .await
         .unwrap_or_else(|_| panic!("timed out: {what}"))
+}
+
+async fn whole_record(first: &[u8], rest: DuplexStream) -> Value {
+    let mut whole = first.to_vec();
+    let mut rest = tokio::io::BufReader::new(rest);
+    bounded("the rest", rest.read_until(b'\n', &mut whole))
+        .await
+        .unwrap();
+    serde_json::from_slice(&whole).unwrap()
 }
 
 /// A gated call whose deadline passes while it waits for its permit is never written, also
@@ -298,21 +272,7 @@ async fn a_memory_pause_waits_for_a_slow_gated_write() {
         "the pause waits for the write under way"
     );
     // The child reads the rest: the write and its flush end, the permit goes, the pause runs.
-    let mut rest = Vec::new();
-    let mut reader = tokio::io::BufReader::new(child_in);
-    bounded(
-        "the rest of the record",
-        reader.read_until(b'\n', &mut rest),
-    )
-    .await
-    .unwrap();
-    let mut whole = first[..read].to_vec();
-    whole.extend_from_slice(&rest);
-    assert_eq!(
-        serde_json::from_slice::<Value>(&whole).unwrap(),
-        record,
-        "the whole record was written"
-    );
+    assert_eq!(whole_record(&first[..read], child_in).await, record);
     bounded("the pause after the write", pause).await.unwrap();
     child_out
         .write_all(b"{\"id\":\"g\",\"result\":true}\n")
@@ -350,17 +310,7 @@ async fn a_permit_sent_with_a_record_is_held_across_its_whole_write() {
         fence.try_write().is_err(),
         "the permit stays with the write under way"
     );
-    let mut rest = Vec::new();
-    let mut reader = tokio::io::BufReader::new(child_in);
-    bounded(
-        "the rest of the record",
-        reader.read_until(b'\n', &mut rest),
-    )
-    .await
-    .unwrap();
-    let mut whole = first[..read].to_vec();
-    whole.extend_from_slice(&rest);
-    assert_eq!(serde_json::from_slice::<Value>(&whole).unwrap(), record);
+    assert_eq!(whole_record(&first[..read], child_in).await, record);
     bounded("the permit to go after the write", async {
         drop(fence.write().await);
     })
@@ -462,4 +412,31 @@ async fn size_retry_stalled_writer_closes_input_and_releases_permit() {
     let mut partial = Vec::new();
     child_in.read_to_end(&mut partial).await.unwrap();
     assert_eq!(partial.len(), 8);
+}
+
+struct Reporting(mpsc::UnboundedSender<&'static str>);
+
+impl Dialect for Reporting {
+    fn response(&self, _: &Value) -> Option<(String, Result<Value, RemoteError>)> {
+        None
+    }
+    fn malformed(&self, reason: &'static str) {
+        let _ = self.0.send(reason);
+    }
+}
+
+#[tokio::test]
+async fn unterminated_trailing_eof_record_is_delivered_before_close() {
+    let (connection, _child_in, _child_out) = connection(64);
+    let (malformed, mut reasons) = mpsc::unbounded_channel();
+    let (tx, mut records) = mpsc::unbounded_channel();
+    let output = "x".repeat(65) + "\n{\"ok\":1}\n{\"last\":2}";
+    let closed = connection
+        .read_loop_with_max_line_bytes(output.as_bytes(), 64, &Reporting(malformed), &tx)
+        .await;
+    assert_eq!(closed, "engine closed its output");
+    assert_eq!(reasons.try_recv(), Ok("record exceeds size limit"));
+    for want in [json!({"ok": 1}), json!({"last": 2})] {
+        assert!(matches!(records.try_recv(), Ok(Inbound::Record(got)) if got == want));
+    }
 }

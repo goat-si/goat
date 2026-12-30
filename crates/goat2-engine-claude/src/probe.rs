@@ -19,7 +19,9 @@ use goat2_engine_api::ProbeUsageUpdate;
 use serde_json::Value;
 #[cfg(test)]
 use serde_json::json;
-use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt};
+use tokio::io::AsyncBufRead;
+#[cfg(all(test, unix))]
+use tokio::io::AsyncReadExt;
 
 use crate::launch::LaunchOptions;
 use crate::models::{merge_reported_models, parse_reported_models};

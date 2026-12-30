@@ -13,7 +13,7 @@ use goat2_engine_api::SendGate;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::protocol::server::{
@@ -110,81 +110,7 @@ pub fn deadline_for(method: &str) -> Option<Duration> {
     }
 }
 
-/// Maximum single stdout JSON-RPC line accepted from Codex (matching `goat2-engine-sdk`'s
-/// `MAX_RECORD_BYTES`: tool output read bound plus 16 MiB envelope). Oversized lines are discarded
-/// without OOM so the live connection stays up.
-pub const MAX_RECORD_BYTES: usize =
-    goat2_contracts::limits::TOOL_OUTPUT_READ_MAX_BYTES + 16 * 1024 * 1024;
-const READER_BUF_CAPACITY: usize = 64 * 1024;
-
-/// LF-delimited bounded stdout reader using `fill_buf()` + lossy UTF-8 decoding.
-/// Oversized lines are discarded without buffering past `max_line_bytes`, and invalid UTF-8 bytes
-/// are replaced with U+FFFD so a single bad byte never closes the live connection.
-async fn read_bounded_lines<R, F, D>(
-    stdout: R,
-    max_line_bytes: usize,
-    mut on_line: F,
-    mut on_oversized: D,
-) -> std::io::Result<()>
-where
-    R: AsyncRead + Unpin,
-    F: FnMut(&str),
-    D: FnMut(usize),
-{
-    let mut reader = BufReader::with_capacity(READER_BUF_CAPACITY, stdout);
-    let mut line: Vec<u8> = Vec::new();
-    let mut dropping = false;
-    let mut dropped_bytes: usize = 0;
-    loop {
-        let available = reader.fill_buf().await?;
-        if available.is_empty() {
-            if dropping {
-                on_oversized(dropped_bytes);
-            } else if !line.is_empty() {
-                if line.last() == Some(&b'\r') {
-                    line.pop();
-                }
-                let text = String::from_utf8_lossy(&line);
-                on_line(&text);
-            }
-            return Ok(());
-        }
-        let (chunk, newline) = match available.iter().position(|byte| *byte == b'\n') {
-            Some(at) => (&available[..at], true),
-            None => (available, false),
-        };
-        if dropping {
-            dropped_bytes = dropped_bytes.saturating_add(chunk.len());
-        } else if line.len().saturating_add(chunk.len()) > max_line_bytes {
-            dropped_bytes = line.len().saturating_add(chunk.len());
-            line.clear();
-            line.shrink_to(0);
-            dropping = true;
-        } else {
-            line.extend_from_slice(chunk);
-        }
-        let consumed = chunk.len() + usize::from(newline);
-        reader.consume(consumed);
-        if !newline {
-            continue;
-        }
-        if dropping {
-            on_oversized(dropped_bytes);
-            dropping = false;
-            dropped_bytes = 0;
-        } else {
-            if line.last() == Some(&b'\r') {
-                line.pop();
-            }
-            let text = String::from_utf8_lossy(&line);
-            on_line(&text);
-            line.clear();
-            if line.capacity() > READER_BUF_CAPACITY {
-                line.shrink_to(READER_BUF_CAPACITY);
-            }
-        }
-    }
-}
+pub use goat2_engine_api::output_cap::MAX_RECORD_BYTES;
 
 /// v1 `finiteProviderRequest.ts`: at most 1024 abandoned calls keep waiting for a late answer.
 pub const MAX_LATE_SLOTS: usize = 1024;
@@ -408,7 +334,7 @@ impl Connection {
         tokio::spawn(async move {
             let shared = reader_shared;
             let mut transcripts = Transcripts::default();
-            let result = read_bounded_lines(
+            let result = goat2_engine_api::output_cap::read_bounded_lines(
                 stdout,
                 max_line_bytes,
                 |line| {
