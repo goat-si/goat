@@ -92,9 +92,7 @@ where
 #[path = "remote_locality.rs"]
 mod locality;
 pub(crate) use locality::HostLocality;
-#[cfg(test)]
-use locality::LocalMachineIdentity;
-use locality::{CachedHostLocality, resolve_local_host_id};
+use locality::{CachedHostLocality, LocalMachineIdentity, resolve_local_host_id};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -345,6 +343,14 @@ impl RemoteControlClient {
     pub fn resolve_host_id_from(&self, hosts: &[RemoteHostInfo]) -> Result<String, AsideError> {
         let local = self.probe_local_identity();
         self.record_host_locality_with(hosts, &local);
+        self.resolve_host_id_with(hosts, &local)
+    }
+
+    fn resolve_host_id_with(
+        &self,
+        hosts: &[RemoteHostInfo],
+        local: &LocalMachineIdentity,
+    ) -> Result<String, AsideError> {
         if let Some(pref) = self.preferred_host.as_deref().map(str::trim)
             && !pref.is_empty()
             && !pref.eq_ignore_ascii_case("local")
@@ -381,12 +387,8 @@ impl RemoteControlClient {
             .iter()
             .filter(|h| h.online && h.remote_control_enabled)
             .collect();
-        if self
-            .preferred_host
-            .as_deref()
-            .is_some_and(|pref| pref.trim().eq_ignore_ascii_case("local"))
-        {
-            return resolve_local_host_id(hosts, &online, &local);
+        if self.prefers_local_host() {
+            return resolve_local_host_id(hosts, &online, local);
         }
         if let Some(first) = online.first() {
             validate_path_segment("host_id", &first.id)?;
@@ -398,10 +400,25 @@ impl RemoteControlClient {
         ))
     }
 
+    fn prefers_local_host(&self) -> bool {
+        self.preferred_host
+            .as_deref()
+            .is_some_and(|pref| pref.trim().eq_ignore_ascii_case("local"))
+    }
+
     /// Discover the target online Remote Control host ID.
     pub async fn discover_host_id(&self) -> Result<String, AsideError> {
         let hosts = self.list_hosts().await?;
-        self.resolve_host_id_from(&hosts)
+        let err = match self.resolve_host_id_from(&hosts) {
+            Ok(id) => return Ok(id),
+            Err(err) => err,
+        };
+        if self.prefers_local_host() && !self.cached_locality_is_complete() {
+            let local = self.force_reprobe_local_identity_async().await;
+            self.record_host_locality_with(&hosts, &local);
+            return self.resolve_host_id_with(&hosts, &local);
+        }
+        Err(err)
     }
 
     /// Invoke an allowlisted Remote Control tRPC procedure ([ALLOWED_PROCEDURES]).
@@ -902,28 +919,26 @@ mod tests {
     #[test]
     fn maps_ultrabrowse_and_speed_to_remote_model_selection() {
         let sel = SessionSelection {
-            model: "opencodex/gpt-6.1-terra".to_owned(),
-            effort: "ultrabrowse".to_owned(),
-            speed: "ultrafast".to_owned(),
-            mode: "full-access".to_owned(),
+            model: "opencodex/gpt-6.1-terra".into(),
+            effort: "ultrabrowse".into(),
+            speed: "ultrafast".into(),
+            mode: "full-access".into(),
         };
-        let wire = build_remote_model_selection(&sel).expect("wire model");
-        assert_eq!(wire["provider"], "opencodex");
-        assert_eq!(wire["modelId"], "gpt-6.1-terra");
-        assert_eq!(wire["thinkingLevel"], "max");
-        assert_eq!(wire["speed"], "ultrafast");
+        let w = build_remote_model_selection(&sel).expect("wire");
+        assert_eq!(
+            w,
+            json!({"provider":"opencodex","modelId":"gpt-6.1-terra","thinkingLevel":"max","speed":"ultrafast"})
+        );
     }
 
     #[test]
     fn check_revoke_reply_scrubs_opaque_token_and_diagnostic_secrets() {
-        let token = "opaque_revoke_tok_4455";
-        let reply = json!({
-            "error": format!("401 Unauthorized for {token} with Bearer abcdefgh12345678")
-        });
-        let err = check_revoke_reply(&reply, token).unwrap_err();
-        let msg = err.to_string();
-        assert!(!msg.contains(token), "{msg}");
-        assert!(!msg.contains("abcdefgh12345678"), "{msg}");
+        let tok = "opaque_revoke_tok_4455";
+        let err = format!("401 Unauthorized for {tok} with Bearer abcdefgh12345678");
+        let msg = check_revoke_reply(&json!({"error": err}), tok)
+            .unwrap_err()
+            .to_string();
+        assert!(!msg.contains(tok) && !msg.contains("abcdefgh12345678"));
         assert_eq!(
             msg,
             "401 Unauthorized for [REDACTED] with Bearer [REDACTED]"

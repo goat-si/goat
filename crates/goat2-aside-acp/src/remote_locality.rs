@@ -43,6 +43,28 @@ impl RemoteControlClient {
             .unwrap_or_default()
     }
 
+    pub(super) fn force_reprobe_local_identity(&self) -> LocalMachineIdentity {
+        #[cfg(test)]
+        if let Some(ref probe) = self.local_identity_probe {
+            return probe();
+        }
+        LocalMachineIdentity::force_reprobe()
+    }
+
+    pub(super) async fn force_reprobe_local_identity_async(&self) -> LocalMachineIdentity {
+        let client = self.clone();
+        tokio::task::spawn_blocking(move || client.force_reprobe_local_identity())
+            .await
+            .unwrap_or_default()
+    }
+
+    pub(super) fn cached_locality_is_complete(&self) -> bool {
+        self.host_locality
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .identity_complete
+    }
+
     pub(super) fn record_host_locality_with(
         &self,
         hosts: &[RemoteHostInfo],
@@ -53,13 +75,15 @@ impl RemoteControlClient {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         cache.hosts = hosts.to_vec();
-        cache.results.clear();
-        for host in hosts {
-            let status =
-                classify_host_locality_in(host, hosts, self.preferred_host.as_deref(), local);
-            cache.results.insert(host.id.clone(), status);
-        }
-        cache.identity_complete = local.is_complete();
+        reclassify_cache(&mut cache, self.preferred_host.as_deref(), local);
+    }
+
+    fn reclassify_cached_hosts(&self, local: &LocalMachineIdentity) {
+        let mut cache = self
+            .host_locality
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        reclassify_cache(&mut cache, self.preferred_host.as_deref(), local);
     }
 
     pub(crate) fn claim_generic_machine_name_notice(&self) -> bool {
@@ -83,14 +107,14 @@ impl RemoteControlClient {
                 .results
                 .get(host_id)
                 .copied()
-                .map(|status| (status, cache.identity_complete, cache.hosts.clone()))
+                .map(|status| (status, cache.identity_complete))
         };
-        if let Some((status, complete, hosts)) = cached {
+        if let Some((status, complete)) = cached {
             if complete {
                 return status;
             }
             let local = self.probe_local_identity_async().await;
-            self.record_host_locality_with(&hosts, &local);
+            self.reclassify_cached_hosts(&local);
             return self
                 .host_locality
                 .lock()
@@ -163,13 +187,15 @@ impl LocalIdentityCache {
     fn get_or_probe(
         &self,
         now: Instant,
+        bypass_ttl: bool,
         probe: impl FnOnce() -> LocalMachineIdentity,
     ) -> LocalMachineIdentity {
         {
             let guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             if let Some(cached) = guard.as_ref()
                 && (cached.identity.complete
-                    || now.saturating_duration_since(cached.probed_at) < self.retry_ttl)
+                    || (!bypass_ttl
+                        && now.saturating_duration_since(cached.probed_at) < self.retry_ttl))
             {
                 return cached.identity.clone();
             }
@@ -189,12 +215,32 @@ impl LocalIdentityCache {
     }
 }
 
+fn reclassify_cache(
+    cache: &mut CachedHostLocality,
+    preferred_host: Option<&str>,
+    local: &LocalMachineIdentity,
+) {
+    let hosts = cache.hosts.clone();
+    cache.results.clear();
+    for host in &hosts {
+        let status = classify_host_locality_in(host, &hosts, preferred_host, local);
+        cache.results.insert(host.id.clone(), status);
+    }
+    cache.identity_complete = local.is_complete();
+}
+
 impl LocalMachineIdentity {
-    pub(super) fn current() -> Self {
+    fn shared_cache() -> &'static LocalIdentityCache {
         static LOCAL: OnceLock<LocalIdentityCache> = OnceLock::new();
-        LOCAL
-            .get_or_init(|| LocalIdentityCache::new(INCOMPLETE_IDENTITY_RETRY_TTL))
-            .get_or_probe(Instant::now(), Self::detect)
+        LOCAL.get_or_init(|| LocalIdentityCache::new(INCOMPLETE_IDENTITY_RETRY_TTL))
+    }
+
+    pub(super) fn current() -> Self {
+        Self::shared_cache().get_or_probe(Instant::now(), false, Self::detect)
+    }
+
+    pub(super) fn force_reprobe() -> Self {
+        Self::shared_cache().get_or_probe(Instant::now(), true, Self::detect)
     }
 
     pub(super) fn is_complete(&self) -> bool {
@@ -442,13 +488,17 @@ fn host_matches_local_name(host: &RemoteHostInfo, local: &LocalMachineIdentity) 
 }
 
 fn host_matches_generic_local_name(host: &RemoteHostInfo, local: &LocalMachineIdentity) -> bool {
-    if !local.complete {
+    if !local.complete || !local.names.is_empty() {
         return false;
     }
     if host
         .hostname
         .as_deref()
         .is_some_and(|value| normalize_machine_name(value).is_some())
+        || host
+            .device_name
+            .as_deref()
+            .is_some_and(|value| normalize_machine_name(value).is_some())
     {
         return false;
     }
@@ -487,13 +537,11 @@ pub(super) fn classify_host_locality_in(
             .as_deref()
             .filter(|value| !value.trim().is_empty())
         {
-            if local.matches(hostname) {
-                return HostLocality::ConfirmedLocal;
-            }
-            if local.complete && local.matches_generic(hostname) {
-                return HostLocality::OmittedGenericMachineName;
-            }
-            return HostLocality::Unconfirmed;
+            return if local.matches(hostname) || local.matches_generic(hostname) {
+                HostLocality::ConfirmedLocal
+            } else {
+                HostLocality::Unconfirmed
+            };
         }
         return HostLocality::ConfirmedLocal;
     }
@@ -551,12 +599,18 @@ pub(super) fn resolve_local_host_id(
             "No online Aside host with Remote Control enabled was found.",
         ));
     }
+    if !local.is_complete() {
+        return Err(AsideError::remote_unavailable(
+            "HOST_FORBIDDEN",
+            "Configured Aside host 'local' could not read this computer's name in time to confirm local identity. Retry or configure an explicit Aside host ID.",
+        ));
+    }
     if online.iter().any(|h| {
         classify_host_locality_in(h, hosts, Some("local"), local).is_generic_machine_name()
     }) {
         return Err(AsideError::remote_unavailable(
             "HOST_FORBIDDEN",
-            "Configured Aside host 'local' could not confirm this machine because it uses a generic default name. Give this computer a unique name in System Settings or configure an explicit Aside host ID.",
+            "Configured Aside host 'local' could not confirm this machine because it uses a generic default name. Give this computer a unique name in System Settings, then start a new thread or restart GOAT, or configure an explicit Aside host ID.",
         ));
     }
     Err(AsideError::remote_unavailable(
@@ -571,20 +625,17 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    use axum::routing::{get, post};
+    use axum::{Json, Router};
     use serde_json::json;
 
     use super::HostLocality::{
-        ConfirmedLocal as Local, OmittedGenericMachineName as Generic, Unconfirmed as Unk,
+        ConfirmedLocal as Loc, OmittedGenericMachineName as Gen, Unconfirmed as Unk,
     };
     use super::*;
     use crate::config::AsideAcpConfig;
 
-    fn mk_host(
-        id: &str,
-        name: Option<&str>,
-        hn: Option<&str>,
-        loc: Option<bool>,
-    ) -> RemoteHostInfo {
+    fn mk(id: &str, name: Option<&str>, hn: Option<&str>, loc: Option<bool>) -> RemoteHostInfo {
         RemoteHostInfo {
             id: id.into(),
             device_name: name.map(str::to_owned),
@@ -597,113 +648,151 @@ mod tests {
 
     #[test]
     fn host_locality_confirmation_is_strict_and_fail_closed() {
-        let id = |raw: &[&str], ok| LocalMachineIdentity::from_names_with_complete(raw, ok);
+        let id = LocalMachineIdentity::from_names_with_complete;
         let cls = classify_host_locality_in;
-        let local = id(&["juns-studio.local", "Jun's Mac Studio"], true);
-        let rem = mk_host("host-r", Some("office-mac"), None, None);
-        let mine = mk_host("host-l", Some("juns-studio"), None, None);
+        let one = |h: RemoteHostInfo, i: &LocalMachineIdentity| cls(&h, from_ref(&h), None, i);
+        let loc = id(&["juns-studio.local", "Jun's Mac Studio"], true);
+        let mix = id(&["Mac", "Jun's Studio"], true);
+        let gid = id(&["MacBook-Pro.local", "localhost"], true);
+        let ginc = id(&["MacBook-Pro.local"], false);
+        let rem = mk("r", Some("office-mac"), None, None);
+        let mine = mk("l", Some("juns-studio"), None, None);
         let pair = [rem.clone(), mine.clone()];
-        let un = mk_host("host-x", None, None, None);
-        let gen_id = id(&["MacBook-Pro.local", "localhost"], true);
-        let gen_inc = id(&["MacBook-Pro.local"], false);
-        let gen_h = mk_host("host-g", Some("MacBook\u{a0}Pro"), None, None);
-        let gen_r = mk_host("host-gr", Some("MacBook Pro"), None, Some(false));
-        let dup_a = mk_host("host-a", Some("Jun's Mac Studio"), None, None);
-        let dup_b = mk_host("host-b", Some("Jun's Mac Studio"), None, None);
-        let f_loc = mk_host("host-1", Some("other"), None, Some(true));
-        let f_rem = mk_host("host-2", Some("juns-studio"), None, Some(false));
-        let f_loc2 = mk_host("host-3", Some("other-2"), None, Some(true));
-        let conf = mk_host(
-            "host-c",
-            Some("juns-studio"),
-            Some("other.local"),
-            Some(true),
-        );
-        let mis = mk_host("host-m", Some("juns-studio"), Some("other.local"), None);
+        let da = mk("a", Some("Jun's Mac Studio"), None, None);
+        let db = mk("b", Some("Jun's Mac Studio"), None, None);
+        let fl = mk("1", Some("o"), None, Some(true));
+        let fr = mk("2", Some("juns-studio"), None, Some(false));
+        let fl2 = mk("3", Some("o2"), None, Some(true));
+        let flags = [fl.clone(), fr.clone()];
 
-        assert_eq!(cls(&mine, &pair, None, &local), Local);
-        assert_eq!(cls(&rem, &pair, None, &local), Unk);
-        assert_eq!(cls(&mine, &pair, Some("remote"), &local), Unk);
-        assert_eq!(cls(&un, from_ref(&un), None, &local), Unk);
-        assert_eq!(cls(&gen_h, from_ref(&gen_h), None, &gen_id), Generic);
-        assert_eq!(cls(&gen_r, from_ref(&gen_r), None, &gen_id), Unk);
-        assert_eq!(cls(&gen_h, from_ref(&gen_h), None, &gen_inc), Unk);
-        assert_eq!(cls(&dup_a, &[dup_a.clone(), dup_b], None, &local), Unk);
-        let flags = [f_loc.clone(), f_rem.clone()];
-        assert_eq!(cls(&f_loc, &flags, None, &local), Local);
-        assert_eq!(cls(&f_rem, &flags, None, &local), Unk);
-        assert_eq!(cls(&f_loc, &[f_loc.clone(), f_loc2], None, &local), Unk);
-        assert_eq!(cls(&conf, from_ref(&conf), None, &local), Unk);
-        assert_eq!(cls(&mis, from_ref(&mis), None, &local), Unk);
+        assert_eq!(cls(&mine, &pair, None, &loc), Loc);
+        assert_eq!(cls(&rem, &pair, None, &loc), Unk);
+        assert_eq!(cls(&mine, &pair, Some("remote"), &loc), Unk);
+        assert_eq!(one(mk("x", None, None, None), &loc), Unk);
+        assert_eq!(
+            one(mk("g", Some("MacBook\u{a0}Pro"), None, None), &gid),
+            Gen
+        );
+        assert_eq!(
+            one(mk("gr", Some("MacBook Pro"), None, Some(false)), &gid),
+            Unk
+        );
+        assert_eq!(
+            one(mk("g", Some("MacBook\u{a0}Pro"), None, None), &ginc),
+            Unk
+        );
+        assert_eq!(
+            one(
+                mk(
+                    "local",
+                    Some("MacBook Pro"),
+                    Some("MacBook-Pro.local"),
+                    Some(true)
+                ),
+                &gid
+            ),
+            Loc
+        );
+        assert_eq!(
+            one(mk("lh", Some("office-mac"), Some("localhost"), None), &gid),
+            Unk
+        );
+        assert_eq!(one(mk("mac", Some("Mac"), None, None), &mix), Unk);
+        assert_eq!(cls(&da, &[da.clone(), db], None, &loc), Unk);
+        assert_eq!(cls(&fl, &flags, None, &loc), Loc);
+        assert_eq!(cls(&fr, &flags, None, &loc), Unk);
+        assert_eq!(cls(&fl, &[fl.clone(), fl2], None, &loc), Unk);
+        assert_eq!(
+            one(
+                mk("c", Some("juns-studio"), Some("other.local"), Some(true)),
+                &loc
+            ),
+            Unk
+        );
+        assert_eq!(
+            one(
+                mk("m", Some("juns-studio"), Some("other.local"), None),
+                &loc
+            ),
+            Unk
+        );
 
         let parsed: Vec<RemoteHostInfo> = serde_json::from_value(json!([{
-            "id": "host-1", "deviceName": "juns-studio", "hostname": 12345,
-            "isLocal": "yes", "online": true, "remoteControlEnabled": true
+            "id": "h1", "deviceName": "juns-studio", "hostname": 12345, "isLocal": "yes", "online": true, "remoteControlEnabled": true
         }]))
-        .expect("lenient parse");
-        assert_eq!(
-            (parsed.len(), &parsed[0].hostname, parsed[0].is_local),
-            (1, &None, None)
-        );
+        .expect("parse");
+        assert!(parsed.len() == 1 && parsed[0].hostname.is_none() && parsed[0].is_local.is_none());
     }
 
     #[test]
     fn incomplete_identity_cache_retries_after_ttl_and_freezes_once_complete() {
-        let s = Duration::from_secs;
+        let (s, t0, n) = (Duration::from_secs, Instant::now(), AtomicUsize::new(0));
         let cache = LocalIdentityCache::new(s(5));
-        let t0 = Instant::now();
-        let n = AtomicUsize::new(0);
-        let run = |dt, raw: &[&str], ok| {
-            cache.get_or_probe(t0 + s(dt), || {
+        let run = |dt, bypass, raw: &[&str], ok| {
+            cache.get_or_probe(t0 + s(dt), bypass, || {
                 n.fetch_add(1, Ordering::SeqCst);
                 LocalMachineIdentity::from_names_with_complete(raw, ok)
             })
         };
-        assert!(!run(0, &[], false).is_complete() && n.load(Ordering::SeqCst) == 1);
-        assert!(!run(2, &["juns-studio"], true).is_complete() && n.load(Ordering::SeqCst) == 1);
-        let rec = run(5, &["juns-studio"], true);
-        assert!(rec.is_complete() && rec.matches("juns-studio") && n.load(Ordering::SeqCst) == 2);
-        assert!(run(600, &["other"], true).matches("juns-studio") && n.load(Ordering::SeqCst) == 2);
+        let cnt = || n.load(Ordering::SeqCst);
+        assert!(!run(0, false, &[], false).is_complete() && cnt() == 1);
+        assert!(!run(2, false, &["juns-studio"], true).is_complete() && cnt() == 1);
+        let rec = run(5, false, &["juns-studio"], true);
+        assert!(rec.is_complete() && rec.matches("juns-studio") && cnt() == 2);
+        assert!(run(600, true, &["other"], true).matches("juns-studio") && cnt() == 2);
     }
 
     #[tokio::test]
     async fn client_reprobes_cached_hosts_after_incomplete_identity_and_guards_explicit_local() {
+        let app = Router::new()
+            .route("/remote/hosts", get(|| async { Json(json!({ "hosts": [{ "id": "host-local", "deviceName": "juns-studio", "online": true, "remoteControlEnabled": true }] })) }))
+            .route("/billing/v2/subscription", get(|| async { Json(json!({})) }))
+            .route("/remote/hosts/{host}/trpc/{name}", post(|| async { Json(json!({ "result": [{ "id": "normal", "name": "Normal", "provider": "aside" }] })) }));
+        let ln = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = ln.local_addr().unwrap();
+        let srv = tokio::spawn(async move { drop(axum::serve(ln, app).await) });
         let mut cfg = AsideAcpConfig::from_env();
-        (cfg.api_token, cfg.host) = (Some("tok-test".into()), Some("local".into()));
-        let calls = Arc::new(AtomicUsize::new(0));
-        let pc = Arc::clone(&calls);
-        let client = RemoteControlClient::from_config(&cfg)
-            .expect("client")
-            .with_local_identity_probe(move || {
-                if pc.fetch_add(1, Ordering::SeqCst) == 0 {
-                    LocalMachineIdentity::from_names_with_complete(&[], false)
-                } else {
-                    LocalMachineIdentity::from_names_with_complete(&["juns-studio"], true)
-                }
-            });
-        let mine = mk_host("host-local", Some("juns-studio"), None, None);
-        let r1 = mk_host("host-r1", Some("juns-studio"), None, Some(false));
-        let r2 = mk_host("host-r2", Some("office-mac"), None, None);
-        let unk = mk_host("host-unk", None, None, None);
-
-        let first = client.probe_local_identity();
-        client.record_host_locality_with(from_ref(&mine), &first);
-        assert_eq!(client.host_locality("host-local").await, Local);
-        assert!(calls.load(Ordering::SeqCst) >= 2);
+        cfg.api_url = format!("http://{addr}");
+        cfg.api_token = Some("tok".into());
+        cfg.host = Some("local".into());
+        let mk_c = |limit: usize| {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let pc = Arc::clone(&calls);
+            let c = RemoteControlClient::from_config(&cfg)
+                .unwrap()
+                .with_local_identity_probe(move || {
+                    let ok = pc.fetch_add(1, Ordering::SeqCst) >= limit;
+                    let names: &[&str] = if ok { &["juns-studio"] } else { &[] };
+                    LocalMachineIdentity::from_names_with_complete(names, ok)
+                });
+            (calls, c)
+        };
+        let (calls, client) = mk_c(2);
+        assert_eq!(client.probe_catalog().await.unwrap().0, "host-local");
+        assert!(calls.load(Ordering::SeqCst) >= 3);
+        let err = mk_c(99).1.discover_host_id().await.unwrap_err();
+        assert!(err.to_string().contains("name"));
+        srv.abort();
+        let (calls2, client2) = mk_c(1);
+        let mine = mk("host-local", Some("juns-studio"), None, None);
+        let first = client2.probe_local_identity();
+        client2.record_host_locality_with(from_ref(&mine), &first);
+        assert_eq!(client2.host_locality("host-local").await, Loc);
+        assert!(calls2.load(Ordering::SeqCst) >= 2);
+        let r1 = mk("r1", Some("juns-studio"), None, Some(false));
+        let r2 = mk("r2", Some("office-mac"), None, None);
+        let unk = mk("unk", None, None, None);
         let res = |h: &[RemoteHostInfo]| client.resolve_host_id_from(h);
         for bad in [vec![r1.clone()], vec![r2.clone()], vec![unk]] {
-            assert!(
-                res(&bad)
-                    .expect_err("fail closed")
-                    .to_string()
-                    .contains("local")
-            );
+            assert!(res(&bad).unwrap_err().to_string().contains("local"));
         }
         let mut off = mine.clone();
         off.online = false;
         assert!(res(&[r2.clone(), off]).is_err());
-        assert_eq!(res(&[r1, mine]).expect("ok"), "host-local");
-        let flag = mk_host("host-flag", Some("any"), None, Some(true));
-        assert_eq!(res(&[r2, flag]).expect("ok"), "host-flag");
+        assert_eq!(res(&[r1, mine]).unwrap(), "host-local");
+        assert_eq!(
+            res(&[r2, mk("flag", Some("any"), None, Some(true))]).unwrap(),
+            "flag"
+        );
     }
 }

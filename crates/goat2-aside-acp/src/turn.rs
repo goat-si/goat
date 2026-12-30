@@ -795,7 +795,7 @@ fn generic_machine_name_notice_update() -> Value {
         "sessionUpdate": "notice",
         "severity": "warning",
         "title": "Aside Remote Control omitted goatTurn for this machine",
-        "description": "This computer uses a generic default name, so goatTurn was omitted to avoid routing GOAT tool context to another machine. Give this computer a unique name in System Settings (macOS: General -> About -> Name) so Aside Remote Control can confirm it is local."
+        "description": "This computer uses a generic default name, so goatTurn was omitted to avoid routing GOAT tool context to another machine. Give this computer a unique name in System Settings (macOS: General -> About -> Name), then start a new thread or restart GOAT so Aside Remote Control can confirm it is local."
     })
 }
 
@@ -817,7 +817,7 @@ fn maybe_emit_generic_machine_name_notice(
                 "level": "warn",
                 "event": "remote_goat_turn_omitted",
                 "reason": "generic_machine_name",
-                "action": "Set a unique computer name in System Settings."
+                "action": "Set a unique computer name in System Settings, then start a new thread or restart GOAT."
             })
         );
     }
