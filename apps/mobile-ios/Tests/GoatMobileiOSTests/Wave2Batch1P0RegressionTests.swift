@@ -324,6 +324,162 @@ final class Wave2Batch1P0RegressionTests: XCTestCase {
         XCTAssertEqual(bridge.recordedRPCs.filter { $0.method == "resolve_request" }.count, 1)
     }
 
+    // MARK: - An action on a connection that was open before the app left the screen
+
+    /// What the computer still says on the old connection when it is asked for its status.
+    private enum OldConnection: CaseIterable { case answers, silent, onlyUntagged, busyWithoutAnswer }
+
+    private final class KeptPhone: @unchecked Sendable {
+        let bridge = FakeNativeClientBridge(), client: LiveGoatCoreClient
+        private(set) var socket = ""
+        private let lock = NSLock(), old: OldConnection
+        private var greeted: Set<String> = [], isTalking = true
+
+        init(_ old: OldConnection) async throws {
+            self.old = old
+            let store = NativePairedMachineStore(backend: InMemoryKeychainBackend(), accessGroup: nil)
+            store.savePairedMachines([PersistedPairedMachineRecord(
+                environmentID: "env-kept", nodeID: "node-kept", displayName: "Studio", remoteNoisePubB64: Data(repeating: 0x33, count: 32).base64EncodedString(),
+                relays: ["wss://relay.goat.si"], direct: [], hostAddress: "wss://relay.goat.si", routeKindRaw: ConnectionRouteKind.penRelay.rawValue
+            )])
+            client = LiveGoatCoreClient(bridge: bridge, identity: .preview, machineStore: store, enableNetworkMonitor: false)
+            bridge.rpcStructuredResponder = { _, _ in (true, "{}", nil, nil) }
+            bridge.onRawText = { [weak self] in self?.reply(on: $0, to: $1) }
+            _ = try await client.loadWorkspaceSnapshot()
+            await client.waitForDrainIdle()
+            socket = bridge.openedSockets.first?.socketID ?? ""
+        }
+
+        func stopTalking() { lock.withLock { isTalking = false } }
+        func probes(on socket: String) -> [String] {
+            bridge.rawFramesSent.filter { $0.socketID == socket && $0.text.contains("subscribe_host_status") }.map(\.text)
+        }
+        func sent(_ method: String) -> [FakeNativeClientBridge.RecordedRPC] { bridge.recordedRPCs.filter { $0.method == method } }
+
+        private func emit(_ socket: String, _ frame: [String: Any]) {
+            bridge.emitInboundFrame(environmentID: "env-kept", socketID: socket, rawJSON: LiveGoatCoreClientProjections.encodeJSON(frame))
+        }
+
+        private func reply(on socket: String, to text: String) {
+            if lock.withLock({ greeted.insert(socket).inserted }) {
+                emit(socket, ["type": "phone_hello", "environmentId": "env-kept", "nodeId": "node-kept", "label": "Studio", "trustLevel": "owner",
+                              "platform": "darwin", "scopes": ["orchestration:read", "orchestration:operate"]])
+            }
+            guard let frame = LiveGoatCoreClientProjections.parseJSONObject(text), let id = frame["subId"] as? String else { return }
+            switch (frame["type"] as? String, socket == self.socket ? old : .answers) {
+            case ("subscribe_inbox", _):
+                emit(socket, ["type": "inbox", "subId": id, "items": [[
+                    "id": "pending:thr-1:req-1", "source": "pending_request", "kind": "approval", "status": "open", "title": "Run a command",
+                    "from": ["threadId": "thr-1"], "createdAt": "2026-12-29T08:00:00Z",
+                    "pending": ["threadId": "thr-1", "requestId": "req-1", "kind": "approval", "approval": ["kind": "command", "prompt": "make test"]],
+                ]]])
+            case ("subscribe_host_status", .answers): emit(socket, ["type": "host_status", "subId": id])
+            case ("subscribe_host_status", .onlyUntagged): emit(socket, ["type": "host_status"])
+            case ("subscribe_host_status", .busyWithoutAnswer): talk(on: socket)
+            default: return
+            }
+        }
+
+        private func talk(on socket: String) {
+            Task { [weak self] in
+                while let self, self.lock.withLock({ self.isTalking }) {
+                    self.emit(socket, ["type": "host_status"])
+                    try? await Task.sleep(for: .milliseconds(5))  // discipline-allow: test-fixed-sleep the pace of a busy link
+                }
+            }
+        }
+    }
+
+    private struct Alert {
+        let ledger = ApprovalAlertReceiptLedger(inMemory: true)
+        let payload = InteractiveNotificationPayload(environmentID: "env-kept", threadID: "thr-1", requestID: "req-1", alertKind: "needs_you")
+        let delivery = NotificationDeliveryContext(
+            isRemotePush: true, notificationIdentifier: "n-1", categoryIdentifier: InteractiveNotificationActionCoordinator.needsYouApprovalCategoryIdentifier,
+            shownTitle: "Run a command", shownSubtitle: "Approval needed", shownBody: "make test", receiptID: "r-1", eventID: "e-1"
+        )
+
+        init() {
+            let now = Int64(Date().timeIntervalSince1970 * 1000)
+            XCTAssertTrue(ledger.record(ApprovalAlertReceipt(
+                receiptID: "r-1", source: .sealedPush, notificationIdentifier: "n-1", eventID: "e-1", environmentID: "env-kept", threadID: "thr-1",
+                requestID: "req-1", categoryIdentifier: delivery.categoryIdentifier, shownTitle: "Run a command", shownSubtitle: "Approval needed",
+                shownBody: "make test", issuedAtMs: now, expiresAtMs: now + 60_000
+            )))
+        }
+
+        var isUnused: Bool {
+            if case .verified = NotificationActionSecurityGuard.validateDeliveryReceipt(delivery: delivery, payload: payload, ledger: ledger) { return true }
+            return false
+        }
+
+        func tap(_ action: String, on phone: KeptPhone) async -> InteractiveNotificationActionOutcome {
+            await InteractiveNotificationActionCoordinator.handleAction(
+                actionIdentifier: action, userText: nil, payload: payload, client: phone.client, delivery: delivery, ledger: ledger, timeoutSeconds: 1.5
+            )
+        }
+    }
+
+    func testAnApprovalFromTheLockScreenProvesTheOldConnectionFirst() async throws {
+        for old in OldConnection.allCases {
+            let phone = try await KeptPhone(old), alert = Alert()
+            phone.client.handleSceneDidEnterBackground()
+            let outcome = await alert.tap(InteractiveNotificationActionCoordinator.approveActionIdentifier, on: phone)
+            phone.stopTalking()
+            let opened = phone.bridge.openedSockets.map(\.socketID), sent = phone.sent("resolve_request")
+            XCTAssertEqual(phone.probes(on: phone.socket).count, 1, "\(old)")
+            switch old {
+            case .answers:
+                XCTAssertEqual(outcome, .accepted)
+                XCTAssertEqual(opened, [phone.socket])
+                XCTAssertEqual(sent.map(\.socketID), [phone.socket])
+            case .silent, .onlyUntagged:
+                XCTAssertEqual(outcome, .accepted, "\(old)")
+                XCTAssertEqual(opened.count, 2, "\(old): one replacement")
+                XCTAssertEqual(phone.bridge.closedSockets, [phone.socket])
+                XCTAssertEqual(sent.map(\.socketID), [opened.last], "\(old): sent once, on the new connection")
+            case .busyWithoutAnswer:
+                guard case .failed = outcome else { XCTFail("\(outcome)"); continue }
+                XCTAssertEqual(opened, [phone.socket], "It still delivers, maybe the answer to another action")
+                XCTAssertEqual(phone.bridge.closedSockets, [])
+                XCTAssertEqual(sent.count, 0)
+            }
+            XCTAssertEqual(alert.isUnused, old == .busyWithoutAnswer, "\(old)")
+        }
+    }
+
+    /// iOS started the app for an action and suspended it. No window ever said that the app left.
+    func testAnAppThatWasNeverOnScreenDoesNotTrustItsConnectionEither() async throws {
+        defer { ForegroundPresenceStore.shared.reset() }
+        ForegroundPresenceStore.shared.noteLaunch(inBackground: true)
+        let phone = try await KeptPhone(.silent)
+        let outcome = await Alert().tap(InteractiveNotificationActionCoordinator.denyActionIdentifier, on: phone)
+        XCTAssertEqual(outcome, .accepted)
+        XCTAssertEqual(phone.sent("resolve_request").map(\.socketID), [phone.bridge.openedSockets.last?.socketID])
+        XCTAssertEqual(phone.bridge.closedSockets, [phone.socket])
+        ForegroundPresenceStore.shared.setAppLifecycle(active: true, visible: true)
+        XCTAssertFalse(ForegroundPresenceStore.shared.wasLaunchedInBackground)
+    }
+
+    func testAnActionThatRanOutOfTimeWhileAskingSendsNothing() async throws {
+        for (action, text) in [(InteractiveNotificationActionCoordinator.replyActionIdentifier, "Yes"), (InteractiveNotificationActionCoordinator.denyActionIdentifier, nil)] {
+            let phone = try await KeptPhone(.silent), alert = Alert(), client = phone.client
+            client.handleSceneDidEnterBackground()
+            let tap = Task {
+                await InteractiveNotificationActionCoordinator.handleAction(
+                    actionIdentifier: action, userText: text, payload: alert.payload, client: client, delivery: alert.delivery, ledger: alert.ledger
+                )
+            }
+            await eventually("The old connection is asked") { !phone.probes(on: phone.socket).isEmpty }
+            tap.cancel()
+            _ = await tap.value
+            await client.waitForDrainIdle()
+            XCTAssertEqual(phone.bridge.recordedRPCs.filter { ["resolve_request", "send_message"].contains($0.method) }.count, 0, action)
+            XCTAssertEqual(phone.bridge.outboxEntries.count, 0, action)
+            XCTAssertEqual(phone.bridge.closedSockets, [], "Nothing says that the connection is dead")
+            XCTAssertTrue(alert.isUnused)
+        }
+    }
+
     // MARK: - P0 #5: DiagnosticsStore zero-redaction when closed & O(1) streaming tail UTF-16 tracking
 
     func testP0_5_LiveStreamDiagnosticsSkipsRedactionWhileClosedAndRedactsLazilyWithCache() {

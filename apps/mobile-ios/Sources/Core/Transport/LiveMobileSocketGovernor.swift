@@ -716,7 +716,7 @@ extension LiveGoatCoreClient {
         ensureRustFFIBridgesAttached()
         let overrides = machineStore.currentOverrides()
         enforceDisabledOverrides(overrides.disabledEnvironmentIDs)
-        guard !overrides.isDisabled(machine.environmentID) else { return }
+        guard !overrides.isDisabled(machine.environmentID), !waitsForDataCap(environmentID: machine.environmentID, demand: demand) else { return }
         let effective = machineStore.effectiveRecord(for: machine, overrides: overrides)
         if MobileWireRoutingBridge.isValidHostEnvironmentID(effective.environmentID) {
             frames.catalog.recordLocalNodeID(effective.environmentID, forTransport: effective.environmentID)

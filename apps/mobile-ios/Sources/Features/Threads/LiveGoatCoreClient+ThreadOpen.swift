@@ -470,8 +470,10 @@ extension LiveGoatCoreClient: ThreadOpenClient {
         return (try? connectMachineSocket(candidate, demand: .explicitDirect)) != nil
     }
 
+    enum ExplicitConnection { case ready, offline, unproven }
+
     /// Ensures a paired machine (or hub carrying a fleet peer) is attached before a lock-screen action runs.
-    func ensureConnectedForExplicitTarget(_ environmentID: String, timeout: Duration) async -> Bool {
+    func ensureConnectedForExplicitTarget(_ environmentID: String, timeout: Duration) async -> ExplicitConnection {
         _ = retryMachineHydrationIfNeeded()
         let resolvedEnv = pairedEnvironmentID(forPushMachine: environmentID)
         let transportEnv: String = lock.withLock {
@@ -479,16 +481,17 @@ extension LiveGoatCoreClient: ThreadOpenClient {
             if let peerHub = frames.catalog.fleetPeer(nodeID: resolvedEnv)?.transportEnvironmentID { return peerHub }
             return resolvedEnv
         }
-        guard !lock.withLock({ revokedEnvIDs.contains(transportEnv) }) else { return false }
-        if isAttached(environmentID: transportEnv) { return true }
-        _ = explicitDialPairedMachineIfNeeded(environmentID: transportEnv)
-        guard isAttached(environmentID: transportEnv)
-            || lock.withLock({ pendingSocketIDByEnv[transportEnv] != nil }) else { return false }
+        guard !lock.withLock({ revokedEnvIDs.contains(transportEnv) }) else { return .offline }
         let deadline = ContinuousClock.now + timeout
+        guard await provesKeptSocket(environmentID: transportEnv, budget: timeout) else { return .unproven }
+        if isAttached(environmentID: transportEnv) { return .ready }
+        _ = explicitDialPairedMachineIfNeeded(environmentID: transportEnv)
+        // Asked together: a dial that ends between two questions would look like none.
+        guard lock.withLock({ socketIDByEnv[transportEnv] != nil || pendingSocketIDByEnv[transportEnv] != nil }) else { return .offline }
         while !isAttached(environmentID: transportEnv), ContinuousClock.now < deadline, !Task.isCancelled {
             try? await Task.sleep(for: .milliseconds(50))
         }
-        return isAttached(environmentID: transportEnv)
+        return isAttached(environmentID: transportEnv) ? .ready : .offline
     }
 
     /// Requests a fresh `subscribe_inbox` snapshot when a cold-woken lock-screen approval has no cached item yet.

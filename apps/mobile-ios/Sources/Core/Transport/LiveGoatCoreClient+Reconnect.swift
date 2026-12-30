@@ -7,38 +7,6 @@ import Network
 import UIKit
 #endif
 
-/// Foreground & background lifecycle hook implemented by `LiveGoatCoreClient` (and safely forwarded
-/// through `CutoverGatedGoatCoreClient` / `DeferredLiveGoatCoreClient` without bypassing Keychain cutover).
-public protocol LiveReconnectLifecycleClient: AnyObject, Sendable {
-    func handleSceneDidBecomeActive()
-    func handleSceneDidEnterBackground()
-    /// A person asked for fresh data: redial what is down and replace what is stuck, then wait briefly for the result.
-    func forceReconnectAndRefresh() async
-}
-
-public extension LiveReconnectLifecycleClient {
-    func handleSceneDidEnterBackground() {}
-    func forceReconnectAndRefresh() async {}
-}
-
-extension CutoverGatedGoatCoreClient: LiveReconnectLifecycleClient {
-    public func handleSceneDidBecomeActive() {
-        guard cutoverGate.allowsClientStartupSync else { return }
-        (underlying as? any LiveReconnectLifecycleClient)?.handleSceneDidBecomeActive()
-    }
-
-    public func handleSceneDidEnterBackground() {
-        guard cutoverGate.allowsClientStartupSync else { return }
-        (underlying as? any LiveReconnectLifecycleClient)?.handleSceneDidEnterBackground()
-    }
-}
-
-extension DeferredLiveGoatCoreClient {
-    func handleSceneDidEnterBackground() {
-        (resolvedClientIfReady() as? any LiveReconnectLifecycleClient)?.handleSceneDidEnterBackground()
-    }
-}
-
 /// Per-client roaming, background suppression, foreground zombie-probe, `0/N` foreground
 /// stalled-reconnect watchdog, and R-17D Hub failover deadline timer state.
 ///
@@ -50,7 +18,7 @@ private final class LiveReconnectRoamingState: @unchecked Sendable {
     static let defaultPendingDialTimeoutSeconds: TimeInterval = LiveFastRecovery.pendingDialTimeout
 
     struct ActiveProbe {
-        let subID: String, socketID: String, deadline: DispatchTime, timeoutItem: DispatchWorkItem
+        let environmentID: String, subID: String, socketID: String, deadline: DispatchTime, timeoutItem: DispatchWorkItem
         var resetPathOnFailure: Bool
     }
 
@@ -59,7 +27,11 @@ private final class LiveReconnectRoamingState: @unchecked Sendable {
     private var ignoreStaleHiddenPresence = false
     private var backgroundEnteredAt: Date?
     private var needsRoamingRecoveryOnForeground = false
-    private var needsDirectUpgradeOnForeground = false
+    private var needsProbeOnForeground = false
+    private var needsDirectUpgrade = false
+    private var latestPathIsExpensive: Bool?
+    /// Changes when the app leaves the screen, so recovery that was queued before can tell.
+    private var lifecycleGeneration: UInt64 = 0
     private var probeSequence: UInt64 = 0
     private var probeTimeoutSeconds: TimeInterval = defaultForegroundProbeTimeoutSeconds
     private var activeProbesByEnv: [String: ActiveProbe] = [:]
@@ -186,7 +158,7 @@ private final class LiveReconnectRoamingState: @unchecked Sendable {
 
     func markEnteredBackground(now: Date) -> (probes: [ActiveProbe], watchdog: DispatchWorkItem?, failover: DispatchWorkItem?) {
         lock.withLock {
-            isBackgrounded = true; ignoreStaleHiddenPresence = false
+            isBackgrounded = true; ignoreStaleHiddenPresence = false; lifecycleGeneration &+= 1
             slowDialEnvs = []
             if backgroundEnteredAt == nil { backgroundEnteredAt = now }
             let probes = Array(activeProbesByEnv.values); activeProbesByEnv.removeAll()
@@ -196,27 +168,46 @@ private final class LiveReconnectRoamingState: @unchecked Sendable {
         }
     }
 
-    func markNetworkChangedWhileBackgrounded(isExpensive: Bool?) {
+    func noteNetworkPath(isExpensive: Bool?, isDeferred: Bool) {
         lock.withLock {
-            needsRoamingRecoveryOnForeground = true
-            if isExpensive == false { needsDirectUpgradeOnForeground = true }
+            latestPathIsExpensive = isExpensive
+            if isExpensive == false { needsDirectUpgrade = true }
+            if isDeferred { needsRoamingRecoveryOnForeground = true }
         }
     }
 
-    func markBecameActive(now: Date = Date(), presenceWasHidden: Bool) -> (wasBackgrounded: Bool, backgroundDuration: TimeInterval?, hadPendingRoamingRecovery: Bool, hadPendingDirectUpgrade: Bool) {
+    /// True once for a move to an inexpensive path, and only while the phone is still on one.
+    func takeDirectUpgrade(generation: UInt64? = nil) -> Bool {
         lock.withLock {
-            let wasBg = isBackgrounded || (presenceWasHidden && !ignoreStaleHiddenPresence)
-            let dur = backgroundEnteredAt.map { max(0, now.timeIntervalSince($0)) }
-            let roam = needsRoamingRecoveryOnForeground, upg = needsDirectUpgradeOnForeground
+            guard generation == nil || generation == lifecycleGeneration else { return false }
+            defer { needsDirectUpgrade = false }
+            return needsDirectUpgrade && latestPathIsExpensive == false
+        }
+    }
+
+    func markBecameActive(presenceWasHidden: Bool) -> UInt64 {
+        lock.withLock {
+            if isBackgrounded || (presenceWasHidden && !ignoreStaleHiddenPresence) { needsProbeOnForeground = true }
             isBackgrounded = false; ignoreStaleHiddenPresence = presenceWasHidden
-            backgroundEnteredAt = nil; needsRoamingRecoveryOnForeground = false; needsDirectUpgradeOnForeground = false
-            return (wasBg, dur, roam, upg)
+            return lifecycleGeneration
+        }
+    }
+
+    func isCurrent(generation: UInt64) -> Bool { lock.withLock { lifecycleGeneration == generation } }
+
+    /// What this return to the screen owes. Nil when the app left again, and then the next return owes it.
+    func takeResume(generation: UInt64, activatedAt: Date) -> (needsProbe: Bool, backgroundDuration: TimeInterval?)? {
+        lock.withLock {
+            guard lifecycleGeneration == generation else { return nil }
+            defer { backgroundEnteredAt = nil; needsRoamingRecoveryOnForeground = false; needsProbeOnForeground = false }
+            return (needsProbeOnForeground || needsRoamingRecoveryOnForeground, backgroundEnteredAt.map { max(0, activatedAt.timeIntervalSince($0)) })
         }
     }
 
     func nextProbeSubID(environmentID: String) -> String { lock.withLock { probeSequence &+= 1; return "probe-fg-\(environmentID)-\(probeSequence)" } }
     func installProbe(environmentID: String, probe: ActiveProbe) -> Bool {
         lock.withLock {
+            guard !isBackgrounded else { return false }
             if activeProbesByEnv[environmentID]?.socketID == probe.socketID {
                 if probe.resetPathOnFailure { activeProbesByEnv[environmentID]?.resetPathOnFailure = true }
                 return false
@@ -462,6 +453,12 @@ extension LiveGoatCoreClient: LiveReconnectLifecycleClient {
         connectionRecovery.disarmHeartbeat()
         connectionRecovery.forgetProbeClosures()
         cancelled.probes.forEach { $0.timeoutItem.cancel() }
+        let abandoned = cancelled.probes.map { ($0.environmentID, $0.socketID, $0.subID) }
+        if !abandoned.isEmpty {
+            reconnectQueue.async { [weak self] in
+                for (envID, socketID, subID) in abandoned { self?.endStatusProbe(environmentID: envID, socketID: socketID, subID: subID) }
+            }
+        }
         pendingTimers.forEach { $0.cancel() }
         if let sup = bridge as? any NativeSupervisorBridgeProtocol {
             sup.syncSupervisorLifecyclePhase(.background, nowMs: nowMs)
@@ -476,19 +473,22 @@ extension LiveGoatCoreClient: LiveReconnectLifecycleClient {
     public func handleSceneDidBecomeActive() {
         LiveLoopbackAssetServer.shared.resume()
         let nowMs = UInt64(max(0, Date().timeIntervalSince1970 * 1000.0))
-        let resume = roamingState.markBecameActive(presenceWasHidden: !presenceAndPush.currentPresence().visible)
+        let state = roamingState, activatedAt = Date()
+        let generation = state.markBecameActive(presenceWasHidden: !presenceAndPush.currentPresence().visible)
         if let sup = bridge as? any NativeSupervisorBridgeProtocol {
             sup.syncSupervisorLifecyclePhase(.active, nowMs: nowMs)
             _ = socketGovernor.resetHubFailoverFailures(nowMs: nowMs)
         }
         resetPenPathsForRoaming(reason: "foreground")
         reconnectQueue.async { [weak self] in
-            guard let self else { return }
+            guard let self, state.isCurrent(generation: generation) else { return }
             self.cancelAllPendingDialsForFreshRace(reason: "foreground-roam")
             self.releasePassingRefusals()
-            if resume.hadPendingDirectUpgrade { self.recycleRelaySocketsForDirectRace() }
+            if state.takeDirectUpgrade(generation: generation) { self.recycleRelaySocketsForDirectRace() }
+            guard state.isCurrent(generation: generation) else { return }
             self.retryOfflineMachinesOnReconnectQueue(reason: "foreground")
-            if resume.wasBackgrounded || resume.hadPendingRoamingRecovery {
+            guard let resume = state.takeResume(generation: generation, activatedAt: activatedAt) else { return }
+            if resume.needsProbe {
                 let reason = (resume.backgroundDuration.map { $0 < LiveReconnectRoamingState.shortBackgroundProbeThresholdSeconds } ?? false)
                     ? "foreground-short" : "foreground"
                 self.probeConnectedSocketsOnReconnectQueue(reason: reason)
@@ -508,15 +508,17 @@ extension LiveGoatCoreClient: LiveReconnectLifecycleClient {
             _ = socketGovernor.resetHubFailoverFailures(nowMs: nowMs)
         }
         resetPenPathsForRoaming(reason: "network-changed")
-        if isEffectivelyBackgrounded() {
-            roamingState.markNetworkChangedWhileBackgrounded(isExpensive: isExpensive)
+        (bridge as? any PenRoamingBridgeProtocol)?.evictIdleHttpSessions()
+        let state = roamingState, isAway = isEffectivelyBackgrounded()
+        state.noteNetworkPath(isExpensive: isExpensive, isDeferred: isAway)
+        if isAway {
             GoatCoreLog.info("Network path changed while backgrounded; deferring redial until foreground")
             return
         }
         reconnectQueue.async { [weak self] in
             guard let self, !self.isEffectivelyBackgrounded() else { return }
             self.cancelAllPendingDialsForFreshRace(reason: "network-changed")
-            if isExpensive == false { self.recycleRelaySocketsForDirectRace() }
+            if state.takeDirectUpgrade() { self.recycleRelaySocketsForDirectRace() }
             self.retryOfflineMachinesOnReconnectQueue(reason: "network-changed")
             self.probeConnectedSocketsOnReconnectQueue(reason: "network-changed")
             self.scheduleFailoverDeadlineTimerIfNeeded()
@@ -571,7 +573,7 @@ extension LiveGoatCoreClient: LiveReconnectLifecycleClient {
             let subID = roamingState.nextProbeSubID(environmentID: envID)
             let timeoutItem = DispatchWorkItem { [weak self] in self?.handleForegroundProbeTimeout(environmentID: envID, socketID: socketID, subID: subID) }
             let probe = LiveReconnectRoamingState.ActiveProbe(
-                subID: subID, socketID: socketID, deadline: .now() + timeout, timeoutItem: timeoutItem,
+                environmentID: envID, subID: subID, socketID: socketID, deadline: .now() + timeout, timeoutItem: timeoutItem,
                 resetPathOnFailure: reason == "foreground" || reason == Self.manualRefreshReason
             )
             guard roamingState.installProbe(environmentID: envID, probe: probe) else { continue }
@@ -584,12 +586,18 @@ extension LiveGoatCoreClient: LiveReconnectLifecycleClient {
         }
     }
 
+    /// The host keeps sending a status subscription until it is told to stop. A closed socket took its own along.
+    func endStatusProbe(environmentID: String, socketID: String, subID: String) {
+        guard lock.withLock({ socketIDByEnv[environmentID] == socketID }) else { return }
+        try? bridge.sendRawText(socketID: socketID, text: LiveGoatCoreClientProjections.encodeJSON(["type": "unsubscribe", "subId": subID]))
+    }
+
     func handleProbeHostStatus(environmentID: String, socketID: String, subID: String?) {
+        if let subID { connectionRecovery.endActionProbe(subID: subID, socketID: socketID, answered: true) }
         guard let probe = roamingState.takeProbe(environmentID: environmentID, socketID: socketID, subID: subID, reply: true) else { return }
         probe.timeoutItem.cancel()
         signalRecoveryProgress()
-        guard lock.withLock({ socketIDByEnv[environmentID] == socketID }) else { return }
-        try? bridge.sendRawText(socketID: socketID, text: LiveGoatCoreClientProjections.encodeJSON(["type": "unsubscribe", "subId": probe.subID]))
+        endStatusProbe(environmentID: environmentID, socketID: socketID, subID: probe.subID)
     }
 
     func handleForegroundProbeTimeout(environmentID: String, socketID: String, subID: String, sendFailed: Bool = false) {
@@ -597,8 +605,8 @@ extension LiveGoatCoreClient: LiveReconnectLifecycleClient {
         defer { signalRecoveryProgress() }
         probe.timeoutItem.cancel()
         let reason = sendFailed ? "zombie-probe-send-failed" : "zombie-probe-timeout"
-        guard !isEffectivelyBackgrounded(),
-              teardownLiveSocketForReconnect(environmentID: environmentID, socketID: socketID, reason: reason) else { return }
+        guard !isEffectivelyBackgrounded() else { return endStatusProbe(environmentID: environmentID, socketID: socketID, subID: probe.subID) }
+        guard teardownLiveSocketForReconnect(environmentID: environmentID, socketID: socketID, reason: reason) else { return }
         if probe.resetPathOnFailure {
             (bridge as? any NativeNetworkPathBridge)?.syncSupervisorNetworkPathChanged(nowMs: UInt64(max(0, Date().timeIntervalSince1970 * 1000)))
         }
@@ -607,7 +615,7 @@ extension LiveGoatCoreClient: LiveReconnectLifecycleClient {
     }
 
     @discardableResult
-    private func teardownLiveSocketForReconnect(environmentID: String, socketID: String, reason: String) -> Bool {
+    func teardownLiveSocketForReconnect(environmentID: String, socketID: String, reason: String) -> Bool {
         let removed: Bool = lock.withLock {
             guard socketIDByEnv[environmentID] == socketID else { return false }
             socketIDByEnv.removeValue(forKey: environmentID)
@@ -644,21 +652,27 @@ extension LiveGoatCoreClient: LiveReconnectLifecycleClient {
             return
         }
         let maxDelay = reconnectDelayCap(environmentID: environmentID)
+        let floor = connectionRecovery.dataCapRemaining(environmentID: environmentID) ?? 0
         let scheduled: (delay: TimeInterval, attempt: Int, workItem: DispatchWorkItem)? = lock.withLock {
             guard pairedMachines[environmentID] != nil, !revokedEnvIDs.contains(environmentID),
                   socketIDByEnv[environmentID] == nil, pendingSocketIDByEnv[environmentID] == nil else { return nil }
             let attempt = (reconnectAttemptByEnv[environmentID] ?? 0) + 1
             reconnectAttemptByEnv[environmentID] = attempt
             let raw = reconnectBaseDelaySeconds * pow(2.0, Double(min(max(attempt - 1, 0), 5)))
-            let delay = min(maxDelay, max(0.01, raw * Double.random(in: 0.75...1.25)))
-            reconnectWorkItemByEnv.removeValue(forKey: environmentID)?.cancel()
-            let token = UUID(); reconnectTokenByEnv[environmentID] = token
-            let item = DispatchWorkItem { [weak self] in self?.attemptScheduledReconnect(environmentID: environmentID, token: token, attempt: attempt) }
-            reconnectWorkItemByEnv[environmentID] = item
-            return (delay, attempt, item)
+            let delay = max(floor, min(maxDelay, max(0.01, raw * Double.random(in: 0.75...1.25))))
+            return (delay, attempt, replaceReconnectTimerLocked(environmentID: environmentID, attempt: attempt))
         }
         guard let scheduled else { return }
         reconnectQueue.asyncAfter(deadline: .now() + scheduled.delay, execute: scheduled.workItem)
+    }
+
+    /// Must be called while holding the client lock. The caller schedules the returned item.
+    func replaceReconnectTimerLocked(environmentID: String, attempt: Int) -> DispatchWorkItem {
+        reconnectWorkItemByEnv.removeValue(forKey: environmentID)?.cancel()
+        let token = UUID(); reconnectTokenByEnv[environmentID] = token
+        let item = DispatchWorkItem { [weak self] in self?.attemptScheduledReconnect(environmentID: environmentID, token: token, attempt: attempt) }
+        reconnectWorkItemByEnv[environmentID] = item
+        return item
     }
 
     private func attemptScheduledReconnect(environmentID: String, token: UUID, attempt: Int) {
@@ -680,7 +694,9 @@ extension LiveGoatCoreClient: LiveReconnectLifecycleClient {
         }
         guard let record else { return }
         if allSocketsDown { resetPenPathsForRoaming(reason: "reconnect-backoff") }
-        _ = try? connectMachineSocket(record)
+        // Another machine that took the direct slot meanwhile keeps it.
+        let isWanted = connectionRecovery.takeRefusedExplicitDial(environmentID: environmentID) && socketGovernor.currentDirectEnvironmentID == nil
+        _ = try? connectMachineSocket(record, demand: isWanted ? .explicitDirect : .homeOrExisting)
     }
 
     func connectMachinesWithStagger(_ machines: [PersistedPairedMachineRecord], immediateWaveSize: Int = 4, ignoreBackgroundGate: Bool = false) {
@@ -700,11 +716,7 @@ extension LiveGoatCoreClient: LiveReconnectLifecycleClient {
                 guard pairedMachines[envID] != nil, !revokedEnvIDs.contains(envID),
                       socketIDByEnv[envID] == nil, pendingSocketIDByEnv[envID] == nil else { continue }
                 let delay = min(1.5, Double((idx - immediate) / 3 + 1) * 0.10) + Double.random(in: 0.0...0.03)
-                reconnectWorkItemByEnv.removeValue(forKey: envID)?.cancel()
-                let token = UUID(); reconnectTokenByEnv[envID] = token
-                let item = DispatchWorkItem { [weak self] in self?.attemptScheduledReconnect(environmentID: envID, token: token, attempt: 1) }
-                reconnectWorkItemByEnv[envID] = item
-                scheduled.append((delay, item))
+                scheduled.append((delay, replaceReconnectTimerLocked(environmentID: envID, attempt: 1)))
             }
         }
         for (delay, item) in scheduled { reconnectQueue.asyncAfter(deadline: .now() + delay, execute: item) }
