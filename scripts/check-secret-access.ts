@@ -8,6 +8,10 @@ export const SECRET_ACCESS_SYMBOLS = [
   "resolve_for_origin",
   "load_sealed_connector_secret",
   "open_record",
+  "open_record_as",
+  "open_item",
+  "read_item",
+  "read_named",
   "random_record",
   "open_sealed_record",
   "open_sealed_bytes",
@@ -86,6 +90,10 @@ const SERVICE_METHODS = new Set<string>([
  */
 export const VAULT_PRIVATE_SYMBOLS: ReadonlySet<string> = new Set([
   "open_record",
+  "open_record_as",
+  "open_item",
+  "read_item",
+  "read_named",
   "random_record",
   "open_sealed_record",
   "open_sealed_bytes",

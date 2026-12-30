@@ -1,6 +1,7 @@
 //! Sealed records on disk (or in memory), the state file, and the locks around them.
 //!
-//! `vault-state.json` marks a folder as version 2 and names the master key's epoch. It is sealed
+//! `vault-state.json` holds the folder's version and names the master key's epoch. The version is 2 until the first typed
+//! item is written, then 3: an older GOAT refuses that and so never rewrites a list whose fields it does not know. It is sealed
 //! against edits: its `check` field only opens under the active key with exactly the other fields.
 //! Existing state always needs its existing key; a missing key is never replaced.
 //!
@@ -21,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use super::VaultError;
-use super::envelope::{self, Binding, SCHEMA_VERSION};
+use super::envelope::{self, Binding, Format};
 use crate::keyring::{
     KeySlot, KeyStoreUnavailable, StagedKey, VaultKeys, VaultMasterKey, blocking, is_plain_id,
 };
@@ -274,7 +275,7 @@ impl VaultCore {
             .then(|| serde_json::from_slice::<VaultState>(&bytes).ok())
             .flatten()
             .filter(|state| {
-                state.schema_version == SCHEMA_VERSION
+                (Format::Value.schema()..=Format::Item.schema()).contains(&state.schema_version)
                     && state.backend == self.keys.kind()
                     && state.active.id_is_ours()
                     && state.retiring.as_ref().is_none_or(EpochKey::id_is_ours)
@@ -370,9 +371,17 @@ impl VaultCore {
         })?)
     }
 
-    /// The record's value; `None` when there is none.
+    /// The record's raw value; `None` when there is none. A typed item is refused.
     pub(crate) fn open_record(
         &self,
+        record: &RecordRef,
+    ) -> Result<Option<HostSecret<Vec<u8>>>, VaultError> {
+        self.open_record_as(Format::Value, record)
+    }
+
+    pub(crate) fn open_record_as(
+        &self,
+        format: Format,
         record: &RecordRef,
     ) -> Result<Option<HostSecret<Vec<u8>>>, VaultError> {
         blocking(|| {
@@ -381,8 +390,14 @@ impl VaultCore {
                 return Ok(None);
             };
             self.refuse_plaintext_beside(record)?;
-            unlocked.open_sealed_record(record)
+            unlocked.open_sealed_record(format, record)
         })
+    }
+
+    /// Whether the record says it is a typed item. Needs no key.
+    pub(crate) fn is_item(&self, record: &RecordRef) -> Result<bool, VaultError> {
+        let sealed = self.files.read(&sealed_name(&record.name))?;
+        Ok(sealed.is_some_and(|sealed| Format::of(&sealed) == Ok(Format::Item)))
     }
 
     /// This record's 32 random bytes, made on first use. An older GOAT that ran here since the
@@ -396,18 +411,18 @@ impl VaultCore {
         blocking(|| {
             let _held = self.hold()?;
             let unlocked = self.unlock(true)?.ok_or(VaultError::Unavailable)?;
-            let existing = unlocked.open_sealed_record(record)?;
+            let existing = unlocked.open_sealed_record(Format::Value, record)?;
             let value = match existing.filter(|value| !value.expose().is_empty()) {
                 Some(value) => value,
                 None => {
                     let key = VaultMasterKey::random().ok_or(VaultError::Unavailable)?;
                     unlocked.begin_change()?;
-                    unlocked.seal_record(record, key.expose_master_key())?;
+                    unlocked.seal_record(Format::Value, record, key.expose_master_key())?;
                     unlocked.commit_generation().inspect_err(|_| {
                         let _ = unlocked.drop_record(&record.name);
                     })?;
                     unlocked
-                        .open_sealed_record(record)?
+                        .open_sealed_record(Format::Value, record)?
                         .ok_or(VaultError::Storage)?
                 }
             };
@@ -571,7 +586,7 @@ impl<'a> Unlocked<'a> {
         let mut unlocked = Self {
             core,
             state: VaultState {
-                schema_version: SCHEMA_VERSION,
+                schema_version: Format::Value.schema(),
                 vault_id,
                 backend: core.keys.kind(),
                 active: EpochKey {
@@ -621,21 +636,43 @@ impl<'a> Unlocked<'a> {
         }
     }
 
-    fn binding<'b>(&'b self, record: &'b RecordRef) -> Binding<'b> {
+    /// An item seals its own name and site, so it is not bound to what the list says about them: a crash between the
+    /// record and the list never makes it unreadable, and an edited list never moves it to another site.
+    pub(super) fn binding<'b>(&'b self, format: Format, record: &'b RecordRef) -> Binding<'b> {
+        let (kind, origin) = match format {
+            Format::Value => (record.kind.as_str(), record.origin.as_str()),
+            Format::Item => ("vault-item", ""),
+        };
         Binding {
             vault_id: &self.state.vault_id,
             secret_id: &record.secret_id,
-            kind: &record.kind,
-            origin: &record.origin,
+            kind,
+            origin,
         }
     }
 
+    /// Call before the first item is sealed, once nothing else can refuse the change.
+    pub(crate) fn allow_items(&mut self) -> Result<(), VaultError> {
+        if self.state.schema_version == Format::Item.schema() {
+            return Ok(());
+        }
+        self.state.schema_version = Format::Item.schema();
+        self.write_state()?;
+        migration::crash_point("items-allowed")
+    }
+
     /// Seals under the active key and opens the result again before it replaces anything.
-    pub(crate) fn seal_record(&self, record: &RecordRef, plain: &[u8]) -> Result<(), VaultError> {
-        let binding = self.binding(record);
-        let sealed = envelope::seal(&self.active, self.state.active.epoch, &binding, plain)
+    pub(crate) fn seal_record(
+        &self,
+        format: Format,
+        record: &RecordRef,
+        plain: &[u8],
+    ) -> Result<(), VaultError> {
+        let binding = self.binding(format, record);
+        let epoch = self.state.active.epoch;
+        let sealed = envelope::seal_as(format, &self.active, epoch, &binding, plain)
             .map_err(|_| VaultError::Storage)?;
-        let opens = envelope::open(&self.active, &binding, &sealed)
+        let opens = envelope::open_as(format, &self.active, &binding, &sealed)
             .is_ok_and(|value| value.expose().as_slice() == plain);
         if !opens {
             return Err(VaultError::Storage);
@@ -649,6 +686,7 @@ impl<'a> Unlocked<'a> {
     /// same name goes: the value the person just set wins.
     pub(crate) fn replace_record(
         &self,
+        format: Format,
         record: &RecordRef,
         plain: &[u8],
         then: impl FnOnce() -> Result<(), VaultError>,
@@ -657,7 +695,7 @@ impl<'a> Unlocked<'a> {
         let previous = self.sealed_bytes(&record.name)?;
         let mut described = false;
         let result = self
-            .seal_record(record, plain)
+            .seal_record(format, record, plain)
             .and_then(|()| migration::remove_plaintext(&self.core.dir, &record.name))
             .and_then(|()| migration::crash_point("value-replaced"))
             .and_then(|()| {
@@ -686,20 +724,23 @@ impl<'a> Unlocked<'a> {
 
     pub(crate) fn open_sealed_record(
         &self,
+        format: Format,
         record: &RecordRef,
     ) -> Result<Option<HostSecret<Vec<u8>>>, VaultError> {
         self.sealed_bytes(&record.name)?
-            .map(|sealed| self.open_sealed_bytes(record, &sealed))
+            .map(|sealed| self.open_sealed_bytes(format, record, &sealed))
             .transpose()
     }
 
     pub(crate) fn open_sealed_bytes(
         &self,
+        format: Format,
         record: &RecordRef,
         sealed: &[u8],
     ) -> Result<HostSecret<Vec<u8>>, VaultError> {
         let epoch = envelope::epoch_of(sealed).map_err(|_| VaultError::Storage)?;
-        envelope::open(self.key(epoch)?, &self.binding(record), sealed).map_err(|_| {
+        let binding = self.binding(format, record);
+        envelope::open_as(format, self.key(epoch)?, &binding, sealed).map_err(|_| {
             tracing::warn!(record = record.name, "a sealed secret does not open");
             VaultError::Storage
         })

@@ -30,11 +30,10 @@ impl SecretFetchVault for FakeVault {
     fn read_secret_value(
         &self,
         name: &str,
-    ) -> Result<Option<goat2_contracts::SecretPlaintext>, SecretFetchError> {
+    ) -> Result<Option<(String, SecretPlaintext)>, SecretFetchError> {
         self.reads.fetch_add(1, Ordering::SeqCst);
-        Ok((name == "key")
-            .then(|| self.value.map(goat2_contracts::SecretPlaintext::from))
-            .flatten())
+        let site = self.find_binding(name)?.map(|binding| binding.domain);
+        Ok(site.zip(self.value.map(SecretPlaintext::from)))
     }
 }
 
@@ -572,35 +571,36 @@ fn a_mixed_case_secret_in_a_header_name_is_scrubbed() {
     assert_eq!(scrubber.for_header_names().scrub_text(name), "x-[REDACTED]");
 }
 
-/// The person replaces the secret with one for another site between the two reads.
-struct ReplacedVault {
-    lookups: AtomicUsize,
-}
+/// The list names one site and the value was saved for another: replaced between the two reads, or an edited list.
+struct ReplacedVault;
 
 impl SecretFetchVault for ReplacedVault {
     fn find_binding(&self, name: &str) -> Result<Option<SecretBinding>, SecretFetchError> {
-        let first = self.lookups.fetch_add(1, Ordering::SeqCst) == 0;
-        vault(if first { "api.example" } else { "new.example" }, "").find_binding(name)
+        vault("api.example", "").find_binding(name)
     }
     fn read_secret_value(
         &self,
-        _name: &str,
-    ) -> Result<Option<goat2_contracts::SecretPlaintext>, SecretFetchError> {
-        Ok(Some("value-for-the-new-site".into()))
+        name: &str,
+    ) -> Result<Option<(String, SecretPlaintext)>, SecretFetchError> {
+        vault("new.example", "value-for-the-new-site").read_secret_value(name)
     }
 }
 
 #[tokio::test]
-async fn a_secret_replaced_during_the_lookup_is_not_sent_to_the_old_site() {
-    let vault = ReplacedVault {
-        lookups: AtomicUsize::new(0),
-    };
+async fn a_value_saved_for_another_site_is_not_sent_to_the_listed_one() {
     let resolver = FakeResolver {
         addresses: vec!["127.0.0.1:1".parse().unwrap()],
         calls: Arc::new(AtomicUsize::new(0)),
     };
     let request = request("https://api.example/v1");
-    let refused = fetch_with_policy(&vault, &resolver, request, |_| true, |client| client).await;
+    let refused = fetch_with_policy(
+        &ReplacedVault,
+        &resolver,
+        request,
+        |_| true,
+        |client| client,
+    )
+    .await;
     assert_eq!(refused.unwrap_err(), SecretFetchError::HostNotAllowed);
 }
 

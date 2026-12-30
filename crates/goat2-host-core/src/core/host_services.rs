@@ -285,10 +285,8 @@ impl Host {
                 let allowed = crate::bot::capabilities::saved_items_policy(self);
                 let items =
                     crate::secrets::SavedItems::new(secrets_dir.clone(), clock.clone(), allowed);
-                let ledger = Arc::new(secret_ledger::HostSecretLedger::new(
-                    Arc::downgrade(&self.inner),
-                    self.inner.secrets.secret_clock().clone(),
-                ));
+                let host = Arc::downgrade(&self.inner);
+                let ledger = Arc::new(secret_ledger::HostSecretLedger::new(host, clock.clone()));
                 crate::secrets::HeldStore::open(secrets_dir)
                     .and_then(|store| {
                         crate::secrets::SecretRequests::new(

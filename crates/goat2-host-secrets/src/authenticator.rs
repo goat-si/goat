@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 /// v1 `AuthenticatorSetup`. Its JSON is v1's (`{"secret","algorithm","digits","period"}`).
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AuthenticatorSetup {
     pub secret: String,
     pub algorithm: Algorithm,

@@ -20,6 +20,7 @@ use goat2_contracts::ManagedSecretEntry;
 
 use crate::mcp_oauth_store::MCP_OAUTH_KEY_NAME;
 use crate::store::{FileSecretStore, SecretStore as _, read_value};
+use crate::vault::envelope::Format;
 use crate::vault::records::{
     MigrationState, Plaintext, RecordRef, Unlocked, folder_names, remove_if_present,
 };
@@ -167,7 +168,7 @@ fn seal_one(
     let sealed = vault.sealed_bytes(&record.name)?;
     let same = sealed.as_ref().is_some_and(|sealed| {
         vault
-            .open_sealed_bytes(record, sealed)
+            .open_sealed_bytes(Format::Value, record, sealed)
             .is_ok_and(|value| value.expose() == &*plain)
     });
     if !same {
@@ -178,7 +179,7 @@ fn seal_one(
             );
             return Ok(());
         }
-        vault.seal_record(record, &plain)?;
+        vault.seal_record(Format::Value, record, &plain)?;
     }
     crash_point("record-sealed")?;
     note_in_journal(dir, name)?;
@@ -231,8 +232,13 @@ pub(crate) fn finish_rotation(vault: &mut Unlocked<'_>) -> Result<(), VaultError
             kept += 1;
             continue;
         };
-        match vault.open_sealed_record(&record) {
-            Ok(Some(value)) => vault.seal_record(&record, value.expose())?,
+        // An item stays an item. Its content is not read, so one from a newer GOAT moves too.
+        let format = vault
+            .sealed_bytes(&name)?
+            .and_then(|sealed| Format::of(&sealed).ok())
+            .unwrap_or(Format::Value);
+        match vault.open_sealed_record(format, &record) {
+            Ok(Some(value)) => vault.seal_record(format, &record, value.expose())?,
             Ok(None) => {}
             Err(_) => kept += 1,
         }

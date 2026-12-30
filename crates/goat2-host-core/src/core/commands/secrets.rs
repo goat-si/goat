@@ -111,6 +111,7 @@ pub(super) fn vault_command_error(err: crate::secrets::VaultError) -> CommandErr
         | VaultError::InvalidDescription
         | VaultError::EmptyValue
         | VaultError::ValueTooLarge
+        | VaultError::Refused
         | VaultError::InvalidId => (AgentSurfaceErrorCode::InvalidRequest, "invalid_request"),
         VaultError::AlreadyExists => (AgentSurfaceErrorCode::Conflict, "already_exists"),
         VaultError::NotFound => (AgentSurfaceErrorCode::NotFound, "secret_not_found"),

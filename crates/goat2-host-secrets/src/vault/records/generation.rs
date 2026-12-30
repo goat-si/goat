@@ -13,7 +13,7 @@
 //! the highest generation it has seen, so a keychain that locks later does not take the vault away.
 //!
 //! Not noticed:
-//! - one older record put back while the rest of the folder stays
+//! - one older record, or the state file from before the first item, put back while the rest of the folder stays
 //! - an older copy opened at another path: the counter belongs to the folder, so that a copied or moved data folder goes on
 //! - for a headless backend, an older copy of the whole data folder, because the counter lies there too
 //! - changes by an older GOAT, and a removal while the key store does not answer: neither advances the generation

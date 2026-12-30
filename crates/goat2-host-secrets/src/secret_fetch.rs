@@ -18,7 +18,7 @@ use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use url::Url;
 use zeroize::Zeroizing;
 
-use crate::vault::ManagedSecretsVault;
+use crate::vault::{ManagedSecretsVault, items::is_listed_by_name};
 
 pub use address::is_public_address;
 pub use scrub::SecretScrubber;
@@ -91,8 +91,13 @@ impl Default for SecretFetchRequest {
 }
 
 pub trait SecretFetchVault: Send + Sync {
+    /// Where the secret may go, by the list alone. Only [Self::read_secret_value] proves it.
     fn find_binding(&self, name: &str) -> Result<Option<SecretBinding>, SecretFetchError>;
-    fn read_secret_value(&self, name: &str) -> Result<Option<SecretPlaintext>, SecretFetchError>;
+    /// The site the secret was saved for and its value, from one read.
+    fn read_secret_value(
+        &self,
+        name: &str,
+    ) -> Result<Option<(String, SecretPlaintext)>, SecretFetchError>;
 }
 
 #[async_trait]
@@ -137,7 +142,7 @@ impl SecretFetchVault for ManagedSecretsVaultAdapter<'_> {
             .map_err(|_| SecretFetchError::VaultUnavailable)?;
         Ok(entries
             .into_iter()
-            .find(|entry| entry.name == name)
+            .find(|entry| entry.name == name && is_listed_by_name(entry))
             .map(|entry| SecretBinding {
                 domain: entry.domain.unwrap_or_default(),
                 methods: None,
@@ -145,10 +150,14 @@ impl SecretFetchVault for ManagedSecretsVaultAdapter<'_> {
             }))
     }
 
-    fn read_secret_value(&self, name: &str) -> Result<Option<SecretPlaintext>, SecretFetchError> {
-        self.vault
-            .read_secret_value_by_name(name)
-            .map_err(|_| SecretFetchError::VaultUnavailable)
+    fn read_secret_value(
+        &self,
+        name: &str,
+    ) -> Result<Option<(String, SecretPlaintext)>, SecretFetchError> {
+        let named = self.vault.read_named(name);
+        Ok(named
+            .map_err(|_| SecretFetchError::VaultUnavailable)?
+            .map(|(domain, value)| (domain.unwrap_or_default(), value)))
     }
 }
 
@@ -307,11 +316,12 @@ where
         if addresses.is_empty() || addresses.iter().any(|addr| !address_policy(*addr)) {
             return Err(SecretFetchError::PrivateAddress);
         }
-        let secret = vault
+        let (saved, secret) = vault
             .read_secret_value(&request.secret)?
             .ok_or(SecretFetchError::SecretUnavailable)?;
-        // The person can replace the secret while the name resolves. A new value never goes to the old site.
-        if vault.find_binding(&request.secret)?.as_ref() != Some(&binding) {
+        // The person can replace the secret while the name resolves, and the list can be edited. The value only goes to the
+        // site it was saved for.
+        if saved != binding.domain {
             return Err(SecretFetchError::HostNotAllowed);
         }
         let secret_bytes = SecretBytes::new(secret.as_str().as_bytes());

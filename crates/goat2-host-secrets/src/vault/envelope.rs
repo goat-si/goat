@@ -1,7 +1,7 @@
-//! The vault's sealed format (version 2).
+//! The vault's sealed formats: version 2 holds one raw value, version 3 a typed item ([super::items]).
 //!
 //! ```text
-//! "GOATVLT2" | schema u32 | key epoch u64 | nonce [12] | AES-256-GCM ciphertext and tag
+//! "GOATVLT2" or "GOATVLT3" | schema u32 | key epoch u64 | nonce [12] | AES-256-GCM ciphertext and tag
 //! ```
 //! Integers are big-endian. Each record has its own key, HKDF-SHA256 over the master key with the
 //! vault, the record and the epoch in `info`, and every write takes a fresh random nonce. The
@@ -18,13 +18,47 @@ use zeroize::{Zeroize, Zeroizing};
 
 use crate::keyring::VaultMasterKey;
 
-pub(crate) const SCHEMA_VERSION: u32 = 2;
-const MAGIC: &[u8; 8] = b"GOATVLT2";
+const MAGIC_LEN: usize = 8;
 const SUBKEY_SALT: &[u8] = b"goat2-secret-vault-v2";
-const EPOCH_AT: usize = MAGIC.len() + 4;
+const EPOCH_AT: usize = MAGIC_LEN + 4;
 const NONCE_AT: usize = EPOCH_AT + 8;
 const HEADER_LEN: usize = NONCE_AT + NONCE_LEN;
 const TAG_LEN: usize = 16;
+
+/// What the bytes inside an envelope are. It is part of the additional data, so one never opens as the other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Format {
+    Value,
+    Item,
+}
+
+impl Format {
+    pub(crate) const fn schema(self) -> u32 {
+        match self {
+            Self::Value => 2,
+            Self::Item => 3,
+        }
+    }
+
+    const fn magic(self) -> &'static [u8; MAGIC_LEN] {
+        match self {
+            Self::Value => b"GOATVLT2",
+            Self::Item => b"GOATVLT3",
+        }
+    }
+
+    /// What the header says. Only opening the envelope proves it.
+    pub(crate) fn of(sealed: &[u8]) -> Result<Self, EnvelopeRefused> {
+        [Self::Value, Self::Item]
+            .into_iter()
+            .find(|format| {
+                sealed.len() >= HEADER_LEN + TAG_LEN
+                    && sealed.starts_with(format.magic())
+                    && sealed[MAGIC_LEN..EPOCH_AT] == format.schema().to_be_bytes()
+            })
+            .ok_or(EnvelopeRefused)
+    }
+}
 
 /// What a record is. Opening it needs exactly the same values.
 #[derive(Debug, Clone, Copy)]
@@ -47,9 +81,9 @@ fn push_field(out: &mut Vec<u8>, value: &[u8]) -> Result<(), EnvelopeRefused> {
     Ok(())
 }
 
-fn additional_data(binding: &Binding<'_>) -> Result<Vec<u8>, EnvelopeRefused> {
+fn additional_data(format: Format, binding: &Binding<'_>) -> Result<Vec<u8>, EnvelopeRefused> {
     let mut out = Vec::new();
-    push_field(&mut out, &SCHEMA_VERSION.to_be_bytes())?;
+    push_field(&mut out, &format.schema().to_be_bytes())?;
     for field in [
         binding.vault_id,
         binding.secret_id,
@@ -94,16 +128,26 @@ pub(crate) fn seal(
     binding: &Binding<'_>,
     plain: &[u8],
 ) -> Result<Vec<u8>, EnvelopeRefused> {
+    seal_as(Format::Value, master, epoch, binding, plain)
+}
+
+pub(crate) fn seal_as(
+    format: Format,
+    master: &VaultMasterKey,
+    epoch: u64,
+    binding: &Binding<'_>,
+    plain: &[u8],
+) -> Result<Vec<u8>, EnvelopeRefused> {
     let key = record_key(master, epoch, binding)?;
-    let aad = additional_data(binding)?;
+    let aad = additional_data(format, binding)?;
     let mut nonce = [0u8; NONCE_LEN];
     SystemRandom::new()
         .fill(&mut nonce)
         .map_err(|_| EnvelopeRefused)?;
     // Exactly sized, so the plaintext is never left behind by a growing buffer.
     let mut out = Vec::with_capacity(HEADER_LEN + plain.len() + TAG_LEN);
-    out.extend_from_slice(MAGIC);
-    out.extend_from_slice(&SCHEMA_VERSION.to_be_bytes());
+    out.extend_from_slice(format.magic());
+    out.extend_from_slice(&format.schema().to_be_bytes());
     out.extend_from_slice(&epoch.to_be_bytes());
     out.extend_from_slice(&nonce);
     out.extend_from_slice(plain);
@@ -127,26 +171,34 @@ pub(crate) fn seal(
 /// The key epoch an envelope names. Not authenticated by itself: opening with the wrong epoch's
 /// key fails.
 pub(crate) fn epoch_of(sealed: &[u8]) -> Result<u64, EnvelopeRefused> {
-    let known = sealed.len() >= HEADER_LEN + TAG_LEN
-        && sealed.starts_with(MAGIC)
-        && sealed[MAGIC.len()..EPOCH_AT] == SCHEMA_VERSION.to_be_bytes();
-    if !known {
-        return Err(EnvelopeRefused);
-    }
+    Format::of(sealed)?;
     let epoch: [u8; 8] = sealed[EPOCH_AT..NONCE_AT]
         .try_into()
         .map_err(|_| EnvelopeRefused)?;
     Ok(u64::from_be_bytes(epoch))
 }
 
+/// Opens a version 2 envelope and refuses an item.
 pub(crate) fn open(
     master: &VaultMasterKey,
     binding: &Binding<'_>,
     sealed: &[u8],
 ) -> Result<HostSecret<Vec<u8>>, EnvelopeRefused> {
+    open_as(Format::Value, master, binding, sealed)
+}
+
+pub(crate) fn open_as(
+    format: Format,
+    master: &VaultMasterKey,
+    binding: &Binding<'_>,
+    sealed: &[u8],
+) -> Result<HostSecret<Vec<u8>>, EnvelopeRefused> {
+    if Format::of(sealed)? != format {
+        return Err(EnvelopeRefused);
+    }
     let epoch = epoch_of(sealed)?;
     let key = record_key(master, epoch, binding)?;
-    let aad = additional_data(binding)?;
+    let aad = additional_data(format, binding)?;
     let nonce: [u8; NONCE_LEN] = sealed[NONCE_AT..HEADER_LEN]
         .try_into()
         .map_err(|_| EnvelopeRefused)?;
@@ -233,6 +285,13 @@ mod tests {
         ] {
             assert!(open(&master, &other, &sealed).is_err(), "{other:?}");
         }
+
+        // An item never opens as a value, nor a value as an item, also not under a changed header.
+        let mut item = seal_as(Format::Item, &master, 3, &BINDING, b"{}").unwrap();
+        assert!(open(&master, &BINDING, &item).is_err());
+        assert!(open_as(Format::Item, &master, &BINDING, &sealed).is_err());
+        item[..EPOCH_AT].copy_from_slice(&sealed[..EPOCH_AT]);
+        assert!(open(&master, &BINDING, &item).is_err());
     }
 
     #[test]
@@ -273,27 +332,41 @@ mod tests {
         assert_eq!(nonces.len(), 64);
     }
 
-    // The format is on people's disks. This envelope was made outside this code (Node's crypto)
-    // and must open for as long as version 2 does.
+    // The formats are on people's disks. These envelopes were made outside this code (Node's crypto) and must open for as
+    // long as their version does.
     #[test]
-    fn an_envelope_from_disk_keeps_opening() {
-        let sealed = from_hex(concat!(
+    fn envelopes_from_disk_keep_opening() {
+        let value = from_hex(concat!(
             "474f4154564c5432000000020000000000000003000102030405060708090a0b",
             "5c2656f8323d6366760f10793c819a3ce81b4685e8bbfba96a6532ea"
         ));
-        let value = open(&key(1), &BINDING, &sealed).unwrap();
-        assert_eq!(value.expose().as_slice(), b"canary-value");
+        let item = from_hex(concat!(
+            "474f4154564c5433000000030000000000000003000102030405060708090a0b",
+            "5c2656f8323d6366760f1079df033f9b57eb5acd6f80ac932012bdf8"
+        ));
+        let item_binding = Binding {
+            kind: "vault-item",
+            origin: "",
+            ..BINDING
+        };
+        for (format, binding, sealed) in [
+            (Format::Value, BINDING, value),
+            (Format::Item, item_binding, item),
+        ] {
+            let plain = open_as(format, &key(1), &binding, &sealed).unwrap();
+            assert_eq!(plain.expose().as_slice(), b"canary-value");
+        }
     }
 
     #[test]
     fn additional_data_keeps_its_exact_bytes() {
-        let data = additional_data(&Binding {
+        let binding = Binding {
             vault_id: "v",
             secret_id: "s",
             kind: "k",
             origin: "",
-        })
-        .unwrap();
+        };
+        let data = additional_data(Format::Value, &binding).unwrap();
         assert_eq!(
             data,
             [

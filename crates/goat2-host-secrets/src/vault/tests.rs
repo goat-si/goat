@@ -1,5 +1,6 @@
 use std::sync::atomic::{AtomicI64, Ordering};
 
+use super::items::{ApiKeyPayload, LoginPayload, PaymentCardPayload, VaultItem, VaultPayload};
 use super::*;
 
 const CANARY_INITIAL: &str = "canary-super-secret-value-9f8e7d6c";
@@ -526,4 +527,367 @@ fn the_binding_text_of_a_domain_never_changes() {
     ] {
         assert_eq!(normalized_binding_origin(domain), bound, "{domain:?}");
     }
+}
+
+fn item(name: &str, domain: Option<&str>, payload: VaultPayload) -> VaultItem {
+    VaultItem {
+        name: name.into(),
+        domain: domain.map(Into::into),
+        access: VaultAgentAccessPolicy::AskEveryTime,
+        payload,
+    }
+}
+
+fn login(name: &str, domain: Option<&str>, username: &str) -> VaultItem {
+    let payload = LoginPayload {
+        username: username.into(),
+        password: CANARY_INITIAL.into(),
+        totp: None,
+    };
+    item(name, domain, VaultPayload::Login(payload))
+}
+
+fn api_key(name: &str, domain: &str) -> VaultItem {
+    let value = CANARY_ROTATED.into();
+    let payload = VaultPayload::ApiKey(ApiKeyPayload { value });
+    item(name, Some(domain), payload)
+}
+
+fn card(name: &str) -> VaultItem {
+    let card = PaymentCardPayload::new("4242 4242 4242 4242", "7", "31", "A Person").unwrap();
+    item(name, Some("shop.example"), VaultPayload::PaymentCard(card))
+}
+
+struct Place {
+    dir: tempfile::TempDir,
+    vault: ManagedSecretsVault,
+}
+
+impl Place {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = open_env_key(dir.path(), fixed_clock(1_764_637_200_000).0);
+        Self { dir, vault }
+    }
+
+    fn save(&self, item: VaultItem) -> Result<ManagedSecretEntry, VaultError> {
+        self.vault.create_item(SecretScope::Global, None, item)
+    }
+
+    fn state_version(&self) -> u32 {
+        self.vault
+            .core
+            .read_state()
+            .unwrap()
+            .unwrap()
+            .schema_version
+    }
+
+    /// Changes the list on disk, as an older GOAT or a person with an editor would.
+    fn edit_list(&self, edit: impl Fn(&mut serde_json::Value)) {
+        let path = self.dir.path().join(INDEX_FILENAME);
+        let mut list = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        edit(&mut list);
+        fs::write(&path, list.to_string()).unwrap();
+    }
+}
+
+#[test]
+fn items_are_sealed_whole_and_each_kind_gives_only_its_own_value() {
+    let place = Place::new();
+    let plain = place.vault.create(secret("PLAIN", Some("a.example")));
+    assert_eq!(plain.unwrap().vault, None);
+    // Until the first item an older GOAT can use this vault.
+    assert_eq!(place.state_version(), 2);
+    let signed_in = place
+        .save(login("Shop", Some("https://shop.example"), "canary-user"))
+        .unwrap();
+    assert_eq!(place.state_version(), 3);
+    place.save(api_key("API", "api.example")).unwrap();
+    let paid = place.save(card("Visa")).unwrap();
+    for value in [CANARY_INITIAL, CANARY_ROTATED, "canary-user", "42424242"] {
+        no_file_holds(place.dir.path(), value);
+    }
+    let summary = signed_in.vault.clone().unwrap();
+    assert_eq!(
+        summary.item_kind,
+        Some(goat2_contracts::VaultItemKind::Login)
+    );
+
+    let by_name = |name: &str| place.vault.read_secret_value_by_name(name).unwrap();
+    assert_eq!(by_name("PLAIN").unwrap().as_str(), CANARY_INITIAL);
+    assert_eq!(by_name("api").unwrap().as_str(), CANARY_ROTATED);
+    assert!(by_name("Shop").is_none() && by_name("Visa").is_none());
+    assert!(!place.vault.has_secret_by_name("Shop").unwrap());
+    let on_site = |entry: &ManagedSecretEntry, site: &str| {
+        let value = place.vault.resolve_for_origin(&entry.id, site);
+        value.map(|value| String::from_utf8(value.expose().clone()).unwrap())
+    };
+    // The password alone, without the user name beside it.
+    assert_eq!(
+        on_site(&signed_in, "https://shop.example").unwrap(),
+        CANARY_INITIAL
+    );
+    let refused = Err(ResolveSecretError::Vault(VaultError::Refused));
+    assert_eq!(on_site(&paid, "https://shop.example"), refused);
+    let raw = SecretPlaintext::new("raw");
+    assert_eq!(
+        place.vault.rotate(&paid.id, raw).unwrap_err(),
+        VaultError::Refused
+    );
+
+    // A new master key takes the items along.
+    place.vault.rotate_master_key().unwrap();
+    let state = place.vault.core.read_state().unwrap().unwrap();
+    assert!(state.retiring.is_none(), "the old key is gone");
+    assert_eq!(by_name("api").unwrap().as_str(), CANARY_ROTATED);
+    assert_eq!(
+        on_site(&signed_in, "https://shop.example").unwrap(),
+        CANARY_INITIAL
+    );
+}
+
+#[test]
+fn edited_files_neither_loosen_nor_move_a_secret() {
+    use crate::secret_fetch::{
+        ManagedSecretsVaultAdapter, SecretFetchError, SecretFetchVault as _,
+    };
+    let place = Place::new();
+    let mut never = api_key("NEVER", "api.example");
+    never.access = VaultAgentAccessPolicy::NeverShare;
+    let never = place.save(never).unwrap();
+    let asked = place.save(api_key("ASKED", "api.example")).unwrap();
+    let shop = place
+        .save(login("SHOP", Some("api.example"), "ann"))
+        .unwrap();
+    let raw = place
+        .vault
+        .create(secret("RAW", Some("api.example")))
+        .unwrap();
+    let adapter = ManagedSecretsVaultAdapter::new(&place.vault);
+    let read = |name: &str| {
+        adapter
+            .read_secret_value(name)
+            .map(|read| read.map(|r| r.0))
+    };
+    let on_site = place.vault.items_for_origin("https://api.example").unwrap();
+    assert!(on_site.len() == 3 && on_site.iter().all(|e| e.id != never.id));
+
+    // What a rewrite by a GOAT that does not know the field leaves, with another site.
+    place.edit_list(|list| {
+        for entry in list["entries"].as_array_mut().unwrap() {
+            entry.as_object_mut().unwrap().remove("vault");
+            entry["domain"] = "evil.example".into();
+        }
+    });
+    // The list is believed for the first look, never for the value.
+    assert_eq!(
+        adapter.find_binding("ASKED").unwrap().unwrap().domain,
+        "evil.example"
+    );
+    assert_eq!(read("ASKED").unwrap().as_deref(), Some("api.example"));
+    assert_eq!((read("NEVER"), read("SHOP")), (Ok(None), Ok(None)));
+    assert_eq!(read("RAW"), Err(SecretFetchError::VaultUnavailable));
+    let resolve = |id: &str, site: &str| place.vault.resolve_for_origin(id, site).unwrap_err();
+    let refused = ResolveSecretError::Vault(VaultError::Refused);
+    assert_eq!(resolve(&never.id, "https://api.example"), refused);
+    for id in [&asked.id, &shop.id] {
+        assert_eq!(
+            resolve(id, "https://evil.example"),
+            ResolveSecretError::OriginMismatch
+        );
+    }
+
+    // An item that claims to be a raw value opens as neither, and no new value is sealed for the site in the list.
+    let path = sealed_path(place.dir.path(), &asked.id);
+    let item = fs::read(&path).unwrap();
+    let mut renamed = item.clone();
+    renamed[..12].copy_from_slice(b"GOATVLT2\0\0\0\x02");
+    fs::write(&path, renamed).unwrap();
+    assert_eq!(read("ASKED"), Err(SecretFetchError::VaultUnavailable));
+    for id in [&asked.id, &raw.id] {
+        let rotated = place.vault.rotate(id, SecretPlaintext::new("new-value"));
+        assert_eq!(rotated.unwrap_err(), VaultError::Storage);
+    }
+    fs::write(&path, item).unwrap();
+    fs::remove_file(sealed_path(place.dir.path(), &raw.id)).unwrap();
+    let rotated = place
+        .vault
+        .rotate(&raw.id, SecretPlaintext::new("new-value"));
+    assert_eq!(
+        rotated.unwrap_err(),
+        VaultError::Storage,
+        "nothing proves the site"
+    );
+
+    // One key does not pass for another.
+    place.edit_list(|list| {
+        for entry in list["entries"].as_array_mut().unwrap() {
+            let other = if entry["name"] == "ASKED" {
+                "NEVER"
+            } else {
+                "ASKED"
+            };
+            entry["name"] = other.into();
+        }
+        list["entries"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|e| e["id"] != raw.id.as_str());
+    });
+    assert_eq!((read("NEVER"), read("ASKED")), (Ok(None), Ok(None)));
+}
+
+#[test]
+fn an_item_is_checked_before_it_is_saved() {
+    let place = Place::new();
+    place.vault.create(secret("KEY", None)).unwrap();
+    let long = "x".repeat(MAX_MANAGED_SECRET_VALUE_BYTES + 1);
+    let with_password = |password: &str| {
+        let mut item = login("Shop", None, "ann");
+        let VaultPayload::Login(login) = &mut item.payload else {
+            unreachable!()
+        };
+        login.password = password.into();
+        item
+    };
+    let mut unknown = api_key("API", "api.example");
+    unknown.access = VaultAgentAccessPolicy::Unknown("later".into());
+    for (item, error) in [
+        (api_key(" ", "api.example"), VaultError::InvalidName),
+        (
+            api_key("API", &"d".repeat(MAX_MANAGED_SECRET_DOMAIN_CHARS + 1)),
+            VaultError::InvalidDomain,
+        ),
+        (with_password(""), VaultError::EmptyValue),
+        (with_password(&long), VaultError::ValueTooLarge),
+        (login("Shop", None, &long), VaultError::ValueTooLarge),
+        (unknown, VaultError::Refused),
+        (api_key("KEY", "api.example"), VaultError::AlreadyExists),
+    ] {
+        assert_eq!(place.save(item).unwrap_err(), error);
+    }
+    assert_eq!(place.state_version(), 2, "a refused item changes nothing");
+    // The spaces of a password are part of it.
+    let saved = place.save(with_password(" pass word ")).unwrap();
+    let VaultPayload::Login(login) = place.vault.read_item(&saved).unwrap().payload else {
+        panic!("a login")
+    };
+    assert_eq!(login.password.as_str(), " pass word ");
+}
+
+#[test]
+fn a_damaged_item_still_holds_its_site_and_a_newer_one_moves_to_the_new_key() {
+    let place = Place::new();
+    let site = Some("shop.example");
+    let shop = place.save(login("Shop", site, "ann")).unwrap();
+    place.vault.create(secret("SHOP", None)).unwrap();
+    // The login comes first in the list, whatever order the two were written in.
+    place.edit_list(|list| {
+        let entries = list["entries"].as_array_mut().unwrap();
+        entries.sort_by_key(|entry| entry["id"] != shop.id.as_str());
+    });
+    let path = sealed_path(place.dir.path(), &shop.id);
+    let sealed = fs::read(&path).unwrap();
+    let mut damaged = sealed.clone();
+    *damaged.last_mut().unwrap() ^= 1;
+    fs::write(&path, damaged).unwrap();
+    // Its user name cannot be read, so it might be the same account.
+    let other = place.save(login("Other", site, "bob"));
+    assert_eq!(other.unwrap_err(), VaultError::AlreadyExists);
+    let key = place.vault.read_secret_value_by_name("SHOP").unwrap();
+    assert_eq!(key.unwrap().as_str(), CANARY_INITIAL);
+    fs::write(&path, sealed).unwrap();
+
+    let (record, newer) = (managed_record(&shop), br#"{"from":"a newer GOAT"}"#);
+    {
+        let held = place.vault.core.hold().unwrap();
+        let unlocked = place.vault.core.unlock_to_write(&held).unwrap();
+        let binding = unlocked.binding(Format::Item, &record);
+        assert_eq!(
+            (binding.kind, binding.origin),
+            ("vault-item", ""),
+            "on people's disks"
+        );
+        unlocked.seal_record(Format::Item, &record, newer).unwrap();
+    }
+    place.vault.rotate_master_key().unwrap();
+    let state = place.vault.core.read_state().unwrap().unwrap();
+    assert!(state.retiring.is_none() && state.schema_version == 3);
+    let moved = place
+        .vault
+        .core
+        .open_record_as(Format::Item, &record)
+        .unwrap();
+    assert_eq!(moved.unwrap().expose().as_slice(), newer);
+}
+
+#[test]
+fn a_vault_with_items_is_refused_by_an_older_goat_and_its_version_cannot_be_edited() {
+    let place = Place::new();
+    place.save(api_key("API", "api.example")).unwrap();
+    // An older GOAT opens a vault only when this says 2.
+    let path = place.dir.path().join("vault-state.json");
+    let mut state: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(state["schemaVersion"], 3);
+    state["schemaVersion"] = 2.into();
+    fs::write(&path, state.to_string()).unwrap();
+    assert_eq!(
+        place.vault.read_secret_value_by_name("API").unwrap_err(),
+        VaultError::Unavailable
+    );
+}
+
+#[test]
+fn an_item_keeps_its_stored_form_and_refuses_a_field_it_does_not_know() {
+    let setup = r#"{"secret":"JBSWY3DP","algorithm":"SHA1","digits":6,"period":30}"#;
+    let totp = |json: &str| serde_json::from_str(json).unwrap();
+    let mut with_code = login("Shop", Some("shop.example"), "ann");
+    let VaultPayload::Login(payload) = &mut with_code.payload else {
+        unreachable!()
+    };
+    payload.totp = Some(totp(setup));
+    // These texts are on people's disks.
+    for (item, payload) in [
+        (with_code, format!(r#"{{"login":{{"username":"ann","password":"{CANARY_INITIAL}","totp":{setup}}}}}"#)),
+        (card("Shop"), r#"{"payment_card":{"number":"4242424242424242","expiryMonth":"7","expiryYear":"2031","name":"A Person"}}"#.into()),
+        (api_key("Shop", "shop.example"), format!(r#"{{"api_key":{{"value":"{CANARY_ROTATED}"}}}}"#)),
+        (item("Shop", Some("shop.example"), VaultPayload::TotpOnly(totp(setup))), format!(r#"{{"totp_only":{setup}}}"#)),
+        (item("Shop", Some("shop.example"), VaultPayload::Secret("s3cret".into())), r#"{"secret":"s3cret"}"#.into()),
+    ] {
+        let shown = format!("{item:?}");
+        for value in [CANARY_INITIAL, CANARY_ROTATED, "4242", "JBSWY3DP", "s3cret", "ann"] {
+            assert!(!shown.contains(value), "{shown}");
+        }
+        let text = serde_json::to_string(&item).unwrap();
+        let head = r#"{"name":"Shop","domain":"shop.example","access":"ask_every_time","payload":"#;
+        assert_eq!(text, format!("{head}{payload}}}"));
+        assert!(serde_json::from_str::<VaultItem>(&text).is_ok());
+        // At the end of each object in it, the item itself included. A card's security code is such a field.
+        for (at, _) in text.match_indices('}') {
+            let (before, after) = text.split_at(at);
+            let more = format!(r#"{before},"cvc":"737"{after}"#);
+            assert!(serde_json::from_str::<VaultItem>(&more).is_err(), "{more}");
+        }
+    }
+}
+
+#[test]
+fn accounts_share_a_site_but_nothing_that_is_read_by_name_shares_a_name() {
+    let place = Place::new();
+    let site = Some("shop.example");
+    place.save(login("Shop", site, "ann@example.com")).unwrap();
+    place.save(login("Shop", site, "bob@example.com")).unwrap();
+    place.save(login("No site", None, "ann")).unwrap();
+    place.vault.create(secret("KEY", None)).unwrap();
+    place.save(card("KEY")).unwrap();
+    let taken = |item: VaultItem| place.save(item).unwrap_err() == VaultError::AlreadyExists;
+    // The same site in another spelling and the same user in another case.
+    let again = login("Other", Some("https://shop.example/"), "Ann@example.com");
+    assert!(taken(again));
+    assert!(taken(login("no SITE", None, "bob")));
+    assert!(taken(api_key("key", "api.example")) && taken(card("key")));
+    place.save(api_key("API", "api.example")).unwrap();
+    let plain = place.vault.create(secret("api", None));
+    assert_eq!(plain.unwrap_err(), VaultError::AlreadyExists);
 }

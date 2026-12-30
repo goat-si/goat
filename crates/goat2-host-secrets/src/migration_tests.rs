@@ -313,6 +313,33 @@ fn a_failed_create_leaves_nothing() {
 }
 
 #[test]
+fn an_item_cut_off_anywhere_leaves_a_vault_that_works() {
+    use crate::vault::items::{VaultItem, VaultPayload};
+    let item = || VaultItem {
+        name: "ITEM".into(),
+        domain: None,
+        access: goat2_contracts::VaultAgentAccessPolicy::AutoUse,
+        payload: VaultPayload::Secret("CANARY-item".into()),
+    };
+    for point in ["items-allowed", "value-replaced", "generation-written"] {
+        let folder = Folder::old();
+        let vault = folder.open().unwrap();
+        stop_at(point, 0);
+        let cut = vault.create_item(SecretScope::Global, None, item());
+        assert!(cut.is_err() && stopped(), "{point}");
+        assert!(!vault.has_secret_by_name("ITEM").unwrap());
+        folder.has_every_value();
+        let vault = folder.open().unwrap();
+        vault
+            .create_item(SecretScope::Global, None, item())
+            .unwrap();
+        folder.has_every_value();
+        folder.has_no_plaintext();
+        assert!(vault.read_secret_value_by_name("ITEM").unwrap().is_some());
+    }
+}
+
+#[test]
 fn other_processes_wait_until_the_metadata_is_written() {
     let folder = Folder::old();
     folder.open().unwrap();
@@ -322,6 +349,7 @@ fn other_processes_wait_until_the_metadata_is_written() {
     core.unlock_to_write(&held)
         .unwrap()
         .replace_record(
+            crate::vault::envelope::Format::Value,
             &record,
             &SEAL_KEY,
             || {
