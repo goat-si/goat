@@ -285,12 +285,12 @@ class Beta25A4SurfacesTest {
     @Test
     fun aSavedVisualIsAPageOfItsOwn() {
         val theme = createGoatVizThemePayload(mobileHtmlRenderTheme(GoatTokens.LightColors))
-        val plain = standaloneVisualHtml("<p>1</p>", "A <b> & c", theme) { error("no chart library needed") }
+        val plain = standaloneVisualHtml("<p>1</p>", "A <b> & c", theme)!!
         assertTrue("<title>A &lt;b&gt; &amp; c</title>" in plain)
-        assertTrue("Content-Security-Policy" in plain)
+        assertTrue("Content-Security-Policy" in plain && "__goatChartRuntimeInit" !in plain)
         val chart = "<canvas id=\"c\"></canvas><script>new Chart(document.getElementById('c'),{})</script>"
-        val withLibrary = standaloneVisualHtml(chart, "Chart", theme) { "/*library*/" }
-        assertTrue("/*library*/" in withLibrary)
+        val withLibrary = standaloneVisualHtml(chart, "Chart", theme)!!
+        assertTrue("__goatChartRuntimeInit" in withLibrary)
         assertEquals(chart, artifactVisualHtml("html", withLibrary))
         val web = "<!doctype html><html><head></head><body><div id=\"goat-viz-root\"></div>" +
             "<script>(function(){var p={\"html\":\"\\u003cb\\u003eWeb\\u003c/b\\u003e\",\"isFinal\":true,\"seq\":1};function go(){}go();})();</script></body></html>"

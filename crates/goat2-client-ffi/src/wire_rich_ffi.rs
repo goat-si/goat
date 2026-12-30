@@ -38,7 +38,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 mod live_html;
-pub use live_html::rich_build_live_html_document_json;
+pub use live_html::{rich_build_live_html_document_json, rich_build_live_html_script_json};
 
 /// Canonical envelope version for structured `wire_*_json` and `rich_*_json` FFI calls
 /// (excluding `wire_redact_diagnostics_json`, which returns the scrubbed JSON/text directly).

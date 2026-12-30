@@ -12,17 +12,17 @@ struct ArtifactSaveContent {
     let title: String
     /// What the conversation holds. It names the content, so a redraw never has to build the document below.
     let source: String
-    private let document: (@MainActor () -> String)?
+    private let document: (@MainActor () -> String?)?
 
-    init(kind: String, title: String, text: String, document: (@MainActor () -> String)? = nil) {
+    init(kind: String, title: String, text: String, document: (@MainActor () -> String?)? = nil) {
         self.kind = kind
         self.title = title
         source = text
         self.document = document
     }
 
-    /// The text to save.
-    @MainActor var text: String { document?() ?? source }
+    /// The text to save. Nil when the document could not be built. The bare source is not a page of its own.
+    @MainActor var text: String? { if let document { document() } else { source } }
 
     /// A code block. A language with its own artifact kind keeps it, and any other is saved as code under a file name, because
     /// the viewer reads the language from the title's extension.
@@ -115,7 +115,10 @@ final class ArtifactSaveLedger {
         case .saved(let record): return record
         case .idle, .failed: break
         }
-        let text = content.text
+        guard let text = content.text else {
+            states[key] = .failed(ArtifactL10n.string(.saveOffline, locale: locale))
+            return nil
+        }
         guard text.utf8.count <= ArtifactSaveContent.maxTextBytes else {
             states[key] = .failed(ArtifactL10n.string(.tooLarge, locale: locale))
             return nil
@@ -254,9 +257,7 @@ struct ArtifactSaveable: ViewModifier {
             // A live visual is only a fragment. The artifact is a page of its own, drawn as the chat draws it
             // (apps/web/src/components/chat/liveVisualArtifact.ts).
             ArtifactSaveContent(kind: "html", title: title ?? ArtifactsModel.kindLabel("html"), text: source) {
-                LiveHtmlDocumentBuilder.buildDocument(
-                    fragment: source, mode: .liveHtml, palette: palette, colorScheme: colorScheme, bridgeSecret: "", isFinal: true
-                )
+                RustRichContentBridge.liveHtmlDocument(source, mode: .liveHtml, palette: palette, colorScheme: colorScheme, title: title).text
             }
         }
     }

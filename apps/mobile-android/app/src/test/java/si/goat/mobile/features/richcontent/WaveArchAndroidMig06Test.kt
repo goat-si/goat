@@ -18,21 +18,19 @@ import si.goat.mobile.features.richcontent.genui.GenUiParseResult
 import si.goat.mobile.features.richcontent.genui.parseGenUiCard
 import si.goat.mobile.features.richcontent.livehtml.LiveVisualBlockSegment
 import si.goat.mobile.features.richcontent.livehtml.LiveVisualMode
-import si.goat.mobile.features.richcontent.livehtml.buildLiveVisualDocument
 import si.goat.mobile.features.richcontent.livehtml.evaluateLiveVisualNavigationDecision
 import si.goat.mobile.features.richcontent.livehtml.parseLiveVisualFenceMeta
 import si.goat.mobile.features.richcontent.livehtml.serializeScriptValue
-import si.goat.mobile.features.richcontent.livehtml.shouldAllowLiveVisualNavigation
 import si.goat.mobile.features.richcontent.livehtml.splitLiveVisualBlocks
 import si.goat.mobile.features.richcontent.markdown.RichBlock
 import si.goat.mobile.features.richcontent.markdown.resolveRichFenceRouteAndMeta
 
 /**
  * Wave-Arch-Android-MIG06 focused verification suite:
- * - Verifies all 6 `wire_rich_ffi.rs` JSON envelopes via R8-safe `RustWave2RichContentAdapter`.
+ * - Verifies the `wire_rich_ffi.rs` JSON envelopes via R8-safe `RustWave2RichContentAdapter`.
  * - Verifies fail-closed behavior on Rust rejection, unsupported schemaVersion, and corrupt JSON.
  * - Verifies domain callers (`parseGenUiCard`, `parseChartJson`, `splitLiveVisualBlocks`,
- *   `parseLiveVisualFenceMeta`, `shouldAllowLiveVisualNavigation`, `buildLiveVisualDocument`)
+ *   `parseLiveVisualFenceMeta`, `evaluateLiveVisualNavigationDecision`)
  *   route through `RustWave2RichContentAdapter` when bound.
  * - Verifies zero reflection and direct compile-time Wave-2 UniFFI binding in `RustWave2RichContentAdapter.kt`.
  */
@@ -71,6 +69,7 @@ class WaveArchAndroidMig06Test {
         override fun richValidateGenuiCardJson(raw: String, streaming: Boolean): String = validateGenui(raw, streaming)
         override fun richBuildLiveHtmlDocumentJson(fragment: String, optionsJson: String): String =
             buildLiveHtml(fragment, optionsJson)
+        override fun richBuildLiveHtmlScriptJson(fragment: String, optionsJson: String): String = buildLiveHtml(fragment, optionsJson)
         override fun richNavigationDecisionJson(inputJson: String): String = navigationDecision(inputJson)
         override fun richParseChartJson(raw: String, streaming: Boolean): String = parseChart(raw, streaming)
     }
@@ -243,7 +242,7 @@ class WaveArchAndroidMig06Test {
             ),
         )
 
-        assertTrue(shouldAllowLiveVisualNavigation("about:blank", isTopFrame = true))
+        assertEquals(Wave2NavigationDecision.Allow, evaluateLiveVisualNavigationDecision("about:blank", isMainFrame = true))
         assertTrue(capturedNavJson.contains(""""schemaVersion":1"""))
         assertTrue(capturedNavJson.contains(""""isMainFrame":true"""))
 
@@ -264,61 +263,29 @@ class WaveArchAndroidMig06Test {
             ),
         )
 
-        val built = buildLiveVisualDocument(
+        val built = RustWave2RichContentAdapter.buildLiveHtmlDocument(
             fragment = "<svg><circle r=\"4\"/></svg>",
             request = Wave2LiveHtmlDocumentRequest(mode = Wave2LiveHtmlRenderMode.SVG),
         )
-        assertNotNull(built)
-        assertTrue(built!!.csp.contains("script-src 'none'"))
-        assertTrue(built.html.contains("goat-svg-stage"))
+        assertTrue(built.htmlOrNull!!.contains("goat-svg-stage"))
 
         // Malformed navigation envelope MUST fail closed to Block (even for about:blank!).
         RustWave2RichContentAdapter.bind(stubBindings(navigationDecision = { "{not-json" }))
-        assertFalse(shouldAllowLiveVisualNavigation("about:blank", isTopFrame = true))
         assertEquals(
             Wave2NavigationDecision.Block,
             evaluateLiveVisualNavigationDecision("about:blank", isMainFrame = true),
         )
 
-        // Malformed live-html document envelope MUST fail closed to null when Rust is bound.
-        RustWave2RichContentAdapter.bind(stubBindings(buildLiveHtml = { _, _ -> "{corrupt" }))
-        assertNull(buildLiveVisualDocument("<p>unsafe</p>"))
-
-        // Non-finite fontScale sanitizes to 1.0 instead of JSON null.
-        var capturedOpts = ""
-        RustWave2RichContentAdapter.bind(
-            stubBindings(
-                buildLiveHtml = { _, opts ->
-                    capturedOpts = opts
-                    """{"schemaVersion":1,"ok":true,"data":{"html":"<!doctype html>","csp":"default-src 'none'"}}"""
-                },
-            ),
-        )
-        assertNotNull(
-            buildLiveVisualDocument(
-                "<p>ok</p>",
-                Wave2LiveHtmlDocumentRequest(fontScale = Float.NaN),
-            ),
-        )
-        assertTrue(capturedOpts.contains(""""fontScale":1"""))
-
-        // Unbound buildLiveVisualDocument MUST fail closed to null (never emit unsanitized HTML).
-        RustWave2RichContentAdapter.resetForTests()
-        assertNull(buildLiveVisualDocument("<script>alert(1)</script>"))
-
-        // Unbound navigation decision matches Rust is_safe_external_https_url (https only, no userinfo).
-        assertEquals(
-            Wave2NavigationDecision.OpenExternal("https://docs.goat.si/guide"),
-            evaluateLiveVisualNavigationDecision("https://docs.goat.si/guide", isMainFrame = true, isUserLinkActivated = true),
-        )
-        assertEquals(
-            Wave2NavigationDecision.Block,
-            evaluateLiveVisualNavigationDecision("http://insecure.example", isMainFrame = true, isUserLinkActivated = true),
-        )
-        assertEquals(
-            Wave2NavigationDecision.Block,
-            evaluateLiveVisualNavigationDecision("https://user:pass@docs.goat.si", isMainFrame = true, isUserLinkActivated = true),
-        )
+        // A bound core with an unreadable answer, a refusal or no core at all: no document, no script, no navigation.
+        val refusal = """{"schemaVersion":1,"ok":false,"error":{"code":"too_large","message":"m"}}"""
+        for (bindings in listOf(stubBindings(buildLiveHtml = { _, _ -> "{corrupt" }), stubBindings(buildLiveHtml = { _, _ -> refusal }), null)) {
+            RustWave2RichContentAdapter.bind(bindings)
+            assertNull(RustWave2RichContentAdapter.buildLiveHtmlDocument("<p>unsafe</p>", Wave2LiveHtmlDocumentRequest()).htmlOrNull)
+            assertNull(RustWave2RichContentAdapter.liveVisualPatchScriptOrNull("<p>unsafe</p>", true, 1, Wave2LiveHtmlSurface.INLINE_FRAGMENT))
+        }
+        for (url in listOf("about:blank", "https://docs.goat.si/guide", "http://insecure.example", "https://user:pass@docs.goat.si")) {
+            assertEquals(url, Wave2NavigationDecision.Block, evaluateLiveVisualNavigationDecision(url, isMainFrame = true, isUserLinkActivated = true))
+        }
     }
 
     @Test

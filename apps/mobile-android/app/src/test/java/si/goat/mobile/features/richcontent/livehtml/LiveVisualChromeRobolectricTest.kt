@@ -42,18 +42,6 @@ class LiveVisualChromeRobolectricTest {
     }
 
     @Test
-    fun packagesOfflineChartRuntimeAssetWithZeroUnsafePrimitives() {
-        val context = ApplicationProvider.getApplicationContext<Context>()
-        val runtimeJs = loadOfflineChartRuntimeAsset(context)
-        assertTrue("chart_runtime.js must not be empty", runtimeJs.isNotBlank())
-        assertTrue(runtimeJs.contains("GoatViz"))
-        assertTrue(runtimeJs.contains("Chart"))
-        assertFalse(runtimeJs.contains("eval("))
-        assertFalse(runtimeJs.contains("new Function"))
-        assertFalse(runtimeJs.contains("MutationObserver"))
-    }
-
-    @Test
     fun resolvesCardCopyAndAccessibilityLabelsMatchingRn() {
         val resources = ApplicationProvider.getApplicationContext<Context>().resources
         assertEquals("Live Visual", resolveLiveVisualTitle(null, resources))

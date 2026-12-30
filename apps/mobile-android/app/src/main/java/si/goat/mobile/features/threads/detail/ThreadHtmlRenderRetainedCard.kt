@@ -45,7 +45,7 @@ import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.richcontent.LocalRichContentScope
-import si.goat.mobile.features.richcontent.livehtml.HTML_RENDER_MAX_FRAGMENT_BYTES
+import si.goat.mobile.features.richcontent.Wave2LiveHtmlSurface
 import si.goat.mobile.features.richcontent.livehtml.LIVE_VISUAL_DEFAULT_HEIGHT
 import si.goat.mobile.features.richcontent.livehtml.LIVE_VISUAL_MIN_HEIGHT
 import si.goat.mobile.features.richcontent.livehtml.LiveVisualCard
@@ -559,7 +559,7 @@ internal fun ThreadHtmlRenderRetainedCard(
                     isFinal = true,
                     title = state.title.ifBlank { effectiveFallbackTitle },
                     initialHeightDp = state.initialHeightDp,
-                    maxBytes = HTML_RENDER_MAX_FRAGMENT_BYTES,
+                    surface = Wave2LiveHtmlSurface.HOST_RENDER,
                     onRequestFix = scope.onRequestVisualFix,
                 )
             }

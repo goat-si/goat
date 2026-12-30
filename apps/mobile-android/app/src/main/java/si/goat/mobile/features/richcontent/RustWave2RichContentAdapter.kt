@@ -14,14 +14,18 @@ import si.goat.mobile.features.richcontent.genui.GenUiParseResult
 import si.goat.mobile.features.richcontent.genui.GenUiValidationException
 import si.goat.mobile.features.richcontent.genui.decodeGenUiCard
 import si.goat.mobile.features.richcontent.genui.parseStrictGenUiJson
+import si.goat.mobile.features.richcontent.livehtml.ARTIFACT_PREVIEW_MAX_BYTES
+import si.goat.mobile.features.richcontent.livehtml.GoatVizThemePayload
+import si.goat.mobile.features.richcontent.livehtml.HTML_RENDER_MAX_FRAGMENT_BYTES
 import si.goat.mobile.features.richcontent.livehtml.LiveVisualFenceMeta
 import si.goat.mobile.features.richcontent.livehtml.LiveVisualMode
+import si.goat.mobile.features.richcontent.livehtml.WIDGET_STREAM_MAX_BYTES
 import si.goat.mobile.features.richcontent.livehtml.serializeScriptValue
 
 internal const val WIRE_RICH_SCHEMA_VERSION: Int = 1
 
 /**
- * R8-safe, zero-reflection UniFFI seam matching all 6 `rich_*` exports in
+ * R8-safe, zero-reflection UniFFI seam matching the `rich_*` exports in
  * `crates/goat2-client-ffi/src/wire_rich_ffi.rs` (`origin/goat2_rust_wave2_base` `1d50f532b6`).
  */
 interface RustWave2RichContentBindings {
@@ -37,6 +41,8 @@ interface RustWave2RichContentBindings {
     fun richValidateGenuiCardJson(raw: String, streaming: Boolean): String
 
     fun richBuildLiveHtmlDocumentJson(fragment: String, optionsJson: String): String
+
+    fun richBuildLiveHtmlScriptJson(fragment: String, optionsJson: String): String
 
     fun richNavigationDecisionJson(inputJson: String): String
 
@@ -111,39 +117,36 @@ data class Wave2RichSegmentsExtraction(
     val endsInsideOpenFence: Boolean,
 )
 
-/** What the document is for, which sets its size limit in Rust. A request that names none is a visual in a chat (256 KiB). */
-enum class Wave2LiveHtmlSurface(val wire: String?) {
-    INLINE_FRAGMENT(null),
-    ARTIFACT_DOCUMENT("artifact-document"),
+/** What a text is shown as, with the most bytes the Rust core takes for it. */
+enum class Wave2LiveHtmlSurface(val wire: String, val maxBytes: Int) {
+    INLINE_FRAGMENT("inline-fragment", WIDGET_STREAM_MAX_BYTES),
+    HOST_RENDER("host-render", HTML_RENDER_MAX_FRAGMENT_BYTES),
+    ARTIFACT_DOCUMENT("artifact-document", ARTIFACT_PREVIEW_MAX_BYTES),
+    /** The page that stays loaded while a visual is patched into it. */
+    STREAM_SHELL("stream-shell", 0),
 }
 
 data class Wave2LiveHtmlDocumentRequest(
     val surface: Wave2LiveHtmlSurface = Wave2LiveHtmlSurface.INLINE_FRAGMENT,
     val mode: Wave2LiveHtmlRenderMode = Wave2LiveHtmlRenderMode.LIVE_HTML,
-    val darkTheme: Boolean = true,
-    val fontScale: Float = 1f,
-    val themeTokens: Map<String, String> = emptyMap(),
+    val theme: GoatVizThemePayload? = null,
     val bridgeNonce: String = "",
+    val title: String? = null,
     val fullscreen: Boolean = false,
     val compact: Boolean = false,
     val isFinal: Boolean = true,
-    val includeIsolatedBridgeScript: Boolean = false,
-)
-
-data class Wave2LiveHtmlDocumentOutput(
-    val html: String,
-    val csp: String,
-    val isolatedBridgeScript: String? = null,
 )
 
 sealed interface Wave2LiveHtmlDocumentResult {
-    data class Built(val output: Wave2LiveHtmlDocumentOutput) : Wave2LiveHtmlDocumentResult
+    data class Built(val html: String) : Wave2LiveHtmlDocumentResult
 
-    /** Rust refused the size. Show the notice with the source. Building the document in Kotlin instead would undo the refusal. */
+    /** Rust refused the size. Show the notice with the source. */
     data object TooLarge : Wave2LiveHtmlDocumentResult
 
     /** Rust is not linked, or its answer cannot be used. */
     data object Unavailable : Wave2LiveHtmlDocumentResult
+
+    val htmlOrNull: String? get() = (this as? Built)?.html
 }
 
 sealed interface Wave2NavigationDecision {
@@ -273,12 +276,6 @@ object RustWave2RichContentAdapter {
         }
     }
 
-    fun buildLiveHtmlDocumentOrNull(
-        fragment: String,
-        request: Wave2LiveHtmlDocumentRequest,
-    ): Wave2LiveHtmlDocumentOutput? =
-        (buildLiveHtmlDocument(fragment, request) as? Wave2LiveHtmlDocumentResult.Built)?.output
-
     fun buildLiveHtmlDocument(
         fragment: String,
         request: Wave2LiveHtmlDocumentRequest,
@@ -286,29 +283,43 @@ object RustWave2RichContentAdapter {
         val optionsJson = serializeScriptValue(
             linkedMapOf<String, Any?>(
                 "schemaVersion" to WIRE_RICH_SCHEMA_VERSION,
+                "surface" to request.surface.wire,
                 "mode" to request.mode.wire,
-                "theme" to linkedMapOf(
-                    "mode" to if (request.darkTheme) "dark" else "light",
-                    "fontScale" to (request.fontScale.takeIf { it.isFinite() } ?: 1f).toDouble(),
-                    "tokens" to request.themeTokens,
-                ),
                 "bridgeNonce" to request.bridgeNonce,
+                "title" to request.title,
                 "fullscreen" to request.fullscreen,
                 "compact" to request.compact,
                 "isFinal" to request.isFinal,
-                "includeIsolatedBridgeScript" to request.includeIsolatedBridgeScript,
-            ).apply { request.surface.wire?.let { put("surface", it) } },
+            ).apply { request.theme?.let { put("theme", themeOptions(it)) } },
         )
         val envelope = callRaw { it.richBuildLiveHtmlDocumentJson(fragment, optionsJson) }?.let(::parseEnvelope)
         if ((envelope as? EnvelopeResult.Err)?.code == "too_large") return Wave2LiveHtmlDocumentResult.TooLarge
-        val data = (envelope as? EnvelopeResult.Ok)?.data as? GenUiJsonValue.Obj
-        val html = data?.str("html")
-        val csp = data?.str("csp")
-        if (html == null || csp == null) return Wave2LiveHtmlDocumentResult.Unavailable
-        return Wave2LiveHtmlDocumentResult.Built(
-            Wave2LiveHtmlDocumentOutput(html = html, csp = csp, isolatedBridgeScript = data.str("isolatedBridgeScript")),
-        )
+        val html = ((envelope as? EnvelopeResult.Ok)?.data as? GenUiJsonValue.Obj)?.str("html")
+        return html?.let(Wave2LiveHtmlDocumentResult::Built) ?: Wave2LiveHtmlDocumentResult.Unavailable
     }
+
+    /** Brings the visual in a [Wave2LiveHtmlSurface.STREAM_SHELL] to [html]. Null when Rust refuses it or is not linked. */
+    fun liveVisualPatchScriptOrNull(html: String, isFinal: Boolean, seq: Int, surface: Wave2LiveHtmlSurface): String? =
+        liveHtmlScriptOrNull(html, "kind" to "shell-patch", "surface" to surface.wire, "isFinal" to isFinal, "seq" to seq)
+
+    fun liveVisualThemeScriptOrNull(theme: GoatVizThemePayload): String? =
+        liveHtmlScriptOrNull("", "kind" to "theme", "theme" to themeOptions(theme))
+
+    fun liveVisualVisibilityScriptOrNull(visible: Boolean): String? =
+        liveHtmlScriptOrNull("", "kind" to "visibility", "visible" to visible)
+
+    private fun liveHtmlScriptOrNull(fragment: String, vararg options: Pair<String, Any?>): String? {
+        val optionsJson = serializeScriptValue(linkedMapOf("schemaVersion" to WIRE_RICH_SCHEMA_VERSION, *options))
+        return callRaw { it.richBuildLiveHtmlScriptJson(fragment, optionsJson) }?.let(::decodeOkData)?.str("script")
+    }
+
+    private fun themeOptions(theme: GoatVizThemePayload): Map<String, Any?> = linkedMapOf(
+        "mode" to theme.mode,
+        "highContrast" to theme.highContrast,
+        "reducedMotion" to theme.reducedMotion,
+        "fontScale" to (theme.fontScale.takeIf { it.isFinite() } ?: 1f).toDouble(),
+        "tokens" to theme.tokens,
+    )
 
     fun navigationDecisionOrNull(
         url: String,

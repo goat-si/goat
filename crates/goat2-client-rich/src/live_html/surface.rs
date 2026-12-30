@@ -9,6 +9,9 @@ use super::MAX_FRAGMENT_BYTES;
 /// `ARTIFACT_MAX_TEXT_BYTES`, so every stored HTML artifact can be previewed.
 pub const MAX_ARTIFACT_DOCUMENT_BYTES: usize = 1_048_576;
 
+/// Largest `html.render` page the Android app patches into its shell (4 MiB). The host inlines the images of such a page.
+pub const MAX_HOST_RENDER_BYTES: usize = 4 * 1024 * 1024;
+
 /// The surface a LiveHTML document is built for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -20,14 +23,19 @@ pub enum LiveHtmlSurface {
     /// `<body>`, behind the host's CSP and egress lockdown. The WebView must draw an opaque white
     /// canvas, as a browser does.
     ArtifactDocument,
+    /// The page Android keeps loaded and patches, with the runtime behind the native bridge.
+    StreamShell,
+    /// The content of an `html.render` page the host stored, patched into a [`Self::StreamShell`].
+    HostRender,
 }
 
 impl LiveHtmlSurface {
     /// Largest source this surface renders, in UTF-8 bytes.
     pub const fn max_bytes(self) -> usize {
         match self {
-            Self::InlineFragment => MAX_FRAGMENT_BYTES,
+            Self::InlineFragment | Self::StreamShell => MAX_FRAGMENT_BYTES,
             Self::ArtifactDocument => MAX_ARTIFACT_DOCUMENT_BYTES,
+            Self::HostRender => MAX_HOST_RENDER_BYTES,
         }
     }
 
@@ -66,6 +74,9 @@ pub(super) const ARTIFACT_DOCUMENT_CSS: &str = concat!(
     ".goat-svg-stage svg{max-width:100%;height:auto;display:block}",
     "}"
 );
+
+/// The chart runtime reads these and takes the colors of a dark theme without them. An artifact is on a white canvas.
+pub(super) const ARTIFACT_CHART_CSS: &str = "@layer goat-host{:root{--foreground:#15171b;--muted-foreground:#363e49;--border:#dcdfe5;--card:#fdfdfe}}";
 
 /// Whether a page starts with a doctype, after white space and comments as HTML allows. A page without
 /// one renders in quirks mode in a browser, so it does the same as an artifact document.

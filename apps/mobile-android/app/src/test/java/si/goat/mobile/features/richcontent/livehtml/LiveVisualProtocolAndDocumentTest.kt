@@ -6,6 +6,10 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import si.goat.mobile.features.richcontent.RustWave2RichContentAdapter
+import si.goat.mobile.features.richcontent.Wave2LiveHtmlDocumentRequest
+import si.goat.mobile.features.richcontent.Wave2LiveHtmlSurface
+import si.goat.mobile.features.richcontent.Wave2NavigationDecision
 import si.goat.mobile.designsystem.theme.GoatTokens
 
 class LiveVisualProtocolAndDocumentTest {
@@ -127,18 +131,22 @@ class LiveVisualProtocolAndDocumentTest {
     }
 
     @Test
-    fun blocksAllNavigationAwayFromAboutBlankAndAllNetworkEgressUrls() {
-        assertTrue(shouldAllowLiveVisualNavigation("about:blank", isTopFrame = true))
-        assertTrue(shouldAllowLiveVisualNavigation("about:blank#chart", isTopFrame = true))
-        assertFalse(shouldAllowLiveVisualNavigation("https://evil.example/steal", isTopFrame = true))
-        assertFalse(shouldAllowLiveVisualNavigation("http://127.0.0.1:8080", isTopFrame = true))
-        assertFalse(shouldAllowLiveVisualNavigation("wss://evil.example/ws", isTopFrame = true))
-        assertFalse(shouldAllowLiveVisualNavigation("ws://127.0.0.1:9000", isTopFrame = true))
-        assertFalse(shouldAllowLiveVisualNavigation("file:///etc/passwd", isTopFrame = true))
-        assertFalse(shouldAllowLiveVisualNavigation("javascript:alert(1)", isTopFrame = true))
-        assertFalse(shouldAllowLiveVisualNavigation("data:text/html,<script>alert(1)</script>", isTopFrame = true))
-        assertFalse(shouldAllowLiveVisualNavigation("https://evil.example/frame", isTopFrame = false))
+    fun navigationStaysOnAboutBlankAndOnlyATappedWebLinkLeaves() {
+        fun decide(url: String, main: Boolean = true, tapped: Boolean = false) = evaluateLiveVisualNavigationDecision(url, main, tapped)
+        assertEquals(Wave2NavigationDecision.Allow, decide("about:blank"))
+        assertEquals(Wave2NavigationDecision.Allow, decide("about:blank#chart"))
+        for (url in listOf(
+            "https://evil.example/steal", "http://127.0.0.1:8080", "wss://evil.example/ws", "file:///etc/passwd", "javascript:alert(1)",
+            "data:text/html,<script>alert(1)</script>",
+        )) {
+            assertEquals(url, Wave2NavigationDecision.Block, decide(url))
+        }
+        assertEquals(Wave2NavigationDecision.Block, decide("https://evil.example/frame", main = false, tapped = true))
+        assertEquals(Wave2NavigationDecision.OpenExternal("https://docs.goat.si/guide"), decide("https://docs.goat.si/guide", tapped = true))
+    }
 
+    @Test
+    fun recognizesNetworkAddressesAndLinksThatMayOpen() {
         assertTrue(isBlockedSandboxEgressUrl("https://exfil.example/steal"))
         assertTrue(isBlockedSandboxEgressUrl("http://127.0.0.1:8080/leak"))
         assertTrue(isBlockedSandboxEgressUrl("wss://socket.example/c2"))
@@ -179,82 +187,41 @@ class LiveVisualProtocolAndDocumentTest {
     }
 
     @Test
-    fun buildsBootstrapDocumentWithStrictCspLayersModeAndNoLegacyStrings() {
+    fun theShellAndItsScriptsComeFromTheCore() {
         val secret = generateBridgeSecret()
-        val theme = createGoatVizThemePayload(
-            mobileHtmlRenderTheme(
-                colors = GoatTokens.LightColors,
-                highContrast = true,
-                reducedMotion = true,
+        val theme = createGoatVizThemePayload(mobileHtmlRenderTheme(GoatTokens.LightColors, highContrast = true, reducedMotion = true))
+        val shell = RustWave2RichContentAdapter.buildLiveHtmlDocument(
+            "",
+            Wave2LiveHtmlDocumentRequest(
+                surface = Wave2LiveHtmlSurface.STREAM_SHELL, theme = theme, bridgeNonce = secret, fullscreen = true, compact = true,
             ),
-        )
-        val shell = buildLiveVisualBootstrapShell(
-            bridgeSecret = secret,
-            initialTheme = theme,
-            fullscreen = true,
-            options = MobileLiveVisualShellOptions(compact = true),
-        )
+        ).htmlOrNull!!
+        for (part in listOf(
+            "content=\"default-src 'none'", "connect-src 'none'", "webrtc 'block'", "__goatSandboxEgressLocked", LIVE_VISUAL_ANDROID_BRIDGE_NAME,
+            "<html class=\"light\" data-theme=\"light\" data-high-contrast=\"true\" data-reduced-motion=\"true\"", "<body class=\"goat-fullscreen\">",
+            "<div id=\"goat-viz-root\" data-density=\"compact\"></div>", "@layer goat-host,goat-reset,goat-kit,goat-user;", "(\"$secret\");",
+            "--card:${theme.tokens.getValue("--card")}",
+        )) {
+            assertTrue(part, part in shell)
+        }
+        for (gone in listOf("unsafe-eval", "eval(", "new Function", "t3-")) assertFalse(gone, gone in shell)
 
-        assertTrue(shell.contains("""<meta http-equiv="Content-Security-Policy" content="$LIVE_VISUAL_CSP">"""))
-        assertTrue(shell.contains("default-src 'none'"))
-        assertTrue(shell.contains("connect-src blob: data:"))
-        assertTrue(shell.contains("frame-src 'none'"))
-        assertFalse(shell.contains("unsafe-eval"))
-        assertFalse(shell.contains("allow-same-origin"))
-        assertFalse(shell.contains("MutationObserver"))
-        assertFalse(shell.contains("eval("))
-        assertFalse(shell.contains("new Function"))
-        assertFalse(Regex("t3-|t3/", RegexOption.IGNORE_CASE).containsMatchIn(shell))
-        assertTrue(shell.contains("""<meta http-equiv="x-dns-prefetch-control" content="off">"""))
-        assertTrue(shell.contains("""<html class="light" data-goat-live-visual="1" data-high-contrast="true" data-reduced-motion="true">"""))
-        assertTrue(shell.contains("""<body class="goat-fullscreen">"""))
-        assertTrue(shell.contains("""<div id="goat-viz-root" data-density="compact"></div>"""))
-        assertTrue(shell.contains("@layer goat-host,goat-reset,goat-kit,goat-user;"))
-        assertTrue(shell.contains("""var secret="$secret""""))
-        assertTrue(shell.contains("__goatSandboxEgressLocked"))
-        assertTrue(shell.contains("defineProp(window,\"__goatVizPatch\""))
-        assertTrue(shell.contains("defineProp(window,\"__goatVizApplyTheme\""))
-        assertTrue(shell.contains("defineProp(window,\"__goatVizVisibility\""))
-        assertTrue(shell.contains(LIVE_VISUAL_ANDROID_BRIDGE_NAME))
+        val dangerous = "</script><iframe src=x></iframe><div title=\"a\u2028b\">ok</div>"
+        val patch = RustWave2RichContentAdapter.liveVisualPatchScriptOrNull(dangerous, isFinal = true, seq = 7, Wave2LiveHtmlSurface.INLINE_FRAGMENT)!!
+        assertTrue("__goatVizPatch(" in patch && "\"seq\":7" in patch && "\\u2028" in patch)
+        assertFalse("</" in patch || "iframe" in patch)
+        assertTrue("__goatVizVisibility(false)" in RustWave2RichContentAdapter.liveVisualVisibilityScriptOrNull(false)!!)
+        assertTrue("\"highContrast\":true" in RustWave2RichContentAdapter.liveVisualThemeScriptOrNull(theme)!!)
     }
 
     @Test
-    fun buildsEscapedPatchAndVisibilityScriptsAndChartRuntimeHelpers() {
-        val visFalse = buildLiveVisualVisibilityScript(false)
-        assertTrue(visFalse.contains("__goatVizVisibility(false)"))
-        assertTrue(visFalse.endsWith("true;"))
-        assertTrue(buildLiveVisualVisibilityScript(true).contains("__goatVizVisibility(true)"))
-
-        val dangerousHtml = "</script><div title=\"a\u2028b\u2029c\">ok</div>"
-        val patch = buildLiveVisualPatchScript(
-            LiveVisualPatchPayload(html = dangerousHtml, isFinal = true, seq = 7),
-        )
-        assertTrue(patch.contains("__goatVizPatch("))
-        assertFalse(patch.contains("</script>"))
-        assertTrue(patch.contains("\\u003c/script>"))
-        assertTrue(patch.contains("\\u2028"))
-        assertTrue(patch.contains("\\u2029"))
-        assertFalse(patch.contains(""""runtimeJs""""))
-        assertTrue(patch.contains(""""isFinal":true"""))
-        assertTrue(patch.contains(""""seq":7"""))
-
-        val oversized = "a".repeat(WIDGET_STREAM_MAX_BYTES + 512)
-        val cappedPatch = buildLiveVisualPatchScript(
-            LiveVisualPatchPayload(html = oversized, isFinal = false, seq = 1),
-        )
-        assertTrue(cappedPatch.length < oversized.length)
-
-        val chartPatch = buildLiveVisualPatchScript(
-            LiveVisualPatchPayload(html = "<canvas></canvas>", isFinal = true, seq = 2, runtimeJs = "window.GoatViz={};"),
-        )
-        assertTrue(chartPatch.contains(""""runtimeJs":"window.GoatViz={};""""))
-
-        val cdnHtml =
-            """<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script><canvas id="c"></canvas><script>new Chart(c,{})</script>"""
-        assertTrue(needsChartRuntime(cdnHtml))
-        assertFalse(needsChartRuntime("<div class=\"card\"><p>Plain text</p></div>"))
-        val rewritten = rewriteExternalChartScripts(cdnHtml)
-        assertFalse(rewritten.contains("cdn.jsdelivr.net/npm/chart.js"))
-        assertTrue(rewritten.contains("new Chart(c,{})"))
+    fun theLimitsOfTheAppAreThoseOfTheCore() {
+        for (surface in listOf(Wave2LiveHtmlSurface.INLINE_FRAGMENT, Wave2LiveHtmlSurface.ARTIFACT_DOCUMENT, Wave2LiveHtmlSurface.HOST_RENDER)) {
+            val html = "x".repeat(surface.maxBytes)
+            for (isFinal in listOf(false, true)) {
+                assertTrue(html in RustWave2RichContentAdapter.liveVisualPatchScriptOrNull(html, isFinal, 1, surface)!!)
+                assertNull(RustWave2RichContentAdapter.liveVisualPatchScriptOrNull(html + "x", isFinal, 1, surface))
+            }
+        }
     }
 }

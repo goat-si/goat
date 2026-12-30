@@ -51,13 +51,10 @@ import si.goat.mobile.features.richcontent.RustWave2RichContentBindings
 import si.goat.mobile.features.richcontent.Wave2LiveHtmlDocumentRequest
 import si.goat.mobile.features.richcontent.Wave2LiveHtmlDocumentResult
 import si.goat.mobile.features.richcontent.Wave2LiveHtmlSurface
+import si.goat.mobile.features.richcontent.livehtml.LIVE_VISUAL_ANDROID_BRIDGE_NAME
 import si.goat.mobile.features.richcontent.livehtml.LiveVisualCard
 import si.goat.mobile.features.richcontent.livehtml.LiveVisualErrorKind
-import si.goat.mobile.features.richcontent.livehtml.LiveVisualPatchPayload
 import si.goat.mobile.features.richcontent.livehtml.LiveVisualRuntimeError
-import si.goat.mobile.features.richcontent.livehtml.buildLiveVisualDocument
-import si.goat.mobile.features.richcontent.livehtml.buildLiveVisualPage
-import si.goat.mobile.features.richcontent.livehtml.buildLiveVisualPatchScript
 import si.goat.mobile.features.richcontent.livehtml.createGoatVizThemePayload
 import si.goat.mobile.features.richcontent.livehtml.errorToShow
 import si.goat.mobile.features.richcontent.livehtml.isHtmlPage
@@ -125,7 +122,7 @@ class Beta25ArtifactHtml1MiBTest {
     @Test
     fun aPageGetsNoneOfGoatsStyles() {
         val received = viewer(page(bytes = 2_000)).awaitWebView().received()
-        for (style in listOf("overflow-y:hidden", "container-type", "goat-fullscreen", "goat-viz-root", "padding:12px 16px")) {
+        for (style in listOf("overflow-y:hidden", "container-type", "goat-fullscreen", "goat-viz-kit", "padding:12px 16px")) {
             assertFalse("$style breaks a sticky header", style in received)
         }
         assertTrue("the body of the page is its own", "<body class=\"mine\">" in received)
@@ -181,32 +178,16 @@ class Beta25ArtifactHtml1MiBTest {
         assertEquals(1, small.webViews().size)
     }
 
-    @Test
-    fun aFinishedVisualIsNeverCutOnItsWayToTheWebView() {
-        val html = "x".repeat(256 * 1024) + LATE_SCRIPT
-        assertTrue(LATE_SCRIPT in buildLiveVisualPatchScript(LiveVisualPatchPayload(html, isFinal = true, seq = 1)))
-        assertFalse(LATE_SCRIPT in buildLiveVisualPatchScript(LiveVisualPatchPayload(html, isFinal = false, seq = 1)))
-    }
-
     // ---- The parts ----
 
     @Test
     fun nothingOfThePageComesBeforeThePolicyAndTheLockdown() {
         // A browser ends the comment at its first ">", so this script would run first if the comment were kept in front.
-        val page = "\uFEFF<!--><script>early()</script>-->\n<!DOCTYPE html><html><body>x</body></html>"
-        val built = buildLiveVisualPage(page, "s".repeat(32))
-        assertTrue(built.startsWith("<!doctype html><meta http-equiv=\"Content-Security-Policy\""))
-        assertTrue(built.indexOf("__goatSandboxEgressLocked") < built.indexOf("early()"))
-        assertTrue("written as the author wrote it", built.endsWith(page.removePrefix("\uFEFF")))
-        assertFalse("a page without a doctype keeps its own mode", buildLiveVisualPage("<html></html>", "s").startsWith("<!doctype"))
-    }
-
-    @Test
-    fun aRefreshDoesNotEmptyThePage() {
-        val kept = "<meta charset=\"utf-8\"><meta name=\"refresh\" content=\"no\">"
-        val body = "</head><body><script>var tag='<meta http-equiv=refresh content=5>'</script></body></html>"
-        val built = buildLiveVisualPage("<html><head>$kept<META content='60' HTTP-EQUIV = 'Refresh'><meta http-equiv=refresh content=1>$body", "s")
-        assertTrue(built.endsWith("<html><head>$kept$body"))
+        val built = document("\uFEFF<!--><script>early()</script>-->\n<!DOCTYPE html><html><meta http-equiv=refresh content=1><body>x</body></html>")
+        assertTrue(built.indexOf("Content-Security-Policy") in 1 until built.indexOf("__goatSandboxEgressLocked"))
+        assertTrue(built.indexOf(LIVE_VISUAL_ANDROID_BRIDGE_NAME) in 1 until built.indexOf("early()"))
+        assertFalse("a refresh would empty the page", "http-equiv=refresh" in built)
+        assertFalse("a page without a doctype keeps its own mode", document("<html></html>").startsWith("<!doctype"))
     }
 
     @Test
@@ -218,16 +199,6 @@ class Beta25ArtifactHtml1MiBTest {
         assertEquals(first, shown(first, first.copy(message = "y is not defined")))
         assertEquals(blocked, shown(first, blocked, first))
         assertEquals(stopped, shown(blocked, stopped, first))
-    }
-
-    @Test
-    fun aPageWithChartsGetsTheOfflineLibrary() {
-        val cdn = "<script src=\"https://cdn.jsdelivr.net/npm/chart.js\"></script>"
-        val page = "<!doctype html><html><head>$cdn</head><body><script>new Chart(c,{})</script></body></html>"
-        val built = buildLiveVisualPage(page, "s") { "/*library*/" }
-        assertTrue(built.indexOf("/*library*/") in 1 until built.indexOf("new Chart(c"))
-        assertFalse(cdn in built)
-        assertFalse("/*library*/" in buildLiveVisualPage("<html></html>", "s") { "/*library*/" })
     }
 
     @Test
@@ -261,7 +232,7 @@ class Beta25ArtifactHtml1MiBTest {
         assertTrue(body("code", "x".repeat(70_000)) is ArtifactFullBody.Source)
         val theme = createGoatVizThemePayload(mobileHtmlRenderTheme(GoatTokens.LightColors))
         for (visual in listOf("<b>Hi</b>", "<!doctype html><html><body class=\"card\">Hi</body></html>")) {
-            val shown = body("html", standaloneVisualHtml(visual, "Greeting", theme) { "" }) as ArtifactFullBody.Page
+            val shown = body("html", standaloneVisualHtml(visual, "Greeting", theme)!!) as ArtifactFullBody.Page
             assertFalse("a saved visual keeps GOAT's styles", shown.asWritten)
             assertTrue(shown.html, "Hi" in shown.html && "Content-Security-Policy" !in shown.html)
         }
@@ -295,6 +266,7 @@ class Beta25ArtifactHtml1MiBTest {
         var answer = """{"schemaVersion":1,"ok":true,"data":{"html":"<html>","csp":"default-src 'none'"}}"""
         RustWave2RichContentAdapter.bind(object : RustWave2RichContentBindings {
             override fun richBuildLiveHtmlDocumentJson(fragment: String, optionsJson: String): String = answer.also { options = optionsJson }
+            override fun richBuildLiveHtmlScriptJson(fragment: String, optionsJson: String): String = error("not used")
             override fun richExtractSegmentsJson(markdown: String): String = error("not used")
             override fun richRouteFenceJson(info: String?, isClosed: Boolean, mathEnabled: Boolean, genUiBudgeted: Boolean): String = error("not used")
             override fun richValidateGenuiCardJson(raw: String, streaming: Boolean): String = error("not used")
@@ -304,17 +276,17 @@ class Beta25ArtifactHtml1MiBTest {
         val artifact = Wave2LiveHtmlDocumentRequest(surface = Wave2LiveHtmlSurface.ARTIFACT_DOCUMENT)
         assertTrue(RustWave2RichContentAdapter.buildLiveHtmlDocument("<html>", artifact) is Wave2LiveHtmlDocumentResult.Built)
         assertEquals("artifact-document", JSONObject(options).getString("surface"))
-        RustWave2RichContentAdapter.buildLiveHtmlDocument("<p>", Wave2LiveHtmlDocumentRequest())
-        assertFalse("a visual in a chat keeps the smaller limit", JSONObject(options).has("surface"))
-
         answer = """{"schemaVersion":1,"ok":false,"error":{"code":"too_large","message":"m","exceededLimit":true,"actualBytes":1048577,"maxBytes":1048576}}"""
         assertEquals(Wave2LiveHtmlDocumentResult.TooLarge, RustWave2RichContentAdapter.buildLiveHtmlDocument("<html>", artifact))
-        assertNull("and nothing is built in its place", buildLiveVisualDocument("<html>", artifact))
         answer = """{"schemaVersion":1,"ok":false,"error":{"code":"invalid_options","message":"m"}}"""
         assertEquals(Wave2LiveHtmlDocumentResult.Unavailable, RustWave2RichContentAdapter.buildLiveHtmlDocument("<html>", artifact))
     }
 
     // ---- Harness ----
+
+    private fun document(page: String): String = RustWave2RichContentAdapter.buildLiveHtmlDocument(
+        page, Wave2LiveHtmlDocumentRequest(surface = Wave2LiveHtmlSurface.ARTIFACT_DOCUMENT, bridgeNonce = "s".repeat(32)),
+    ).htmlOrNull!!
 
     /** A page of exactly [bytes] bytes with a sticky header and, at its very end, a script. */
     private fun page(bytes: Int): String {
