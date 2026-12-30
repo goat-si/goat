@@ -282,6 +282,13 @@ importers:
         version: 5.9.3
 
   apps/chrome-extension:
+    dependencies:
+      '@goat2/browser-core':
+        specifier: workspace:*
+        version: link:../../packages/browser-core
+      '@goat2/secret-redaction':
+        specifier: workspace:*
+        version: link:../../packages/secret-redaction
     devDependencies:
       '@types/node':
         specifier: 'catalog:'
