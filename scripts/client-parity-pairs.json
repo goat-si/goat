@@ -420,6 +420,7 @@
       "rustPath": "crates/goat2-client-core/src/composer_subagent/turn_thread_cards.rs",
       "goldenFixture": "crates/goat2-client-core/tests/fixtures/cross-thread.json",
       "goldenSections": [
+        "turnThreadSameMachine",
         "turnThreadTargets"
       ],
       "intentionalDiffs": [
