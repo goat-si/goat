@@ -139,6 +139,7 @@ fn internal_delivery_reply_sanitizer_keeps_prose_and_code() {
     let kept = [
         "<USER_REQUEST> is the element that wraps your input.\nHere is how it works.".to_owned(),
         "The closing tag is </remote_reports>".to_owned(),
+        "<USER_REQUEST>a</USER_REQUEST> <ADDITIONAL_METADATA> are the two tags.\nMore.".to_owned(),
         "Compare a < b\n\n\nand c.\r\nDone <".to_owned(),
         format!("Example:\n{fence}xml\n<USER_REQUEST>\nhello\n</USER_REQUEST>\n<USER_RE\n{fence}"),
         format!("Streaming example:\n{fence}xml\n<USER_RE"),
@@ -168,6 +169,10 @@ fn internal_delivery_reply_sanitizer_strips_leaks() {
             "Done.\nMore.",
         ),
         ("Done.\n</remote_reports>", "Done."),
+        (
+            "Done.\n<USER_REQUEST>a</USER_REQUEST> <ADDITIONAL_METADATA>\ntime: now\n</ADDITIONAL_METADATA>",
+            "Done.",
+        ),
         ("<USER_REQUEST>\n```\nlog\n</USER_REQUEST>\nMore.", "More."),
         (
             "Done.\nuser\n<USER_REQUEST>\nx\n</USER_REQUEST>\nuser\n<ADDIT",

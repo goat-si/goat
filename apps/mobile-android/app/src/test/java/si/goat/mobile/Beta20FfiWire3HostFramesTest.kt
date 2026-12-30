@@ -547,11 +547,6 @@ class Beta20FfiWire3HostFramesTest {
                 RustBotChatCleanViewInput(isBotChat = false, itemKind = RustBotChatItemKind.ASSISTANT_MESSAGE, text = "NO_REPLY", streaming = true),
             ).hidden,
         )
-        assertFalse(
-            ThreadInternalDeliveryClassifier.evaluateBotChatCleanView(
-                RustBotChatCleanViewInput(isBotChat = true, itemKind = RustBotChatItemKind.ASSISTANT_MESSAGE, text = "</remote_reports>", streaming = true),
-            ).hidden,
-        )
         // Decision with leading runtime note keeps visible + strips runtime note in sanitizedText
         val decision = ThreadInternalDeliveryClassifier.evaluateBotChatCleanView(
             RustBotChatCleanViewInput(

@@ -81,6 +81,15 @@ pub fn strip_internal_envelope(text: String) -> FfiStrippedInternalEnvelope {
     })
 }
 
+/// `text` without the `[GOAT runtime note: ...]` lines the host put before a message.
+#[uniffi::export]
+pub fn strip_leading_runtime_notes(text: String) -> String {
+    catch_unwind(AssertUnwindSafe(|| {
+        core_delivery::strip_leading_runtime_notes(&text)
+    }))
+    .unwrap_or(text)
+}
+
 /// Parses `<remote_reports>` blocks into structured report cards (`None` for non-report messages).
 #[uniffi::export]
 pub fn parse_remote_reports(text: String) -> Option<FfiRemoteReportsMessage> {
@@ -204,5 +213,7 @@ mod tests {
         );
         assert_eq!(sanitize_assistant_reply(leaked.clone(), true), "Done.");
         assert!(!is_suppressed_assistant_message(leaked, true));
+        let noted = "[GOAT runtime note: a]\n[GOAT runtime note: b]\n[board wake] Hi".to_owned();
+        assert_eq!(strip_leading_runtime_notes(noted), "[board wake] Hi");
     }
 }

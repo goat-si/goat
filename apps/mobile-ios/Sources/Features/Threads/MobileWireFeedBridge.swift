@@ -91,24 +91,7 @@ enum MobileWireFeedBridge {
         return GoatClientCore.isNoReplySuppressed(text: raw)
             && (bot || GoatClientCore.isSuppressedAssistantMessage(text: raw, streaming: false))
         #else
-        let text = bot ? InlineMarkScanner.strip(ThreadLeafDirectives.strip(raw, streaming: false)) : raw
-        let stripped = stripMarkerWrappers(text.trimmingCharacters(in: .whitespacesAndNewlines))
-        guard !stripped.isEmpty else { return false }
-        let upper = stripped.uppercased()
-        return ThreadAssistantReplyFallback.isWholePlaceholder(text, bot: bot) || upper == "[SILENT]"
-            || upper.hasPrefix("[SILENT]") || stripped == "No response." || stripped == "(응답 없음)"
-        #endif
-    }
-
-    static func couldBeNoReplySuppressedPrefix(_ text: String) -> Bool {
-        #if canImport(GoatClientCore)
-        return GoatClientCore.couldBeNoReplySuppressedPrefix(text: text)
-        #else
-        if isNoReplySuppressed(text, bot: true) { return true }
-        let stripped = stripMarkerWrappers(text.trimmingCharacters(in: .whitespacesAndNewlines)).uppercased()
-            .trimmingCharacters(in: CharacterSet(charactersIn: "*~>`\"'“”‘’ "))
-        guard !stripped.isEmpty, stripped.utf8.count <= 64 else { return false }
-        return ["NO_REPLY", "HEARTBEAT_OK", "NO_REPORT", "[SILENT]", "NOTHING_TO_DO", "NO RESPONSE.", "(응답 없음)"].contains { $0.hasPrefix(stripped) }
+        return false
         #endif
     }
 
@@ -247,14 +230,6 @@ enum MobileWireFeedBridge {
     }
 
     #if !canImport(GoatClientCore)
-    private static func stripMarkerWrappers(_ value: String) -> String {
-        var s = value
-        while s.count >= 2, (s.hasPrefix("`") && s.hasSuffix("`")) || (s.hasPrefix("\"") && s.hasSuffix("\"")) || (s.hasPrefix("'") && s.hasSuffix("'")) {
-            s = String(s.dropFirst().dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        return s
-    }
-
     private static func classifyLogLineFallback(_ entry: [String: Any], inheritedInputRoles: [String: Any]?) -> WireClassifiedLogLine {
         let seq = LiveGoatCoreClientProjections.uint64Value(entry["seq"])
         let rawType = ((entry["type"] as? String) ?? (entry["role"] as? String) ?? "").lowercased()
