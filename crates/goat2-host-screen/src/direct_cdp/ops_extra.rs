@@ -3,6 +3,7 @@
 use super::dynamic_secrets::DynamicSecrets;
 use super::outcome::{dispatched_ok, lost_channel, refused};
 use super::redact::{lower_limits, redact_url};
+use super::scripts::CLEAR_SESSION_FN;
 use super::tab::{
     PendingDialog, TabEntry, TabHandle, redact_dialog_location_field, sanitize_dialog_location,
 };
@@ -18,7 +19,6 @@ const STORAGE_KINDS: [&str; 6] = [
     "cache_storage",
     "service_workers",
 ];
-const CLEAR_SESSION: &str = include_str!("js/clear_session_storage.js");
 
 /// Whether storage on this page's origin stays untouched: an identity-provider sign-in or payment
 /// host, or a parent domain of one (the rule set routes use). Clearing it would sign the person out.
@@ -100,7 +100,7 @@ async fn clear_storage(handle: &TabHandle, request: &Map<String, Value>) -> Valu
         return lost_channel();
     }
     if kinds.contains(&"session_storage") {
-        match handle.call_world(CLEAR_SESSION, &[json!(origin)]).await {
+        match handle.call_world(CLEAR_SESSION_FN, &[json!(origin)]).await {
             Ok(Value::Bool(true)) => {}
             _ => return lost_channel(),
         }

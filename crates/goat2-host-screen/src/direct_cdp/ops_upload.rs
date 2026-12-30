@@ -9,6 +9,7 @@
 
 use super::browser::Browser;
 use super::outcome::{dispatched_ok, lost_channel, refused};
+use super::scripts::FILE_INPUT_BY_ID_FN;
 use super::tab::TabHandle;
 use super::transport::{CdpError, CdpTarget};
 use crate::screen::upload_guard::{StagedUpload, StagedUploadDir, stage_upload_file_path};
@@ -23,8 +24,6 @@ const DISARM_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
 /// Upload calls whose staging is kept per tab; the oldest call's files go past this
 /// (uploadSecurity.ts MAX_STAGED_DIRS_PER_TAB counts calls).
 pub(crate) const MAX_STAGED_DIRS_PER_TAB: usize = 64;
-/// Checks the target is an enabled file input that takes this many files and answers the element.
-const FILE_INPUT_BY_ID_FN: &str = include_str!("js/file_input_by_id.js");
 
 /// The staging folders of a tab's upload calls, removed when the tab closes.
 pub(crate) type TabUploads = std::collections::VecDeque<Vec<StagedUploadDir>>;

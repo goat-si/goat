@@ -47,8 +47,6 @@ const TREE_BUDGET: Duration = Duration::from_secs(1);
 mod logs;
 pub(crate) use logs::{ChildContexts, LogSource, log_source, sweep_after_child_log, sweep_secrets};
 
-const SENSITIVE_VALUES_FN: &str = include_str!("js/sensitive_values.js");
-
 /// Path parts that mark a sign-in, consent, payment or CAPTCHA page on an ordinary host.
 const SENSITIVE_PATH_PARTS: &[&str] = &[
     "3ds",
@@ -492,7 +490,10 @@ pub(crate) async fn session_point(on: &TabHandle, x: f64, y: f64) -> Option<(f64
 /// Every sensitive value the frame's document (and its same-origin frames) holds, plus its cookies
 /// when the browser is external. None when the list may be incomplete.
 async fn frame_secrets(on: &TabHandle) -> Option<DynamicSecrets> {
-    let swept = on.call_world(SENSITIVE_VALUES_FN, &[]).await.ok()?;
+    let swept = on
+        .call_world(super::scripts::SENSITIVE_VALUES_FN, &[])
+        .await
+        .ok()?;
     let sensitive_values: Vec<String> = swept["values"]
         .as_array()?
         .iter()

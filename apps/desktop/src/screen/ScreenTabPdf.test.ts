@@ -101,7 +101,7 @@ test("tab.fetch() extracts PDF text (never raw bytes) and classifies encrypted/s
 });
 
 test("direct backend page fetch recognises PDF whose magic bytes are split across stream chunks", async () => {
-  const source = readFileSync(new URL("../../../../crates/goat2-host-screen/src/direct_cdp/js/tab_fetch.js", import.meta.url), "utf8").trim().replace(/;$/, "");
+  const source = readFileSync(new URL("../../../../packages/browser-core/src/page-scripts/tab_fetch.js", import.meta.url), "utf8").trim().replace(/;$/, "");
   const pdf = fixture("structured.pdf");
   const body = new ReadableStream<Uint8Array>({
     start(controller) {

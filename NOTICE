@@ -31,10 +31,19 @@ LobeHub Icons — https://github.com/lobehub/lobe-icons
   (from @lobehub/icons-static-svg 1.107.0). MIT License, Copyright (c) 2023 LobeHub.
   Full license text: LICENSES/LobeHub-Icons-MIT.txt.
 
+Nabitab — https://github.com/teach97/nabitab
+  Any browser code listed as derived from Nabitab in docs/PROVENANCE.md. Only Nabitab's own MIT-licensed code may be
+  used. The parts it carries under other licenses (React Bits under MIT + Commons Clause, VS Code Codicons, fonts)
+  are excluded from GOAT 2.
+  MIT License, Copyright (c) 2026 teach97.
+  Full license text: LICENSES/Nabitab-MIT.txt.
+
 Pen (packages/pen-protocol, pen/) contains material derived from the projects below.
 
-Ovis — https://github.com/devswha/ovis
-  Relay operating notes (one Durable Object per host, observability off). MIT License, Copyright the Ovis authors.
+Ovis — https://github.com/ovis-sh/ovis (formerly https://github.com/devswha/ovis, which redirects there)
+  Relay operating notes (one Durable Object per host, observability off), and any browser code listed as derived
+  from Ovis in docs/PROVENANCE.md. MIT License, Copyright (c) 2026 devswha.
+  Full license text: LICENSES/Ovis-MIT.txt.
 
 herdr-core — https://github.com/herdrdev/herdr-core
   The machine-name rule and the byte-pipe contract of `hc machine add --via`. Apache License 2.0,

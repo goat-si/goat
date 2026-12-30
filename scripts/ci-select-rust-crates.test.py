@@ -299,6 +299,7 @@ class CiSelectRustCratesTests(unittest.TestCase):
             ("packages/contracts-rs/src/generated/ThreadCard.ts", "goat2-contracts"),
             ("packages/contracts-rs/schema/ClientFrame.schema.json", "goat2-host-cli"),
             ("packages/secret-redaction/rules.json", "goat2-secret-redaction"),
+            ("packages/browser-core/src/page-scripts/observe.js", "goat2-host-screen"),
             ("apps/server/src/device/deviceToolVersions.json", "goat2-host-device"),
             ("pen/protocol/vectors/service.json", "goat2-mesh"),
             ("scripts/fetch-cua-driver.sh", "goat2-host-cua"),
