@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, createElement } from "react";
-import { createRoot } from "react-dom/client";
+import { createTestDom } from "../test/virtualListLayout.ts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setWebLocaleForTest } from "../i18n/index.ts";
 import { captureLocationAuthToken, resetCapturedHostAuthTokenForTest } from "../host/hostHttpBase.ts";
@@ -15,19 +15,8 @@ import {
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
-let cleanup: (() => void) | null = null;
+const { cleanup, render } = createTestDom();
 const HOST = { wsUrl: "ws://127.0.0.1:3873/ws", token: "tok-voice" };
-
-function render(node: ReturnType<typeof createElement>) {
-  const host = document.createElement("div");
-  document.body.appendChild(host);
-  const root = createRoot(host);
-  act(() => root.render(node));
-  cleanup = () => { act(() => root.unmount()); host.remove(); };
-  return host;
-}
-
-function unmountRendered(): void { cleanup?.(); cleanup = null; }
 
 async function flushMicrotasks(rounds = 1): Promise<void> {
   for (let i = 0; i < rounds; i += 1) {
@@ -120,7 +109,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  unmountRendered();
+  cleanup();
   localStorage.clear();
   setWebLocaleForTest(null);
   delete (window as { goat2Host?: unknown }).goat2Host;
@@ -299,7 +288,7 @@ describe("VoiceSettingsMain", () => {
       if (select) { select.value = "gemini_live"; select.dispatchEvent(new Event("change", { bubbles: true })); }
     });
     expect(JSON.stringify(localStorage)).toContain("gemini_live");
-    unmountRendered();
+    cleanup();
 
     // Kill switch disables v2 descriptor
     resetSpeechStatusForTest();
@@ -308,7 +297,7 @@ describe("VoiceSettingsMain", () => {
     const off = render(createElement(VoiceSettingsMain));
     await flushMicrotasks();
     expect(off.querySelector("[data-voice-live-transport-select]")).toBeNull();
-    unmountRendered();
+    cleanup();
 
     // OpenAI v2 route enables byok_realtime without gemini_live
     resetSpeechStatusForTest();
@@ -318,7 +307,7 @@ describe("VoiceSettingsMain", () => {
     const secondSelect = second.querySelector<HTMLSelectElement>("[data-voice-live-transport-select]");
     expect(secondSelect?.querySelector<HTMLOptionElement>('option[value="byok_realtime"]')?.disabled).toBe(false);
     expect(secondSelect?.querySelector('option[value="gemini_live"]')).toBeNull();
-    unmountRendered();
+    cleanup();
 
     // Unavailable v2 descriptor hides transport selector
     resetSpeechStatusForTest();
@@ -460,7 +449,7 @@ describe("VoiceSettingsMain recovery", () => {
     await flushMicrotasks(4);
     expect(offline.querySelector("[data-voice-models-refresh]")).not.toBeNull();
     expect(offline.querySelector("[data-voice-models-provider-keys]")).toBeNull();
-    unmountRendered();
+    cleanup();
 
     resetSpeechStatusForTest();
     const routes: { status: unknown; providers?: unknown } = {

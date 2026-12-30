@@ -1,17 +1,12 @@
 // @vitest-environment jsdom
-import { act, createElement } from "react";
-import { createRoot } from "react-dom/client";
+import { act } from "react";
+import { sidebarCard, installSidebarDom, offlineSidebarClient, sidebarListProps, sidebarRoot, sidebarTree } from "./__tests__/sidebarFixtures.tsx";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Project as WireProject, ThreadCard } from "@goat2/contracts-rs";
 import { project__example } from "../../../../packages/contracts-rs/test/fixtures.gen.ts";
-import { HostClient } from "../host/client.ts";
-import { HostProvider } from "../host/HostProvider.tsx";
-import { memoryStorage } from "../host/outbox.ts";
-import { OfflineTransport } from "../host/transport.ts";
 import { setGoat2Navigator } from "../npm-shims/tanstack-react-router";
 import { closeThreadFind } from "../components/chat/threadFindStore.ts";
 import { resetLaunchGroupSession } from "../components/sidebar/useLaunchGroups.ts";
-import { V1I18n } from "../i18n.tsx";
 import { clearPalettePortStateForTests } from "../palette/palettePort.ts";
 import {
   clearThreadSidebarScope,
@@ -30,60 +25,14 @@ import { environmentProjectsOf, sidebarProjectGroupsOf } from "./sidebarProjects
 let cleanup: (() => void) | null = null;
 
 function makeSidebarCard(id: string, title: string): ThreadCard {
-  return {
-    id,
-    kind: "user",
-    botId: null,
-    title,
-    projectId: null,
-    parent: null,
-    engine: {
-      providerInstanceId: "codex",
-      modelSelection: { instanceId: "codex", model: "gpt-6" },
-      runtimeMode: "full-access",
-      cwd: "/Users/dev/goat2",
-    },
-    status: "idle",
-    needsYou: null,
-    latestAnswerExcerpt: "",
-    archivedAt: null,
-    updatedAt: "2026-11-30T12:00:00.000Z",
-    appliedSeq: 1,
-  } as unknown as ThreadCard;
+  return sidebarCard(id, title, "2026-11-30T12:00:00.000Z") as ThreadCard;
 }
 
 beforeEach(() => {
   window.localStorage.clear();
   resetLaunchGroupSession();
   setGoat2Navigator(() => {});
-  if (typeof window.matchMedia !== "function") {
-    Object.defineProperty(window, "matchMedia", {
-      writable: true,
-      value: () => ({
-        matches: false,
-        media: "",
-        onchange: null,
-        addListener: () => {},
-        removeListener: () => {},
-        addEventListener: () => {},
-        removeEventListener: () => {},
-        dispatchEvent: () => false,
-      }),
-    });
-  }
-  if (typeof globalThis.ResizeObserver === "undefined") {
-    globalThis.ResizeObserver = class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    };
-  }
-  if (typeof Element !== "undefined" && typeof Element.prototype.getAnimations !== "function") {
-    Element.prototype.getAnimations = () => [];
-  }
-  if (typeof Element !== "undefined" && typeof Element.prototype.scrollIntoView !== "function") {
-    Element.prototype.scrollIntoView = () => {};
-  }
+  installSidebarDom();
 });
 
 afterEach(() => {
@@ -108,70 +57,28 @@ describe("U-26: sidebar project scope persistence and approval-first launch unfo
     workspaceRoot,
   });
 
-  const renderSidebar = (
-    root: ReturnType<typeof createRoot>,
-    hostClient: HostClient,
-    options: {
+  function mountSidebar() {
+    const { container, render, unmount } = sidebarRoot();
+    const client = offlineSidebarClient();
+    cleanup = () => unmount(() => client.close());
+    function renderSidebar(options: {
       readonly projects: ReadonlyArray<WireProject>;
       readonly cards: Record<string, ThreadCard>;
       readonly activeThreadId?: string | null;
       readonly foldOpen?: boolean;
       readonly onOpenThread?: (id: string) => void;
-    },
-  ) => {
-    const noop = () => {};
-    const onOpenThread = options.onOpenThread ?? noop;
-    act(() => {
-      root.render(
-        createElement(
-          V1I18n,
-          null,
-          createElement(HostProvider as import("react").ComponentType<Omit<import("react").ComponentProps<typeof HostProvider>, "children"> & { children?: import("react").ReactNode }>, {
-            value: {
-              client: hostClient,
-              now: () => new Date("2026-11-30T12:10:00.000Z"),
-              desktop: false,
-              build: null,
-            },
-            children: createElement(
-              "div",
-              null,
-              createElement(ThreadSidebarHeader, {
-                projects: options.projects,
-                onNewThread: noop,
-                onOpenThread,
-              }),
-              createElement(ThreadSidebarList, {
-                cards: options.cards,
-                activeThreadId: options.activeThreadId ?? null,
-                providers: null,
-                projects: options.projects,
-                foldOpen: options.foldOpen ?? true,
-                onFoldOpenChange: noop,
-                snoozedOpen: false,
-                onSnoozedOpenChange: noop,
-                onOpenThread,
-                onPin: noop,
-                onUnpin: noop,
-                onReorderPinned: async () => true,
-                onRename: noop,
-                onSettle: noop,
-                onUnsettle: noop,
-                onSnooze: noop,
-                onUnsnooze: noop,
-                onSetAutoSettle: noop,
-                onArchive: noop,
-                onRegenerateTitle: noop,
-                onDelete: noop,
-                onError: noop,
-                onMarkThreadsRead: async () => new Set<string>(),
-              }),
-            ),
-          }),
-        ),
-      );
-    });
-  };
+    }) {
+      const onOpenThread = options.onOpenThread ?? (() => {});
+      const props = sidebarListProps({ ...options, onOpenThread });
+      render(sidebarTree(client, (
+        <div>
+          <ThreadSidebarHeader projects={options.projects} onNewThread={() => {}} onOpenThread={onOpenThread} />
+          <ThreadSidebarList {...props} />
+        </div>
+      )));
+    }
+    return { container, renderSidebar };
+  }
 
   it("persists chosen project scope to localStorage, survives empty initial projects, restores after reload, and clears storage on reset", async () => {
     const projA = makeProject("proj-alpha", "Alpha Repo", "/Users/dev/alpha");
@@ -180,20 +87,9 @@ describe("U-26: sidebar project scope persistence and approval-first launch unfo
     const cardB: ThreadCard = { ...makeSidebarCard("t-beta", "Beta settled task"), projectId: projB.id };
     const cards: Record<string, ThreadCard> = { [cardA.id]: cardA, [cardB.id]: cardB };
 
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const root = createRoot(container);
-    const hostClient = new HostClient(new OfflineTransport(), {
-      outbox: memoryStorage(),
-      cache: null,
-      demo: null,
-    });
-    cleanup = () => {
-      act(() => root.unmount());
-      container.remove();
-    };
+    const { container, renderSidebar } = mountSidebar();
 
-    renderSidebar(root, hostClient, { projects: [projA, projB], cards });
+    renderSidebar({ projects: [projA, projB], cards });
     expect(container.textContent).toContain("Alpha settled task");
     expect(container.textContent).toContain("Beta settled task");
 
@@ -225,11 +121,11 @@ describe("U-26: sidebar project scope persistence and approval-first launch unfo
     act(() => {
       hydrateThreadSidebarScopeFromStorage();
     });
-    renderSidebar(root, hostClient, { projects: [], cards });
+    renderSidebar({ projects: [], cards });
     expect(window.localStorage.getItem(SIDEBAR_PROJECT_SCOPE_STORAGE_KEY)).toBe(JSON.stringify(persistedKeys));
 
     // Once projects arrive, persisted scope immediately filters out Beta settled task.
-    renderSidebar(root, hostClient, { projects: [projA, projB], cards });
+    renderSidebar({ projects: [projA, projB], cards });
     expect(container.textContent).toContain("Alpha settled task");
     expect(container.textContent).not.toContain("Beta settled task");
 
@@ -267,20 +163,9 @@ describe("U-26: sidebar project scope persistence and approval-first launch unfo
     const cardB: ThreadCard = { ...makeSidebarCard("t-beta", "Beta settled task"), projectId: projB.id };
     const cards: Record<string, ThreadCard> = { [cardA.id]: cardA, [cardB.id]: cardB };
 
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const root = createRoot(container);
-    const hostClient = new HostClient(new OfflineTransport(), {
-      outbox: memoryStorage(),
-      cache: null,
-      demo: null,
-    });
-    cleanup = () => {
-      act(() => root.unmount());
-      container.remove();
-    };
+    const { container, renderSidebar } = mountSidebar();
 
-    renderSidebar(root, hostClient, { projects: [projA, projB], cards });
+    renderSidebar({ projects: [projA, projB], cards });
     expect(container.textContent).toContain("Alpha settled task");
     expect(container.textContent).toContain("Beta settled task");
 
@@ -342,20 +227,9 @@ describe("U-26: sidebar project scope persistence and approval-first launch unfo
       };
     }
 
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const root = createRoot(container);
-    const hostClient = new HostClient(new OfflineTransport(), {
-      outbox: memoryStorage(),
-      cache: null,
-      demo: null,
-    });
-    cleanup = () => {
-      act(() => root.unmount());
-      container.remove();
-    };
+    const { container, renderSidebar } = mountSidebar();
 
-    renderSidebar(root, hostClient, { projects: [], cards });
+    renderSidebar({ projects: [], cards });
     const groupToggle = container.querySelector<HTMLButtonElement>('button[aria-label^="Launched threads:"]')!;
     expect(groupToggle).not.toBeNull();
     expect(groupToggle.getAttribute("aria-expanded")).toBe("false");

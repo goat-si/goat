@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, createElement } from "react";
-import { createRoot } from "react-dom/client";
+import { createTestDom, installMatchMediaMock } from "./test/virtualListLayout.ts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FleetMachine, FleetMachineSummary } from "@goat2/contracts-rs";
 import { HostClient } from "./host/client.ts";
@@ -26,46 +26,7 @@ import {
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
-function installMatchMediaMock(initialMatches: boolean) {
-  let matches = initialMatches;
-  const listeners = new Set<(event: MediaQueryListEvent) => void>();
-  const mql = {
-    get matches() {
-      return matches;
-    },
-    media: "(prefers-color-scheme: dark)",
-    onchange: null,
-    addEventListener: (_type: string, listener: (event: MediaQueryListEvent) => void) => {
-      listeners.add(listener);
-    },
-    removeEventListener: (_type: string, listener: (event: MediaQueryListEvent) => void) => {
-      listeners.delete(listener);
-    },
-    addListener: (listener: (event: MediaQueryListEvent) => void) => {
-      listeners.add(listener);
-    },
-    removeListener: (listener: (event: MediaQueryListEvent) => void) => {
-      listeners.delete(listener);
-    },
-    dispatchEvent: () => true,
-  } as unknown as MediaQueryList;
-
-  Object.defineProperty(window, "matchMedia", {
-    configurable: true,
-    writable: true,
-    value: vi.fn(() => mql),
-  });
-
-  return {
-    setMatches(next: boolean) {
-      matches = next;
-      const event = { matches: next, media: "(prefers-color-scheme: dark)" } as MediaQueryListEvent;
-      for (const listener of [...listeners]) listener(event);
-    },
-  };
-}
-
-let cleanup: (() => void) | null = null;
+const { cleanup, render } = createTestDom();
 
 function renderMenu(props: Partial<RailAccountMenuProps> = {}, client?: HostClient) {
   const onOpen = props.onOpen ?? vi.fn();
@@ -76,19 +37,10 @@ function renderMenu(props: Partial<RailAccountMenuProps> = {}, client?: HostClie
     onOpen,
     ...props,
   });
-  const host = document.createElement("div");
-  document.body.appendChild(host);
-  const root = createRoot(host);
-  act(() => {
-    root.render(client ? createElement(HostProvider, {
-      value: { client, now: () => new Date("2026-12-01T12:00:00.000Z"), desktop: false, build: null },
-      children: menu,
-    }) : menu);
-  });
-  cleanup = () => {
-    act(() => root.unmount());
-    host.remove();
-  };
+  const host = render(client ? createElement(HostProvider, {
+    value: { client, now: () => new Date("2026-12-01T12:00:00.000Z"), desktop: false, build: null },
+    children: menu,
+  }) : menu);
   return { host, onOpen };
 }
 
@@ -123,10 +75,10 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  cleanup?.();
-  cleanup = null;
+  cleanup();
   setWebLocaleForTest(null);
   document.documentElement.lang = "en";
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
   localStorage.clear();
   __resetThemeStoreForTests();
@@ -534,22 +486,10 @@ describe("U-26: RailAccountMenu honest local account header", () => {
         onOpen: () => {},
       });
     }
-    const host = document.createElement("div");
-    document.body.appendChild(host);
-    const root = createRoot(host);
-    act(() => {
-      root.render(
-        createElement(HostProvider, {
-          value: { client, rawTransport: transport, now: () => new Date(), desktop: false, build: null },
-          children: createElement(CountingMenu),
-        }),
-      );
-    });
-    cleanup = () => {
-      act(() => root.unmount());
-      host.remove();
-    };
-
+    const host = render(createElement(HostProvider, {
+      value: { client, rawTransport: transport, now: () => new Date(), desktop: false, build: null },
+      children: createElement(CountingMenu),
+    }));
     await openMenu(host);
     const subId = await transport.sendSummary([{ machine: { nodeId: "node-mac", name: "mac-studio" }, state: "online" }]);
     const afterInitial = renderCount;
@@ -631,8 +571,7 @@ describe("U-26: RailAccountMenu honest local account header", () => {
     expect(document.body.querySelector("[data-rail-account-name]")?.textContent).toBe("This device");
     expectConnection("Demo · Connected", "connected");
 
-    cleanup?.();
-    cleanup = null;
+    cleanup();
     document.body.innerHTML = "";
 
     const overrideTransport = new MockTransport("open");

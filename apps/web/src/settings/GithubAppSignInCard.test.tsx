@@ -6,42 +6,11 @@ import type { ForgeGithubAppStatus } from "@goat2/contracts-rs";
 import { HostClient } from "../host/client.ts";
 import { HostProvider } from "../host/HostProvider.tsx";
 import type { OutboxEntry } from "../host/outbox.ts";
-import type { ConnectionState, Transport } from "../host/transport.ts";
-import type { ClientFrame, HostFrame } from "../host/wire.ts";
+import { ScriptedTransport } from "../host/__tests__/clientFixtures.ts";
+import type { ClientFrame } from "../host/wire.ts";
 import { GITHUB_APP_PENDING_POLL_MS, GithubAppSignInCard } from "./GithubAppSignInCard.tsx";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-
-class ScriptedTransport implements Transport {
-  state: ConnectionState = "connecting";
-  sent: ClientFrame[] = [];
-  private frames = new Set<(f: HostFrame) => void>();
-  private states = new Set<(s: ConnectionState) => void>();
-  send(f: ClientFrame) {
-    this.sent.push(f);
-  }
-  onFrame(cb: (f: HostFrame) => void) {
-    this.frames.add(cb);
-    return () => this.frames.delete(cb);
-  }
-  onState(cb: (s: ConnectionState) => void) {
-    this.states.add(cb);
-    return () => this.states.delete(cb);
-  }
-  close() {
-    this.setState("closed");
-  }
-  open() {
-    this.setState("open");
-  }
-  setState(next: ConnectionState) {
-    this.state = next;
-    for (const cb of this.states) cb(next);
-  }
-  emit(f: HostFrame) {
-    for (const cb of this.frames) cb(f);
-  }
-}
 
 const memoryOutbox = () => {
   let entries: OutboxEntry[] = [];
@@ -297,7 +266,7 @@ describe("GithubAppSignInCard", () => {
 
     // Transport reconnects -> card automatically re-requests status without requiring a manual click.
     await act(async () => {
-      view.transport.setState("closed");
+      view.transport.close();
       await Promise.resolve();
     });
     await act(async () => {

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { createElement, act } from "react";
-import { createRoot } from "react-dom/client";
+import { createTestDom } from "../test/virtualListLayout.ts";
 import * as DateTime from "effect/DateTime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -60,7 +60,7 @@ const RUN_ID = RunId.make("run-1");
 const NOW_ISO = "2026-11-30T12:00:00.000Z";
 const NOW_UTC = DateTime.makeUnsafe(NOW_ISO);
 
-let cleanup: (() => void) | null = null;
+const { cleanup, render } = createTestDom();
 let clipboardWriteText: ReturnType<typeof vi.fn>;
 
 beforeEach(() => {
@@ -72,25 +72,12 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  cleanup?.();
-  cleanup = null;
+  cleanup();
   clearAssetUrlCache();
   setGoat2Navigator(() => {});
   document.body.innerHTML = "";
   vi.restoreAllMocks();
 });
-
-function render(node: ReturnType<typeof createElement>) {
-  const host = document.createElement("div");
-  document.body.appendChild(host);
-  const root = createRoot(host);
-  act(() => root.render(node));
-  cleanup = () => {
-    act(() => root.unmount());
-    host.remove();
-  };
-  return host;
-}
 
 async function flushMicrotasks() {
   await act(async () => {
@@ -181,7 +168,7 @@ describe("Wave 6-W5: V2LifecycleRow & lifecycle helpers", () => {
     ];
 
     for (const entry of cases) {
-      cleanup?.();
+      cleanup();
       const item = {
         ...baseTurnItem("comp-1", entry.status),
         type: "compaction",
@@ -214,7 +201,7 @@ describe("Wave 6-W5: V2LifecycleRow & lifecycle helpers", () => {
     expect(host.textContent).toContain("User pressed stop");
 
     // 2. run_interrupt_result
-    cleanup?.();
+    cleanup();
     host = renderLifecycle({
       ...baseTurnItem("int-res"),
       type: "run_interrupt_result",
@@ -225,7 +212,7 @@ describe("Wave 6-W5: V2LifecycleRow & lifecycle helpers", () => {
     expect(host.textContent).toContain("Stopped cleanly");
 
     // 3. fork
-    cleanup?.();
+    cleanup();
     host = renderLifecycle({
       ...baseTurnItem("fork-1"),
       type: "fork",
@@ -239,7 +226,7 @@ describe("Wave 6-W5: V2LifecycleRow & lifecycle helpers", () => {
     expect(onOpenThread).toHaveBeenCalledWith(CHILD_THREAD_ID);
 
     // 4. thread_created
-    cleanup?.();
+    cleanup();
     onOpenThread.mockClear();
     host = renderLifecycle({
       ...baseTurnItem("tc-1"),
@@ -257,7 +244,7 @@ describe("Wave 6-W5: V2LifecycleRow & lifecycle helpers", () => {
     expect(onOpenThread).toHaveBeenCalledWith(CHILD_THREAD_ID);
 
     // 5. handoff
-    cleanup?.();
+    cleanup();
     host = renderLifecycle({
       ...baseTurnItem("ho-1"),
       type: "handoff",
@@ -271,7 +258,7 @@ describe("Wave 6-W5: V2LifecycleRow & lifecycle helpers", () => {
     expect(host.textContent).toContain("Switched to claude");
     expect(host.textContent).toContain("handed off 2 turns");
     for (const [status, label] of [["running", "Switching to claude"], ["failed", "Couldn’t switch to claude"]] as const) {
-      cleanup?.();
+      cleanup();
       host = renderLifecycle({
         ...baseTurnItem("ho-2", status),
         type: "handoff",
@@ -283,7 +270,7 @@ describe("Wave 6-W5: V2LifecycleRow & lifecycle helpers", () => {
     }
 
     // 6. subagent (interactive when childThreadId is set)
-    cleanup?.();
+    cleanup();
     onOpenThread.mockClear();
     host = renderLifecycle({
       ...baseTurnItem("sa-1"),
@@ -321,7 +308,7 @@ describe("Wave 6-W5: V2LifecycleRow & lifecycle helpers", () => {
     expect(avatarHost.querySelector("[data-subagent-avatar]")).not.toBeNull();
     expect(avatarHost.querySelector('[data-subagent-status-dot="running"]')).not.toBeNull();
 
-    cleanup?.();
+    cleanup();
     const elapsedHost = render(
       createElement(SubagentElapsed, {
         agent: {
@@ -333,7 +320,7 @@ describe("Wave 6-W5: V2LifecycleRow & lifecycle helpers", () => {
     );
     expect(elapsedHost.textContent).toBe("1m 5s");
 
-    cleanup?.();
+    cleanup();
     const modelSwitch: OrchestrationV2ModelSwitch = {
       from: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
       to: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
@@ -347,7 +334,7 @@ describe("Wave 6-W5: V2LifecycleRow & lifecycle helpers", () => {
     expect(switchHost.querySelector('[data-v2-item-type="model_switch"]')).not.toBeNull();
     expect(switchHost.textContent).toContain("gpt-5 → gpt-5.4");
 
-    cleanup?.();
+    cleanup();
     const unchangedHost = render(
       createElement(ModelSwitchRow, {
         environmentId: ENV_ID,
@@ -359,7 +346,7 @@ describe("Wave 6-W5: V2LifecycleRow & lifecycle helpers", () => {
     );
     expect(unchangedHost.textContent).toBe("");
 
-    cleanup?.();
+    cleanup();
     const fallbackHost = render(
       createElement(SubagentNotificationLink, {
         parentRef: scopeThreadRef(ENV_ID, THREAD_ID),
@@ -375,7 +362,7 @@ describe("Wave 6-W5: V2LifecycleRow & lifecycle helpers", () => {
 
     // Provider-native subagent (childThreadId === null) renders a clickable button that opens
     // the right-panel Agents tab focused directly on that native subagent's canonical key.
-    cleanup?.();
+    cleanup();
     useRightPanelStore.setState({ byThreadKey: {}, threadPanelVisibilityByThreadKey: {} });
     const nativeItem = {
       ...baseTurnItem("sa-native", "running"),
@@ -415,7 +402,7 @@ describe("Wave 6-W5: V2LifecycleRow & lifecycle helpers", () => {
 
     // Multi-agent group (Kicked off 2 agents): trigger expands inline list; clicking native member
     // invokes onOpenAgentsPanel with its exact key, while clicking app_owned member calls onOpenThread.
-    cleanup?.();
+    cleanup();
     const onOpenAgentsPanel = vi.fn();
     const onOpenGroupThread = vi.fn();
     const appOwnedItem = {
@@ -483,7 +470,7 @@ describe("Wave 6-W5: V2LifecycleRow & lifecycle helpers", () => {
     expect(onOpenGroupThread).toHaveBeenCalledWith(ThreadId.make("t-child-worker"));
 
     // SubagentElapsed returns empty when startedAt is null
-    cleanup?.();
+    cleanup();
     const noStartHost = render(
       createElement(SubagentElapsed, {
         agent: { status: "running", startedAt: null, completedAt: null },
@@ -711,7 +698,7 @@ describe("Wave 6-W5: InlineAudioPreview & audio URL safety", () => {
       "data:text/html,<script>alert(1)</script>",
       "//evil.example/audio.mp3",
     ]) {
-      cleanup?.();
+      cleanup();
       const host = render(
         createElement(InlineAudioPreview, {
           name: "bad.mp3",
@@ -803,7 +790,7 @@ describe("Wave 6-W5: UserVideoAttachment", () => {
       "data:audio/mpeg;base64,SUQz",
       "//evil.example/demo.mp4",
     ]) {
-      cleanup?.();
+      cleanup();
       const host = render(
         createElement(UserVideoAttachment, {
           file: makeVideoFile({ downloadable: false, previewUrl: unsafeUrl }),

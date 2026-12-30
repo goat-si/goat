@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
+import { createTestDom, installComposerMedia } from "../test/virtualListLayout.ts";
 import { act, createElement, useRef, useState } from "react";
-import { createRoot, type Root } from "react-dom/client";
+import type { Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HostClient } from "../host/client.ts";
 import { FakeHost } from "../host/fakeHost.ts";
@@ -28,6 +29,7 @@ import StarterKit from "@tiptap/starter-kit";
 
 let hostEl: HTMLDivElement;
 let root: Root;
+const dom = createTestDom();
 
 function clearPortalRoot(): void {
   document.querySelectorAll("body > [data-v1-portal]").forEach((el) => el.remove());
@@ -37,30 +39,12 @@ beforeEach(() => {
   window.localStorage.clear();
   __resetComposerTriggerCachesForTests();
   clearPortalRoot();
-  if (typeof window.matchMedia !== "function") {
-    Object.defineProperty(window, "matchMedia", {
-      writable: true,
-      configurable: true,
-      value: (query: string) => ({
-        matches: false,
-        media: query,
-        onchange: null,
-        addListener: () => {},
-        removeListener: () => {},
-        addEventListener: () => {},
-        removeEventListener: () => {},
-        dispatchEvent: () => false,
-      }),
-    });
-  }
-  hostEl = document.createElement("div");
-  document.body.appendChild(hostEl);
-  root = createRoot(hostEl);
+  installComposerMedia();
+  ({ host: hostEl, root } = dom.mount());
 });
 
 afterEach(() => {
-  act(() => root.unmount());
-  hostEl.remove();
+  dom.cleanup();
   clearPortalRoot();
   vi.useRealTimers();
   vi.restoreAllMocks();

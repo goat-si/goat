@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, createElement, memo } from "react";
-import { createRoot } from "react-dom/client";
+import { createTestDom } from "../test/virtualListLayout.ts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { EnvironmentId, ThreadId } from "@goat2/contracts";
 import { scopeThreadRef } from "@goat2/client/scoped-refs";
@@ -30,27 +30,14 @@ import { updateClientSettings } from "../hooks/useSettings.ts";
 const ENV_ID = EnvironmentId.make("goat2-local");
 const NOW = new Date("2026-12-01T00:00:00Z");
 
-let cleanup: (() => void) | null = null;
+const { cleanup, render } = createTestDom();
 afterEach(() => {
-  cleanup?.();
-  cleanup = null;
+  cleanup();
   resetDesktopEditorsCacheForTest();
   delete (window as { goat2Desktop?: unknown }).goat2Desktop;
   document.body.innerHTML = "";
   vi.restoreAllMocks();
 });
-
-function render(node: ReturnType<typeof createElement>) {
-  const host = document.createElement("div");
-  document.body.appendChild(host);
-  const root = createRoot(host);
-  act(() => root.render(node));
-  cleanup = () => {
-    act(() => root.unmount());
-    host.remove();
-  };
-  return host;
-}
 
 const makeRect = (left: number, top: number, width: number, height: number): DOMRect =>
   ({ left, top, right: left + width, bottom: top + height, width, height, x: left, y: top, toJSON: () => ({}) }) as DOMRect;
