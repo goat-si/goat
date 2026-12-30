@@ -193,6 +193,10 @@ export function axPropertyValue(ax: AxNode | undefined, name: string): unknown {
   return undefined;
 }
 
+/** Pages shrink a file input or a checkbox to nothing behind the control they draw: its place still tells if it is in view. */
+const placeOf = (tag: string, bounds: Rect | undefined): Rect | undefined =>
+  tag === "INPUT" && bounds ? { ...bounds, width: Math.max(1, bounds.width), height: Math.max(1, bounds.height) } : bounds;
+
 export function collectElementStates(input: {
   readonly tag: string;
   readonly attrs: Record<string, string>;
@@ -264,7 +268,7 @@ export function collectElementStates(input: {
   if (occluded) {
     add("occluded");
   }
-  if (isOutsideViewport(bounds, viewport)) add("offscreen");
+  if (isOutsideViewport(placeOf(tag, bounds), viewport)) add("offscreen");
   return states;
 }
 

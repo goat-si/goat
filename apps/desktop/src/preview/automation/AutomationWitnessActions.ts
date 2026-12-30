@@ -2,8 +2,6 @@
 import { createHash } from "node:crypto";
 import {
   MAX_PAGE_WAIT_MS,
-  pageWaitExpression,
-  pageWitnessExpression,
   parsePageActionWitness,
   parsePageWaitResult,
   redactText,
@@ -17,6 +15,7 @@ import {
 import { domSettleExpression, parseDomSettleReply, type DomSettleArgs, type DomSettleStatus } from "@goat2/browser-core/shared/domSettle";
 import { deadlineClock, refusal, toAutomationNavState, type AgentTabRef, type AutomationNavState, type AutomationRefusal } from "./AutomationPort.ts";
 import { rawNavUrlAndTitle, type ActionContext } from "./AutomationActions.ts";
+import { pageWaitExpression, pageWitnessExpression } from "./AutomationPortShared.ts";
 import { createDocIdentityReader, liveOriginOf } from "./AutomationSecretFence.ts";
 import { expandRedactedCookies } from "./cookieEligibility.ts";
 

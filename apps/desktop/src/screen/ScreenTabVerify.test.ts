@@ -1,74 +1,46 @@
-// Security guard: ACTIVE_ELEMENT_PROBE_EXPRESSION omits hashes and selection offsets on sensitive fields.
+// What the action witness may tell about the focused field, and what counts as in view.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import * as NodeVm from "node:vm";
-import { ACTIVE_ELEMENT_PROBE_EXPRESSION, parseActiveElementProbe } from "./ScreenTabVerify.ts";
+import type { AgentTabRef, AutomationPort } from "../preview/automation/AutomationPort.ts";
+import { pageWitnessExpression } from "../preview/automation/AutomationPortShared.ts";
+import { collectElementStates } from "../preview/automation/ObservationElementMeta.ts";
+import { checkCondition, parseActiveElementProbe } from "./ScreenTabVerify.ts";
 
-describe("ScreenTabVerify sensitive field redaction", () => {
-  it("R2 P0: ACTIVE_ELEMENT_PROBE_EXPRESSION omits valueHash, textHash, and selection offsets on password, Korean sensitive, and CSS-masked fields", () => {
-    const runProbe = (
-      elInit: {
-        readonly tagName: string;
-        readonly type?: string;
-        readonly attrs?: Record<string, string>;
-        readonly value?: string;
-        readonly style?: Record<string, string>;
-      },
-      selectors: Record<string, { readonly textContent: string }> = {},
-    ) => {
-      const attrs = elInit.attrs ?? {};
-      const styleMap = elInit.style ?? {};
+describe("the action witness", () => {
+  it("omits hashes and selection offsets on password, Korean sensitive and CSS-masked fields", async () => {
+    const read = async (over: { readonly type?: string; readonly placeholder?: string; readonly security?: string; readonly label?: string; readonly value: string }) => {
       const activeElement = {
-        tagName: elInit.tagName.toUpperCase(),
-        type: elInit.type ?? attrs["type"] ?? "text",
-        name: attrs["name"] ?? "",
-        id: attrs["id"] ?? "",
-        value: elInit.value ?? "",
-        textContent: elInit.value ?? "",
-        selectionStart: (elInit.value ?? "").length,
-        selectionEnd: (elInit.value ?? "").length,
-        isContentEditable: false,
-        labels: [],
-        getAttribute: (k: string) => (k in attrs ? attrs[k]! : null),
-        closest: () => null,
+        tagName: "INPUT", type: over.type ?? "text", value: over.value, selectionStart: 1, selectionEnd: 1,
+        labels: over.label ? [{ textContent: over.label }] : [], getAttribute: (name: string) => (name === "placeholder" ? (over.placeholder ?? null) : null),
       };
       const sandbox = {
-        document: {
-          body: {},
-          documentElement: {},
-          activeElement,
-          getElementById: () => null,
-          querySelector: (sel: string) => selectors[sel] ?? null,
-        },
-        window: {
-          getComputedStyle: () => ({
-            webkitTextSecurity: styleMap["-webkit-text-security"] ?? "",
-            getPropertyValue: (prop: string) => styleMap[prop] ?? "",
-          }),
-        },
-        CSS: { escape: (s: string) => s.replace(/["\\]/g, "\\$&") },
+        document: { activeElement, addEventListener: () => undefined },
+        MutationObserver: class { observe() {} },
+        getComputedStyle: () => ({ getPropertyValue: () => over.security ?? "" }),
       };
-      return NodeVm.runInNewContext(ACTIVE_ELEMENT_PROBE_EXPRESSION, sandbox) as Record<string, unknown> | null;
+      const answer = (await NodeVm.runInNewContext(pageWitnessExpression({ readActiveElement: true }), sandbox)) as { readonly activeElement: Record<string, unknown> };
+      return parseActiveElementProbe(answer.activeElement);
     };
+    for (const secret of [{ type: "password", value: "hunter2" }, { placeholder: "인증번호 입력", value: "481516" }, { security: "disc", value: "0421" }, { label: "비밀번호", value: "secret99" }])
+      assert.deepEqual(await read(secret), { tagName: "INPUT", focusId: 1, filled: true }, JSON.stringify(secret));
+    assert.match((await read({ placeholder: "검색어", value: "경복궁" }))?.valueHash ?? "", /^[0-9a-f]{16}$/);
+  });
+});
 
-    for (const probed of [
-      runProbe({ tagName: "input", type: "password", value: "hunter2" }),
-      runProbe({ tagName: "input", type: "text", attrs: { placeholder: "인증번호 입력" }, value: "481516" }),
-      runProbe({ tagName: "input", type: "text", attrs: { id: "pin" }, style: { "-webkit-text-security": "disc" }, value: "0421" }),
-      runProbe(
-        { tagName: "input", type: "text", attrs: { id: "pw-field", "aria-label": "입력창" }, value: "secret99" },
-        { 'label[for="pw-field"]': { textContent: "비밀번호" } },
-      ),
-    ]) {
-      assert.deepEqual(parseActiveElementProbe(probed), { tagName: "INPUT", filled: true });
-      assert.equal(probed?.["valueHash"], undefined);
-      assert.equal(probed?.["textHash"], undefined);
-      assert.equal(probed?.["selectionStart"], undefined);
-      assert.equal(probed?.["selectionEnd"], undefined);
-    }
+describe("an input without any size", () => {
+  const viewport = { width: 800, height: 600, scrollX: 0, scrollY: 0 };
+  const statesAt = (tag: string, x: number) => collectElementStates({ tag, attrs: {}, ax: undefined, nativeChecked: false, nativeSelected: false, cursor: "", bounds: { x, y: 10, width: 0, height: 0 }, viewport, occluded: false });
 
-    const normal = runProbe({ tagName: "input", type: "text", attrs: { placeholder: "검색어" }, value: "경복궁" });
-    assert.equal(typeof normal?.["valueHash"], "string");
-    assert.ok(!String(normal?.["valueHash"]).includes("경복궁"));
+  it("stays in the viewport it sits in, and still shows nothing", async () => {
+    assert.deepEqual([statesAt("INPUT", 10), statesAt("INPUT", 900), statesAt("DIV", 10)], [[], ["offscreen"], ["offscreen"]]);
+    const upload = { frameId: "f", backendNodeId: 5, parentBackendNodeId: null, role: "button", name: "Upload receipt", bounds: { x: 10, y: 10, width: 0, height: 0 }, field: { kind: "file", filled: false } };
+    const port = {
+      tabStatus: async () => ({ url: "", title: "", navPhase: "loaded" }),
+      observe: async () => ({ elements: [upload], frames: [{ frameId: "f" }] }),
+    } as unknown as AutomationPort;
+    const target = { kind: "ref", elementRef: { backendNodeId: 5 } } as const;
+    const met = async (condition: Parameters<typeof checkCondition>[2]) => ((await checkCondition(port, {} as AgentTabRef, condition)) as { readonly met: boolean }).met;
+    assert.deepEqual([await met({ target, state: "hidden" }), await met({ target, state: "visible" }), await met({ text: "Upload receipt" })], [true, false, false]);
   });
 });

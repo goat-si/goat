@@ -9,7 +9,7 @@ import {
 } from "./AutomationPort.ts";
 import type { AutomationTabSource } from "./AutomationPortsContract.ts";
 import type { LiveSession, SessionLookup } from "./AutomationDomHelpers.ts";
-import { readTopFrameId } from "./ClickTargetProbe.ts";
+import { isolatedWorld, querySelectorExpression, readTopFrameId } from "./AutomationPortShared.ts";
 import { waitForDomReadyOffMainThread } from "../../screen/offMainThreadWait.ts";
 
 const QUERY_SELECTOR_RETRY_DELAY_MS = 35;
@@ -48,33 +48,16 @@ function mapSessionError(session: LiveSession): "devtools_open" | "unavailable" 
 
 const DEEP_SELECTOR_WORLD_NAME = "goat2-deep-selector";
 const DEEP_SELECTOR_TIMEOUT_MS = 250;
-const DEEP_SELECTOR_SOURCE = `((selector) => {
-  const roots = [document];
-  let looked = 0;
-  for (const root of roots) {
-    const match = root === document ? null : root.querySelector(selector);
-    if (match) return match;
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
-    for (let el = walker.nextNode(); el; el = walker.nextNode()) {
-      if ((looked += 1) > 50000 || roots.length > 512) return null;
-      if (el.shadowRoot) roots.push(el.shadowRoot);
-      if (el.tagName !== "IFRAME" && el.tagName !== "FRAME") continue;
-      const inner = el.contentDocument;
-      if (inner && inner.defaultView && inner.defaultView.origin === self.origin) roots.push(inner);
-    }
-  }
-  return null;
-})`;
 
 async function querySelectorInNestedRoots(session: LiveSession, selector: string): Promise<number | null> {
-  const frameId = await readTopFrameId((method, params) => session.send(method, params));
-  if (frameId === null) return null;
+  const send = (method: string, params: Record<string, unknown>) => session.send(method, params);
+  const frameId = await readTopFrameId(send);
   // In a world of its own, so the page cannot answer for its elements.
-  const world = (await session.send("Page.createIsolatedWorld", { frameId, worldName: DEEP_SELECTOR_WORLD_NAME })) as { readonly executionContextId?: unknown } | null;
-  if (typeof world?.executionContextId !== "number") return null;
+  const contextId = frameId === null ? null : await isolatedWorld(send, frameId, DEEP_SELECTOR_WORLD_NAME);
+  if (contextId === null) return null;
   const found = (await session.send("Runtime.evaluate", {
-    contextId: world.executionContextId,
-    expression: `${DEEP_SELECTOR_SOURCE}(${JSON.stringify(selector)})`,
+    contextId,
+    expression: querySelectorExpression(selector),
     returnByValue: false,
     silent: true,
     timeout: DEEP_SELECTOR_TIMEOUT_MS,

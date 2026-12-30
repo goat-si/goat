@@ -1,5 +1,5 @@
 import { deadlineClock } from "./AutomationPort.ts";
-import { probeClickTargetAcrossFrames, readTopFrameId, scrollClearOfStickyInIsolatedWorld, type FrameSendLookup } from "./ClickTargetProbe.ts";
+import { probeClickTargetAcrossFrames, scrollClearOfStickyInIsolatedWorld, type FrameSendLookup } from "./ClickTargetProbe.ts";
 import { OWNER_REALM_VALUE_SOURCE } from "./OwnerRealmValue.ts";
 
 export interface FileChooserSession {
@@ -81,50 +81,6 @@ async function withTabChooserLock<T>(tabKey: string, run: () => Promise<T>): Pro
   }
 }
 
-const COVERING_INPUT_WORLD_NAME = "goat2-covering-file-input";
-
-async function coveringFileInput(send: FileChooserSession["send"], frameId: string | undefined, triggerNodeId: number): Promise<number | null> {
-  const ownFrameId = frameId ?? (await readTopFrameId((method, params) => send(method, params)));
-  if (ownFrameId === null) return null;
-  const world = (await send("Page.createIsolatedWorld", { frameId: ownFrameId, worldName: COVERING_INPUT_WORLD_NAME })) as { readonly executionContextId?: unknown } | null;
-  if (typeof world?.executionContextId !== "number") return null;
-  const resolved = (await send("DOM.resolveNode", { backendNodeId: triggerNodeId, executionContextId: world.executionContextId })) as { readonly object?: { readonly objectId?: string } } | null;
-  const objectId = resolved?.object?.objectId;
-  if (!objectId) return null;
-  const found = (await send("Runtime.callFunctionOn", {
-    objectId,
-    functionDeclaration: `function() {
-      const box = this.getBoundingClientRect();
-      const x = box.left + box.width / 2, y = box.top + box.height / 2;
-      let hit = document.elementFromPoint(x, y);
-      for (let depth = 0; hit && hit.shadowRoot && depth < 32; depth += 1) {
-        const inner = hit.shadowRoot.elementFromPoint(x, y);
-        if (!inner || inner === hit) break;
-        hit = inner;
-      }
-      if (!hit || hit.tagName !== "INPUT" || hit.type !== "file" || hit.matches(":disabled")) return null;
-      const isDialog = (el) => el.matches('dialog,[role="dialog"],[role="alertdialog"],[aria-modal="true"],[popover]');
-      let wrapper = this;
-      for (let hops = 0; !wrapper.contains(hit); hops += 1) {
-        if (isDialog(wrapper) || hops >= 3) return null;
-        wrapper = wrapper.parentElement;
-        if (!wrapper || wrapper.matches("body,html")) return null;
-      }
-      for (let el = hit, hops = 0; el !== wrapper; el = el.parentElement, hops += 1) if (isDialog(el) || hops >= 3) return null;
-      return wrapper.querySelectorAll('input[type="file"]').length === 1 ? hit : null;
-    }`,
-    returnByValue: false,
-  }).finally(() => send("Runtime.releaseObject", { objectId }).catch(() => undefined))) as { readonly exceptionDetails?: unknown; readonly result?: { readonly objectId?: string } } | null;
-  // A page can break the check (a form field named "contains"): then nothing stands in for the trigger.
-  const inputId = found?.exceptionDetails === undefined ? found?.result?.objectId : undefined;
-  if (!inputId) return null;
-  const described = (await send("DOM.describeNode", { objectId: inputId }).finally(() => send("Runtime.releaseObject", { objectId: inputId }).catch(() => undefined))) as {
-    readonly node?: { readonly backendNodeId?: unknown };
-  } | null;
-  const nodeId = described?.node?.backendNodeId;
-  return typeof nodeId === "number" ? nodeId : null;
-}
-
 /** Any failure after the trigger click starts returns `"unknown_after_effect"` so callers never claim `nothingSent: true`. */
 export async function uploadViaFileChooserIntercept(
   session: FileChooserSession,
@@ -161,12 +117,9 @@ export async function uploadViaFileChooserIntercept(
       options?.sendForFrame ?? (async (frameId) => (frameId !== undefined && frameId === triggerFrameId ? session.send : mainSend));
     const inFrame = triggerFrameId !== undefined ? { frameId: triggerFrameId } : {};
     const probe = async (point: { readonly x: number; readonly y: number }): Promise<string> => {
-      const state = await probeClickTargetAcrossFrames(sendFor, { backendNodeId: triggerBackendNodeId, ...inFrame }, point);
-      if (state === "via_label") return "occluded";
-      if (state !== "occluded") return state;
       // Styled upload buttons often sit under a transparent <input type="file"> inside the same control.
-      const input = await coveringFileInput(session.send, triggerFrameId, triggerBackendNodeId);
-      return input === null ? state : probeClickTargetAcrossFrames(sendFor, { backendNodeId: input, ...inFrame }, point);
+      const state = await probeClickTargetAcrossFrames(sendFor, { backendNodeId: triggerBackendNodeId, ...inFrame }, point, { fileInput: true });
+      return state === "via_label" ? "occluded" : state;
     };
     const hitTest = async (point: { readonly x: number; readonly y: number }): Promise<string> => {
       let probeTimer: ReturnType<typeof setTimeout> | undefined;
@@ -430,7 +383,9 @@ export async function setSpecializedInputViaCdp(
   const node = described.node;
   if (node?.nodeName?.toUpperCase() !== "INPUT") return "not_specialized";
   const inputType = (getAttr(node.attributes, "type") ?? "text").toLowerCase();
-  if (!SPECIALIZED_INPUT_TYPES.has(inputType)) return "not_specialized";
+  // A number is typed with keys, but one its field cannot read would only empty the field.
+  const typed = inputType === "number";
+  if (!typed && !SPECIALIZED_INPUT_TYPES.has(inputType)) return "not_specialized";
   if (getAttr(node.attributes, "disabled") !== null || getAttr(node.attributes, "readonly") !== null) {
     return "field_mismatch";
   }
@@ -443,22 +398,30 @@ export async function setSpecializedInputViaCdp(
     };
     objectId = resolved.object?.objectId ?? null;
     if (!objectId) return "unavailable";
-    const fn = `function(nextVal) {${OWNER_REALM_VALUE_SOURCE}
+    const fn = `function(nextVal, typed) {${OWNER_REALM_VALUE_SOURCE}
       if (!this || this.tagName !== "INPUT") return "not_specialized";
       if (this.disabled || this.readOnly) return "field_mismatch";
+      // The field empties itself on a value it cannot read. A detached field of its type tells first (set_value_by_id.js).
+      if (nextVal.trim() !== "") {
+        const trial = this.ownerDocument.createElement("input");
+        trial.type = this.type;
+        trial.value = nextVal;
+        if (trial.value === "") return "field_mismatch";
+      }
+      if (typed) return "not_specialized";
       goatCommitValue(this, nextVal);
       return "ok";
     }`;
-    effectSent = true;
+    effectSent = !typed;
     const res = (await session.send("Runtime.callFunctionOn", {
       objectId,
       functionDeclaration: fn,
-      arguments: [{ value: rawValue.normalize("NFC") }],
+      arguments: [{ value: rawValue.normalize("NFC") }, { value: typed }],
       returnByValue: true,
     })) as { readonly result?: { readonly value?: unknown } };
     const status = res.result?.value;
     if (status === "ok" || status === "not_specialized" || status === "field_mismatch") return status;
-    return "unknown_after_effect";
+    return effectSent ? "unknown_after_effect" : "unavailable";
   } catch {
     return effectSent ? "unknown_after_effect" : "unavailable";
   } finally {

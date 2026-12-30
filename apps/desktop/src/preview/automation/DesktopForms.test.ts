@@ -79,8 +79,7 @@ function nestedFrames(hits: Readonly<Record<string, string>>, over: Answer = () 
     if (method === "DOM.resolveNode") return { object: { objectId: `${target}:${String(params["backendNodeId"])}` } };
     if (method === "DOM.getContentQuads") return { quads: [[0, 0, 20, 0, 20, 20, 0, 20]] };
     if (method !== "Runtime.callFunctionOn") return {};
-    const isMap = String(params["functionDeclaration"]).includes("getComputedStyle(this)");
-    return { result: { value: isMap ? { x: 3, y: 4 } : (hits[target] ?? "visible") } };
+    return { result: { value: { state: hits[target] ?? "visible", x: 3, y: 4 } } };
   };
   return scripted(answer);
 }
@@ -88,9 +87,8 @@ function nestedFrames(hits: Readonly<Record<string, string>>, over: Answer = () 
 describe("probeClickTarget through nested frames", () => {
   it("stops at the first covered document, and falls back to the frame when a parent cannot be read", async () => {
     for (const covered of ["top", "mid", "leaf"]) {
-      const { calls, helpers } = nestedFrames({ [covered]: "occluded" });
+      const { helpers } = nestedFrames({ [covered]: "occluded" });
       assert.equal(await helpers.probeClickTarget("t", 7, { frameId: "leaf", point: { x: 50, y: 60 } }), "occluded", covered);
-      if (covered === "top") assert.equal(calls.some((c) => c.params["objectId"] === "leaf:7"), false);
     }
     const unreadable = nestedFrames({}, ({ method }) => {
       if (method === "DOM.getFrameOwner") throw new Error("not in this target");
@@ -102,51 +100,34 @@ describe("probeClickTarget through nested frames", () => {
 
 describe("credential fills in frames", () => {
   const origin = "https://app.example.test";
-  it("types into the frame's own target only after an isolated world proved its origin", async () => {
-    for (const [proven, expected] of [[origin, "ok"], ["https://other.example.test", "origin_mismatch"], [null, "origin_mismatch"], ["null", "origin_mismatch"]] as const) {
-      const { calls, helpers } = nestedFrames({}, ({ method, params }) => {
-        if (method !== "Runtime.callFunctionOn") return undefined;
-        return { result: { value: String(params["functionDeclaration"]).includes("secretVal") ? "ok" : proven } };
-      });
-      assert.equal(await helpers.fillSecretField("t", 7, "pw", origin, "secret", "leaf"), expected, String(proven));
-      const typed = calls.filter((c) => JSON.stringify(c.params).includes('"pw"'));
-      assert.deepEqual(typed.map((c) => c.target), expected === "ok" ? ["leaf"] : [], "the secret goes nowhere else");
-    }
-  });
+  // fill_fields.js checks the origin itself: DesktopFormsChromium.test.ts runs it against hostile documents.
+  const answering = (reply: () => unknown): Answer => ({ method }) => (method === "Runtime.callFunctionOn" ? reply() : undefined);
+  const filled = () => ({ result: { value: { delivery: "complete" } } });
 
-  const answering = (fill: Record<string, unknown>): Answer => ({ method, params }) => {
-    if (method === "Runtime.evaluate") return { result: { objectId: "top:9" } };
-    if (method !== "Runtime.callFunctionOn") return undefined;
-    return String(params["functionDeclaration"]).includes("boundOrigin") ? fill : { result: { value: origin } };
-  };
-
-  it("proves the top document too, on the very object it then fills", async () => {
-    for (const [node, frameId, object] of [[7, "top-id", "top:7"], [7, undefined, "top:7"], [undefined, undefined, "top:9"]] as const) {
-      const { calls, helpers } = nestedFrames({}, answering({ result: { value: "ok" } }));
+  it("sends the secret once, into an isolated world of the frame that holds the field", async () => {
+    for (const [node, frameId, target, object] of [[7, "leaf", "leaf", "leaf:7"], [7, "top-id", "top", "top:7"], [7, undefined, "top", "top:7"], [undefined, undefined, "top", undefined]] as const) {
+      const { calls, helpers } = nestedFrames({}, answering(filled));
       assert.equal(await helpers.fillSecretField("t", node, "pw", origin, "secret", frameId), "ok");
-      const steps = calls.map((c) => c.method);
-      const typed = calls.findIndex((c) => JSON.stringify(c.params).includes('"pw"'));
-      assert.equal(calls[typed]?.params["objectId"], object);
-      assert.ok(steps.indexOf("Page.createIsolatedWorld") > steps.findIndex((m) => m === "DOM.resolveNode" || m === "Runtime.evaluate"), "the element is pinned before the proof");
-      assert.ok(typed > steps.indexOf("Page.createIsolatedWorld"));
+      const typed = calls.filter((c) => JSON.stringify(c.params).includes('"pw"'));
+      assert.deepEqual(typed.map((c) => [c.target, c.params["executionContextId"]]), [[target, 1]]);
+      assert.deepEqual(typed[0]?.params["arguments"], [{ value: { kind: "secret", origin, value: "pw" } }, ...(object ? [{ objectId: object }] : [])]);
     }
-    const { helpers } = nestedFrames({}, answering({}));
+    const { helpers } = nestedFrames({}, answering(filled));
     assert.equal(await helpers.fillLoginFields("t", undefined, { password: "pw" }, origin, "leaf"), "field_mismatch", "a frame without a node");
   });
 
-  it("never reports a fill that threw as one that typed nothing", async () => {
-    const thrown = nestedFrames({}, answering({ exceptionDetails: { text: "Uncaught" }, result: { type: "object" } })).helpers;
+  it("never reports a fill that may have typed as one that typed nothing", async () => {
+    const thrown = nestedFrames({}, answering(() => ({ exceptionDetails: { text: "Uncaught" }, result: { type: "object" } }))).helpers;
     assert.equal(await thrown.fillSecretField("t", 7, "pw", origin), "unknown_after_effect");
     assert.equal(await thrown.fillLoginFields("t", 7, { password: "pw" }, origin), "unknown_after_effect");
     assert.equal(await thrown.fillCardFields("t", 7, { number: "42" }, origin), "unknown_after_effect");
-    // The page goes away on the input: the script started, so the answer is still unknown.
-    const gone = (when: "before" | "during") => nestedFrames({}, (call) => {
-      if (call.method === "DOM.resolveNode" && call.params["executionContextId"] === undefined && when === "before") throw new Error("No node with given id found");
-      if (call.method === "Runtime.callFunctionOn" && String(call.params["functionDeclaration"]).includes("boundOrigin")) throw new Error("Execution context was destroyed");
-      return answering({})(call);
-    }).helpers;
-    assert.equal(await gone("during").fillSecretField("t", 7, "pw", origin), "unknown_after_effect");
-    assert.equal(await gone("before").fillSecretField("t", 7, "pw", origin), "target_gone");
+    const failing = (step: string, message: string) => nestedFrames({}, ({ method }) => {
+      if (method === step) throw new Error(message);
+      return undefined;
+    }).helpers.fillSecretField("t", 7, "pw", origin);
+    for (const gone of ["Execution context was destroyed", "Cannot find context with specified id"]) assert.equal(await failing("Runtime.callFunctionOn", gone), "unknown_after_effect");
+    assert.equal(await failing("DOM.resolveNode", "No node with given id found"), "target_gone");
+    assert.equal(await failing("DOM.resolveNode", "Node with given id does not belong to the document"), "origin_mismatch");
   });
 });
 

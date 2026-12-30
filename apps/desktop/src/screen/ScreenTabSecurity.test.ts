@@ -60,7 +60,7 @@ function makeSimulatedDomHelpers(getTarget: () => Record<string, unknown>) {
           { querySelectorAll: () => [] },
           class FakeEvent { readonly type: string; constructor(type: string) { this.type = type; } },
         ) as (this: unknown, ...args: unknown[]) => unknown;
-        const args = ((params["arguments"] as Array<{ value: unknown }>) ?? []).map((a) => a.value);
+        const args = ((params["arguments"] as Array<{ value?: unknown; objectId?: string }>) ?? []).map((a) => (a.objectId ? getTarget() : a.value));
         return { result: { value: fn.apply(getTarget(), args) } };
       }
       return {};
@@ -79,8 +79,12 @@ function makeFakeElement(opts: {
     disabled: opts.disabled ?? false, readOnly: opts.readOnly ?? false,
     isContentEditable: opts.isContentEditable ?? false, name: opts.name ?? "", id: opts.id ?? "",
     placeholder: "", maxLength: opts.maxLength ?? -1, value: "", textContent: "", events,
+    getBoundingClientRect: () => ({ width: 100, height: 20, right: 100, bottom: 20 }),
     ownerDocument: {
-      defaultView: { origin: opts.origin ?? "https://app.example.test", location: { origin: opts.origin ?? "https://app.example.test" } },
+      defaultView: {
+        origin: opts.origin ?? "https://app.example.test", location: { origin: opts.origin ?? "https://app.example.test" }, scrollX: 0, scrollY: 0, Event, getComputedStyle: () => ({}),
+        HTMLInputElement: { prototype: Object.defineProperty({}, "value", { set(this: object, value: string) { Object.defineProperty(this, "value", { value, writable: true }); } }) },
+      },
       querySelectorAll: () => [],
     },
     getAttribute: (k: string) => attrs[k.toLowerCase()] ?? null,

@@ -7,7 +7,6 @@ export {
 export * from "./shared/authDiagnostics.ts";
 export * from "./shared/browserPolicy.ts";
 export * from "./shared/cdpPayloadScrub.ts";
-export * from "./shared/clickTargetProbe.ts";
 export * from "./shared/cookieValues.ts";
 export * from "./shared/domSettle.ts";
 export * from "./shared/dragProbe.ts";

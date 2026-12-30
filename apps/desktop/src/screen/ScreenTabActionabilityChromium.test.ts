@@ -80,6 +80,13 @@ describe("Desktop actions on real Chrome", { skip: TEST_CHROME === undefined ? "
     }
     assert.equal((await tab.run("set_value", { target: css("#wrapper"), text: "by label" })).kind, "ok");
     assert.equal(await tab.evaluate("wrapped.value"), "by label");
+    await tab.open("/selection");
+    for (const [id, kept, text] of [["num", "1234", "12.5.1"], ["day", "2026-12-27", "27/12/2026"]] as const) {
+      assert.deepEqual(await tab.run("set_value", { target: css("#" + id), text }), { kind: "refused", reason: "field_mismatch" }, id);
+      assert.equal(await tab.evaluate(id + ".value"), kept);
+    }
+    assert.equal((await tab.run("set_value", { target: css("#num"), text: "12.5" })).kind, "ok");
+    assert.equal(await tab.evaluate("num.value"), "12.5");
   });
 
   it("set_value refuses a target that takes no text before it opens a lease, and never clicks it", async () => {
@@ -123,6 +130,16 @@ describe("Desktop actions on real Chrome", { skip: TEST_CHROME === undefined ? "
       assert.deepEqual(await tab.evaluate("clicked"), ["row30"]);
     });
   }
+
+  it("clicks a row under a bar that floats near an edge", async () => {
+    for (const style of ["top:16px;left:16px;right:16px", "top:16px;left:105px;right:auto;width:90px;height:50px", "position:sticky;top:40px;margin:0 100px"]) {
+      await tab.open("/header");
+      await tab.evaluate("bar.style.cssText = '" + style + "'; document.scrollingElement.scrollTop = 1200 - 25; 1");
+      const row = await tab.evaluate("(() => { const at = bar.getBoundingClientRect(); return document.elementsFromPoint(150, at.y + at.height / 2).find((el) => el.className === 'row')?.id; })()");
+      assert.equal((await tab.run("click", { target: css("#" + String(row)) })).kind, "ok", style);
+      assert.deepEqual(await tab.evaluate("clicked"), [row], style);
+    }
+  });
 
   it("types into a field that lies under the sticky bar", async () => {
     await tab.open("/header");

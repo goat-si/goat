@@ -2,7 +2,7 @@
 // frames of the same and of another origin, dialogs over an iframe, file choosers in an iframe and directory uploads.
 // Skipped when no Chrome or Chromium is installed (set GOAT2_TEST_CHROME to point at one).
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import * as NodeHttp from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -12,7 +12,6 @@ import { openHeadlessPage, TEST_CHROME, type HeadlessPage } from "./testing/head
 import { createAutomationDomHelpers } from "./AutomationDomHelpers.ts";
 import type { FrameTreeNode } from "./ObservationDraftBuilder.ts";
 import { createOopifRouter } from "./OopifRouting.ts";
-import { OTHER_CARD_SOURCE } from "./otherCardFields.ts";
 import { buildVirtualClipboardPasteExpression } from "./virtualClipboardPaste.ts";
 
 const TAB = "tab-1";
@@ -126,6 +125,8 @@ describe("form helpers on real Chrome", { skip: TEST_CHROME === undefined ? "no 
       elements: [],
     });
     if (observed) assert.ok(draft.frames.some((frame) => frame.frameId === described.node.frameId && frame.omitted === undefined), "the iframe was observed");
+    // Chrome sends a click to the frame that was drawn there last.
+    await evaluate("new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(1))))");
     return described.node.frameId;
   };
 
@@ -160,6 +161,12 @@ describe("form helpers on real Chrome", { skip: TEST_CHROME === undefined ? "no 
     await open("/forms");
     assert.equal(await helpers.setSpecializedInputValue(TAB, await nodeId("date"), "2026-12-23"), "ok");
     assert.equal(await evaluate("changes.date"), "2026-12-23");
+    for (const [id, text] of [["date", "23/12/2026"], ["num", "abc"], ["num", "1,5"]] as const) {
+      const kept = await evaluate(id + ".value");
+      assert.equal(await helpers.setSpecializedInputValue(TAB, await nodeId(id), text), "field_mismatch", text);
+      assert.equal(await evaluate(id + ".value"), kept, "the field keeps its value");
+    }
+    assert.equal(await helpers.setSpecializedInputValue(TAB, await nodeId("num"), "12"), "not_specialized", "a readable number is typed");
     assert.equal(await helpers.selectOption(TAB, await nodeId("dup"), { label: "Second" }), "ok");
     assert.equal(await evaluate("dup.selectedIndex"), 1);
   });
@@ -205,9 +212,6 @@ describe("form helpers on real Chrome", { skip: TEST_CHROME === undefined ? "no 
   });
 
   it("never puts a payment card into a gift, loyalty, rewards, discount, coupon, promo or voucher field", async () => {
-    // discipline-allow: source-text-assertion both fill paths must hold one rule, and browser-core does not export page scripts
-    const headless = await readFile(new URL("../../../../../packages/browser-core/src/page-scripts/fill_fields.js", import.meta.url), "utf8");
-    assert.ok(headless.includes(OTHER_CARD_SOURCE));
     const card = { number: "4111111111111111", expMonth: "7", expYear: "2031", cvc: "839" };
     const fill = async (fields: string, target?: string, only: Partial<typeof card> = card): Promise<unknown> => {
       await evaluate(`document.body.innerHTML = ${JSON.stringify(fields)}; 1`);
@@ -219,6 +223,8 @@ describe("form helpers on real Chrome", { skip: TEST_CHROME === undefined ? "no 
     const checkout = '<form><input id="gift" name="giftCardNumber"><input name="giftCardSecurityCode"><input name="promoCode"><input id="own" name="cardNumber"><input placeholder="MM / YY"><input name="cvv"></form>';
     const paid = ["number,expMonth,expYear,cvc", "", "", "", card.number, "07/31", card.cvc];
     assert.deepEqual([await fill(checkout), await fill(checkout, "own"), await fill(checkout, "gift")], [paid, paid, paid]);
+    // The field a person names wins over another one the page marks as the card number.
+    assert.deepEqual(await fill('<form><input id="own" name="cardNumber"><input autocomplete="cc-number"></form>', "own"), ["number", card.number, ""]);
     for (const field of ['name="giftCardNumber"', 'autocomplete="cc-number" aria-label="Gift card number"', 'name="loyaltyCardNumber"', 'id="myRewardsCardNumber"', 'name="discountCardNumber"', 'name="cardnumber" placeholder="Coupon code"', 'name="promoCardNumber"', 'name="card_number" aria-label="Voucher"', 'name="gift"', 'id="loyaltyId"'])
       for (const target of [undefined, "document.querySelector('input')"]) assert.deepEqual(await fill("<input " + field + ">", target, { number: card.number }), ["", ""], field);
     for (const field of ['name="giftCardCvv"', 'autocomplete="cc-csc" placeholder="Voucher PIN"']) assert.deepEqual(await fill("<input " + field + ">", "document.querySelector('input')", { cvc: card.cvc }), ["", ""], field);
@@ -236,8 +242,9 @@ describe("form helpers on real Chrome", { skip: TEST_CHROME === undefined ? "no 
         assert.deepEqual(await helpers.fillLoginFields(TAB, target, login, origin), { delivery: "partial", filledFields: ["username"] }, hide);
         assert.deepEqual(await evaluate("[changes.mail, pw.value, changes.pw ?? null]"), ["jun", "", null], hide);
       }
+      assert.equal(await helpers.fillSecretField(TAB, await nodeId("pw"), "pw-1", origin), "field_mismatch", hide);
       // The next step shows it.
-      await evaluate("pw.removeAttribute('style'); pw.removeAttribute('aria-hidden')");
+      await evaluate("pw.removeAttribute('style'); pw.removeAttribute('aria-hidden'); pw.parentElement.style.opacity = '1'");
       assert.equal(await helpers.fillSecretField(TAB, await nodeId("pw"), "pw-1", origin), "ok");
       assert.equal(await evaluate("changes.pw"), "pw-1");
     }
@@ -332,11 +339,20 @@ describe("form helpers on real Chrome", { skip: TEST_CHROME === undefined ? "no 
     assert.equal(await evaluate("f.contentDocument.getElementById('pw').value"), "pw-1");
   });
 
-  it("reports a fill whose page hook throws after the value was written as uncertain", async () => {
+  it("calls a fill uncertain when its field's frame leaves the page on the input", async () => {
+    await open("/dir");
+    await evaluate("new Promise((done) => { document.body.innerHTML = '<iframe id=own src=/inner></iframe>'; own.onload = () => { own.contentWindow.pw.oninput = (e) => { window.got = e.target.value; own.remove(); }; done(1); }; })");
+    const { node } = (await page.sendCommand("DOM.describeNode", { backendNodeId: await nodeId("own") })) as { node: { frameId: string } };
+    router.setInProcessFrames(TAB, [node.frameId]);
+    assert.equal(await helpers.fillSecretField(TAB, await nodeId("own.contentWindow.pw"), "pw-1", origin, "secret", node.frameId), "unknown_after_effect");
+    assert.equal(await evaluate("got"), "pw-1");
+  });
+
+  it("types without the page's own hooks on the field", async () => {
     await open("/inner");
-    await evaluate("pw._valueTracker = { setValue() { throw new Error('hook'); } }; 1");
-    assert.equal(await helpers.fillSecretField(TAB, await nodeId("pw"), "pw-1", origin), "unknown_after_effect");
-    assert.equal(await evaluate("pw.value"), "pw-1");
+    await evaluate("pw._valueTracker = { setValue() { throw new Error('hook'); } }; Object.defineProperty(pw, 'value', { set() { throw new Error('hook'); } }); 1");
+    assert.equal(await helpers.fillSecretField(TAB, await nodeId("pw"), "pw-1", origin), "ok");
+    assert.equal(await evaluate("Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').get.call(pw)"), "pw-1");
   });
 
   it("uploads through a button under a transparent file input, and not when a dialog covers both", async () => {
@@ -347,6 +363,11 @@ describe("form helpers on real Chrome", { skip: TEST_CHROME === undefined ? "no 
       await open("/covered");
       assert.equal(await helpers.uploadFiles(TAB, await nodeId("pick"), [file]), "ok");
       assert.equal(await evaluate("picked"), "photo.png");
+      // A label under its own file input opens the same chooser, by an upload or by a left click.
+      await open("/covered");
+      await evaluate("pick.outerHTML = pick.outerHTML.replaceAll('button', 'label').replace('id=', 'for=\"over\" id='); 1");
+      assert.equal(await helpers.probeClickTarget(TAB, await nodeId("pick")), "via_label");
+      assert.equal(await helpers.uploadFiles(TAB, await nodeId("pick"), [file]), "ok");
       // Another control's input over the button is not the button's own: its upload must not get the file.
       for (const move of ["document.body.append(over)", "const d = document.createElement('div'); d.setAttribute('role', 'dialog'); pick.parentElement.append(d); d.append(over)", "pick.after(over); over.insertAdjacentHTML('afterend', '<input type=file>')", "const form = document.createElement('form'); form.innerHTML = '<input name=contains>'; const [button, input] = [pick, over]; button.parentElement.replaceWith(form); form.append(button, input)"]) {
         await open("/covered");
@@ -388,6 +409,23 @@ describe("form helpers on real Chrome", { skip: TEST_CHROME === undefined ? "no 
     const target = await nodeId("pick", frameId);
     await evaluate(`document.body.insertAdjacentHTML("beforeend", '<div style="position:fixed;top:0;left:0;right:0;height:200px;z-index:9"></div>')`);
     assert.equal(await helpers.probeClickTarget(TAB, target, { frameId, point: { x: 135, y: 105 } }), "occluded");
+    // Also when a bar of the frame itself lies over the target.
+    await evaluate(`document.body.insertAdjacentHTML('beforeend', '<div style="position:fixed;top:0;left:0;right:0;height:70px"></div>')`, frameId);
+    assert.equal(await helpers.probeClickTarget(TAB, target, { frameId }), "occluded");
+    await evaluate("document.body.lastElementChild.remove()");
+    assert.equal(await helpers.probeClickTarget(TAB, target, { frameId }), "occluded_by_sticky");
+  });
+
+  it("tests the point a click goes to, also for a frame and for an input without any size", async () => {
+    const frameId = await openFrame();
+    await evaluate("pick.outerHTML = '<div style=\"width:200px;font:20px/40px monospace\"><input id=\"none\" type=\"checkbox\" style=\"position:absolute;top:5px;left:5px;width:0;height:0;margin:0;border:0;appearance:none\"><a id=\"link\" href=\"#\"><i style=\"display:inline-block;width:120px\"></i>one two three four</a></div>'; 1", frameId);
+    await evaluate("document.body.insertAdjacentHTML('beforeend', '<form style=\"position:fixed;left:0;top:0;width:400px;height:70px;z-index:9\"><input name=\"matches\" hidden></form>'); 1");
+    for (const id of ["link", "none"]) {
+      const { quads } = (await router.sendForFrame(TAB, page, "DOM.getContentQuads", { backendNodeId: await nodeId(id, frameId) }, frameId)) as { quads: number[][] };
+      const [left = 0, top = 0, right = 0, , , bottom = 0] = quads[0] ?? [];
+      await evaluate("document.forms[0].style.height = '" + String((top + bottom) / 2 + 2) + "px'; 1");
+      assert.equal(await helpers.probeClickTarget(TAB, await nodeId(id, frameId), { frameId, point: { x: (left + right) / 2, y: (top + bottom) / 2 } }), "occluded", id);
+    }
   });
 
   it("finds the elements of an iframe a transform scales where the page draws them", async () => {
