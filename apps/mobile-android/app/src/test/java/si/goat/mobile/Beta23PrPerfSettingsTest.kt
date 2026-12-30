@@ -1,5 +1,6 @@
 package si.goat.mobile
 
+import si.goat.mobile.testsupport.LinkedSecretStore
 import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -17,8 +18,6 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
-import org.json.JSONArray
-import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -37,14 +36,11 @@ import si.goat.mobile.core.ffi.NativeClientChange
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.rpc.CutoverGatedGoatCoreClient
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
-import si.goat.mobile.core.storage.SecureSecretStore
-import si.goat.mobile.core.transport.LiveGoatCoreClientPairing
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.inbox.DecisionHistoryQuery
 import si.goat.mobile.features.inbox.LiveReviewDecisionsRepository
-import si.goat.mobile.features.library.projects.ApprovalCodec
 import si.goat.mobile.features.prs.data.PullRequestAction
 import si.goat.mobile.features.prs.data.PullRequestActionInput
 import si.goat.mobile.features.prs.data.PullRequestBaseComparison
@@ -434,18 +430,11 @@ class Beta23PrPerfSettingsTest {
     }
 
     private fun TestScope.attach(bridge: FakeNativeClientBridge, dispatcher: CoroutineDispatcher): LiveGoatCoreClient {
-        val store = InMemorySecretStore()
-        store.putString(
-            LiveGoatCoreClientPairing.KEY_PAIRED_HOSTS,
-            JSONArray().put(
-                JSONObject().put("environmentId", ENV).put("label", "Mac Studio").put("nodeId", "node-$ENV")
-                    .put("remoteNoisePubB64", ApprovalCodec.encode(ByteArray(32) { 0x11 }))
-                    .put("deviceId", "phone-1").put("relays", JSONArray().put("wss://relay.example")).put("direct", JSONArray()),
-            ).toString(),
-        )
+        val store = LinkedSecretStore()
+        store.seedSettingsHost(ENV, "phone-1")
         val client = LiveGoatCoreClient(
             penChannel = PenChannel.DEV, bridge = bridge, secretStore = store,
-            ioDispatcher = dispatcher, applicationContext = RuntimeEnvironment.getApplication(),
+            ioDispatcher = dispatcher, applicationContext = foregroundSettingsApp(),
         )
         runCurrent()
         SettingsSuiteViewModelHolder().forClient(client, RuntimeEnvironment.getApplication())
@@ -457,14 +446,6 @@ class Beta23PrPerfSettingsTest {
         )
         runCurrent()
         return client
-    }
-
-    private class InMemorySecretStore : SecureSecretStore {
-        private val data = LinkedHashMap<String, String>()
-        override fun contains(key: String) = key in data
-        override fun getString(key: String) = data[key]
-        override fun putString(key: String, value: String): Boolean = true.also { data[key] = value }
-        override fun remove(key: String) = data.remove(key) != null
     }
 
     private companion object {

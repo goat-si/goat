@@ -1,5 +1,6 @@
 package si.goat.mobile
 
+import si.goat.mobile.testsupport.InMemorySecretStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
@@ -57,7 +58,6 @@ import si.goat.mobile.core.rpc.LiveGoatCoreClientFrames
 import si.goat.mobile.core.rpc.UnboundGoatCoreClient
 import si.goat.mobile.core.storage.AppPreferencesStore
 import si.goat.mobile.core.storage.CutoverPairedMachineStore
-import si.goat.mobile.core.storage.SecureSecretStore
 import si.goat.mobile.core.transport.LiveGoatCoreClientReconnect
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.core.transport.PersistedPairedHost
@@ -83,14 +83,6 @@ import java.util.concurrent.atomic.AtomicReference
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class Beta9CoreFramesHttpFixesTest {
-
-    private class InMemorySecretStore : SecureSecretStore {
-        private val map = ConcurrentHashMap<String, String>()
-        override fun getString(key: String): String? = map[key]
-        override fun putString(key: String, value: String): Boolean { map[key] = value; return true }
-        override fun remove(key: String): Boolean = map.remove(key) != null
-        override fun contains(key: String): Boolean = map.containsKey(key)
-    }
 
     private fun locateMainJavaRoot(): File = listOf(
         File("app/src/main/java/si/goat/mobile"),

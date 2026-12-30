@@ -428,10 +428,10 @@ class Beta25ActiveTurnReentryTest : Beta22ThreadSteerSyncHarness() {
         bridge.frame("""{"type":"thread_event",$machine"threadId":"$raw","line":{"seq":5,"type":"run.started","runId":"r1","inputIds":[],"at":"2026-12-20T10:00:00Z"}}""")
         fun isOpen() = client.runtime.threadFlows.getValue(far).value!!.runBoundaries.any { it.finishedAtEpochMs == null }
         assertTrue(isOpen())
-        bridge.frame("""{"type":"thread_caught_up",$machine"threadId":"$raw","cursor":{"epoch":"e","seq":5},"card":{"threadId":"$raw","status":"running"}}""")
-        assertTrue("An older computer never names its turn", isOpen())
-        bridge.frame("""{"type":"thread_caught_up",$machine"threadId":"$raw","cursor":{"epoch":"e","seq":5},"card":{"threadId":"$raw","status":"idle"}}""")
-        assertFalse("Its status does say that nothing runs", isOpen())
+        for ((status, remainsOpen) in listOf("running" to true, "idle" to false)) {
+            bridge.frame("""{"type":"thread_caught_up",$machine"threadId":"$raw","cursor":{"epoch":"e","seq":5},"card":{"threadId":"$raw","status":"$status"}}""")
+            assertEquals("An older computer names no turn but reports $status", remainsOpen, isOpen())
+        }
     }
 
     @Test
