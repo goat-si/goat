@@ -603,7 +603,7 @@ fn p0_12_board_read_result_and_board_update_decode_principals_receipts_members_p
         .iter()
         .map(|e| e.untrusted_source.as_deref())
         .collect();
-    assert_eq!(sources, [None, None, Some("webhook")]);
+    assert_eq!(sources, [Some(""), None, Some("webhook")]);
     assert_eq!(res.members.len(), 1);
     assert!(!res.members[0].active);
     assert!(res.members[0].muted);

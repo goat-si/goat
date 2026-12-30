@@ -97,9 +97,7 @@ public final class LiveThreadBoardService: ThreadBoardServiceProtocol, @unchecke
             initialHighWater: initialHW,
             summaryObj: subSummary
         )
-        if let scope = loaded.scope {
-            scopeLock.withLock { scopeByBoardID[discoveredBoardID] = scope }
-        }
+        scopeLock.withLock { scopeByBoardID[discoveredBoardID] = loaded.scope }
         live.frames.botSettings.boardEvents.recordSnapshot(environmentID: envID, snapshot: loaded.snapshot)
         return loaded.snapshot
     }
@@ -127,9 +125,7 @@ public final class LiveThreadBoardService: ThreadBoardServiceProtocol, @unchecke
                             threadID: existing?.threadID ?? "",
                             fallbackTitle: existing?.title ?? "Thread board"
                         )
-                        if let scope = refreshed.scope {
-                            self?.scopeLock.withLock { self?.scopeByBoardID[boardID] = scope }
-                        }
+                        self?.scopeLock.withLock { self?.scopeByBoardID[boardID] = refreshed.scope }
                         live.frames.botSettings.boardEvents.recordSnapshot(environmentID: transportEnvID, snapshot: refreshed.snapshot)
                         var subPayload: [String: Any] = ["boardId": boardID, "v2": true]
                         if let epoch = refreshed.epoch, !epoch.isEmpty {
@@ -268,7 +264,8 @@ public final class LiveThreadBoardService: ThreadBoardServiceProtocol, @unchecke
             rawJSON: LiveGoatCoreClientProjections.encodeJSON(read),
             threadID: threadID,
             fallbackTitle: fallbackTitle,
-            initialHighWater: initialHighWater
+            initialHighWater: initialHighWater,
+            isReadOnly: summaryObj.map(MobileWireBoardProjector.isReadOnly) ?? false
         ) else {
             throw GoatCoreError.rpcFailure(message: "Invalid board read response for '\(discoveredBoardID)'.")
         }
@@ -334,18 +331,10 @@ public final class LiveThreadBoardService: ThreadBoardServiceProtocol, @unchecke
         let actionRes = (root["boardAction"] as? [String: Any]) ?? root
         let resultObj = (actionRes["result"] as? [String: Any]) ?? actionRes
         let eventObj = (resultObj["event"] as? [String: Any]) ?? resultObj
-        if let parsed = MobileWireBoardProjector.decodeEvent(eventObj) {
-            return parsed
-        }
-        return ThreadBoardPost(
-            id: (eventObj["eventId"] as? String) ?? (eventObj["id"] as? String) ?? UUID().uuidString,
-            seq: (eventObj["seq"] as? Int) ?? 1,
-            authorID: (eventObj["authorMemberId"] as? String) ?? "owner",
-            authorName: (eventObj["authorAlias"] as? String) ?? "You",
-            kind: draft.kind,
-            body: draft.body,
-            channel: draft.channel.isEmpty ? "main" : draft.channel,
-            isUrgent: draft.isUrgent || draft.kind == .urgent
+        // The host took the post, so an answer that cannot be read shows the draft. An error would make people send it again.
+        return MobileWireBoardProjector.decodeEvent(eventObj) ?? ThreadBoardPost(
+            id: clientRequestID, seq: 0, authorID: "person", authorName: "You", kind: draft.kind, body: draft.body,
+            channel: draft.channel.isEmpty ? "main" : draft.channel, isUrgent: draft.isUrgent || draft.kind == .urgent
         )
     }
 

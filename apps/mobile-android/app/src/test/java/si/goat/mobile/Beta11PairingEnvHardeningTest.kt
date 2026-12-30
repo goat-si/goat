@@ -1,5 +1,6 @@
 package si.goat.mobile
 
+import si.goat.mobile.core.auth.b64UrlEncode
 import si.goat.mobile.testsupport.InMemorySecretStore
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
@@ -39,7 +40,6 @@ import si.goat.mobile.core.rpc.CutoverGatedGoatCoreClient
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.core.storage.SecureSecretStore
 import si.goat.mobile.core.transport.LiveGoatCoreClientPairing
-import si.goat.mobile.core.transport.PairingLinkParser
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.features.bots.BotCreationProfile
 import si.goat.mobile.features.bots.GoatBotRosterClient
@@ -179,7 +179,7 @@ class Beta11PairingEnvHardeningTest {
         out.write(byteArrayOf(100, 64, 1, 9))
         out.write((47021 ushr 8) and 0xFF)
         out.write(47021 and 0xFF)
-        return "goat2://pair?pen=${PairingLinkParser.encodeBase64Url(out.toByteArray())}"
+        return "goat2://pair?pen=${b64UrlEncode(out.toByteArray())}"
     }
 
     // ---- 1A. LivePairingHost: wire all 5 previously omitted methods ----

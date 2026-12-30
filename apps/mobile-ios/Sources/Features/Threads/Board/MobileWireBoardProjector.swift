@@ -19,7 +19,8 @@ enum MobileWireBoardProjector {
         rawJSON: String,
         threadID: String,
         fallbackTitle: String = "Thread board",
-        initialHighWater: Int = 0
+        initialHighWater: Int = 0,
+        isReadOnly: Bool = false
     ) -> (snapshot: ThreadBoardSnapshot, epoch: String?)? {
         guard let root = projectedRead(rawJSON), let boardID = nonEmpty(root["boardId"]) else { return nil }
         let members = ThreadBoardViewModel.deduplicateLatest(objects(root["members"]).compactMap(mapMember))
@@ -32,8 +33,8 @@ enum MobileWireBoardProjector {
             members: members,
             posts: posts,
             channels: ["main"],
-            isReadOnly: false,
-            canResolve: true,
+            isReadOnly: isReadOnly,
+            canResolve: !isReadOnly,
             highWaterSeq: max(initialHighWater, int(root["highWater"]) ?? 0, posts.map(\.seq).max() ?? 0)
         )
         return (snapshot, nonEmpty(root["epoch"]))
@@ -78,6 +79,11 @@ enum MobileWireBoardProjector {
 
     static func decodePlan(_ plan: [String: Any]) -> (goal: ThreadBoardGoal?, outcomes: [ThreadBoardOutcome]) {
         (projectedPart("plan", "plan", plan)?["plan"] as? [String: Any]).map(mapPlan) ?? (nil, [])
+    }
+
+    static func isReadOnly(summary: [String: Any]) -> Bool {
+        let summary = projectedPart("summary", "summary", summary)
+        return summary?["read_only"] as? Bool == true || summary?["tombstoned"] as? Bool == true
     }
 
     static func decodeChannels(_ channels: [[String: Any]]) -> [String] {
@@ -182,7 +188,9 @@ enum MobileWireBoardProjector {
         )
     }
 
-    private static func channelNames(_ update: [String: Any]) -> [String] { objects(update["channels"]).compactMap { nonEmpty($0["name"]) } }
+    private static func channelNames(_ update: [String: Any]) -> [String] {
+        objects(update["channels"]).compactMap { $0["archived"] as? Bool == true ? nil : nonEmpty($0["name"]) }
+    }
 
     private static func objects(_ value: Any?) -> [[String: Any]] { value as? [[String: Any]] ?? [] }
 

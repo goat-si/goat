@@ -238,19 +238,14 @@ fn str_array(obj: &serde_json::Map<String, Value>, key: &str) -> Vec<String> {
     json_string_array(obj, key)
 }
 
-/// Every provenance except `trusted` marks outside data, so a kind this build does not know is never shown as trusted.
+/// Only a provenance the host calls `trusted` counts. A missing, damaged or unknown one marks outside data.
 fn untrusted_source(event: &serde_json::Map<String, Value>) -> Option<String> {
-    let provenance = event.get("provenance")?.as_object()?;
-    if provenance.get("kind").and_then(Value::as_str) == Some("trusted") {
+    let provenance = event.get("provenance");
+    let field = |key: &str| provenance.and_then(|p| p.get(key)).and_then(Value::as_str);
+    if field("kind") == Some("trusted") {
         return None;
     }
-    Some(
-        provenance
-            .get("source")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned(),
-    )
+    Some(field("source").unwrap_or_default().to_owned())
 }
 
 fn parse_board_event(

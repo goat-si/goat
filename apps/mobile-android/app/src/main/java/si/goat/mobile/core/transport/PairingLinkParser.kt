@@ -3,8 +3,6 @@ package si.goat.mobile.core.transport
 import org.json.JSONArray
 import org.json.JSONObject
 import si.goat.mobile.core.auth.ConnectionRouteKind
-import si.goat.mobile.core.auth.b64UrlDecode
-import si.goat.mobile.core.auth.b64UrlEncode
 import si.goat.mobile.core.ffi.DirectCloudAuthUniFfi
 import si.goat.mobile.core.rpc.LiveGoatCoreClientProjections
 import si.goat.mobile.core.rpc.optNullableString
@@ -63,7 +61,7 @@ object PairingLinkParser {
             .put("nowUnixSeconds", nowEpochSeconds)
             .toString()
         val parsedJson = try {
-            directParsePairingLinkJson(rawInput.trim(), optionsJson)
+            directParsePairingLinkJson(rawInput.trim { it.isWhitespace() }, optionsJson)
         } catch (rejected: PenBridgeException) {
             return PairingParseResult.Invalid("Invalid or unsupported pairing link.", rejected.code)
         }
@@ -129,11 +127,4 @@ object PairingLinkParser {
         if (port.isNotEmpty() && port != "443") return null
         return if (HOST_REGEX.matches(host)) "wss://$host" else null
     }
-
-    /** Pure-Kotlin RFC 4648 unpadded base64url encoder (safe on minSdk 24 without JDK 8 Base64). */
-    fun encodeBase64Url(bytes: ByteArray): String = b64UrlEncode(bytes)
-
-    /** Pure-Kotlin RFC 4648 unpadded base64url decoder (safe on minSdk 24). */
-    fun decodeBase64Url(input: String): ByteArray? = if (input.isEmpty()) null else b64UrlDecode(input)
-
 }

@@ -44,7 +44,7 @@ public final class RustThreadBoardProjectorBridge: Sendable {
         let posts = patch.events
             .sorted { $0.seq != $1.seq ? $0.seq < $1.seq : $0.eventId < $1.eventId }
             .map { Self.mapEvent($0, membersByID: membersByID, resolvedIDs: resolvedIDs) }
-        let channels = patch.channels.map(\.name).filter { !$0.isEmpty }
+        let channels = patch.channels.filter { !$0.archived && !$0.name.isEmpty }.map(\.name)
         return ThreadBoardSnapshot(
             boardID: patch.summary.boardId,
             threadID: threadID,
