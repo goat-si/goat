@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import { describe, it, test } from "node:test";
 import { findByRoleSelector, parseRoleSelector } from "../../screen/ScreenTabVerify.ts";
-import { filterDraftElements, filterObservationByQuery } from "./AutomationSecretFence.ts";
-import { scopeObservation, type Observation } from "./Observation.ts";
+import { filterObservationByQuery } from "./AutomationSecretFence.ts";
+import { DEFAULT_OBSERVATION_LIMITS, scopeObservation, type Observation, type ObservationDraft } from "./Observation.ts";
+import { maskThenFilter, nodesUnder } from "./observationDelivery.ts";
+import type { DomSnapshot } from "./ObservationDraftBuilder.ts";
 import { THREAD, harness, openTab, echoPage } from "./testing/automationPorts.test.harness.ts";
 
 test("a query never finds an element by text that redaction or delivery masking withheld", async (t) => {
@@ -28,6 +30,22 @@ test("a query never finds an element by text that redaction or delivery masking 
   const sensitive = await port.observe(ref, { query: { role: "textbox" } });
   assert.ok(!("kind" in sensitive));
   assert.ok(sensitive.elements.every((each) => each.role.includes("textbox")));
+});
+
+test("a narrower read still masks half of a secret whose other half it leaves out", async (t) => {
+  const h = harness();
+  t.after(() => h.ports.destroy());
+  const port = h.ports.portFor(THREAD);
+  const { ref } = await openTab(h, port);
+  const page = echoPage("zebrafish");
+  page.ax = [{ backendDOMNodeId: 3, role: { value: "button" }, name: { value: "zebra" } }];
+  page.snapshot.strings.splice(8, 2, "zebra", "fish");
+  h.setSources(page);
+  for (const options of [{}, { interactiveOnly: true }]) {
+    const observed = await port.observe(ref, options);
+    assert.ok(!("kind" in observed), JSON.stringify(observed));
+    assert.equal(observed.elements.find((each) => each.role === "button")?.name, "[REDACTED]", JSON.stringify(options));
+  }
 });
 
 test("name and text match the redacted observation only, so a guess at a secret never matches", () => {
@@ -66,11 +84,13 @@ describe("the subtree of one node", () => {
     assert.deepEqual(keys(scopeObservation(observation, { rootBackendNodeId: 12 }).elements), ["embed:12", "embed:11"]);
     assert.deepEqual(scopeObservation(observation, { rootBackendNodeId: 99 }).elements, []);
   });
-  it("stays in its frame for observe({ scope })", () => {
-    assert.deepEqual(keys(filterDraftElements(elements, { scopeNodeId: 10, scopeFrameId: "top" })), ["top:10", "top:11"]);
-    // The scope matched a node that is not observed itself and has no observed children: nothing, not another frame's.
-    assert.deepEqual(filterDraftElements(elements, { scopeNodeId: 12, scopeFrameId: "top" }), []);
-    assert.deepEqual(filterDraftElements(elements, { scopeNodeId: null }), []);
+  it("holds nodes the observation does not show for observe({ scope })", () => {
+    const snapshot = { strings: [], documents: [{ nodes: { backendNodeId: [1, 2, 3, 4, 5], parentIndex: [-1, 0, 1, 2, 0] } }] } as unknown as DomSnapshot;
+    assert.deepEqual([...nodesUnder(snapshot, 2)], [2, 3, 4]);
+    assert.deepEqual([...nodesUnder(snapshot, 9), ...nodesUnder(snapshot, null)], []);
+    const draft = { frames: [{ frameId: "top", parentFrameId: null }, { frameId: "embed", parentFrameId: "top" }], elements, title: "", url: "" } as unknown as ObservationDraft;
+    const same = { maskDynamic: (text: string) => text, redactText: (text: string) => text, replacement: "[REDACTED]", lookahead: 0 };
+    assert.deepEqual(keys(maskThenFilter(draft, same, DEFAULT_OBSERVATION_LIMITS, { scope: new Set([10, 11]) }).elements), ["top:10", "top:11"]);
   });
 });
 

@@ -64,6 +64,19 @@ pub(super) fn input_request(
                     false,
                 ));
             };
+            let Ok(compact) = parse_bool_opt(args.get("compact")) else {
+                return Err((
+                    invalid_arg(
+                        "compact must be a boolean; nothing was sent.",
+                        "Pass compact: true or false.",
+                    ),
+                    false,
+                ));
+            };
+            // The short way to ask for both filters. One given beside it wins.
+            let short = compact == Some(true);
+            let interactive_only = interactive_only.or(short.then_some(true));
+            let full_page = full_page.or(short.then_some(false));
             let scope_raw = match (args.get("scope"), args.get("selector")) {
                 (Some(s), Some(sel)) if s != sel => {
                     return Err((
@@ -171,7 +184,7 @@ pub(super) fn input_request(
                 full_page,
                 scope,
                 query,
-                compact: None,
+                compact,
             }
         }
         TabMethod::Logs => {

@@ -346,6 +346,8 @@ async fn secret_fill_retries_once_with_fresh_ref_never_focused_fallback_and_fail
     let thread = ThreadId::new("t");
     let seen_targets: Arc<Mutex<Vec<Option<u64>>>> = Arc::default();
     let seen_targets_desktop = seen_targets.clone();
+    let read_in_part = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let read_in_part_desktop = read_in_part.clone();
     let relay = relay();
     let _desktop = FakeDesktop::attach(&relay, move |req| match req {
         ScreenTabRequest::Status { .. } => Some(ok(Some(
@@ -355,6 +357,7 @@ async fn secret_fill_retries_once_with_fresh_ref_never_focused_fallback_and_fail
             "url": SIGNIN_URL,
             "title": "Sign in",
             "surfaceGeneration": 2,
+            "truncated": read_in_part_desktop.load(std::sync::atomic::Ordering::SeqCst),
             "frames": [{"frameId": "main", "parentFrameId": null, "url": SIGNIN_URL}],
             "elements": [
                 {"backendNodeId": 42, "role": "textbox", "name": "Password", "field": {"kind": "password"}}
@@ -457,6 +460,22 @@ async fn secret_fill_retries_once_with_fresh_ref_never_focused_fallback_and_fail
         "expected retry_scheduled event with element_not_found: {events:?}"
     );
     assert!(!reply.to_string().contains(SECRET_CANARY));
+    // A fresh read that was cut may miss a second field like it: nothing is sent again.
+    read_in_part.store(true, std::sync::atomic::Ordering::SeqCst);
+    seen_targets.lock().unwrap().clear();
+    // A secret is good for one fill.
+    let (_dir_cut, secrets_cut, secret_cut) = make_secret_service(SIGNIN_ORIGIN).await;
+    let ctx = super::super::TabCallCtx {
+        call_id: 2,
+        secret_requests: Some(secrets_cut.as_ref()),
+        ..ctx
+    };
+    let args = json!({"secretRef": secret_cut.as_str(), "ref": {"backendNodeId": 10}, "requestId": "req-retry-host-2"});
+    let method = super::super::TabMethod::FillSecret;
+    let (tab_ref, known) = (tab("env:t", "tab-1", 1), Some(&host_snapshot));
+    super::super::handle_secret_fill(relay.as_ref(), &ctx, &thread, method, &args, tab_ref, known)
+        .await;
+    assert_eq!(*seen_targets.lock().unwrap(), vec![Some(10)]);
 
     // P1-6 + P1-7 proof: if Status recheck fails, MUST fail closed (1 attempt) AND preserve
     // wire-encoded granular `not_user_visible` locator_error in error.detail.locator_error.

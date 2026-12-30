@@ -89,7 +89,7 @@ function probe(specs: readonly Spec[], method = "Runtime.evaluate", params?: Rec
 describe("sensitive fields the probe finds", () => {
   it("finds no label the host's page scripts would show", () => {
     const labels = [...cases.secret, ...cases.namePart];
-    for (const script of ["observe", "sensitive_values", "match_value_by_id"]) {
+    for (const script of ["parts/observe_fields", "sensitive_values", "match_value_by_id"]) {
       // discipline-allow: test-source-oracle the pattern lives inside a page script that exports nothing, and must match this one
       const source = readFileSync(new URL(`../../../../packages/browser-core/src/page-scripts/${script}.js`, import.meta.url), "utf8");
       const hint = new RegExp(/var SENSITIVE_HINT = \/(.*)\/i;/u.exec(source)?.[1] ?? "$^", "i");

@@ -1905,14 +1905,14 @@ const __target = (binding, note, owner, extraProps = {}) => {
           true,
         );
     }
-    __only('observe options', arg, tab ? ['diff', 'screenshot', 'interactiveOnly', 'fullPage', 'scope', 'selector', 'baseObservationId', 'annotate', 'query'] : ['diff', 'screenshot', 'interactiveOnly', 'after', 'query', 'depth', 'within']);
+    __only('observe options', arg, tab ? ['diff', 'screenshot', 'interactiveOnly', 'compact', 'fullPage', 'scope', 'selector', 'baseObservationId', 'annotate', 'query'] : ['diff', 'screenshot', 'interactiveOnly', 'after', 'query', 'depth', 'within']);
     const tabQuery = tab && arg.query !== undefined ? __tabObserveQuery(arg.query) : undefined;
     if (tabQuery && (arg.diff === true || arg.baseObservationId !== undefined))
       throw new ScreenError('invalid_argument', 'A query observation is always fresh; drop diff or baseObservationId; nothing was sent.', true);
     if (tab && arg.diff !== undefined && typeof arg.diff !== 'boolean')
       throw new ScreenError('invalid_argument', 'diff must be a boolean; nothing was sent.', true);
-    if (tab && arg.fullPage !== undefined && typeof arg.fullPage !== 'boolean')
-      throw new ScreenError('invalid_argument', 'fullPage must be a boolean; nothing was sent.', true);
+    for (const key of ['interactiveOnly', 'compact', 'fullPage']) if (tab && arg[key] !== undefined && typeof arg[key] !== 'boolean')
+      throw new ScreenError('invalid_argument', key + ' must be a boolean; nothing was sent.', true);
     if (tab && arg.scope !== undefined && (typeof arg.scope !== 'string' || arg.scope.length === 0))
       throw new ScreenError('invalid_argument', 'scope must be a nonempty string; nothing was sent.', true);
     if (tab && arg.selector !== undefined && (typeof arg.selector !== 'string' || arg.selector.length === 0))
@@ -1939,7 +1939,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
       : (tab && arg.diff === true ? { diff: true } : {});
     const wantedShot = __observeShot(arg.screenshot, !tab);
     const options = tab
-      ? { ...base, ...(wantedShot ? { screenshot: true, ...(Object.keys(wantedShot).length > 0 ? { shot: wantedShot } : {}) } : {}), ...(arg.annotate ? { annotate: true } : {}), ...(arg.interactiveOnly ? { interactiveOnly: true } : {}), ...(typeof arg.fullPage === 'boolean' ? { fullPage: arg.fullPage } : {}), ...(tabScope !== undefined ? { scope: tabScope } : {}), ...(tabQuery !== undefined ? { query: tabQuery } : {}) }
+      ? { ...base, ...(wantedShot ? { screenshot: true, ...(Object.keys(wantedShot).length > 0 ? { shot: wantedShot } : {}) } : {}), ...(arg.annotate ? { annotate: true } : {}), interactiveOnly: arg.interactiveOnly, compact: arg.compact, fullPage: arg.fullPage, ...(tabScope !== undefined ? { scope: tabScope } : {}), ...(tabQuery !== undefined ? { query: tabQuery } : {}) }
       : arg.within !== undefined ? { within: arg.within, withinBase: seen.observation.observationId }
       : page ? { after: arg.after, ...(seen.observation ? { baseObservationId: seen.observation.observationId } : {}) }
       : arg.query ? { mode: 'query', query: arg.query }

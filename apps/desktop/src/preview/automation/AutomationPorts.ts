@@ -1,11 +1,12 @@
 import type { DesktopPreviewTabState } from "../previewContracts.ts";
 import { agentInputOptionsForCdp } from "../Input.ts";
-import { createDocIdentityReader, createSecretFence, filterDraftElements, filterObservationByQuery, liveOriginOf } from "./AutomationSecretFence.ts";
+import { createDocIdentityReader, createSecretFence, filterObservationByQuery, liveOriginOf } from "./AutomationSecretFence.ts";
 import { normalizePreviewUrl } from "../previewUrl.ts";
 import { isSensitiveField, redactText, REDACTION_REPLACEMENT } from "@goat2/secret-redaction";
 import { createDeliverySessions } from "./DeliverySession.ts";
-import { DEFAULT_OBSERVATION_LIMITS, finalizeLogs, finalizeObservation, logsSlots, observationSlots, type ObservationLimits } from "./Observation.ts";
+import { DEFAULT_OBSERVATION_LIMITS, finalizeLogs, logsSlots, observationSlots, type ObservationLimits } from "./Observation.ts";
 import { buildObservationDraft } from "./ObservationDraftBuilder.ts";
+import { maskThenFilter, nodesUnder } from "./observationDelivery.ts";
 import { createAutomationActions } from "./AutomationActions.ts";
 import { createAgentScopeKeeper, type AgentScopeFields } from "./AutomationAgentScope.ts";
 import { createInspectActions } from "./AutomationInspectActions.ts";
@@ -778,11 +779,10 @@ export function createAutomationPorts(deps: {
         const dialog = deps.tabs.hasOpenDialog?.(ref.tabId) === true ? (deps.tabs.observedDialog?.(ref.tabId) ?? null) : null;
         const recentAlerts = deps.tabs.recentAlerts?.(ref.tabId);
         const baseDraft = { ...draft, ...(dialog !== null ? { dialog } : {}), ...(recentAlerts && recentAlerts.length > 0 ? { recentAlerts } : {}) };
-        const filteredDraft =
-          scopeNodeId !== undefined || options?.interactiveOnly === true || options?.fullPage === false
-            ? { ...baseDraft, elements: filterDraftElements(baseDraft.elements, { ...(scopeNodeId !== undefined ? { scopeNodeId, ...(draft.frames[0] ? { scopeFrameId: draft.frames[0].frameId } : {}) } : {}), ...(options?.interactiveOnly !== undefined ? { interactiveOnly: options.interactiveOnly } : {}), ...(options?.fullPage !== undefined ? { fullPage: options.fullPage } : {}) }) }
-            : baseDraft;
-        const finalized = finalizeObservation(filteredDraft, masking, limits);
+        const finalized = maskThenFilter(baseDraft, masking, limits, {
+          ...(scopeNodeId !== undefined ? { scope: nodesUnder(sources.snapshot, scopeNodeId) } : {}),
+          interactiveOnly: options?.interactiveOnly, fullPage: options?.fullPage,
+        });
         // The whole observation is masked and admitted first, so neither the delivery verdict nor which elements
         // come back depends on a query guess; the query then picks from the delivered values.
         const delivery = sessions.admit(threadKey, observationSlots(finalized));

@@ -315,11 +315,15 @@ pub(super) fn fit_built_observation(
         for row in &mut snapshot.rows {
             row.shown = shown.contains(&row.index);
         }
+        for row in &mut snapshot.partial_rows {
+            row.shown = shown.contains(&row.index);
+        }
         // Nothing to build a diff on.
         snapshot.truncated = !lines.is_empty() && shown.is_empty();
     }
     if snapshot.truncated {
         snapshot.rows.clear();
+        snapshot.partial_rows.clear();
         snapshot.text = Arc::default();
     }
     let line_bytes = scroll_line.map_or(0, |line| line.len() + 1);

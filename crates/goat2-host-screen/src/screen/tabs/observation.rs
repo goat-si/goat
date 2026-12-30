@@ -17,6 +17,13 @@ pub(super) fn row_metadata_sig(element: &Value) -> String {
     serde_json::to_string(&json!([element.get("level"), element.get("field")])).unwrap_or_default()
 }
 
+/// What an element says besides its words, which a cut may have shortened.
+fn state_of(element: &Value) -> String {
+    let field = &element["field"];
+    let flags = ["kind", "filled", "checked", "required"].map(|key| &field[key]);
+    json!([element["role"], element["states"], flags]).to_string()
+}
+
 pub(super) struct BuiltObservation {
     pub(super) shown: Value,
     /// Every row, numbered and joined by newlines, whatever the mode shows.
@@ -31,6 +38,8 @@ pub(super) struct BuiltObservation {
 
 /// Longest part of a removed row a diff repeats: enough to recognise it.
 const REMOVED_ROW_MAX_CHARS: usize = 256;
+/// Rows that were not read whole and keep their number for a later read, newest first.
+const MAX_PARTIAL_ROWS: usize = 4096;
 
 /// For each raw element, whether the observation leaves it out: a text or generic child that is not interactive and
 /// only repeats the name its parent's row shows. The others keep their numbers.
@@ -377,6 +386,10 @@ pub(super) fn build_observation(
         }
     }
 
+    let truncated = cut || value["truncated"] == true;
+    // How many of the first elements the backend's text budget left as they are.
+    let whole_elements = value["wholeElements"].as_u64();
+    let comparable = !truncated || whole_elements.is_some();
     let mut reset_reason: Option<&'static str> = None;
     let diff_base = if meta.want_diff || meta.base_observation_id.is_some() {
         match previous {
@@ -394,6 +407,10 @@ pub(super) fn build_observation(
                     None
                 } else if prev.truncated {
                     reset_reason = Some("base_truncated");
+                    None
+                } else if !comparable {
+                    // Nobody can say which rows still hold all their words.
+                    reset_reason = Some("page_truncated");
                     None
                 } else if prev.surface_generation != current_surface_gen
                     || current_surface_gen.is_none()
@@ -423,7 +440,12 @@ pub(super) fn build_observation(
         None
     };
 
-    let truncated = cut || value["truncated"] == true;
+    let is_whole =
+        |at: usize| !truncated || whole_elements.is_some_and(|whole| (at as u64) < whole);
+    let left_out = value
+        .pointer("/omitted/byReason/cap")
+        .and_then(Value::as_u64);
+    let rows_missing = truncated && left_out.is_some_and(|count| count > 0);
     let all_elements = raw_elements.map_or(&[][..], Vec::as_slice);
     let repeated = repeated_children(all_elements);
     let kept_elements = || {
@@ -442,11 +464,14 @@ pub(super) fn build_observation(
     let mut hidden_rows = 0usize;
     let mut delta_only = false;
     let mut stored_rows = Vec::new();
+    let mut partial_rows = Vec::new();
     let mut next_index;
 
     let (mode, base_id_out, indexed_text) = if let Some(prev) = diff_base {
         let prev_map: HashMap<&(Option<String>, u64), &StoredTabObservationRow> =
             prev.rows.iter().map(|r| (&r.key, r)).collect();
+        let prev_partial: HashMap<&(Option<String>, u64), &PartialRow> =
+            prev.partial_rows.iter().map(|r| (&r.key, r)).collect();
         let mut cur_keys = BTreeSet::new();
         // The rows the agent has already been shown, in today's order.
         let mut known_order: Vec<usize> = Vec::new();
@@ -463,7 +488,7 @@ pub(super) fn build_observation(
         delta_only = !truncated
             && meta.delta_capable
             && meta.base_observation_id.as_deref() == Some(prev.observation_id.as_str());
-        for (_, element) in kept_elements() {
+        for (at, element) in kept_elements() {
             let frame_id = element
                 .get("frameId")
                 .and_then(Value::as_str)
@@ -476,23 +501,35 @@ pub(super) fn build_observation(
             cur_keys.insert(key.clone());
             let metadata_sig = row_metadata_sig(element);
             let old = prev_map.get(&key);
-            let index = old.map_or(next_index, |old| old.index);
+            let partial = prev_partial.get(&key);
+            let number = old.map(|old| old.index).or(partial.map(|old| old.index));
+            let index = number.unwrap_or(next_index);
+            let whole = is_whole(at);
+            let state = state_of(element);
             let body = writer.push(index, element);
             let shown_body = &writer.text[body.clone()];
-            let changed_or_added = if let Some(old) = old {
-                let changed = prev.body(old) != shown_body || old.metadata_sig != metadata_sig;
+            let changed_or_added = if number.is_none() {
+                next_index += 1;
+                note(format_args!("+ [{index}] {shown_body}"));
+                true
+            } else {
+                // Words that were cut then or now say nothing, but a box may still have been ticked.
+                let changed = if whole {
+                    old.is_none_or(|old| {
+                        prev.body(old) != shown_body || old.metadata_sig != metadata_sig
+                    })
+                } else {
+                    let before = old.map(|old| &old.state);
+                    before.or(partial.map(|old| &old.state)) != Some(&state)
+                };
                 if changed {
                     note(format_args!("~ [{index}] {shown_body}"));
                 }
                 changed
-            } else {
-                next_index += 1;
-                note(format_args!("+ [{index}] {shown_body}"));
-                true
             };
             let known = old.is_some_and(|old| old.shown);
             // A row left out of the base stays left out until it changes.
-            let shown = known || changed_or_added;
+            let shown = known || partial.is_some_and(|old| old.shown) || changed_or_added;
             if known {
                 known_order.push(index);
             }
@@ -502,13 +539,23 @@ pub(super) fn build_observation(
             } else {
                 hidden_rows += 1;
             }
-            stored_rows.push(StoredTabObservationRow {
-                index,
-                key,
-                body,
-                metadata_sig,
-                shown,
-            });
+            if whole {
+                stored_rows.push(StoredTabObservationRow {
+                    index,
+                    key,
+                    body,
+                    metadata_sig,
+                    state,
+                    shown,
+                });
+            } else {
+                partial_rows.push(PartialRow {
+                    index,
+                    key,
+                    state,
+                    shown,
+                });
+            }
             let entry =
                 make_element_entry(index, element, &target_id, &observation_id, ref_generation);
             if shown && (!delta_only || changed_or_added) {
@@ -524,34 +571,55 @@ pub(super) fn build_observation(
             .collect();
         let moved = known_order != prev_surviving_order;
         order_changed |= moved;
-        for old in prev.rows.iter().filter(|old| old.shown) {
-            if !cur_keys.contains(&old.key) {
-                let body = prev.body(old);
-                match body.char_indices().nth(REMOVED_ROW_MAX_CHARS) {
-                    Some((end, _)) => note(format_args!(
-                        "- [{}] {}{OBSERVATION_TRUNCATION_MARKER}",
-                        old.index,
-                        &body[..end]
-                    )),
-                    None => note(format_args!("- [{}] {body}", old.index)),
-                }
-                removed_indices.push(old.index);
+        let gone_rows = prev.rows.iter().filter(|old| !cur_keys.contains(&old.key));
+        let gone_partial = prev
+            .partial_rows
+            .iter()
+            .filter(|old| !current_keys_seen.contains(&old.key));
+        let gone = gone_rows
+            .map(|old| (old.index, &old.key, &old.state, old.shown, prev.body(old)))
+            .chain(gone_partial.map(|old| (old.index, &old.key, &old.state, old.shown, "")));
+        // A row the agent was never shown may have gone: that is not named, and not called "no change".
+        let mut unseen_gone = false;
+        for (index, key, state, shown, body) in gone {
+            if rows_missing {
+                let (key, state) = (key.clone(), state.clone());
+                partial_rows.push(PartialRow {
+                    index,
+                    key,
+                    state,
+                    shown,
+                });
+                continue;
             }
+            if !shown {
+                unseen_gone = true;
+                continue;
+            }
+            if !meta.full_page {
+                note(format_args!("- [{index}] (out of view or removed)"));
+            } else if let Some((end, _)) = body.char_indices().nth(REMOVED_ROW_MAX_CHARS) {
+                let start = &body[..end];
+                note(format_args!(
+                    "- [{index}] {start}{OBSERVATION_TRUNCATION_MARKER}"
+                ));
+            } else if body.is_empty() {
+                note(format_args!("- [{index}]"));
+            } else {
+                note(format_args!("- [{index}] {body}"));
+            }
+            removed_indices.push(index);
         }
+        partial_rows.truncate(MAX_PARTIAL_ROWS);
         let mut text = if diff.is_empty() && moved {
             "(order changed)".to_owned()
         } else if diff.is_empty() {
-            // A row the agent was never shown may have gone: that is not named, and not called "no change".
-            let unseen_gone = prev
-                .rows
-                .iter()
-                .any(|old| !old.shown && !cur_keys.contains(&old.key));
             format!(
                 "no change{} since {}; numbers as in that observation",
-                if unseen_gone {
-                    " in the rows shown"
-                } else {
-                    ""
+                match (truncated, unseen_gone) {
+                    (true, _) => " in the rows read whole",
+                    (_, true) => " in the rows shown",
+                    _ => "",
                 },
                 prev.observation_id
             )
@@ -573,13 +641,24 @@ pub(super) fn build_observation(
                     .get("frameId")
                     .and_then(Value::as_str)
                     .map(str::to_owned);
-                stored_rows.push(StoredTabObservationRow {
-                    index,
-                    key: (frame_id, node_id),
-                    body,
-                    metadata_sig,
-                    shown: true,
-                });
+                let (key, state, shown) = ((frame_id, node_id), state_of(element), true);
+                if is_whole(i) {
+                    stored_rows.push(StoredTabObservationRow {
+                        index,
+                        key,
+                        body,
+                        metadata_sig,
+                        state,
+                        shown,
+                    });
+                } else {
+                    partial_rows.push(PartialRow {
+                        index,
+                        key,
+                        state,
+                        shown,
+                    });
+                }
             }
             let entry =
                 make_element_entry(index, element, &target_id, &observation_id, ref_generation);
@@ -675,9 +754,11 @@ pub(super) fn build_observation(
         frame_list: current_frame_list,
         scroll_line,
         text: text.clone(),
-        rows: if truncated { Vec::new() } else { stored_rows },
+        rows: if comparable { stored_rows } else { Vec::new() },
+        partial_rows: if comparable { partial_rows } else { Vec::new() },
         next_index,
-        truncated,
+        cut: truncated,
+        truncated: !comparable,
     };
     BuiltObservation {
         shown,

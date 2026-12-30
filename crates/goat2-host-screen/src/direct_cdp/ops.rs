@@ -16,7 +16,7 @@ use super::redact;
 use super::scripts;
 use super::tab::{OpError, TabHandle, attach_dialog_location};
 use serde_json::{Map, Value, json};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::Duration;
 use tokio::time::Instant;
@@ -282,6 +282,40 @@ pub(super) async fn race_with_dialog<T>(
 
 /// Elements read past the most that is delivered, so that a secret split over the edge is still recognised.
 const CONTEXT_ELEMENTS: usize = 256;
+/// Elements read when only those in view are delivered: a long page has most of its elements above the view.
+const VIEWPORT_WALK_ELEMENTS: usize = 16_384;
+
+/// The ids of the last elements read before the walk stopped. What follows them was never read, so one of them may hold
+/// half of a secret that nothing recognised. Empty for a complete walk.
+fn unread_edge(raw: &Value, walk_cap: usize) -> HashSet<u64> {
+    let all = raw["elements"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+    let cut = raw["omittedCap"].as_u64().unwrap_or(0) > 0;
+    if !cut && all.len() <= walk_cap {
+        return HashSet::new();
+    }
+    let id_of = |el: &Value| el["backendNodeId"].as_u64();
+    let last = all.iter().skip(walk_cap - CONTEXT_ELEMENTS);
+    let mut edge: HashSet<u64> = last.filter_map(id_of).collect();
+    let withheld = |frame: &Value| {
+        let parent = frame["parentFrameId"].as_str();
+        frame["omitted"].is_string() && parent.is_some_and(|parent| parent != "main")
+    };
+    let mut frames = raw["frames"].as_array().into_iter().flatten();
+    if all.len() >= walk_cap && !frames.any(withheld) {
+        return edge;
+    }
+    // A frame was cut and then lost its withheld parts: which one is not known, so each gives up its end.
+    let mut seen: HashMap<&str, usize> = HashMap::new();
+    let at_the_end = all.iter().rev().filter(|el| {
+        let count = seen
+            .entry(el["frameId"].as_str().unwrap_or(""))
+            .or_default();
+        *count += 1;
+        *count <= CONTEXT_ELEMENTS
+    });
+    edge.extend(at_the_end.filter_map(id_of));
+    edge
+}
 
 async fn observe_value_filtered(
     handle: &TabHandle,
@@ -300,11 +334,17 @@ async fn observe_value_filtered(
         ..redact::lower_limits(None)
     };
     let whole = redact::ObserveLimits {
-        max_elements: most.max_elements + CONTEXT_ELEMENTS,
-        ..most.clone()
+        max_elements: CONTEXT_ELEMENTS
+            + if filters.viewport_only {
+                VIEWPORT_WALK_ELEMENTS
+            } else {
+                most.max_elements
+            },
+        ..most
     };
     let walk_cap = whole.max_elements;
     let mut kept = None;
+    let mut edge = HashSet::new();
     let mut dialog = initial_dialog;
     let mut raw = if let Some(d) = &dialog {
         dialog_only_raw(d)
@@ -383,6 +423,7 @@ async fn observe_value_filtered(
                 None => interrupted_by_dialog = true,
             }
         }
+        edge = unread_edge(&raw, walk_cap);
         if !interrupted_by_dialog && has_filters {
             kept = race_with_dialog(handle, filtered_ids(handle, &raw, filters)).await?;
             interrupted_by_dialog = kept.is_none();
@@ -403,8 +444,16 @@ async fn observe_value_filtered(
         secrets.sensitive_values.extend(seen);
     }
     let (mut observation, _) = redact::finalize_observation(&raw, &whole, &secrets);
-    // The extra elements go before anything can pick one of them: what follows the last of those was never read.
-    most.cut(&mut observation);
+    // Before anything can pick one of them.
+    if !edge.is_empty() {
+        let before = observation["elements"].as_array().map_or(0, Vec::len);
+        redact::ObserveLimits::retain(&mut observation, |el| {
+            let id = el["backendNodeId"].as_u64();
+            id.is_none_or(|id| !edge.contains(&id))
+        });
+        let after = observation["elements"].as_array().map_or(0, Vec::len);
+        redact::ObserveLimits::count_cut(&mut observation, (before - after).max(1));
+    }
     if let Some(kept) = &kept {
         redact::ObserveLimits::retain(&mut observation, |el| {
             let id = el["backendNodeId"].as_u64();
@@ -523,7 +572,7 @@ struct ObserveFilters<'a> {
 /// Checks real DOM + open Shadow DOM composed containment against `document.querySelector(selector)`.
 /// Returns `null` when the selector is invalid or matches no connected element, or the subset of
 /// isolated-world `backendNodeId`s contained inside the matched scope root.
-const FILTER_IDS_IN_SCOPE_FN: &str = "(function(selector, ids) { var scopeEl = null; try { scopeEl = document.querySelector(selector); } catch (e) { return null; } if (!scopeEl || !scopeEl.isConnected) return null; var reg = globalThis.__goat2_isolated_reg__; if (!reg || !(reg.idToEl instanceof Map)) return []; var kept = []; for (var i = 0; i < ids.length; i += 1) { var id = ids[i]; var ref = reg.idToEl.get(id); var cur = ref && typeof WeakRef === 'function' && ref instanceof WeakRef ? ref.deref() : ref; for (var d = 0; cur && d < 128; d += 1) { if (cur === scopeEl) { kept.push(id); break; } cur = cur.parentNode || cur.host || (cur.nodeType === 9 && cur.defaultView ? cur.defaultView.frameElement : null); } } return kept; })";
+pub(crate) const FILTER_IDS_IN_SCOPE_FN: &str = "(function(selector, ids) { var scopeEl = null; try { scopeEl = document.querySelector(selector); } catch (e) { return null; } if (!scopeEl || !scopeEl.isConnected) return null; var reg = globalThis.__goat2_isolated_reg__; if (!reg || !(reg.idToEl instanceof Map)) return []; var kept = []; for (var i = 0; i < ids.length; i += 1) { var id = ids[i]; var ref = reg.idToEl.get(id); var cur = ref && typeof WeakRef === 'function' && ref instanceof WeakRef ? ref.deref() : ref; for (var d = 0; cur && d < 128; d += 1) { if (cur === scopeEl) { kept.push(id); break; } cur = cur.parentNode || cur.host || (cur.nodeType === 9 && cur.defaultView ? cur.defaultView.frameElement : null); } } return kept; })";
 
 fn is_interactive_element(el: &Value) -> bool {
     if el.get("field").is_some_and(|f| !f.is_null())

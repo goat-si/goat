@@ -540,6 +540,12 @@ fn cutting_an_observation_equals_finalizing_it_with_those_limits() {
         let (expected, expected_cut) = finalize_observation(&raw, &limits, &none);
         let (mut cut, _) = finalize_observation(&raw, &ObserveLimits::default(), &none);
         let was_cut = limits.cut(&mut cut);
+        assert!(
+            cut.as_object_mut()
+                .unwrap()
+                .remove("wholeElements")
+                .is_some()
+        );
         assert_eq!(cut, expected, "{max_elements} {max_text_chars}");
         assert_eq!(was_cut, expected_cut);
     }

@@ -1,7 +1,9 @@
 // Security & DoS-bound guards for ObservationDraftBuilder: typed-text/closed-shadow name stripping, hidden sensitive fields, aria-labelledby, 50k bound.
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
-import { isSensitiveField } from "@goat2/secret-redaction";
+import { isSensitiveField, redactText, REDACTION_REPLACEMENT } from "@goat2/secret-redaction";
+import { buildObservationMasking, collectSafeOopifObservations, DEFAULT_OBSERVATION_LIMITS } from "./Observation.ts";
+import { maskThenFilter } from "./observationDelivery.ts";
 import { buildObservationDraft, type AxNode, type DomSnapshot, type FrameTreeNode } from "./ObservationDraftBuilder.ts";
 
 type Spec = {
@@ -178,4 +180,26 @@ test("bounded name checks: 50k typed inputs and 50k named links build within bud
   assert.ok(performance.now() - started < 2000);
   assert.ok(draft.elements.every((e) => e.name === undefined));
   assert.ok((draft.omittedCap ?? 0) > 0);
+});
+
+test("a cut page or frame withholds its last elements only after masking, and says it was cut", async () => {
+  const rows = Array.from({ length: 300 }, () => ({ type: 3 as const, parent: 0, text: "row" }));
+  const split = ["zebra", "fish", "unread"].map((text) => ({ type: 3 as const, parent: 0, text }));
+  const read = (frameId: string, url: string, before: Spec[], maxDraftElements: number) =>
+    buildObservationDraft({ ref, surfaceGeneration: 1, title: "", snapshot: snapshot([{ url, frameId, nodes: [{ type: 9, parent: -1 }, ...before, ...split] }]), ax: [], frameTree: { frame: { id: frameId, url } }, isSensitiveField, maxDraftElements }).draft;
+  const masking = buildObservationMasking({ fieldValues: ["zebrafish"], cookies: [], redactText, replacement: REDACTION_REPLACEMENT });
+  const deliver = (draft: Parameters<typeof maskThenFilter>[0]) => maskThenFilter(draft, masking, DEFAULT_OBSERVATION_LIMITS, {});
+  const child = read("embed", "https://embed.example/", rows, 301);
+  const stitched = await collectSafeOopifObservations({
+    baseDraft: read("F0", "https://a.example/", [], 10), send: async () => ({}), readFrame: async () => child.elements,
+    attachedTargets: [{ type: "iframe", targetId: "embed", sessionId: "s", frameId: "embed", parentFrameId: "F0", url: "https://embed.example/", depth: 1, bounds: { x: 0, y: 0, width: 90, height: 90 } }],
+  });
+  for (const draft of [read("F0", "https://a.example/", rows, 301), { ...stitched, elements: stitched.elements.slice(3) }]) {
+    const seen = deliver(draft);
+    assert.equal(seen.elements.length, 45);
+    assert.ok(seen.truncated && !JSON.stringify(seen).includes("zebra"));
+  }
+  // Half of a secret is masked while the other half is still there, even at the edge.
+  const whole = deliver(read("F0", "https://a.example/", rows, 303));
+  assert.deepEqual(whole.elements.slice(-3).map((el) => el.text), ["[REDACTED]", "[REDACTED]", "unread"]);
 });

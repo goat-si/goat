@@ -108,7 +108,7 @@ export interface ObservationDraft {
   readonly dialog?: ObservedDialog; readonly recentAlerts?: ReadonlyArray<string>;
   readonly frames: ReadonlyArray<ObservedFrame>;
   readonly scroll?: ScrollOffset;
-  readonly elements: ReadonlyArray<ObservedElement & { readonly sensitive?: boolean }>;
+  readonly elements: ReadonlyArray<ObservedElement & { readonly sensitive?: boolean; readonly edge?: boolean }>;
   readonly omittedCap?: number;
 }
 

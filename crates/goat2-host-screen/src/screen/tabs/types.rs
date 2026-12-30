@@ -55,7 +55,18 @@ pub(super) struct StoredTabObservationRow {
     /// Where the row's body is in the snapshot's text.
     pub(super) body: std::ops::Range<usize>,
     pub(super) metadata_sig: String,
+    /// What the row says besides its words.
+    pub(super) state: String,
     /// Whether the agent has been shown the row; false for one the host cut from a long page.
+    pub(super) shown: bool,
+}
+
+/// A row whose words no diff can compare: the backend cut them or stopped before it. It keeps its number.
+#[derive(Clone)]
+pub(super) struct PartialRow {
+    pub(super) index: usize,
+    pub(super) key: (Option<String>, u64),
+    pub(super) state: String,
     pub(super) shown: bool,
 }
 
@@ -76,8 +87,11 @@ pub(super) struct StoredTabObservation {
     /// The numbered rows, one per line. Shared, so keeping or copying a snapshot copies no row.
     pub(super) text: Arc<String>,
     pub(super) rows: Vec<StoredTabObservationRow>,
+    pub(super) partial_rows: Vec<PartialRow>,
     pub(super) next_index: usize,
-    /// The backend cut the page, or none of it could be shown: the rows cannot be a diff base.
+    /// The backend stopped before the end of the page or shortened a text.
+    pub(super) cut: bool,
+    /// The backend cut the page without saying where, or none of it could be shown: the rows cannot be a diff base.
     pub(super) truncated: bool,
 }
 

@@ -1,5 +1,5 @@
 // Post-fill secret fence (loaderId + historyEntryId), pre-fill evaluate taint, per-origin fill serialization,
-// host-only secret/login/card fill actions, and observation draft filtering.
+// host-only secret/login/card fill actions, and the query filter of an observation.
 import { createHash } from "node:crypto";
 import type { DesktopPreviewTabState } from "../previewContracts.ts";
 import {
@@ -12,71 +12,10 @@ import {
 import type { FillRefusal } from "./AutomationCredentialFill.ts";
 import type { CaptureTaint } from "../captureRedactionPolicy.ts";
 import type { ActionContext } from "./AutomationActions.ts";
-import { elementSubtree, frameOfNode } from "./observationSubtree.ts";
 
 const MAX_FILLED_SECRETS_PER_THREAD = 256;
 /** Past this cap captures fail closed until restart. */
 const MAX_FILLED_VALUES = 4_096;
-
-const INTERACTIVE_ROLES: ReadonlySet<string> = new Set([
-  "button",
-  "link",
-  "textbox",
-  "searchbox",
-  "combobox",
-  "checkbox",
-  "radio",
-  "switch",
-  "slider",
-  "spinbutton",
-  "tab",
-  "menuitem",
-  "menuitemcheckbox",
-  "menuitemradio",
-  "option",
-  "treeitem",
-  "gridcell",
-]);
-
-export function filterDraftElements<
-  T extends {
-    readonly frameId: string;
-    readonly backendNodeId: number;
-    readonly parentBackendNodeId: number | null;
-    readonly role: string;
-    readonly name?: string;
-    readonly text?: string;
-    readonly field?: unknown;
-    readonly href?: string;
-    readonly states?: ReadonlyArray<string>;
-    readonly sensitive?: boolean;
-    readonly omitted?: string;
-  },
->(
-  elements: ReadonlyArray<T>,
-  opts: { readonly scopeNodeId?: number | null; readonly scopeFrameId?: string; readonly interactiveOnly?: boolean; readonly fullPage?: boolean },
-): ReadonlyArray<T> {
-  let out = elements;
-  if (opts.scopeNodeId !== undefined) {
-    out = opts.scopeNodeId === null ? [] : elementSubtree(out, opts.scopeNodeId, opts.scopeFrameId ?? frameOfNode(out, opts.scopeNodeId));
-  }
-  if (opts.interactiveOnly === true) {
-    out = out.filter(
-      (el) =>
-        el.sensitive === true ||
-        el.omitted === "sensitive" ||
-        INTERACTIVE_ROLES.has(el.role) ||
-        el.field !== undefined ||
-        el.href !== undefined ||
-        (el.states?.includes("pointer") ?? false) ||
-        (el.states?.includes("focused") ?? false),
-    );
-  }
-  if (opts.fullPage === false) {
-    out = out.filter((el) => !(el.states?.includes("offscreen") ?? false));
-  }
-  return out;
-}
 
 /** Applied after observation masking/admission; omitted elements never match name or text. */
 export function filterObservationByQuery<T extends { readonly elements: ReadonlyArray<{ readonly role: string; readonly name?: string | undefined; readonly text?: string | undefined; readonly omitted?: string | undefined }> }>(

@@ -15,6 +15,25 @@ pub(in crate::screen::tabs) struct HostTabSnapshot {
     pub(in crate::screen::tabs) rows: HashMap<(Option<String>, u64), (String, String)>,
 }
 
+impl HostTabSnapshot {
+    pub(in crate::screen::tabs) fn of(observed: &StoredTabObservation) -> Self {
+        // A page that was read in part may hold another field that looks the same.
+        let known = observed.rows.iter().filter(|_| !observed.cut);
+        let rows = known.map(|row| {
+            let body = observed.body(row).to_owned();
+            (row.key.clone(), (body, row.metadata_sig.clone()))
+        });
+        Self {
+            observation_id: observed.observation_id.clone(),
+            generation: observed.generation,
+            surface_generation: observed.surface_generation,
+            observed_url: observed.url.clone(),
+            frames: observed.frame_list.clone(),
+            rows: rows.collect(),
+        }
+    }
+}
+
 pub(super) fn attach_error_diagnostics(
     mut body: Value,
     locator_error: Option<&LocatorError>,
@@ -141,6 +160,9 @@ pub(super) async fn re_resolve_approved_ref_target(
     )
     .await
     .ok()?;
+    if observed.truncated || observed.value["truncated"] == true {
+        return None;
+    }
     let obs_url = observed
         .value
         .get("url")

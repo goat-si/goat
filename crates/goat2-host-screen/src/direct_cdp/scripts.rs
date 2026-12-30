@@ -2,8 +2,15 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-pub(crate) const OBSERVE_FN: &str =
-    include_str!("../../../../packages/browser-core/src/page-scripts/observe.js");
+/// The walk with its field and naming helpers in one scope around it.
+pub(crate) const OBSERVE_FN: &str = concat!(
+    "(function (opts) {\n",
+    include_str!("../../../../packages/browser-core/src/page-scripts/parts/observe_fields.js"),
+    include_str!("../../../../packages/browser-core/src/page-scripts/parts/observe_names.js"),
+    "return (\n",
+    include_str!("../../../../packages/browser-core/src/page-scripts/observe.js"),
+    "\n)(opts);\n})"
+);
 pub(crate) const QUERY_SELECTOR_FN: &str =
     include_str!("../../../../packages/browser-core/src/page-scripts/query_selector.js");
 pub(crate) const CENTER_BY_ID_FN: &str =

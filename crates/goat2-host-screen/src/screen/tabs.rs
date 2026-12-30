@@ -300,26 +300,7 @@ async fn dispatch_step(
             let table = tabs.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             let id = minted.get("id").and_then(Value::as_str);
             id.and_then(|id| table.tabs.get(id)?.last_observation.as_ref())
-                .map(|observed| {
-                    let rows = observed
-                        .rows
-                        .iter()
-                        .map(|row| {
-                            (
-                                row.key.clone(),
-                                (observed.body(row).to_owned(), row.metadata_sig.clone()),
-                            )
-                        })
-                        .collect();
-                    HostTabSnapshot {
-                        observation_id: observed.observation_id.clone(),
-                        generation: observed.generation,
-                        surface_generation: observed.surface_generation,
-                        observed_url: observed.url.clone(),
-                        frames: observed.frame_list.clone(),
-                        rows,
-                    }
-                })
+                .map(HostTabSnapshot::of)
         };
         delivery.mutation.arm(&tab_ref);
         return handle_secret_fill(

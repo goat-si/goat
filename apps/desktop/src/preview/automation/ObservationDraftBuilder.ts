@@ -57,6 +57,8 @@ export const SNAPSHOT_STYLES = [
 ] as const;
 
 export const MAX_DRAFT_ELEMENTS = 16_384;
+/** Marks the last elements of a cut page: the other half of a secret in them may never have been read. */
+const markEdge = (all: ObservationDraft["elements"], cut: boolean) => (cut ? all.map((el, at) => (at < all.length - 256 ? el : { ...el, edge: true })) : all);
 
 export interface AxNode extends AxNameNode {
   readonly frameId?: string;
@@ -97,8 +99,7 @@ const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&
 
 const originOf = (url: string): string | null => {
   try {
-    const parsed = new URL(url);
-    return parsed.origin === "null" ? null : parsed.origin;
+    const { origin } = new URL(url); return origin === "null" ? null : origin;
   } catch {
     return null;
   }
@@ -117,8 +118,7 @@ const isInheritedOriginUrl = (url: string): boolean => {
   );
 };
 
-const isPdfMimeType = (raw: string | undefined): boolean =>
-  typeof raw === "string" && /^application\/(?:(?:x-)?pdf|x-google-chrome-pdf)(?:\s*;|$)/i.test(raw.trim());
+const isPdfMimeType = (raw: string | undefined): boolean => typeof raw === "string" && /^application\/(?:(?:x-)?pdf|x-google-chrome-pdf)(?:\s*;|$)/i.test(raw.trim());
 
 const PDF_HOST_TAGS: ReadonlySet<string> = new Set(["EMBED", "OBJECT", "IFRAME"]);
 
@@ -631,7 +631,7 @@ export function buildObservationDraft(input: {
       if (contentDoc !== undefined) walkDocument(contentDoc, childShift(node, contentDoc), visibleWithin(docViewport, boundsOf(node)));
     }
   };
-  const inView = input.viewport !== undefined && input.viewport.width > 0 && input.viewport.height > 0 ? input.viewport : undefined;
+  const inView = input.viewport && input.viewport.width > 0 && input.viewport.height > 0 ? input.viewport : undefined;
   walkDocument(0, { x: 0, y: 0 }, inView && { ...inView, scrollX: finiteOr0(top?.scrollOffsetX), scrollY: finiteOr0(top?.scrollOffsetY) });
   // Frames of the frame tree with no document in the snapshot run out of process: cross-origin.
   for (const [frameId, parentFrameId] of frameParent) if (!seenFrames.has(frameId)) frames.push({ frameId, parentFrameId, omitted: "cross_origin" });
@@ -645,7 +645,7 @@ export function buildObservationDraft(input: {
       ...(detectedPdf ? { contentType: "application/pdf" as const } : {}),
       ...(top?.scrollOffsetX !== undefined && top.scrollOffsetY !== undefined ? { scroll: { x: top.scrollOffsetX, y: top.scrollOffsetY } } : {}),
       frames,
-      elements,
+      elements: markEdge(elements, omittedCap > 0),
       ...(omittedCap > 0 ? { omittedCap } : {}),
     },
     sensitiveValues: [...new Set(sensitiveValues)],

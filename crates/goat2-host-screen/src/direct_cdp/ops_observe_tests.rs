@@ -101,16 +101,23 @@ pub(crate) fn runs(params: &Value, script: &str) -> bool {
     params["functionDeclaration"] == script
 }
 
-fn page_answer(url: &str, elements: Value) -> Value {
-    json!({"result": {"value": {
+/// What observe's page script finds on a page with these elements.
+fn page_answer(
+    method: &str,
+    params: &Value,
+    url: &str,
+    elements: &Value,
+) -> Option<Result<Value, CdpError>> {
+    let answer = json!({"result": {"value": {
         "url": url, "title": "", "omittedCap": 0, "elements": elements,
         "frames": [{"frameId": "main", "parentFrameId": null, "url": url}],
-    }}})
+    }}});
+    let observes = method == "Runtime.callFunctionOn" && runs(params, scripts::OBSERVE_FN);
+    observes.then_some(Ok(answer))
 }
 
-async fn observed(fixture: &Fixture, request: Value) -> Value {
-    let request = request.as_object().cloned().unwrap();
-    let outcome = dispatch(&fixture.handle, "observe", &request, &[]).await;
+async fn observed(fixture: &Fixture) -> Value {
+    let outcome = dispatch(&fixture.handle, "observe", &Map::new(), &[]).await;
     assert_eq!(outcome["kind"], "ok", "{outcome}");
     outcome["value"].clone()
 }
@@ -121,28 +128,41 @@ struct Page {
     tab: Value,
 }
 
-impl Page {
-    async fn open(body: &str) -> Option<Self> {
-        let port = port_or_skip()?;
-        let html =
-            format!("<!doctype html><meta charset=utf-8><body style='margin:0'>{body}</body>");
-        let route = move |_: &str| ("text/html".to_owned(), Vec::new(), html.clone());
-        let server = Server::start(Arc::new(route)).await;
-        let tab = super::super::test_support::open(&port, &server.url("/")).await;
-        Some(Self { port, server, tab })
-    }
+/// An open page with this body, or None without a browser.
+async fn page(body: impl std::fmt::Display) -> Option<Page> {
+    let port = port_or_skip()?;
+    let html = format!("<!doctype html><meta charset=utf-8><body style='margin:0'>{body}</body>");
+    let route = move |_: &str| ("text/html".to_owned(), Vec::new(), html.clone());
+    let server = Server::start(Arc::new(route)).await;
+    let tab = open(&port, &server.url("/")).await;
+    Some(Page { port, server, tab })
+}
 
+/// One plain observation of a page with this body.
+async fn seen(body: impl std::fmt::Display) -> Option<Value> {
+    let page = page(body).await?;
+    let seen = page.observe().await;
+    page.port.shutdown().await;
+    Some(seen)
+}
+
+impl Page {
     async fn op(&self, mut request: Value) -> Value {
         request["tabRef"] = self.tab.clone();
         ok_parts(send(&self.port, request).await).1.unwrap()
     }
 
     async fn observe(&self) -> Value {
-        self.op(json!({"op": "observe"})).await
+        self.observe_with(json!({})).await
+    }
+
+    async fn observe_with(&self, mut request: Value) -> Value {
+        request["op"] = json!("observe");
+        self.op(request).await
     }
 
     async fn query(&self, query: Value) -> Vec<Value> {
-        let seen = self.op(json!({"op": "observe", "query": query})).await;
+        let seen = self.observe_with(json!({"query": query})).await;
         elements(&seen).to_vec()
     }
 
@@ -165,10 +185,8 @@ fn elements(seen: &Value) -> &[Value] {
 }
 
 fn named<'a>(seen: &'a Value, name: &str) -> &'a Value {
-    let mut found = elements(seen).iter().filter(|e| e["name"] == name);
-    found
-        .next()
-        .unwrap_or_else(|| panic!("no {name} in {seen}"))
+    let found = elements(seen).iter().find(|e| e["name"] == name);
+    found.unwrap_or_else(|| panic!("no {name} in {seen}"))
 }
 
 fn has_state(element: &Value, state: &str) -> bool {
@@ -180,16 +198,21 @@ fn mentions(seen: &Value, text: &str) -> bool {
     elements(seen).iter().any(|e| e.to_string().contains(text))
 }
 
-const CLOSED_ECHO: &str = r#"<input type=password value="hunter2secret">
-<button>Save draft</button><button>Discard</button><div id=host></div>
-<script>host.attachShadow({mode: "closed"}).innerHTML =
-'<p>your code is hunter2secret</p><button aria-label="use hunter2secret">x</button><button aria-label="Closed save">y</button>'</script>"#;
+/// None of these texts, separated by a bar, is anywhere in the observation.
+#[track_caller]
+fn assert_absent(seen: &Value, texts: &str) {
+    for text in texts.split('|') {
+        assert!(!mentions(seen, text), "{text} is in {seen}");
+    }
+}
 
 #[tokio::test]
 async fn a_query_never_tells_whether_a_masked_value_holds_the_guess() {
-    let Some(page) = Page::open(CLOSED_ECHO).await else {
-        return;
-    };
+    let body = r#"<input type=password value="hunter2secret">
+<button>Save draft</button><button>Discard</button><div id=host></div>
+<script>host.attachShadow({mode: "closed"}).innerHTML =
+'<p>your code is hunter2secret</p><button aria-label="use hunter2secret">x</button><button aria-label="Closed save">y</button>'</script>"#;
+    let Some(page) = page(body).await else { return };
     for guess in ["hunter2", "hunter2secret", "zebra"] {
         for key in ["text", "name"] {
             let found = page.query(json!({key: guess})).await;
@@ -203,10 +226,8 @@ async fn a_query_never_tells_whether_a_masked_value_holds_the_guess() {
     };
     let saves = names(page.query(json!({"name": "SAVE", "role": "button"})).await);
     assert_eq!(saves, ["Save draft", "Closed save"]);
-    assert_eq!(
-        names(page.query(json!({"text": "discard"})).await)[0],
-        "Discard"
-    );
+    let discards = names(page.query(json!({"text": "discard"})).await);
+    assert_eq!(discards[0], "Discard");
     // A hidden field is found by its role only.
     let fields = page.query(json!({"role": "textbox"})).await;
     assert_eq!(fields.len(), 1);
@@ -223,14 +244,9 @@ async fn every_narrower_read_returns_rows_of_the_plain_observation() {
     let body = r#"<input type=password value=zebrafish><div>zebra</div><p>fish</p>
 <button><span>Save</span></button><div id=host></div>
 <script>host.attachShadow({mode: "closed"}).innerHTML = "zebra<button aria-label=fish>x</button>"</script>"#;
-    let Some(page) = Page::open(body).await else {
-        return;
-    };
+    let Some(page) = page(body).await else { return };
     let plain = page.observe().await;
-    assert!(
-        !mentions(&plain, "zebra") && !mentions(&plain, "fish"),
-        "{plain}"
-    );
+    assert_absent(&plain, "zebra|fish");
     for role in ["generic", "paragraph", "text", "button", "textbox"] {
         let wanted = |e: &&Value| e["role"].as_str().unwrap().contains(role);
         let expected: Vec<&Value> = elements(&plain).iter().filter(wanted).collect();
@@ -245,9 +261,7 @@ async fn every_narrower_read_returns_rows_of_the_plain_observation() {
         (json!({"fullPage": false}), elements(&plain).len()),
         (json!({"limits": {"elements": 2}}), 2),
     ] {
-        let mut asked = request.clone();
-        asked["op"] = json!("observe");
-        let found = page.op(asked).await;
+        let found = page.observe_with(request.clone()).await;
         assert_eq!(elements(&found).len(), count, "{request}: {found}");
         for row in elements(&found) {
             assert!(elements(&plain).contains(row), "{request}: {row}");
@@ -263,20 +277,14 @@ async fn a_secret_is_recognised_across_the_edge_of_what_is_read() {
     let field = "<input type=password value=zebrafish>";
     let closed = "<div id=s>zebra</div><div id=host></div><script>host.attachShadow({mode: 'closed'}).innerHTML = 'fish'</script>";
     let rows = "<i>x</i>".repeat(4094);
+    let scoped = format!("{field}{closed}");
+    let whole = format!("{rows}{field}<div>zebra</div><p>fish</p>");
     for (body, request, count) in [
-        (format!("{field}{closed}"), json!({"scope": "#s"}), 1),
-        (
-            format!("{rows}{field}<div>zebra</div><p>fish</p>"),
-            json!({}),
-            4096,
-        ),
+        (scoped, json!({"scope": "#s"}), 1),
+        (whole, json!({}), 4096),
     ] {
-        let Some(page) = Page::open(&body).await else {
-            return;
-        };
-        let mut asked = request.clone();
-        asked["op"] = json!("observe");
-        let seen = page.op(asked).await;
+        let Some(page) = page(body).await else { return };
+        let seen = page.observe_with(request.clone()).await;
         assert_eq!(elements(&seen).len(), count, "{request}");
         let last = elements(&seen).last().unwrap();
         assert_eq!(last["text"], "[REDACTED]", "{request}: {last}");
@@ -285,14 +293,32 @@ async fn a_secret_is_recognised_across_the_edge_of_what_is_read() {
     }
     // Nothing can be picked from what is only read to recognise a secret: its own edge has nothing behind it.
     let rows = "<i>x</i>".repeat(4350);
-    let Some(page) = Page::open(&format!("{rows}{field}<div id=s>zebra</div><p>fish</p>")).await
-    else {
-        return;
-    };
-    assert!(page.query(json!({"text": "zebra"})).await.is_empty());
-    let scoped = page.op(json!({"op": "observe", "scope": "#s"})).await;
+    let body = format!("{rows}{field}<div id=s>zebra</div><p>fish</p>");
+    let Some(edge) = page(body).await else { return };
+    assert!(edge.query(json!({"text": "zebra"})).await.is_empty());
+    let scoped = edge.observe_with(json!({"scope": "#s"})).await;
     assert!(elements(&scoped).is_empty(), "{scoped}");
     assert_eq!(scoped["truncated"], true);
+    edge.port.shutdown().await;
+    // The same edge, deeper: a viewport read goes further into the page.
+    let rows = "<i>x</i>".repeat(16_638);
+    let body = format!("{rows}{field}<b>zebra</b><p>fish</p>");
+    let Some(deep) = page(body).await else { return };
+    let viewed = deep.observe_with(json!({"fullPage": false})).await;
+    assert!(!mentions(&viewed, "zebra"), "{:.300}", viewed.to_string());
+    assert_eq!(viewed["truncated"], true);
+    deep.port.shutdown().await;
+}
+
+/// What is in view is delivered however many elements the page has above it.
+#[tokio::test]
+async fn a_viewport_read_reaches_past_the_rows_above_the_view() {
+    let rows = "<p>x</p>".repeat(5000);
+    let body = format!("{rows}<button>In view</button><script>scrollTo(0, 1e7)</script>");
+    let Some(page) = page(body).await else { return };
+    let seen = page.observe_with(json!({"fullPage": false})).await;
+    assert_eq!(named(&seen, "In view")["role"], "button");
+    assert_eq!(seen["truncated"], false);
     page.port.shutdown().await;
 }
 
@@ -303,26 +329,19 @@ async fn no_label_is_read_out_of_a_sensitive_editor() {
 <label contenteditable=false for=f><b>sword</b></label></div>
 <button aria-labelledby=a>Go</button><input id=f>
 <div contenteditable aria-label=Notes><span contenteditable=false><b id=t>Table tools</b><button aria-labelledby=t>x</button></span></div>"#;
-    let Some(page) = Page::open(body).await else {
-        return;
-    };
-    let seen = page.observe().await;
-    assert!(!mentions(&seen, "sword"), "{seen}");
+    let Some(seen) = seen(body).await else { return };
+    assert_absent(&seen, "sword");
     named(&seen, "Go");
     assert_eq!(named(&seen, "Table tools")["role"], "button");
-    page.port.shutdown().await;
 }
 
 #[tokio::test]
 async fn a_query_reads_the_whole_page_before_the_callers_limits_cut() {
     let body = "<a href=/x>filler words</a>".repeat(60)
         + "<button>Wanted one</button><button>Wanted two</button>";
-    let Some(page) = Page::open(&body).await else {
-        return;
-    };
-    let find = |limits: Value| {
-        page.op(json!({"op": "observe", "query": {"name": "wanted"}, "limits": limits}))
-    };
+    let Some(page) = page(body).await else { return };
+    let query = json!({"name": "wanted"});
+    let find = |limits: Value| page.observe_with(json!({"query": query, "limits": limits}));
     let seen = find(json!({"elements": 5, "totalChars": 60})).await;
     assert_eq!(elements(&seen).len(), 2, "{seen}");
     assert_eq!(seen["limits"]["maxElements"], 5);
@@ -330,9 +349,11 @@ async fn a_query_reads_the_whole_page_before_the_callers_limits_cut() {
     assert_eq!(elements(&seen).len(), 1, "{seen}");
     assert_eq!(seen["truncated"], true);
     assert_eq!(seen["omitted"]["byReason"]["cap"], 1);
+    assert_eq!(seen["wholeElements"], 1);
     let seen = find(json!({"totalChars": 4})).await;
     assert_eq!(seen["truncated"], true);
-    assert!(!mentions(&seen, "Wanted"), "{seen}");
+    assert_absent(&seen, "Wanted");
+    assert_eq!(seen["wholeElements"], 0);
     page.port.shutdown().await;
 }
 
@@ -344,17 +365,13 @@ async fn closed_shadow_boxes_are_where_the_page_shows_them() {
         <div id=host style='{place};top:740px'></div>
         <script>host.attachShadow({{mode: 'closed'}}).innerHTML = '<button aria-label=\"Closed one\" style=\"width:80px;height:20px\">x</button>'; scrollTo(10, 500)</script>"
     );
-    let Some(page) = Page::open(&body).await else {
-        return;
-    };
-    let seen = page.observe().await;
+    let Some(seen) = seen(body).await else { return };
     let at = |name: &str| {
         let b = &named(&seen, name)["bounds"];
         ["x", "y", "width", "height"].map(|k| b[k].as_f64().unwrap())
     };
     assert_eq!(at("Open one"), [20.0, 200.0, 80.0, 20.0]);
     assert_eq!(at("Closed one"), [20.0, 240.0, 80.0, 20.0]);
-    page.port.shutdown().await;
 }
 
 /// One button in a closed root of the main document, scrolled by 100 x 600 layout pixels.
@@ -376,21 +393,14 @@ fn closed_snapshot() -> Value {
 #[tokio::test]
 async fn closed_shadow_boxes_are_css_pixels_on_a_scaled_display() {
     const URL: &str = "https://app.example/";
-    for (metrics, expected) in [
-        (
-            json!({"contentSize": {"width": 2880, "height": 9000}, "cssContentSize": {"width": 1440, "height": 4500}}),
-            Some(json!({"x": 30.0, "y": 50.0, "width": 40.0, "height": 20.0})),
-        ),
-        // Without a scale the boxes would be guesses.
-        (json!({}), None),
-    ] {
+    let scaled = json!({"contentSize": {"width": 2880, "height": 9000}, "cssContentSize": {"width": 1440, "height": 4500}});
+    let bounds = json!({"x": 30.0, "y": 50.0, "width": 40.0, "height": 20.0});
+    // Without a scale the boxes would be guesses.
+    for (metrics, expected) in [(scaled, Some(bounds)), (json!({}), None)] {
         let fixture = scripted(URL, move |method, params| match method {
             "DOMSnapshot.captureSnapshot" => Some(Ok(closed_snapshot())),
             "Page.getLayoutMetrics" => Some(Ok(metrics.clone())),
-            "Runtime.callFunctionOn" if runs(params, scripts::OBSERVE_FN) => {
-                Some(Ok(page_answer(URL, json!([]))))
-            }
-            _ => None,
+            _ => page_answer(method, params, URL, &json!([])),
         })
         .await;
         let outcome = dispatch(&fixture.handle, "observe", &Map::new(), &[]).await;
@@ -424,24 +434,12 @@ async fn transparent_native_inputs_are_observed_and_other_transparent_things_are
 <input class=t aria-label="untouchable" style="pointer-events:none">
 <input type=checkbox class=t aria-label="not displayed" style="display:none">
 <button class=t>clear button</button><p class=t>clear words</p>"#;
-    let Some(page) = Page::open(body).await else {
-        return;
-    };
-    let seen = page.observe().await;
-    for name in ["clear check", "clear radio", "clear file", "clear text"] {
+    let Some(seen) = seen(body).await else { return };
+    for name in "clear check|clear radio|clear file|clear text|Boxless labelled".split('|') {
         assert!(named(&seen, name)["field"].is_object(), "{name}");
     }
-    assert!(named(&seen, "Boxless labelled")["field"].is_object());
-    for gone in [
-        "nowhere",
-        "untouchable",
-        "not displayed",
-        "clear button",
-        "clear words",
-    ] {
-        assert!(!mentions(&seen, gone), "{gone}: {seen}");
-    }
-    page.port.shutdown().await;
+    let gone = "nowhere|untouchable|not displayed|clear button|clear words";
+    assert_absent(&seen, gone);
 }
 
 #[tokio::test]
@@ -450,30 +448,17 @@ async fn a_field_is_one_element_whatever_it_holds() {
 <div contenteditable aria-label=Editor><p>One <b>bold</b></p><ul><li tabindex=0>Item</li></ul>
 <div contenteditable=false><button>Insert table</button></div></div>
 <div contenteditable aria-label="API key"><p>k-77</p><div contenteditable=false><button>Copy k-77</button></div></div>"#;
-    let Some(page) = Page::open(body).await else {
-        return;
+    let Some(seen) = seen(body).await else { return };
+    let row = |e: &Value| {
+        let name = e["name"].as_str().or(e["omitted"].as_str());
+        format!("{} {}", e["role"].as_str().unwrap(), name.unwrap_or(""))
     };
-    let seen = page.observe().await;
-    let rows: Vec<(&str, &str)> = elements(&seen)
-        .iter()
-        .map(|e| {
-            let name = e["name"].as_str().or(e["omitted"].as_str());
-            (e["role"].as_str().unwrap(), name.unwrap_or(""))
-        })
-        .collect();
+    let rows: Vec<String> = elements(&seen).iter().map(row).collect();
     // The tools a page puts inside an editor are no part of its text.
-    let expected = [
-        ("combobox", "Country"),
-        ("textbox", "Editor"),
-        ("button", "Insert table"),
-        ("textbox", "sensitive"),
-    ];
-    assert_eq!(rows, expected, "{seen}");
-    assert_eq!(
-        named(&seen, "Country")["field"]["selected"],
-        json!(["Spain"])
-    );
-    page.port.shutdown().await;
+    let expected = "combobox Country|textbox Editor|button Insert table|textbox sensitive";
+    assert_eq!(rows.join("|"), expected, "{seen}");
+    let country = &named(&seen, "Country")["field"];
+    assert_eq!(country["selected"], json!(["Spain"]));
 }
 
 #[tokio::test]
@@ -485,10 +470,7 @@ async fn names_are_made_of_the_text_a_person_sees() {
 <div role=dialog aria-labelledby="t1 t2" tabindex=0><b id=t1>Delete</b> <b id=t2>file</b></div>
 <button><svg width=9 height=9><title>Close</title></svg></button>
 <label for=p2><span hidden>password</span>Word</label><input id=p2 value=zebra9>"#;
-    let Some(page) = Page::open(body).await else {
-        return;
-    };
-    let seen = page.observe().await;
+    let Some(seen) = seen(body).await else { return };
     for (role, name) in [
         ("button", "Save now"),
         ("heading", "Plan"),
@@ -500,12 +482,9 @@ async fn names_are_made_of_the_text_a_person_sees() {
         assert_eq!(named(&seen, name)["role"], role, "{name}: {seen}");
     }
     // A hidden word still tells that a field holds a secret.
-    let hidden: Vec<&Value> = elements(&seen)
-        .iter()
-        .filter(|e| e["omitted"] == "sensitive")
-        .collect();
-    assert_eq!(hidden.len(), 1, "{seen}");
-    page.port.shutdown().await;
+    let fields = elements(&seen).iter().map(|e| &e["omitted"]);
+    let hidden = fields.filter(|omitted| *omitted == "sensitive").count();
+    assert_eq!(hidden, 1, "{seen}");
 }
 
 #[tokio::test]
@@ -514,24 +493,18 @@ async fn text_that_only_repeats_its_parent_comes_once() {
  more </div></a><button>Buy <span>now</span></button>
 <h2><a href=/post>First post</a></h2><a href=/two><h3>Second post</h3></a>
 <a href=/p>Photo</a><a href=/p>Photo</a><a href=/q>Photo</a><p>Echo</p><p>Echo</p>"#;
-    let Some(page) = Page::open(body).await else {
-        return;
-    };
+    let Some(page) = page(body).await else { return };
     let seen = page.observe().await;
-    let texts: Vec<&str> = elements(&seen)
-        .iter()
-        .filter_map(|e| e["text"].as_str())
-        .collect();
+    let rows = elements(&seen).iter();
+    let texts: Vec<&str> = rows.filter_map(|e| e["text"].as_str()).collect();
     assert_eq!(texts, ["Buy", "now", "Echo", "Echo"], "{seen}");
     let base = page.server.url("");
     let expected = format!(
         "Save\n[Read more]({base}/a)\nBuy\nnow\n## [First post]({base}/post)\n### [Second post]({base}/two)\n[Photo]({base}/p)\n[Photo]({base}/q)\nEcho\nEcho"
     );
     assert_eq!(page.read("markdown").await, expected);
-    assert_eq!(
-        page.read("text").await,
-        "Save\nRead more\nBuy\nnow\nFirst post\nSecond post\nPhoto\nPhoto\nEcho\nEcho"
-    );
+    let plain = "Save\nRead more\nBuy\nnow\nFirst post\nSecond post\nPhoto\nPhoto\nEcho\nEcho";
+    assert_eq!(page.read("text").await, plain);
     page.port.shutdown().await;
 }
 
@@ -543,50 +516,33 @@ async fn a_visible_child_of_a_hidden_element_is_observed() {
 <div hidden><button>attribute</button></div>
 <div id=h style="visibility:hidden">slotted words<b style="visibility:visible">slotted bold</b></div>
 <script>h.attachShadow({mode: "open"}).innerHTML = "<slot></slot>"</script>"#;
-    let Some(page) = Page::open(body).await else {
-        return;
-    };
-    let seen = page.observe().await;
+    let Some(seen) = seen(body).await else { return };
     let shown = named(&seen, "shown button");
     assert_eq!(shown["parentBackendNodeId"], Value::Null);
     assert!(mentions(&seen, "slotted bold"));
-    for gone in [
-        "hidden words",
-        "hidden button",
-        "undisplayed",
-        "attribute",
-        "slotted words",
-    ] {
-        assert!(!mentions(&seen, gone), "{gone}: {seen}");
-    }
-    page.port.shutdown().await;
+    let gone = "hidden words|hidden button|undisplayed|attribute|slotted words";
+    assert_absent(&seen, gone);
 }
 
 #[tokio::test]
 async fn details_say_whether_they_are_open() {
     let body = "<details open tabindex=0 aria-label=One><summary>First</summary>shown</details>
 <details tabindex=0 aria-label=Two><summary>Second</summary>not yet</details>";
-    let Some(page) = Page::open(body).await else {
-        return;
-    };
-    let seen = page.observe().await;
-    for (name, state, other) in [
-        ("One", "expanded", "collapsed"),
-        ("Two", "collapsed", "expanded"),
-    ] {
-        let element = named(&seen, name);
-        assert!(
-            has_state(element, state) && !has_state(element, other),
-            "{element}"
-        );
+    let Some(seen) = seen(body).await else { return };
+    for (name, summary, open) in [("One", "First", true), ("Two", "Second", false)] {
+        let details = named(&seen, name);
+        assert_eq!(has_state(details, "expanded"), open, "{details}");
+        assert_eq!(has_state(details, "collapsed"), !open, "{details}");
+        let mut rows = elements(&seen).iter();
+        let summary = rows.find(|e| e["text"] == summary).unwrap();
+        let state = if open { "expanded" } else { "collapsed" };
+        assert!(has_state(summary, state), "not {state}: {summary}");
     }
-    let summary = |text: &str| elements(&seen).iter().find(|e| e["text"] == text).unwrap();
-    assert!(has_state(summary("First"), "expanded"), "{seen}");
-    assert!(has_state(summary("Second"), "collapsed"), "{seen}");
-    page.port.shutdown().await;
 }
 
-const COVERED: &str = r#"<style>button,input,.at{position:absolute;width:100px;height:30px;left:20px}</style>
+#[tokio::test]
+async fn elements_wholly_covered_by_a_painted_layer_are_occluded() {
+    let body = r#"<style>button,input,.at{position:absolute;width:100px;height:30px;left:20px}</style>
 <button style="top:20px">Under sheet</button><button style="top:20px;left:300px">Beside sheet</button>
 <button style="top:60px;width:300px">Half under</button>
 <div style="position:absolute;left:0;top:0;width:200px;height:200px;background:#fff"><button style="top:100px">On sheet</button></div>
@@ -598,21 +554,13 @@ const COVERED: &str = r#"<style>button,input,.at{position:absolute;width:100px;h
 <iframe style="position:absolute;left:300px;top:300px;width:200px;height:100px;border:0" srcdoc="<body style='margin:0'><button>Framed</button><button style='position:absolute;top:50px;left:0'>Framed free</button>"></iframe>
 <div style="position:absolute;left:300px;top:300px;width:200px;height:40px;background:#eee"></div>
 <button style="top:3000px">Far below</button>"#;
-
-#[tokio::test]
-async fn elements_wholly_covered_by_a_painted_layer_are_occluded() {
-    let Some(page) = Page::open(COVERED).await else {
-        return;
-    };
+    let Some(page) = page(body).await else { return };
     let framed = |seen: &Value| mentions(seen, "Framed free");
     assert!(eventually(|| async { framed(&page.observe().await) }).await);
     let seen = page.observe().await;
-    let covered: Vec<&str> = elements(&seen)
-        .iter()
-        .filter(|e| has_state(e, "occluded"))
-        .map(|e| e["name"].as_str().unwrap_or(""))
-        .collect();
-    assert_eq!(covered, ["Under sheet", "Framed"], "{seen}");
+    let covered = elements(&seen).iter().filter(|e| has_state(e, "occluded"));
+    let names: Vec<&str> = covered.map(|e| e["name"].as_str().unwrap_or("")).collect();
+    assert_eq!(names, ["Under sheet", "Framed"], "{seen}");
     assert!(has_state(named(&seen, "Far below"), "offscreen"));
     // The waits read these states.
     let under = "role=button[name=\"Under sheet\"]";
@@ -625,13 +573,9 @@ async fn elements_wholly_covered_by_a_painted_layer_are_occluded() {
 #[tokio::test]
 async fn a_modal_dialog_covers_the_page_behind_it() {
     let body = "<button>Behind</button><dialog id=d><button>Inside</button></dialog><script>d.showModal()</script>";
-    let Some(page) = Page::open(body).await else {
-        return;
-    };
-    let seen = page.observe().await;
+    let Some(seen) = seen(body).await else { return };
     assert!(has_state(named(&seen, "Behind"), "occluded"), "{seen}");
     assert!(!has_state(named(&seen, "Inside"), "occluded"), "{seen}");
-    page.port.shutdown().await;
 }
 
 const VIEWER: &str = "chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai/index.html";
@@ -647,33 +591,21 @@ async fn a_tab_that_shows_a_pdf_says_so() {
     let words = json!([{"frameId": "main", "backendNodeId": 1, "role": "paragraph", "text": "Read it below"}]);
     let html = || frame(URL, "text/html");
     let viewer = || frame(VIEWER, "text/html");
+    let framed = with(html(), with(html(), viewer()));
     for (what, tree, elements, is_pdf) in [
         ("its type", frame(URL, "application/pdf"), json!([]), true),
         ("the viewer", with(html(), viewer()), json!([]), true),
         ("no PDF", html(), json!([]), false),
-        (
-            "a PDF in a frame",
-            with(html(), with(frame(URL, "text/html"), viewer())),
-            json!([]),
-            false,
-        ),
+        ("a PDF in a frame", framed, json!([]), false),
         ("a page with words", with(html(), viewer()), words, false),
     ] {
         let fixture = scripted(URL, move |method, params| match method {
-            "Page.getFrameTree" => Some(Ok(json!({"frameTree": tree.clone()}))),
-            "Runtime.callFunctionOn" if runs(params, scripts::OBSERVE_FN) => {
-                Some(Ok(page_answer(URL, elements.clone())))
-            }
-            _ => None,
+            "Page.getFrameTree" => Some(Ok(json!({"frameTree": tree}))),
+            _ => page_answer(method, params, URL, &elements),
         })
         .await;
-        let seen = observed(&fixture, json!({})).await;
-        let expected = if is_pdf {
-            json!("application/pdf")
-        } else {
-            Value::Null
-        };
-        assert_eq!(seen["contentType"], expected, "{what}");
+        let expected = json!(is_pdf.then_some("application/pdf"));
+        assert_eq!(observed(&fixture).await["contentType"], expected, "{what}");
     }
 }
 
@@ -681,20 +613,13 @@ async fn a_tab_that_shows_a_pdf_says_so() {
 async fn the_recorded_type_of_the_page_tells_a_pdf() {
     const URL: &str = "https://papers.example/files/77?key=1";
     for (mime, asked) in [("application/pdf", 0), ("text/html", 1)] {
-        let fixture = scripted(URL, move |method, params| {
-            (method == "Runtime.callFunctionOn" && runs(params, scripts::OBSERVE_FN))
-                .then(|| Ok(page_answer(URL, json!([]))))
-        })
-        .await;
+        let empty = |method: &str, params: &Value| page_answer(method, params, URL, &json!([]));
+        let fixture = scripted(URL, empty).await;
+        let request = json!({"requestId": "1", "loaderId": "1", "frameId": "main-frame-1", "type": "Document", "documentURL": URL, "request": {"method": "GET", "url": URL}});
+        let response = json!({"requestId": "1", "type": "Document", "response": {"url": URL, "status": 200, "mimeType": mime}});
         for (method, params) in [
-            (
-                "Network.requestWillBeSent",
-                json!({"requestId": "1", "loaderId": "1", "frameId": "main-frame-1", "type": "Document", "documentURL": URL, "request": {"method": "GET", "url": URL}}),
-            ),
-            (
-                "Network.responseReceived",
-                json!({"requestId": "1", "type": "Document", "response": {"url": URL, "status": 200, "mimeType": mime}}),
-            ),
+            ("Network.requestWillBeSent", request),
+            ("Network.responseReceived", response),
         ] {
             let event = TransportEvent::Cdp {
                 target: CdpTarget::session("sess-1"),
@@ -703,11 +628,8 @@ async fn the_recorded_type_of_the_page_tells_a_pdf() {
             };
             super::super::events::handle_transport_event(&fixture.browser, event);
         }
-        let seen = observed(&fixture, json!({})).await;
-        assert_eq!(
-            seen["contentType"] == "application/pdf",
-            mime == "application/pdf"
-        );
+        let says_pdf = observed(&fixture).await["contentType"] == "application/pdf";
+        assert_eq!(says_pdf, mime == "application/pdf", "{mime}");
         // The frame tree is only asked when the record does not know.
         assert_eq!(fixture.transport.sent("Page.getFrameTree"), asked, "{mime}");
     }
@@ -715,22 +637,16 @@ async fn the_recorded_type_of_the_page_tells_a_pdf() {
 
 #[tokio::test]
 async fn dom_generation_records_mutations_even_when_the_visible_rows_return_to_normal() {
-    let Some(page) = Page::open(r#"<button onclick="this.toggleAttribute('data-state');this.toggleAttribute('data-state')">Change</button>"#).await else {return};
-    let before = page.observe().await;
-    let unchanged = page.observe().await;
-    ok_parts(
-        send(
-            &page.port,
-            json!({"op":"click","tabRef":page.tab,
-        "target":{"kind":"selector","selector":"button"}}),
-        )
-        .await,
-    );
-    let after = page.observe().await;
+    let body = r#"<button onclick="this.toggleAttribute('data-state');this.toggleAttribute('data-state')">Change</button>"#;
+    let Some(page) = page(body).await else { return };
+    let before = page.observe().await["domGeneration"].clone();
+    let unchanged = page.observe().await["domGeneration"].clone();
+    let target = json!({"kind": "selector", "selector": "button"});
+    let click = json!({"op": "click", "tabRef": page.tab, "target": target});
+    ok_parts(send(&page.port, click).await);
+    let after = page.observe().await["domGeneration"].clone();
     page.port.shutdown().await;
-    assert_eq!(before["domGeneration"], unchanged["domGeneration"]);
-    assert!(
-        before["domGeneration"].is_u64()
-            && after["domGeneration"].as_u64() > before["domGeneration"].as_u64()
-    );
+    assert_eq!(before, unchanged, "moved without a change");
+    assert!(before.is_u64(), "{before}");
+    assert!(after.as_u64() > before.as_u64(), "{before} then {after}");
 }

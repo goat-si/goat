@@ -61,6 +61,7 @@ const READS: &[&str] = &[
     ORIGIN_FN,
     ops::WATCH_START_FN,
     ops::WATCH_STOP_FN,
+    ops::FILTER_IDS_IN_SCOPE_FN,
     STILL_FN,
     MOVE_FN,
     oopif::FRAME_BOX_FN,
