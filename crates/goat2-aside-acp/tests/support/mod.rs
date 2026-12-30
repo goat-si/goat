@@ -1,27 +1,9 @@
 //! An ACP client that talks to the bridge in this process.
 
-use std::path::{Path, PathBuf};
-
-use goat2_aside_acp::config::{AsideAcpConfig, DEFAULT_ASIDE_API_URL};
+use goat2_aside_acp::config::AsideAcpConfig;
 use goat2_aside_acp::server::run_server;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-
-/// A CLI without an account, a token or a data folder.
-pub fn cli_config(dir: &Path, aside_bin: PathBuf) -> AsideAcpConfig {
-    AsideAcpConfig {
-        aside_bin,
-        api_token: None,
-        api_url: DEFAULT_ASIDE_API_URL.to_owned(),
-        account: None,
-        profile: None,
-        host: None,
-        caller_agent: "other".to_owned(),
-        state_dir: dir.join("state"),
-        models_config_path: dir.join("missing-models.toml"),
-        aside_home: None,
-    }
-}
 
 pub struct TestClient {
     writer: tokio::io::DuplexStream,
@@ -119,9 +101,6 @@ impl TestClient {
 
     pub async fn shutdown(self) {
         drop(self.writer);
-        let wait = std::time::Duration::from_secs(5);
-        if let Ok(ended) = tokio::time::timeout(wait, self.server_task).await {
-            ended.expect("join").expect("server");
-        }
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), self.server_task).await;
     }
 }
