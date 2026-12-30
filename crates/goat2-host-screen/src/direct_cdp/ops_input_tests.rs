@@ -9,27 +9,36 @@ use std::sync::Arc;
 
 #[test]
 fn targets_parse_like_the_helper() {
-    assert_eq!(
-        parse_target(Some(
-            &json!({"kind": "ref", "elementRef": {"backendNodeId": 7}})
-        )),
-        Some(Target::Ref(7))
-    );
-    assert_eq!(
-        parse_target(Some(
-            &json!({"kind": "ref", "elementRef": {"backendNodeId": 0}})
-        )),
-        None
-    );
-    assert_eq!(
-        parse_target(Some(&json!({"kind": "point", "point": {"x": 1.5, "y": 2}}))),
-        Some(Target::Point(1.5, 2.0))
-    );
-    assert_eq!(
-        parse_target(Some(&json!({"kind": "selector", "selector": ""}))),
-        None
-    );
-    assert_eq!(parse_target(Some(&json!({"kind": "nope"}))), None);
+    for (raw, target) in [
+        (
+            json!({"kind": "ref", "elementRef": {"backendNodeId": 7}}),
+            Some(Target::Ref(7)),
+        ),
+        (
+            json!({"kind": "ref", "elementRef": {"backendNodeId": 0}}),
+            None,
+        ),
+        (
+            json!({"kind": "point", "point": {"x": 1.5, "y": 2}}),
+            Some(Target::Point(1.5, 2.0)),
+        ),
+        (json!({"kind": "selector", "selector": ""}), None),
+        (json!({"kind": "nope"}), None),
+        (
+            json!({"kind": "point", "point": {"x": 400, "y": 300, "coordinateSpace": "screenshot"}}),
+            Some(Target::ScreenshotPoint(400.0, 300.0)),
+        ),
+        (
+            json!({"kind": "point", "point": {"x": 400, "y": 300, "observationId": "obs-1", "regionId": "reg-1"}}),
+            Some(Target::ScreenshotPoint(400.0, 300.0)),
+        ),
+        (
+            json!({"kind": "point", "point": {"x": 400, "y": 300, "coordinateSpace": "css"}}),
+            Some(Target::Point(400.0, 300.0)),
+        ),
+    ] {
+        assert_eq!(parse_target(Some(&raw)), target, "{raw}");
+    }
     assert_eq!(
         parse_role_selector(r#"role=button[name="Go \"now\""]"#),
         Some(("button".to_owned(), Some("Go \"now\"".to_owned())))
@@ -42,46 +51,27 @@ fn targets_parse_like_the_helper() {
     assert_eq!(parse_role_selector("role=a b"), None);
 
     // B5 unified role selector: substring default, exact (`s`/`exact`), RegExp, and NFC normalization.
-    let (r1, m1) = parse_role_selector_spec(r#"role=button[name="submit order"]"#).unwrap();
-    assert_eq!(r1, "button");
-    assert!(matches_role_name(
-        m1.as_ref().unwrap(),
-        None,
-        "Submit Order #42"
-    ));
-
-    let (_, m_exact) = parse_role_selector_spec(r#"role=button[name="Submit Order" s]"#).unwrap();
-    assert!(!matches_role_name(
-        m_exact.as_ref().unwrap(),
-        None,
-        "Submit Order #42"
-    ));
-    assert!(matches_role_name(
-        m_exact.as_ref().unwrap(),
-        None,
-        "Submit   Order"
-    ));
-
-    let (_, m_re) = parse_role_selector_spec(r#"role=button[name=/order #\d+$/i]"#).unwrap();
-    let RoleNameMatcher::Regex { source, flags } = m_re.as_ref().unwrap() else {
-        panic!("expected regex matcher");
-    };
-    let compiled = compile_role_regex(source, flags).unwrap();
-    assert!(matches_role_name(
-        m_re.as_ref().unwrap(),
-        Some(&compiled),
-        "Submit Order #42"
-    ));
-    assert!(!matches_role_name(
-        m_re.as_ref().unwrap(),
-        Some(&compiled),
-        "Cancel"
-    ));
-
     let nfd_korean: String = "한글 저장".nfd().collect();
-    let (_, m_ko) =
-        parse_role_selector_spec(&format!("role=button[name={}]", json!(nfd_korean))).unwrap();
-    assert!(matches_role_name(m_ko.as_ref().unwrap(), None, "한글 저장"));
+    let korean = json!(nfd_korean).to_string();
+    for (name, candidate, matches) in [
+        (r#""submit order""#, "Submit Order #42", true),
+        (r#""Submit Order" s"#, "Submit Order #42", false),
+        (r#""Submit Order" s"#, "Submit   Order", true),
+        (r"/order #\d+$/i", "Submit Order #42", true),
+        (r"/order #\d+$/i", "Cancel", false),
+        (&korean, "한글 저장", true),
+    ] {
+        let spec = parse_role_selector_spec(&format!("role=button[name={name}]"));
+        let (role, matcher) = spec.unwrap();
+        assert_eq!(role, "button");
+        let matcher = matcher.unwrap();
+        let compiled = match &matcher {
+            RoleNameMatcher::Regex { source, flags } => compile_role_regex(source, flags),
+            _ => None,
+        };
+        let got = matches_role_name(&matcher, compiled.as_ref(), candidate);
+        assert_eq!(got, matches, "{name} {candidate}");
+    }
 
     // ops_wait::evaluate_condition supports RegExp role selectors too.
     let cond = crate::direct_cdp::ops_wait::Condition {
@@ -179,138 +169,67 @@ fn selector(s: &str) -> Value {
 async fn input_ops_drive_a_real_page() {
     let Some(port) = port_or_skip() else { return };
     let (_server, tab) = open_page(&port, PAGE).await;
-
-    let clicked = send(
-        &port,
-        json!({"op": "click", "tabRef": tab, "target": selector("#b"), "count": 2}),
-    )
-    .await;
+    let double = json!({"op": "click", "tabRef": tab, "target": selector("#b"), "count": 2});
+    let clicked = send(&port, double).await;
     assert!(
-        matches!(
-            clicked,
-            ScreenTabOutcome::Ok {
-                receipt: Some(_),
-                ..
-            }
-        ),
+        matches!(&clicked, ScreenTabOutcome::Ok { receipt, .. } if receipt.is_some()),
         "{clicked:?}"
     );
     assert!(page_text(&port, &tab).await.contains("clicked2"));
-
-    // A role selector resolves through the observation.
-    let by_role = send(&port, json!({"op": "click", "tabRef": tab, "target": selector(r#"role=button[name="Press me"]"#)})).await;
-    assert!(
-        matches!(by_role, ScreenTabOutcome::Ok { .. }),
-        "{by_role:?}"
-    );
-    assert!(page_text(&port, &tab).await.contains("clicked1"));
-
-    let typed = send(
-        &port,
-        json!({"op": "type_text", "tabRef": tab, "target": selector("#name"), "text": "hello"}),
-    )
-    .await;
-    assert!(matches!(typed, ScreenTabOutcome::Ok { .. }), "{typed:?}");
-    assert!(page_text(&port, &tab).await.contains("typed:hello"));
-
-    let set = send(
-        &port,
-        json!({"op": "set_value", "tabRef": tab, "target": selector("#name"), "text": "replaced"}),
-    )
-    .await;
-    assert!(matches!(set, ScreenTabOutcome::Ok { .. }), "{set:?}");
-    assert!(page_text(&port, &tab).await.contains("typed:replaced"));
-
-    let picked = send(
-        &port,
-        json!({"op": "select", "tabRef": tab, "target": selector("#pick"), "label": "Beta"}),
-    )
-    .await;
-    assert!(matches!(picked, ScreenTabOutcome::Ok { .. }), "{picked:?}");
-    assert!(page_text(&port, &tab).await.contains("picked:b"));
-
-    let key = send(
-        &port,
-        json!({"op": "press_key", "tabRef": tab, "key": "k", "modifiers": ["ctrl"]}),
-    )
-    .await;
-    assert!(matches!(key, ScreenTabOutcome::Ok { .. }), "{key:?}");
-    assert!(page_text(&port, &tab).await.contains("key:k+ctrl"));
-
-    let dragged = send(
-        &port,
-        json!({
-            "op": "drag", "tabRef": tab,
-            "from": {"kind": "point", "point": {"x": 320, "y": 30}},
-            "to": {"kind": "point", "point": {"x": 480, "y": 180}},
-            "steps": 5,
-        }),
-    )
-    .await;
-    assert!(
-        matches!(dragged, ScreenTabOutcome::Ok { .. }),
-        "{dragged:?}"
-    );
-    assert!(page_text(&port, &tab).await.contains("dragged:5"));
-
-    let scrolled = send(&port, json!({"op": "scroll", "tabRef": tab, "deltaY": 600})).await;
-    assert!(
-        matches!(scrolled, ScreenTabOutcome::Ok { .. }),
-        "{scrolled:?}"
-    );
+    for (op, shows) in [
+        // A role selector resolves through the observation.
+        (
+            json!({"op": "click", "target": selector(r#"role=button[name="Press me"]"#)}),
+            "clicked1",
+        ),
+        (
+            json!({"op": "type_text", "target": selector("#name"), "text": "hello"}),
+            "typed:hello",
+        ),
+        (
+            json!({"op": "set_value", "target": selector("#name"), "text": "replaced"}),
+            "typed:replaced",
+        ),
+        (
+            json!({"op": "select", "target": selector("#pick"), "label": "Beta"}),
+            "picked:b",
+        ),
+        (
+            json!({"op": "press_key", "key": "k", "modifiers": ["ctrl"]}),
+            "key:k+ctrl",
+        ),
+        (
+            json!({"op": "drag", "steps": 5,
+                "from": {"kind": "point", "point": {"x": 320, "y": 30}},
+                "to": {"kind": "point", "point": {"x": 480, "y": 180}}}),
+            "dragged:5",
+        ),
+    ] {
+        ok_parts(run_op(&port, &tab, op).await);
+        assert!(page_text(&port, &tab).await.contains(shows), "{shows}");
+    }
+    ok_parts(run_op(&port, &tab, json!({"op": "scroll", "deltaY": 600})).await);
     assert!(read_until(&port, &tab, "scrolled:").await);
 
     // Refusals happen before any effect.
-    assert_refusal(
-        &port,
-        json!({"op": "click", "tabRef": tab, "target": selector("#missing")}),
-        "field_mismatch",
-    )
-    .await;
-    assert_refusal(
-        &port,
-        json!({"op": "click", "tabRef": tab, "target": selector("#b"), "count": 4}),
-        "params_not_allowed",
-    )
-    .await;
-    assert_refusal(
-        &port,
-        json!({"op": "press_key", "tabRef": tab, "key": "NotAKey"}),
-        "params_not_allowed",
-    )
-    .await;
-    assert_refusal(
-        &port,
-        json!({"op": "select", "tabRef": tab, "target": selector("#pick")}),
-        "params_not_allowed",
-    )
-    .await;
+    for (op, reason) in [
+        (click_on("#missing"), "field_mismatch"),
+        (
+            json!({"op": "click", "target": selector("#b"), "count": 4}),
+            "params_not_allowed",
+        ),
+        (
+            json!({"op": "press_key", "key": "NotAKey"}),
+            "params_not_allowed",
+        ),
+        (
+            json!({"op": "select", "target": selector("#pick")}),
+            "params_not_allowed",
+        ),
+    ] {
+        assert_eq!(refusal(run_op(&port, &tab, op).await), reason);
+    }
     port.shutdown().await;
-}
-
-#[test]
-fn b6_screenshot_point_target_parsing() {
-    assert_eq!(
-        parse_target(Some(&json!({
-            "kind": "point",
-            "point": {"x": 400, "y": 300, "coordinateSpace": "screenshot"}
-        }))),
-        Some(Target::ScreenshotPoint(400.0, 300.0))
-    );
-    assert_eq!(
-        parse_target(Some(&json!({
-            "kind": "point",
-            "point": {"x": 400, "y": 300, "observationId": "obs-1", "regionId": "reg-1"}
-        }))),
-        Some(Target::ScreenshotPoint(400.0, 300.0))
-    );
-    assert_eq!(
-        parse_target(Some(&json!({
-            "kind": "point",
-            "point": {"x": 400, "y": 300, "coordinateSpace": "css"}
-        }))),
-        Some(Target::Point(400.0, 300.0))
-    );
 }
 
 const B6_PAGE: &str = r#"<html><body style="margin:0">
@@ -1179,6 +1098,46 @@ async fn set_value_and_select_text_refuse_what_holds_no_text() {
         "field_mismatch"
     );
     ok_parts(run_op(&port, &tab, select("#words", "beta")).await);
+    port.shutdown().await;
+}
+
+const TYPING_PAGE: &str = r#"<!doctype html><body style="margin:0"><input id="covered"><div id="rich" contenteditable>rich</div>
+<div id="modal" style="position:absolute;left:0;top:0;width:100%;height:60px;background:#ccc"></div><input id="other" style="margin-top:80px">
+<input id="robbed" onfocus="other.focus()"><div id="robbedRich" contenteditable onfocus="other.focus()">rich</div>
+<div class="monaco-editor" style="position:relative;height:60px"><textarea id="catcher" style="position:absolute;left:9px;top:9px;z-index:-1"></textarea>
+<div style="height:60px" onmousedown="event.preventDefault(); catcher.focus()">code</div></div><div id="open"></div><div id="shut"></div>
+<p id="out">log:</p><script>
+open_ = document.getElementById('open').attachShadow({mode: 'open'}); open_.innerHTML = '<input id="deep">';
+const root = shut.attachShadow({mode: 'closed'}); root.innerHTML = '<input id="shutIn" aria-label="Shut words">';
+modal.onmousedown = (e) => { e.preventDefault(); other.focus(); };
+for (const at of [document, root]) at.addEventListener('input', (e) => { const t = e.composedPath()[0]; if (t.id !== 'shut') out.textContent += ' ' + t.id + '=' + (t.value ?? t.textContent); });
+</script></body>"#;
+
+/// Typed text needs a click that reaches its target and a focus that stays there. Otherwise no key goes out, so
+/// nothing lands in the field that has the focus instead.
+#[tokio::test]
+async fn text_goes_only_where_its_click_lands_and_the_focus_stays() {
+    let Some(port) = port_or_skip() else { return };
+    let (_server, tab) = open_page(&port, TYPING_PAGE).await;
+    let shut = ref_to(&port, &tab, "Shut words").await;
+    for (op, target, reason) in [
+        ("type_text", selector("#covered"), Some("occluded")),
+        ("set_value", selector("#rich"), Some("occluded")),
+        ("type_text", selector("#robbed"), Some("focus_mismatch")),
+        ("set_value", selector("#robbedRich"), Some("focus_mismatch")),
+        ("type_text", selector("#catcher"), None),
+        ("type_text", selector("#deep"), None),
+        ("type_text", shut, None),
+    ] {
+        let typed = json!({"op": op, "target": target, "text": "X"});
+        let outcome = run_op(&port, &tab, typed).await;
+        match reason {
+            Some(reason) => assert_eq!(refusal(outcome), reason, "{op} {target}"),
+            None => drop(ok_parts(outcome)),
+        }
+    }
+    let typed = "log: catcher=X deep=X shutIn=X";
+    assert!(read_until(&port, &tab, typed).await);
     port.shutdown().await;
 }
 

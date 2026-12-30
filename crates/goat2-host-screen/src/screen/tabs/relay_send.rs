@@ -130,6 +130,17 @@ pub(super) fn unwrap_tab_outcome(
                 }});
                 return Err((body, true));
             }
+            // The click that should focus the target went out before the focus was found elsewhere.
+            if reason == "focus_mismatch" {
+                let body = json!({"error": {
+                    "code": reason,
+                    "message": "The target was clicked, but the keyboard focus is not in it, so no text or key was sent.",
+                    "nextStep": "Observe the tab: something may have taken the focus or replaced the field. Then target the field that takes the text.",
+                    "effectStarted": true,
+                    "detail": {"clickSent": true, "textSent": false},
+                }});
+                return Err((body, true));
+            }
             let message = match reason.as_str() {
                 "no_open_dialog" => {
                     "No JavaScript dialog is open on this tab; nothing was sent.".to_owned()

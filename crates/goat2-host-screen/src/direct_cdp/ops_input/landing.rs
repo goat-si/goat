@@ -5,6 +5,7 @@ use super::super::outcome::{lost_channel, refused};
 use super::super::pierce::{self, CLOSED_SHADOW_ID_OFFSET};
 use super::super::scripts;
 use super::super::tab::{FrameScope, OpError, TabHandle};
+use super::dispatch::RICH_EDITORS;
 use super::{Effect, Target, expired, resolve_clicked, resolve_element};
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -15,6 +16,35 @@ const MAX_FRAME_HOPS: usize = 8;
 /// A frame of another process scrolls the page around it a moment after its own scroll was answered.
 const OUTER_SCROLL_SETTLE: Duration = Duration::from_millis(500);
 const OUTER_SCROLL_POLL: Duration = Duration::from_millis(25);
+
+/// Whether the element is the input catcher of a code editor, which lies under the text the editor draws, and the
+/// editor takes a click where the catcher is.
+const EDITOR_TAKES_CLICK_FN: &str = r#"(function(args, node) {
+  var ref = node ? null : globalThis.__goat2_isolated_reg__.idToEl.get(args.backendNodeId);
+  var el = node || (ref instanceof WeakRef ? ref.deref() : ref);
+  if (!el || el.tagName !== "TEXTAREA" || el.ownerDocument !== document) return false;
+  var editor = el.closest(args.editors), box = el.getBoundingClientRect();
+  var hit = el.getRootNode().elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+  return !!editor && !!hit && editor.contains(hit);
+})"#;
+
+/// Whether the keyboard goes to a text field or to the editor around it. True for anything else: a canvas or a
+/// custom control may keep its focus elsewhere.
+const HOLDS_FOCUS_FN: &str = r#"(function(args, node) {
+  var ref = node ? null : globalThis.__goat2_isolated_reg__.idToEl.get(args.backendNodeId);
+  var el = node || (ref instanceof WeakRef ? ref.deref() : ref);
+  if (el && el.nodeType === 3) el = el.parentElement;
+  if (!el || !el.isConnected) return false;
+  var editor = el.tagName === "INPUT" ? null : el.closest(args.editors);
+  if (!editor && el.tagName !== "INPUT" && el.tagName !== "TEXTAREA" && !el.isContentEditable) return true;
+  var at = el.getRootNode().activeElement;
+  if (!at || !((editor || el).contains(at) || (el.isContentEditable && at.isContentEditable && at.contains(el)))) return false;
+  for (var win = el.ownerDocument.defaultView; win && win !== window; win = win.parent) {
+    var frame = win.frameElement;
+    if (frame && frame.getRootNode().activeElement !== frame) return false;
+  }
+  return true;
+})"#;
 
 /// The click a target is hit-tested for.
 #[derive(Clone, Copy, Debug)]
@@ -148,6 +178,18 @@ pub(super) struct Landing {
 }
 
 impl Landing {
+    /// Whether the keys typed now reach the element. An answer that does not come counts as no.
+    pub(super) async fn holds_focus(&self) -> bool {
+        let Some(element) = self.element else {
+            return true;
+        };
+        let args = json!({"editors": RICH_EDITORS});
+        matches!(
+            element.call(&self.on, HOLDS_FOCUS_FN, args).await,
+            Ok(Value::Bool(true))
+        )
+    }
+
     /// Reads the element's point again where it is now, after something else scrolled the page. False when it is
     /// no longer in view.
     pub(super) async fn refresh(&mut self) -> bool {
@@ -323,6 +365,43 @@ async fn closed_verdict(
         "occluded" => Some(("occluded", now["pinned"] == true)),
         "not_in_viewport" => Some(("not_in_viewport", false)),
         _ => None,
+    }
+}
+
+/// [resolve_point] for an input that types: the click that focuses the target must land on it. Unlike a click it
+/// never reaches a sensitive field of a child frame.
+pub(super) async fn resolve_typed(
+    handle: &TabHandle,
+    target: &Target,
+    effect: &mut Effect,
+) -> Result<Landing, Value> {
+    if matches!(target, Target::Point(..) | Target::ScreenshotPoint(..)) {
+        return resolve_point(handle, target, None, effect).await;
+    }
+    let (on, id) = resolve_element(handle, target).await?;
+    let target = Target::Ref(id);
+    let hit = HitTest {
+        button: "left",
+        file_input: false,
+    };
+    let refusal = match resolve_point(&on, &target, Some(hit), effect).await {
+        Err(refusal) if refusal["kind"] == "refused" => refusal,
+        landed => return landed,
+    };
+    let element = Element::admitted(&on, id)?;
+    let editor_takes_click = async || {
+        let args = json!({"editors": RICH_EDITORS});
+        let answer = element.call(&on, EDITOR_TAKES_CLICK_FN, args).await;
+        matches!(answer, Ok(Value::Bool(true)))
+    };
+    if !editor_takes_click().await {
+        return Err(refusal);
+    }
+    let landing = resolve_point(&on, &target, None, effect).await?;
+    if editor_takes_click().await {
+        Ok(landing)
+    } else {
+        Err(refused("scrolled_occluded"))
     }
 }
 

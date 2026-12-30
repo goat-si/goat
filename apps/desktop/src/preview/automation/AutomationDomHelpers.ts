@@ -633,7 +633,7 @@ export function createAutomationDomHelpers(sessionFor: SessionLookup) {
           if (el.getAttribute("aria-selected") === "true" || el.selected === true) states.push("selected");
           if (el.getAttribute("aria-expanded") === "true") states.push("expanded");
           if (el.getAttribute("aria-pressed") === "true") states.push("pressed");
-          if (el.ownerDocument && el.ownerDocument.activeElement === el) states.push("focused");
+          const at = (el.getRootNode?.() ?? el.ownerDocument)?.activeElement; if (at && (at === el || (el.isContentEditable && (el.contains(at) || (at.isContentEditable && at.contains(el)))))) states.push("focused");
           const out = { exists: true, states };
           if (type === "checkbox" || type === "radio" || el.getAttribute("aria-checked") !== null) {
             out.checked = el.checked === true || el.getAttribute("aria-checked") === "true";

@@ -36,10 +36,13 @@ fn clipped_or_covered_click_refusals_are_nothing_sent_with_a_scroll_or_dismiss_s
 }
 
 #[test]
-fn a_refusal_after_the_scroll_moved_the_page_reports_the_scroll_and_no_click() {
-    for (reason, code) in [
-        ("scrolled_not_in_viewport", "not_in_viewport"),
-        ("scrolled_occluded", "occluded"),
+fn a_refusal_after_a_scroll_or_a_focusing_click_reports_what_went_out() {
+    let scrolled = json!({"clickSent": false, "scrolled": true});
+    let clicked = json!({"clickSent": true, "textSent": false});
+    for (reason, code, detail) in [
+        ("scrolled_not_in_viewport", "not_in_viewport", &scrolled),
+        ("scrolled_occluded", "occluded", &scrolled),
+        ("focus_mismatch", "focus_mismatch", &clicked),
     ] {
         let Err((err, landed)) = relay_send::unwrap_tab_outcome(
             ScreenTabOutcome::Refused {
@@ -51,20 +54,17 @@ fn a_refusal_after_the_scroll_moved_the_page_reports_the_scroll_and_no_click() {
         ) else {
             panic!("{reason}: expected a refusal");
         };
-        assert!(landed, "{reason}: the scroll went out");
+        assert!(landed, "{reason}: something went out");
         assert_eq!(err["error"]["code"], json!(code));
         assert_eq!(
             err["error"]["effectStarted"],
             json!(true),
             "{reason}: never nothing sent"
         );
-        assert_eq!(
-            err["error"]["detail"],
-            json!({"clickSent": false, "scrolled": true})
-        );
+        assert_eq!(&err["error"]["detail"], detail);
         assert!(
             err["error"].get("safety").is_none(),
-            "{reason}: no click may have landed"
+            "{reason}: what went out is known"
         );
     }
 }

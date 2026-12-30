@@ -7,6 +7,9 @@ use unicode_normalization::UnicodeNormalization;
 pub(super) const MAX_TEXT_UNITS: usize = 65_536;
 pub(super) const MAX_KEY_CHARS: usize = 64;
 
+/// The code and rich text editors of js/set_value_by_id.js, which keep their own document.
+pub(super) const RICH_EDITORS: &str = ".ProseMirror,.monaco-editor,.cm-editor,.ace_editor,.CodeMirror,[data-lexical-editor],[data-slate-editor],.DraftEditor-root,.ql-editor";
+
 /// Read-only isolated-world classifier distinguishing rich editors, textareas, and standard inputs. The editor
 /// list is the one of js/set_value_by_id.js.
 const ACTIVE_INPUT_KIND_FN: &str = "(function() { var e = document.activeElement; for (var d = 0; e && d < 32; d += 1) { var inner = null; try { inner = e.shadowRoot ? e.shadowRoot.activeElement : e.contentDocument ? e.contentDocument.activeElement : null; } catch (_) { inner = null; } if (!inner) break; e = inner; } if (!e || e.nodeType !== 1) return 'input'; if (e.isContentEditable) return 'rich'; if (typeof e.closest === 'function' && e.closest('.ProseMirror,.monaco-editor,.cm-editor,.ace_editor,.CodeMirror,[data-lexical-editor],[data-slate-editor],.DraftEditor-root,.ql-editor')) return 'rich'; return (e.tagName || '').toUpperCase() === 'TEXTAREA' ? 'textarea' : 'input'; })";
@@ -247,16 +250,13 @@ pub(super) async fn clear_focused_input(handle: &TabHandle) -> Result<(), OpErro
     Ok(())
 }
 
-/// Focuses `(x, y)` with a left click, clears the active editor, and inserts `text` if non-empty.
-/// When `translation` is `None`, classifies the focused element after clicking/clearing.
-pub(super) async fn click_clear_and_insert(
+/// Clears the focused editor and inserts `text` if non-empty. When `translation` is `None`, classifies the
+/// focused element after clearing.
+pub(super) async fn clear_and_insert(
     handle: &TabHandle,
-    x: f64,
-    y: f64,
     text: &str,
     translation: Option<(bool, bool)>,
 ) -> Result<(), OpError> {
-    click_at(handle, x, y, "left", 1, &[]).await?;
     clear_focused_input(handle).await?;
     if !text.is_empty() {
         let (translate_enter, translate_tab) = match translation {

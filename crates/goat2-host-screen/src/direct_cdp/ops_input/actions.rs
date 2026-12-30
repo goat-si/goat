@@ -4,10 +4,10 @@ use super::super::scripts;
 use super::super::tab::TabHandle;
 use super::checked;
 use super::dispatch::{
-    MAX_KEY_CHARS, MAX_TEXT_UNITS, active_text_translation, click_at, click_clear_and_insert,
-    expired, insert_rich_text, mouse, parse_modifiers, press_combo, viewport_center,
+    MAX_KEY_CHARS, MAX_TEXT_UNITS, active_text_translation, clear_and_insert, click_at, expired,
+    insert_rich_text, mouse, parse_modifiers, press_combo, viewport_center,
 };
-use super::landing::{Element, Landing, resolve_point};
+use super::landing::{Element, Landing, resolve_point, resolve_typed};
 use super::target::{Target, parse_target, resolve_element};
 use super::{Click, Effect};
 use serde_json::{Map, Value, json};
@@ -160,6 +160,36 @@ pub(super) async fn run_hover(
     }
 }
 
+/// Puts the caret into a target with a click that lands on it. Refused when something else holds the focus
+/// afterwards: the keys that follow would go there.
+async fn focus_by_click(
+    handle: &TabHandle,
+    target: &Target,
+    effect: &mut Effect,
+) -> Result<TabHandle, Value> {
+    let landing = resolve_typed(handle, target, effect).await?;
+    if expired(handle) {
+        return Err(effect.fail("expired"));
+    }
+    effect.started = true;
+    if click_at(&landing.on, landing.x, landing.y, "left", 1, &[])
+        .await
+        .is_err()
+    {
+        return Err(lost_channel());
+    }
+    // A dialog the click opened holds the page: no key is sent then, and the caller hears of the dialog.
+    let dialog = handle.with_tab(|t| t.dialog.is_some()) == Some(true);
+    if !dialog && !landing.holds_focus().await {
+        return Err(if expired(handle) {
+            lost_channel()
+        } else {
+            refused("focus_mismatch")
+        });
+    }
+    Ok(landing.on)
+}
+
 pub(super) async fn run_type_text(
     handle: &TabHandle,
     request: &Map<String, Value>,
@@ -177,21 +207,10 @@ pub(super) async fn run_type_text(
     };
     let mut on = handle.clone();
     if let Some(target) = target {
-        let landing = match resolve_point(handle, &target, None, effect).await {
-            Ok(p) => p,
+        on = match focus_by_click(handle, &target, effect).await {
+            Ok(on) => on,
             Err(o) => return o,
         };
-        if expired(handle) {
-            return effect.fail("expired");
-        }
-        effect.started = true;
-        on = landing.on;
-        if click_at(&on, landing.x, landing.y, "left", 1, &[])
-            .await
-            .is_err()
-        {
-            return lost_channel();
-        }
     }
     if expired(handle) {
         return effect.fail("expired");
@@ -261,6 +280,23 @@ pub(super) async fn run_scroll(
     }
 }
 
+async fn replace_text(
+    handle: &TabHandle,
+    target: &Target,
+    text: &str,
+    translation: Option<(bool, bool)>,
+    effect: &mut Effect,
+) -> Value {
+    let on = match focus_by_click(handle, target, effect).await {
+        Ok(on) => on,
+        Err(o) => return o,
+    };
+    match clear_and_insert(&on, text, translation).await {
+        Ok(()) => dispatched_ok(&handle.request_id, None),
+        Err(_) => lost_channel(),
+    }
+}
+
 pub(super) async fn run_set_value(
     handle: &TabHandle,
     request: &Map<String, Value>,
@@ -271,17 +307,7 @@ pub(super) async fn run_set_value(
         return refused("params_not_allowed");
     };
     if matches!(target, Target::Point(..) | Target::ScreenshotPoint(..)) {
-        let Landing { x, y, .. } = match resolve_point(handle, &target, None, effect).await {
-            Ok(p) => p,
-            Err(o) => return o,
-        };
-        if expired(handle) {
-            return refused("expired");
-        }
-        return match click_clear_and_insert(handle, x, y, &text, None).await {
-            Ok(()) => dispatched_ok(&handle.request_id, None),
-            Err(_) => lost_channel(),
-        };
+        return replace_text(handle, &target, &text, None, effect).await;
     }
     let (on, id) = match resolve_element(handle, &target).await {
         Ok(found) => found,
@@ -340,26 +366,8 @@ pub(super) async fn run_set_value(
     match direct {
         Ok(Value::String(s)) if s == "ok" => dispatched_ok(&handle.request_id, None),
         Ok(Value::String(s)) if s == "rich_editor" => {
-            let Landing { x, y, .. } =
-                match resolve_point(handle, &Target::Ref(id), None, effect).await {
-                    Ok(p) => p,
-                    Err(o) => return o,
-                };
-            if expired(handle) {
-                return effect.fail("expired");
-            }
-            match click_clear_and_insert(
-                handle,
-                x,
-                y,
-                &text,
-                Some((translate_enter, translate_tab)),
-            )
-            .await
-            {
-                Ok(()) => dispatched_ok(&handle.request_id, None),
-                Err(_) => lost_channel(),
-            }
+            let translation = Some((translate_enter, translate_tab));
+            replace_text(handle, &Target::Ref(id), &text, translation, effect).await
         }
         Ok(_) => refused("field_mismatch"),
         Err(_) => lost_channel(),
