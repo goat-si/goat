@@ -890,14 +890,12 @@ async fn a_covered_or_clipped_target_is_refused_and_never_clicked() {
     let (_server, tab) = open_page(&port, LAYERS).await;
     ok_parts(run_op(&port, &tab, click_on("#plain")).await);
     assert!(read_until(&port, &tab, "log: plain").await);
-    assert_eq!(
-        refusal(run_op(&port, &tab, click_on("#covered")).await),
-        "occluded"
-    );
-    assert_eq!(
-        refusal(run_op(&port, &tab, click_on("#clipped")).await),
-        "scrolled_not_in_viewport"
-    );
+    for (id, reason) in [
+        ("#covered", "occluded"),
+        ("#clipped", "scrolled_not_in_viewport"),
+    ] {
+        assert_eq!(refusal(run_op(&port, &tab, click_on(id)).await), reason);
+    }
     // The hit test walks into open shadow roots: a free button there takes the click, a covered one does not.
     let free = ref_to(&port, &tab, "Shadow free").await;
     ok_parts(run_op(&port, &tab, json!({"op": "click", "target": free})).await);
@@ -924,20 +922,10 @@ async fn a_target_under_a_pinned_bar_is_scrolled_out_and_one_under_a_modal_is_no
     ok_parts(run_op(&port, &tab, script("window.scrollTo(0, 690)")).await);
     ok_parts(run_op(&port, &tab, click_on("#under-bar")).await);
     assert!(read_until(&port, &tab, "log: bar").await);
-    ok_parts(
-        run_op(
-            &port,
-            &tab,
-            script(
-                "window.scrollTo(0, 2500); document.getElementById('bar').style.height = '100%'",
-            ),
-        )
-        .await,
-    );
-    assert_eq!(
-        refusal(run_op(&port, &tab, click_on("#under-bar")).await),
-        "scrolled_occluded"
-    );
+    let modal = "window.scrollTo(0, 2500); document.getElementById('bar').style.height = '100%'";
+    ok_parts(run_op(&port, &tab, script(modal)).await);
+    let refused = refusal(run_op(&port, &tab, click_on("#under-bar")).await);
+    assert_eq!(refused, "scrolled_occluded");
     port.shutdown().await;
 }
 
@@ -948,35 +936,37 @@ async fn a_click_with_a_timeout_waits_for_the_covering_layer_to_leave() {
     let (_server, tab) = open_page(&port, LAYERS).await;
     let stays = json!({"op": "click", "target": selector("#covered"), "timeoutMs": 200});
     assert_eq!(refusal(run_op(&port, &tab, stays).await), "occluded");
-    ok_parts(
-        run_op(
-            &port,
-            &tab,
-            // discipline-allow: test-fixed-sleep the page itself takes its layer away while the click waits
-            json!({"op": "evaluate", "expression": "setTimeout(() => document.getElementById('spinner').remove(), 400)"}),
-        )
-        .await,
-    );
+    // discipline-allow: test-fixed-sleep the page itself takes its layer away while the click waits
+    let leave = "setTimeout(() => document.getElementById('spinner').remove(), 400)";
+    ok_parts(run_op(&port, &tab, json!({"op": "evaluate", "expression": leave})).await);
     let leaves = json!({"op": "click", "target": selector("#late"), "timeoutMs": 5000});
     ok_parts(run_op(&port, &tab, leaves).await);
     assert!(read_until(&port, &tab, "log: late").await);
     port.shutdown().await;
 }
 
-/// A label passes a left click on to its checkbox, and only a left one.
+/// A label passes a left click on to its field, and a code editor to its own textarea. Neither does for a right click.
 #[tokio::test]
-async fn a_label_over_its_checkbox_takes_a_left_click_and_refuses_a_right_one() {
+async fn a_left_click_passes_through_a_label_or_an_editor_and_a_right_one_does_not() {
     let Some(port) = port_or_skip() else { return };
     let (_server, tab) = open_page(
         &port,
         r#"<body style="margin:0"><label style="position:relative;display:block;width:200px;height:40px">
         <input type="checkbox" id="box" style="position:absolute;left:10px;top:10px;margin:0" onchange="out.textContent='box:'+this.checked">
-        <span style="position:absolute;inset:0;background:#ccc">Art</span></label><p id="out">-</p>"#,
+        <span style="position:absolute;inset:0;background:#ccc">Art</span></label><div style="position:relative"><input id="name" onfocus="out.textContent='in name'">
+        <label for="name" style="position:absolute;inset:0;background:#ccc">Name</label></div><div class="ace_editor" style="position:relative;height:60px"><textarea id="keys"
+        onfocus="out.textContent='in keys'" style="position:absolute;z-index:-1"></textarea><div style="height:60px" onmousedown="event.preventDefault(); keys.focus()">code</div></div><p id="out">-</p>"#,
     ).await;
-    let right = json!({"op": "click", "target": selector("#box"), "button": "right"});
-    assert_eq!(refusal(run_op(&port, &tab, right).await), "occluded");
-    ok_parts(run_op(&port, &tab, click_on("#box")).await);
-    assert!(read_until(&port, &tab, "box:true").await);
+    for (id, shows) in [
+        ("#box", "box:true"),
+        ("#name", "in name"),
+        ("#keys", "in keys"),
+    ] {
+        let right = json!({"op": "click", "target": selector(id), "button": "right"});
+        assert_eq!(refusal(run_op(&port, &tab, right).await), "occluded");
+        ok_parts(run_op(&port, &tab, click_on(id)).await);
+        assert!(read_until(&port, &tab, shows).await, "{id}");
+    }
     port.shutdown().await;
 }
 
@@ -1073,35 +1063,45 @@ const FORM_PAGE: &str = r#"<!doctype html><body style="margin:0">
 <input id="box" type="checkbox" value="keep"><input id="send" type="button" value="keep">
 <div class="CodeMirror"><textarea id="code" style="width:200px;height:60px"></textarea></div>
 <input id="mail" type="email" value="a@example.test"><input id="words" value="alpha beta">
+<input id="day" type="date" value="2026-12-27"><input id="clock" type="time" value="09:30"><input id="count" type="number" value="3">
 <p id="out">log:</p><script>
+for (const e of [day, clock, count]) e.addEventListener('input', () => out.textContent += ' ' + e.id + '=' + e.value);
 code.addEventListener('keydown', (e) => { if (e.key === 'Enter') out.textContent += ' editor-enter'; });
 box.addEventListener('input', () => out.textContent += ' box-input');
 </script></body>"#;
 
-/// set_value refuses controls without a text value and types into code editors, whose textarea is only an input
-/// catcher. select_text refuses inputs without a text selection instead of losing the outcome.
+/// set_value refuses controls without a text value, and a date, time or number its field would throw away. It types into
+/// code editors, whose textarea only catches keys. select_text refuses inputs without a text selection.
 #[tokio::test]
-async fn set_value_and_select_text_refuse_what_holds_no_text() {
+async fn set_value_and_select_text_refuse_what_the_field_cannot_hold() {
     let Some(port) = port_or_skip() else { return };
     let (_server, tab) = open_page(&port, FORM_PAGE).await;
-    for id in ["#box", "#send"] {
-        let set = json!({"op": "set_value", "target": selector(id), "text": "changed"});
-        assert_eq!(
-            refusal(run_op(&port, &tab, set).await),
-            "field_mismatch",
-            "{id}"
-        );
+    let set =
+        |id: &str, text: &str| json!({"op": "set_value", "target": selector(id), "text": text});
+    for (id, text) in [
+        ("#box", "changed"),
+        ("#send", "changed"),
+        ("#day", "12/27/2026"),
+        ("#day", "2026-02-30"),
+        ("#clock", "25:00"),
+        ("#count", "many"),
+    ] {
+        let refused = refusal(run_op(&port, &tab, set(id, text)).await);
+        assert_eq!(refused, "field_mismatch", "{id} {text}");
     }
+    for (id, text) in [("#day", "2027-01-02"), ("#clock", "10:15"), ("#day", "")] {
+        ok_parts(run_op(&port, &tab, set(id, text)).await);
+    }
+    // No refused value reached its field first.
+    assert!(read_until(&port, &tab, "log: day=2027-01-02 clock=10:15 day=").await);
     let typed = json!({"op": "set_value", "target": selector("#code"), "text": "one\ntwo"});
     ok_parts(run_op(&port, &tab, typed).await);
     assert!(read_until(&port, &tab, "editor-enter").await);
     assert!(!page_text(&port, &tab).await.contains("box-input"));
     let select =
         |id: &str, text: &str| json!({"op": "select_text", "target": selector(id), "text": text});
-    assert_eq!(
-        refusal(run_op(&port, &tab, select("#mail", "example")).await),
-        "field_mismatch"
-    );
+    let refused = refusal(run_op(&port, &tab, select("#mail", "example")).await);
+    assert_eq!(refused, "field_mismatch");
     ok_parts(run_op(&port, &tab, select("#words", "beta")).await);
     port.shutdown().await;
 }

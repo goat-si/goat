@@ -108,9 +108,15 @@
     return false;
   }
 
-  // The label of an enabled checkbox or radio passes a click on, unless something in the label takes it.
-  function hitsOwnLabel(el, hit) {
-    if (el.tagName !== "INPUT" || (el.type !== "checkbox" && el.type !== "radio") || el.matches(":disabled")) return false;
+  // The code editors that draw their text over the textarea that takes their keys.
+  var EDITORS = ".monaco-editor,.ace_editor,.CodeMirror";
+
+  // The label of an enabled field passes a left click on, unless something in the label takes it, and so does a code
+  // editor for its own textarea.
+  function passesOn(el, hit) {
+    if ((el.tagName !== "INPUT" && el.tagName !== "TEXTAREA") || el.matches(":disabled")) return false;
+    var editor = el.tagName === "TEXTAREA" ? el.closest(EDITORS) : null;
+    if (editor && editor.contains(hit)) return true;
     for (var node = hit, steps = 0; node && steps < 512; node = up(node), steps += 1) {
       if (node.nodeType !== 1) continue;
       if (String(node.tagName).toUpperCase() === "LABEL") return node.control === el;
@@ -174,7 +180,7 @@
     if (!hit) return { state: "not_in_viewport" };
     if (isWithin(hit, el)) return { state: "visible" };
     if (isWithin(el, hit) && !clippedBetween(el, hit, x, y)) return { state: "visible" };
-    if (hitsOwnLabel(el, hit)) return { state: "via_label" };
+    if (passesOn(el, hit)) return { state: "via_label" };
     if (fileInput && isButtonsFileInput(el, hit)) return { state: "visible" };
     if (isWithin(el, hit) || clippedBetween(el, null, x, y)) return { state: "not_in_viewport" };
     return { state: "occluded", pinned: isPinnedToEdge(hit) };
