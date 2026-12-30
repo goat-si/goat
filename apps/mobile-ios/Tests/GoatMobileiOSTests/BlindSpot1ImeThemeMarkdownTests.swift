@@ -112,7 +112,7 @@ final class BlindSpot1ImeThemeMarkdownTests: XCTestCase {
         )
     }
 
-    func testCGateLiveHtmlSendPromptParsingAndCrossWorldDelegation() {
+    func testCGateLiveHtmlSendPromptParsingAndCrossWorldDelegation() throws {
         let parsed = LiveHtmlSecurityPolicy.parseMcpAppMessage([
             "jsonrpc": "2.0",
             "method": "goat/send-prompt",
@@ -127,7 +127,7 @@ final class BlindSpot1ImeThemeMarkdownTests: XCTestCase {
         ])
         XCTAssertNil(emptyPrompt)
 
-        let bridgeScript = LiveHtmlDocumentBuilder.buildGoatBridgeScript(colorScheme: .dark)
+        let bridgeScript = try XCTUnwrap(RustRichContentBridge.liveHtmlDocument("", mode: .liveHtml, palette: .dark, colorScheme: .dark).text)
         XCTAssertTrue(bridgeScript.contains("getAttribute(\"data-theme\")"), "window.goat.theme must read DOM attribute across worlds")
         XCTAssertTrue(bridgeScript.contains("document.addEventListener(\"click\""), "Tab switching must be document-delegated across worlds")
     }

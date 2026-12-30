@@ -5,18 +5,6 @@ import XCTest
 /// The feed regex sweep: patterns that were super-linear on reply text are scans now. Each scan is bounded by a read
 /// counter on long adversarial input (no clock), and compared with the old pattern on seeded random input.
 final class ThreadFeedRegexSweepTests: XCTestCase {
-    // MARK: live-html sanitizer
-
-    func testTheSanitizerIsLinearOnLongFragments() {
-        for unit in [" ", "<iframe", "<iframe>", "<base", "<meta http-equiv", " on", " onx=\"", "<script>", "<foreignObject>", "<iframe/",
-                     "\" on=", "<embed", "<link"] {
-            let fragment = String(repeating: unit, count: 200_000 / unit.count) + "x"
-            var counter = MarkdownScanCounter()
-            _ = LiveHtmlSecurityPolicy.sanitizeFragment(fragment, mode: .svg, stripScripts: true, counter: &counter)
-            XCTAssertLessThanOrEqual(counter.steps, 40 * fragment.unicodeScalars.count, unit.debugDescription)
-        }
-    }
-
     // MARK: artifact template attributes
 
     func testTemplateAttributePairsAreLinear() {

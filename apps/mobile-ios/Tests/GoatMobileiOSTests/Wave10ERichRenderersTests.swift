@@ -300,16 +300,17 @@ final class Wave10ERichRenderersTests: XCTestCase {
         XCTAssertEqual(GoatChartValueFormatter.format(.nan), "—")
     }
 
-    // MARK: - 3. LiveHtmlDocumentBuilder Security, CSP, Theme & Navigation Tests
+    // MARK: - 3. LiveHTML documents and scripts of the Rust core
 
     func testLiveHtmlDocumentInjectsStrictCSPAndLightDarkThemeTokens() throws {
-        let lightDoc = LiveHtmlDocumentBuilder.buildDocument(
-            fragment: "<div class=\"card\">Hello</div>",
-            mode: .liveHtml,
-            palette: .light,
-            colorScheme: .light,
-            bridgeSecret: "0123456789abcdef0123456789abcdef"
-        )
+        func document(_ html: String, _ mode: LiveHtmlRenderMode, _ scheme: ColorScheme, isFinal: Bool = true) throws -> String {
+            try XCTUnwrap(RustRichContentBridge.liveHtmlDocument(
+                html, mode: mode, palette: .resolved(for: scheme), colorScheme: scheme, isFinal: isFinal).text)
+        }
+        func script(_ kind: LiveHtmlCoreScript, _ fragment: String = "") throws -> String {
+            try XCTUnwrap(RustRichContentBridge.liveHtmlScript(kind, fragment: fragment))
+        }
+        let lightDoc = try document("<div class=\"card\">Hello</div>", .liveHtml, .light)
 
         XCTAssertTrue(lightDoc.contains("Content-Security-Policy"))
         XCTAssertTrue(lightDoc.contains("default-src 'none'"))
@@ -329,13 +330,7 @@ final class Wave10ERichRenderersTests: XCTestCase {
         XCTAssertTrue(lightDoc.contains("--color-focus:#115EA6"))
         XCTAssertTrue(lightDoc.contains("color-scheme:light"))
 
-        let darkDoc = LiveHtmlDocumentBuilder.buildDocument(
-            fragment: "<div class=\"card\">Dark</div>",
-            mode: .liveHtml,
-            palette: .dark,
-            colorScheme: .dark,
-            bridgeSecret: "fedcba9876543210fedcba9876543210"
-        )
+        let darkDoc = try document("<div class=\"card\">Dark</div>", .liveHtml, .dark)
         XCTAssertTrue(darkDoc.contains("--color-screen:#0B0B0D"))
         XCTAssertTrue(darkDoc.contains("--color-card:#24262C"))
         XCTAssertTrue(darkDoc.contains("--color-foreground:#F1F2F5"))
@@ -344,51 +339,32 @@ final class Wave10ERichRenderersTests: XCTestCase {
         XCTAssertTrue(darkDoc.contains("--color-focus:#339CFF"))
         XCTAssertTrue(darkDoc.contains("color-scheme:dark"))
 
-        // Page HTML must NOT leak the per-instance bridgeSecret into the `.page` world DOM;
-        // the authenticated `goatHeight` bridge executes exclusively in `.defaultClient` isolated content world.
+        // The secret is only in the bridge of the isolated `.defaultClient` world. A document has no parameter for it.
         let secret = "fedcba9876543210fedcba9876543210"
-        XCTAssertFalse(darkDoc.contains(secret), "bridgeSecret must not be exposed in page-world HTML")
-        let isolatedBridge = LiveHtmlDocumentBuilder.buildIsolatedBridgeScript(bridgeSecret: secret, enableMcpRelay: true)
+        let isolatedBridge = try script(.isolatedBridge(secret: secret, relayAppMessages: true))
+        XCTAssertTrue(isolatedBridge.contains(secret))
         XCTAssertTrue(isolatedBridge.contains("goatHeight"))
         XCTAssertTrue(isolatedBridge.contains("goatMcpBridge"))
 
         // Static SVG policy enforces script-src 'none' and emits zero <script> tags
-        let svgDoc = LiveHtmlDocumentBuilder.buildDocument(
-            fragment: #"<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/></svg>"#,
-            mode: .svg,
-            palette: .dark,
-            colorScheme: .dark,
-            bridgeSecret: secret
-        )
+        let svgDoc = try document(#"<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/></svg>"#, .svg, .dark)
         XCTAssertTrue(svgDoc.contains("script-src 'none'"))
         XCTAssertFalse(svgDoc.lowercased().contains("<script"))
 
         // Theme update & fragment patch & bridge scripts MUST parse with zero JS syntax errors in JavaScriptCore
-        let themeScript = LiveHtmlDocumentBuilder.buildThemeUpdateScript(palette: .dark, colorScheme: .dark)
+        let themeScript = try script(.theme(.dark, .dark))
         XCTAssertTrue(themeScript.contains(#"\"Pretendard Variable\""#))
         XCTAssertTrue(themeScript.contains("ui/notifications/host-context-changed"))
 
         // Non-final streaming document strips author <script> tags so scripts never run before finalization
-        let nonFinalDoc = LiveHtmlDocumentBuilder.buildDocument(
-            fragment: #"<input value="init"><script>window.runCount=(window.runCount||0)+1;</script>"#,
-            mode: .liveHtml,
-            palette: .dark,
-            colorScheme: .dark,
-            bridgeSecret: secret,
-            isFinal: false
-        )
+        let counting = #"<input value="init"><script>window.runCount=(window.runCount||0)+1;</script>"#
+        let nonFinalDoc = try document(counting, .liveHtml, .dark, isFinal: false)
         XCTAssertFalse(nonFinalDoc.contains("window.runCount"), "Non-final document must strip author scripts")
 
-        let patchScriptNonFinal = LiveHtmlDocumentBuilder.buildFragmentPatchScript(
-            fragment: #"<input value="init"><script>window.runCount=(window.runCount||0)+1;</script>"#,
-            mode: .liveHtml,
-            isFinal: false
-        )
-        let patchScript = LiveHtmlDocumentBuilder.buildFragmentPatchScript(
-            fragment: "<p>Updated</p></script><script>alert(1)</script>",
-            mode: .liveHtml,
-            isFinal: true
-        )
+        let patchScriptNonFinal = try script(.patch(.liveHtml, isFinal: false), counting)
+        XCTAssertFalse(patchScriptNonFinal.contains("window.runCount"), "A patch of an unfinished visual must strip author scripts too")
+        let patchScript = try script(.patch(.liveHtml, isFinal: true), "<p>Updated</p></script><script>alert(1)</script><iframe src=x></iframe>")
+        XCTAssertFalse(patchScript.contains("iframe"), "A patch must be sanitized")
         XCTAssertFalse(patchScript.contains("</script>"))
         XCTAssertTrue(patchScript.contains("goat-viz-root"))
         XCTAssertTrue(patchScript.contains("syncNode"), "Patch must reconcile DOM in place to preserve live input state")
@@ -399,18 +375,23 @@ final class Wave10ERichRenderersTests: XCTestCase {
             ("themeUpdate", themeScript),
             ("fragmentPatchNonFinal", patchScriptNonFinal),
             ("fragmentPatch", patchScript),
-            ("egressLockdown", LiveHtmlDocumentBuilder.pageWorldEgressLockdownScript),
+            ("egressLockdown", try script(.lockdown)),
+            ("earlyErrors", try script(.earlyErrors(secret: secret))),
             ("isolatedBridge", isolatedBridge),
         ] {
             jsContext.exception = nil
             // Compile without executing DOM side effects using `new Function(src)`.
-            let escapedForFn = LiveHtmlSecurityPolicy.serializeJSONLiteral(script)
-            _ = jsContext.evaluateScript("(function(){ return new Function(\(escapedForFn)); })()")
+            _ = try XCTUnwrap(jsContext.objectForKeyedSubscript("Function")).construct(withArguments: [script])
             XCTAssertNil(jsContext.exception, "JS syntax error in \(label): \(String(describing: jsContext.exception))")
         }
     }
 
-    func testLiveHtmlSanitizesDangerousTagsSVGScriptsAndEscapesScriptBreakouts() {
+    func testLiveHtmlSanitizesDangerousTagsSVGScriptsAndEscapesScriptBreakouts() throws {
+        /// What a web view gets of the text, without the head the core writes.
+        func body(_ html: String, _ mode: LiveHtmlRenderMode) throws -> String {
+            let document = try XCTUnwrap(RustRichContentBridge.liveHtmlDocument(html, mode: mode, palette: .light, colorScheme: .light).text)
+            return String(document[try XCTUnwrap(document.range(of: "</head>")).upperBound...])
+        }
         let hostileHtml = """
         <base href="https://evil.example/">
         <meta http-equiv="refresh" content="0;url=https://evil.example">
@@ -419,7 +400,7 @@ final class Wave10ERichRenderersTests: XCTestCase {
         <embed src="https://evil.example/emb">
         <p>Safe text</p>
         """
-        let sanitizedHtml = LiveHtmlSecurityPolicy.sanitizeFragment(hostileHtml, mode: .liveHtml)
+        let sanitizedHtml = try body(hostileHtml, .liveHtml)
         XCTAssertFalse(sanitizedHtml.lowercased().contains("<base"))
         XCTAssertFalse(sanitizedHtml.lowercased().contains("http-equiv"))
         XCTAssertFalse(sanitizedHtml.lowercased().contains("<iframe"))
@@ -430,17 +411,18 @@ final class Wave10ERichRenderersTests: XCTestCase {
         let hostileSVG = """
         <svg viewBox="0 0 100 100" onload="alert(1)"><script>fetch('https://evil.example')</script><a href="javascript:alert(2)"><rect width="100" height="100"/></a></svg>
         """
-        let sanitizedSVG = LiveHtmlSecurityPolicy.sanitizeFragment(hostileSVG, mode: .svg)
+        let sanitizedSVG = try body(hostileSVG, .svg)
         XCTAssertFalse(sanitizedSVG.lowercased().contains("<script"))
         XCTAssertFalse(sanitizedSVG.lowercased().contains("onload="))
         XCTAssertFalse(sanitizedSVG.lowercased().contains("javascript:"))
         XCTAssertTrue(sanitizedSVG.contains("<rect"))
 
         // Script breakout escaping
-        let escaped = LiveHtmlSecurityPolicy.escapeForInlineScript("</script><script>alert(1)</script>\u{2028}\u{2029}")
+        let escaped = try XCTUnwrap(RustRichContentBridge.liveHtmlScript(
+            .patch(.liveHtml, isFinal: true), fragment: "<b>\u{2028}\u{2029}</b><script>alert(1)</script>"))
         XCTAssertFalse(escaped.contains("</script>"))
-        XCTAssertFalse(escaped.contains("<"))
-        XCTAssertFalse(escaped.contains(">"))
+        XCTAssertFalse(escaped.contains("<b>"))
+        XCTAssertFalse(escaped.contains("\u{2028}"))
         XCTAssertTrue(escaped.contains("\\u003c"))
         XCTAssertTrue(escaped.contains("\\u2028"))
         XCTAssertTrue(escaped.contains("\\u2029"))

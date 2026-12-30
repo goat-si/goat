@@ -80,13 +80,13 @@ final class Build26ArtifactHtmlTests: XCTestCase {
 
     /// The core refuses a text: the page is not built here instead, and the notice stands in its place.
     func testARefusalOfTheCoreIsNotWorkedAround() async throws {
-        func load(_ answer: String?) async -> (refusal: RichRustSizeRefusal?, loaded: Bool) {
+        func load(_ answer: LiveHtmlCoreAnswer) async -> (refusal: RichRustSizeRefusal?, loaded: Bool) {
             var refusal: RichRustSizeRefusal?
             let coordinator = LiveHtmlWebViewCoordinator(
-                mode: .liveHtml, sourceURL: nil, bridgeSecret: "s3cret", allowedFrameDomains: [], mcpChannel: nil, onHeightChange: { _ in },
+                mode: .liveHtml, sourceURL: nil, bridgeSecret: "s3cret", allowedFrameDomains: [], onHeightChange: { _ in },
                 onReady: {}, onOpenExternalURL: nil, onMcpAppMessage: nil, onProcessTerminated: {})
             coordinator.onSizeRefused = { refusal = $0 }
-            coordinator.artifactEnvelope = { _, _, _ in answer }
+            coordinator.artifactDocument = { _, _, _ in answer }
             coordinator.markContentRulesReadyWithoutNetworkBlock()
             let web = WKWebView(frame: .zero)
             coordinator.sync(webView: web, fragment: "<!doctype html><p>x</p>", sourceURL: nil, palette: .light, colorScheme: .light,
@@ -96,13 +96,11 @@ final class Build26ArtifactHtmlTests: XCTestCase {
             for _ in 0..<5 { await Task.yield() }
             return (refusal, loaded)
         }
-        let refused = await load(#"{"schemaVersion":1,"ok":false,"error":{"code":"too_large","message":"m","actualBytes":1300000,"maxBytes":1048576}}"#)
-        XCTAssertEqual(refused.refusal, RichRustSizeRefusal(actualBytes: 1_300_000, maxBytes: 1_048_576))
-        XCTAssertFalse(refused.loaded, "no page of our own instead")
-        for answer in [nil, #"{"schemaVersion":1,"ok":true,"data":{"html":"<p>x</p>","csp":""}}"#, #"{"schemaVersion":1,"ok":false,"error":{"code":"invalid_json","message":"m"}}"#] {
-            let taken = await load(answer)
-            XCTAssertNil(taken.refusal)
-            XCTAssertTrue(taken.loaded)
+        let sizes = RichRustSizeRefusal(actualBytes: 1_300_000, maxBytes: 1_048_576)
+        for (answer, refusal, loaded) in [(LiveHtmlCoreAnswer.tooLarge(sizes), sizes, false), (.unavailable, nil, false), (.ready("<p>x</p>"), nil, true)] {
+            let shown = await load(answer)
+            XCTAssertEqual(shown.refusal, refusal)
+            XCTAssertEqual(shown.loaded, loaded, "only a page of the core is loaded")
         }
     }
 
@@ -130,18 +128,6 @@ final class Build26ArtifactHtmlTests: XCTestCase {
 
     // MARK: - Rules
 
-    /// Without the surface the core would keep the limit of a visual in a chat.
-    func testTheCoreIsAskedForAnArtifact() throws {
-        func options(_ json: String?) throws -> [String: Any] {
-            try XCTUnwrap(JSONSerialization.jsonObject(with: Data(XCTUnwrap(json).utf8)) as? [String: Any])
-        }
-        XCTAssertEqual(try options(RustRichContentBridge.artifactOptions(palette: .light, colorScheme: .light))["surface"] as? String, "artifact-document")
-        let inline = RustRichContentBridge.encodeLiveHtmlOptions(
-            mode: .liveHtml, palette: .light, colorScheme: .light, bridgeSecret: "", fontScale: 1, fullscreen: false, compact: false,
-            isFinal: true, includeIsolatedBridgeScript: true)
-        XCTAssertNil(try options(inline)["surface"])
-    }
-
     func testARefusalIsReadWithItsSizesInEitherPlace() {
         let sizes = RichRustSizeRefusal(actualBytes: 9, maxBytes: 5)
         for json in [#"{"schemaVersion":1,"ok":false,"error":{"code":"too_large","message":"m","exceededLimit":true,"actualBytes":9,"maxBytes":5}}"#,
@@ -154,41 +140,17 @@ final class Build26ArtifactHtmlTests: XCTestCase {
         XCTAssertNil(RustRichContentBridge.decodeSizeRefusal("not json"))
     }
 
-    func testNothingShortensAPage() {
-        let html = Self.longText + "<script>tail()</script>"
-        XCTAssertTrue(LiveHtmlSecurityPolicy.sanitizeFragment(html, mode: .liveHtml).hasSuffix("<script>tail()</script>"))
-        // "Save as artifact" writes the whole visual too.
-        XCTAssertTrue(LiveHtmlDocumentBuilder.buildDocument(
-            fragment: html, mode: .liveHtml, palette: .light, colorScheme: .light, bridgeSecret: "").contains("<script>tail()</script>"))
+    /// The core gets the limit of an artifact for an artifact, and "Save as artifact" writes the whole visual.
+    func testNothingShortensAPage() throws {
+        let tail = "<script>tail()</script>"
+        let page = try XCTUnwrap(RustRichContentBridge.artifactDocument(html: "<body><p>" + Self.longText + "</p>" + tail, palette: .light, colorScheme: .light).text)
+        XCTAssertTrue(page.hasSuffix(Self.longText + "</p>" + tail))
+        let saved = ArtifactSaveable.content(.liveHtml, source: "<p>x</p>" + tail, title: "A & B", palette: .light, colorScheme: .light).text
+        XCTAssertTrue(try XCTUnwrap(saved).contains("<p>x</p>" + tail))
+        XCTAssertTrue(try XCTUnwrap(saved).contains("<title>A &amp; B</title>"))
     }
 
-    func testTheCoresPageIsLoadedAsItIsUnlessItIsOldOrUnsafe() throws {
-        func answer(_ page: String) throws -> String {
-            let data = try JSONSerialization.data(withJSONObject: ["schemaVersion": 1, "ok": true, "data": ["html": page, "csp": "x"]] as [String: Any])
-            return try XCTUnwrap(String(data: data, encoding: .utf8))
-        }
-        let html = "<!doctype html><body class=\"night\">x</body>"
-        let policy = "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'\">"
-        let viewport = "<meta name=\"viewport\" content=\"width=device-width\">", lock = "<script>__goatSandboxEgressLocked</script>"
-        func core(_ head: String) -> String { "<!doctype html><html><head>" + head + "</head><body class=\"night\">x</body></html>" }
-        let page = core(viewport + policy + lock)
-        XCTAssertEqual(LiveHtmlDocumentBuilder.corePage(try answer(page), for: html), page)
-        // A core without the surface puts a themed shell around a cut text.
-        let old = viewport + policy + "<style id=\"goat-theme\"></style>" + lock
-        let weak = policy.replacingOccurrences(of: "default-src 'none'", with: "default-src *")
-        for head in [old, viewport + "<script>early()</script>" + policy + lock, viewport + policy + "<script>early()</script>" + lock,
-                     viewport + weak + lock, viewport + policy, viewport + lock, policy + lock, ""] {
-            XCTAssertNil(LiveHtmlDocumentBuilder.corePage(try answer(core(head)), for: html), head)
-        }
-        XCTAssertNotNil(LiveHtmlDocumentBuilder.corePage(try answer(page), for: "<body>trygoat.ai</body>"))
-        for needsApp in ["<body><script>new Chart(c,{})</script>", "<body><script>window.goat.openLink('https://a.b')</script>",
-                         "<body><button onclick=\"goat.openLink('https://a.b')\">x</button>"] {
-            XCTAssertNil(LiveHtmlDocumentBuilder.corePage(try answer(page), for: needsApp))
-        }
-        XCTAssertNil(LiveHtmlDocumentBuilder.corePage(#"{"schemaVersion":1,"ok":false,"error":{"code":"too_large"}}"#, for: html))
-    }
-
-    private static let longText = "<!--" + String(repeating: "a", count: 300 * 1024) + "-->"
+    private static let longText = String(repeating: "a", count: 300 * 1024)
 }
 
 #if canImport(AppKit)

@@ -24,8 +24,8 @@ final class LiveHtmlParityTests: XCTestCase {
         XCTAssertEqual(LiveHtmlErrorBanner.actionLabels(canFix: false), ["Dismiss"])
     }
 
-    func testTheIsolatedBridgeReportsScriptErrorsToTheErrorHandler() {
-        let script = LiveHtmlDocumentBuilder.buildIsolatedBridgeScript(bridgeSecret: "s")
+    func testTheIsolatedBridgeReportsScriptErrorsToTheErrorHandler() throws {
+        let script = try XCTUnwrap(RustRichContentBridge.liveHtmlScript(.isolatedBridge(secret: "s", relayAppMessages: false)))
         XCTAssertTrue(script.contains("handlers.\(LiveHtmlSecurityPolicy.runtimeErrorHandlerName)"))
         XCTAssertTrue(script.contains("addEventListener(\"error\""))
         XCTAssertTrue(script.contains("addEventListener(\"unhandledrejection\""))
