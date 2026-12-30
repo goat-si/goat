@@ -2,6 +2,7 @@ use super::*;
 use goat2_contracts::{MemoryFileKind, MemoryMatchKind};
 use goat2_memory::paths::sanitize_slug;
 use serde_json::json;
+use std::fs;
 
 fn sample_hit(path: &str, excerpt: &str, revision: &str) -> MemorySearchHit {
     MemorySearchHit {
@@ -192,41 +193,49 @@ fn enforces_entry_cap_and_utf8_cjk_excerpt_truncation() {
     );
 }
 
+#[tokio::test]
+async fn purge_reports_a_receipt_that_cannot_be_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let svc =
+        crate::memory::MemoryService::open(dir.path().to_owned(), "test", true, false).unwrap();
+    fs::create_dir_all(svc.memory_root().join(".receipts/blocked.json")).unwrap();
+    let since = [("blocked".into(), "2026-01-01".into())].into();
+    assert!(svc.purge_threads(since).await.is_err());
+}
+
+#[test]
+fn missing_and_cleared_receipts_stay_bounded_without_displacing_active_turns() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = TurnMemoryReceiptStore::with_memory_root(dir.path().to_owned());
+    let active = ThreadId::new("active");
+    store.begin_turn(&active, "turn");
+    for i in 0..=MAX_RECEIPT_THREADS {
+        let missing = ThreadId::new(format!("missing-{i}"));
+        assert!(store.latest_receipt(&missing).is_none());
+        let cleared = ThreadId::new(format!("cleared-{i}"));
+        store.clear_thread(&cleared).unwrap();
+    }
+    assert_eq!(store.active_turn(&active).as_deref(), Some("turn"));
+    assert!(store.lock_state().missing_threads.len() <= MAX_RECEIPT_THREADS);
+}
+
 #[test]
 fn enforces_strict_per_thread_isolation() {
     let store = TurnMemoryReceiptStore::new();
     let (a, b) = (ThreadId::new("thread-a"), ThreadId::new("thread-b"));
-    store.record_write(
-        &a,
-        Some("turn-shared-id"),
-        Some("secret_a"),
-        "threads/a.md",
-        Some("thread"),
-        "rev-a",
-        Some("Only A"),
-    );
-    store.record_write(
-        &b,
-        Some("turn-shared-id"),
-        Some("secret_b"),
-        "threads/b.md",
-        Some("thread"),
-        "rev-b",
-        Some("Only B"),
-    );
+    let turn = "turn-shared-id";
+    let threads = [(&a, "secret_a"), (&b, "secret_b")];
+    for (tid, id) in threads {
+        let path = format!("threads/{}.md", tid.as_str());
+        store.record_write(tid, Some(turn), Some(id), &path, None, "rev", None);
+    }
+    for (tid, id) in threads {
+        let receipt = store.receipt_for_turn(tid, turn).unwrap();
+        assert_eq!(receipt.thread_id, tid.as_str());
+        assert_eq!(receipt.written_ids, [id]);
+    }
 
-    let ra = store.receipt_for_turn(&a, "turn-shared-id").unwrap();
-    let rb = store.receipt_for_turn(&b, "turn-shared-id").unwrap();
-    assert_eq!(
-        (ra.thread_id.as_str(), ra.written_ids.as_slice()),
-        ("thread-a", &["secret_a".to_owned()][..])
-    );
-    assert_eq!(
-        (rb.thread_id.as_str(), rb.written_ids.as_slice()),
-        ("thread-b", &["secret_b".to_owned()][..])
-    );
-
-    store.clear_thread(&a);
+    store.clear_thread(&a).unwrap();
     assert!(store.receipts_for_thread(&a).is_empty() && store.receipts_for_thread(&b).len() == 1);
 }
 
@@ -341,23 +350,14 @@ fn persists_and_reloads_thread_receipts_atomically() {
 
     let fresh = TurnMemoryReceiptStore::new();
     let loaded = fresh.load_thread_receipts(dir.path(), &tid).unwrap();
-    assert_eq!(
-        (
-            loaded.len(),
-            loaded[0].turn_id.as_str(),
-            loaded[1].turn_id.as_str()
-        ),
-        (2, "turn-1", "turn-2")
-    );
-    assert_eq!(
-        fresh
-            .receipt_for_turn(&tid, "turn-2")
-            .map(|r| r.written_ids),
-        Some(vec!["mem_persist".to_owned()])
-    );
+    let ids: Vec<_> = loaded.iter().map(|r| r.turn_id.as_str()).collect();
+    assert_eq!(ids, ["turn-1", "turn-2"]);
+    let second = fresh.receipt_for_turn(&tid, "turn-2").unwrap();
+    assert_eq!(second.written_ids, ["mem_persist"]);
+    let missing = ThreadId::new("thread-never-saved");
     assert!(
         fresh
-            .load_thread_receipts(dir.path(), &ThreadId::new("thread-never-saved"))
+            .load_thread_receipts(dir.path(), &missing)
             .unwrap()
             .is_empty()
     );
@@ -447,7 +447,7 @@ fn lazy_loads_persisted_receipts_preserves_history_across_restarts_and_exposes_e
             .iter()
             .all(|e| e.excerpt.is_none())
     );
-    fourth.clear_thread(&tid);
+    fourth.clear_thread(&tid).unwrap();
     assert!(open().receipts_for_thread(&tid).is_empty());
 }
 
@@ -462,28 +462,12 @@ fn repeated_searches_and_recall_collapse_to_unique_memories() {
         &["MEMORY.md".to_owned(), "USER.md".to_owned()],
         Some("Injected baseline memory"),
     );
-    store.record_recalled_items(
-        &tid,
-        None,
-        "deploy",
-        &[
-            recalled_item(
-                "projects/p0.md:aaaa",
-                "projects/p0.md#L3",
-                "shared",
-                "p0 chunk",
-                None,
-            ),
-            recalled_item(
-                "MEMORY.md:bbbb",
-                "MEMORY.md#L5",
-                "shared",
-                "memory chunk",
-                None,
-            ),
-        ],
-        false,
-    );
+    let chunk = |id, path, text| recalled_item(id, path, "shared", text, None);
+    let chunks = [
+        chunk("projects/p0.md:aaaa", "projects/p0.md#L3", "p0 chunk"),
+        chunk("MEMORY.md:bbbb", "MEMORY.md#L5", "memory chunk"),
+    ];
+    store.record_recalled_items(&tid, None, "deploy", &chunks, false);
     for search in 0..5 {
         let mut hits: Vec<MemorySearchHit> = (0..9)
             .map(|j| {
@@ -526,6 +510,14 @@ fn repeated_searches_and_recall_collapse_to_unique_memories() {
         .filter(|e| e.kind == TurnMemoryEntryKind::Read)
         .count();
     assert_eq!(reads, 2);
+
+    for i in 0..=MAX_RECEIPT_ENTRIES_PER_TURN {
+        let hit = recalled_item(&format!("m{i}"), "MEMORY.md", "shared", "fact", None);
+        store.record_recalled_items(&tid, None, "q", &[hit], false);
+    }
+    let receipt = store.latest_receipt(&tid).unwrap();
+    assert!(receipt.truncated);
+    assert_eq!(receipt.recalled_ids.len(), MAX_RECEIPT_ENTRIES_PER_TURN);
 }
 
 #[test]
@@ -547,8 +539,8 @@ fn reload_collapses_inflated_persisted_receipts() {
                 )
             })
             .collect(),
-        recalled_ids: Vec::new(),
-        written_ids: Vec::new(),
+        recalled_ids: (0..100).map(|i| format!("legacy{i}")).collect(),
+        written_ids: (0..100).map(|i| format!("written{i}")).collect(),
         truncated: false,
         incomplete: false,
         updated_at: "2026-12-01T00:00:00.000Z".to_owned(),
@@ -559,14 +551,11 @@ fn reload_collapses_inflated_persisted_receipts() {
 
     let store = TurnMemoryReceiptStore::with_memory_root(dir.path().to_path_buf());
     let receipt = store.receipt_for_turn(&tid, "turn-legacy").unwrap();
-    assert_eq!(
-        (
-            receipt.entries.len(),
-            receipt.entries[0].id.as_str(),
-            receipt.recalled_ids.len()
-        ),
-        (8, "tmr_0", 8)
-    );
+    assert_eq!(receipt.entries.len(), 8);
+    assert_eq!(receipt.entries[0].id, "tmr_0");
+    assert!(receipt.truncated);
+    assert_eq!(receipt.recalled_ids.len(), MAX_RECEIPT_ENTRIES_PER_TURN);
+    assert_eq!(receipt.written_ids.len(), MAX_RECEIPT_ENTRIES_PER_TURN);
 }
 
 #[test]
