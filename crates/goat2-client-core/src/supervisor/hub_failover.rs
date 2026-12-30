@@ -1,5 +1,3 @@
-//! - Single-slot failback probing (`60 s ..= 600 s`) yields whenever Socket #2 is serving a
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
@@ -9,9 +7,7 @@ use super::types::{
     MAX_CATALOG_HOSTS, MAX_HOST_IDENT_BYTES, SupervisorError, normalize_optional_host_id,
 };
 
-/// The active hub must stay unreachable this long before the next standby is tried (10 s).
 pub const HUB_FAILOVER_GRACE_MS: u64 = 10_000;
-/// The preferred hub must stay healthy this long before the phone moves back to it (15 s).
 pub const HUB_FAILBACK_STABLE_MS: u64 = 15_000;
 pub const HUB_FAILOVER_RETRY_BASE_MS: u64 = 10_000;
 pub const HUB_FAILOVER_RETRY_MAX_MS: u64 = 300_000;

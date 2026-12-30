@@ -36,8 +36,6 @@ pub struct RowProjector {
     group: u64,
     dirty: BTreeSet<String>,
     structure: bool,
-    /// The core revision the next change batch must start from: 0 until seeded (a projector opened after the core
-    /// delivered changes must seed first).
     change_revision: Option<u64>,
     inert: bool,
     markdown: HashMap<String, MarkdownStream>,
@@ -80,7 +78,6 @@ impl RowProjector {
         }
     }
 
-    /// facade): it starts with an empty `resetWindow` from `native_revision` (the revision the view holds) and never
     pub fn for_view(
         scope: StreamScope,
         options: ProjectorOptions,
@@ -152,7 +149,6 @@ impl RowProjector {
         self.queue.drain(byte_budget)
     }
 
-    /// Bounded, lossless drain: validates `byte_budget` and the planned batch against `limits`
     pub fn try_drain_bounded(
         &mut self,
         byte_budget: u64,

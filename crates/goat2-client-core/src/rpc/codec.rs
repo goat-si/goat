@@ -1,6 +1,3 @@
-//! Strict bounded wire codec facade dispatching between GOAT 2 `HostWs` and explicit `JsonRpc2` (`M1-B`).
-//! All parsing enforces byte caps BEFORE deserializing JSON and never echoes untrusted payload
-
 use crate::contracts::RpcResponseEnvelope;
 use crate::rpc::types::{
     MAX_RPC_CURSOR_BYTES, MAX_RPC_IDENTIFIER_BYTES, RpcError, RpcWireProtocol,
@@ -9,17 +6,14 @@ use crate::rpc::{host_ws, jsonrpc2};
 use serde_json::Value;
 use std::fmt;
 
-/// Wire frame type emitted on GOAT 2 host WS when unsubscribing a stream.
 pub const HOST_WS_UNSUBSCRIBE_TYPE: &str = "unsubscribe";
 
 pub const HOST_WS_GIT_ACTION_PROGRESS_TYPE: &str = "git_action_progress";
 
-/// JSON-RPC 2.0 wire methods used only when [`RpcWireProtocol::JsonRpc2`] is explicitly enabled.
 pub const STREAM_SUBSCRIBE_METHOD: &str = "stream.subscribe";
 pub const STREAM_UNSUBSCRIBE_METHOD: &str = "stream.unsubscribe";
 pub const STREAM_EVENT_METHOD: &str = "stream.event";
 
-/// `Debug` redacts payload/result/error bodies so application payloads never leak into logs.
 #[derive(Clone, PartialEq, Eq)]
 pub enum DecodedIngressFrame {
     Response {
@@ -103,7 +97,6 @@ pub fn expected_host_ws_reply_type(method: &str) -> Option<&'static str> {
     }
 }
 
-/// Validate a non-empty bounded identifier with no ASCII/Unicode control characters or surrounding whitespace.
 pub fn validate_identifier(field: &str, value: &str) -> Result<(), RpcError> {
     if value.is_empty() {
         return Err(RpcError::InvalidRequest {
@@ -193,7 +186,6 @@ fn encode_frame(
     Ok(encoded)
 }
 
-/// Encode an outbound request frame in either GOAT 2 `HostWs` or explicit `JsonRpc2` wire format.
 pub fn encode_request_frame(
     protocol: RpcWireProtocol,
     request_id: &str,
@@ -225,7 +217,6 @@ pub fn encode_request_frame(
     encode_frame(frame, max_bytes, "failed to serialize RPC request frame")
 }
 
-/// Encode an outbound subscription frame in either GOAT 2 `HostWs` or explicit `JsonRpc2` wire format.
 pub fn encode_subscribe_frame(
     protocol: RpcWireProtocol,
     subscription_id: &str,

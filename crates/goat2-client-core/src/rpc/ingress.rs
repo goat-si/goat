@@ -178,7 +178,6 @@ impl RpcMultiplexer {
         )
     }
 
-    /// updates, so the next socket must still attach (Pen `session.go` `RefusedUnregistered`).
     pub fn on_socket_closed_with_refusal(
         &mut self,
         environment_id: &str,

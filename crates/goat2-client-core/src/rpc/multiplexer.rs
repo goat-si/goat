@@ -1,5 +1,3 @@
-//! - Native GOAT 2 `ClientFrame`/`HostFrame` wire compatibility (and explicit `JsonRpc2` mode).
-
 use crate::contracts::{CoreContractError, RpcRequestSpec};
 use crate::rpc::codec::{
     encode_request_frame, encode_subscribe_frame, encode_unsubscribe_frame, validate_identifier,
@@ -82,7 +80,6 @@ impl RpcMultiplexer {
         })
     }
 
-    /// Construct a multiplexer using [`RpcSessionConfig::default`] (`HostWs` wire protocol).
     pub fn with_defaults() -> Self {
         Self {
             config: RpcSessionConfig::default(),

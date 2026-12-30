@@ -1,8 +1,5 @@
-//! The row model of the native thread feed contract (`apps/mobile/modules/goat-thread-feed/src/contract.ts`): 15 row
-
 use std::fmt;
 
-/// The 15 row kinds (`FEED_ROW_KINDS`), in contract order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum FeedRowKind {
     User,
@@ -23,7 +20,6 @@ pub enum FeedRowKind {
 }
 
 impl FeedRowKind {
-    /// Every kind, in contract order.
     pub const ALL: [FeedRowKind; 15] = [
         Self::User,
         Self::Assistant,
@@ -42,7 +38,6 @@ impl FeedRowKind {
         Self::McpApp,
     ];
 
-    /// The wire name.
     pub fn as_wire(self) -> &'static str {
         match self {
             Self::User => "user",
@@ -219,7 +214,6 @@ pub struct MediaItem {
     pub label: String,
 }
 
-/// A row's kind and fields (every field of the contract's row interface except `id` and the lanes).
 #[derive(Clone, Debug, PartialEq)]
 pub enum RowBody {
     User {
@@ -298,7 +292,6 @@ pub enum RowBody {
     HtmlRender {
         uri: String,
         title: String,
-        /// Points; the contract needs a positive finite number.
         height: f64,
         preload_script: Option<String>,
         theme_script: Option<String>,
@@ -309,7 +302,6 @@ pub enum RowBody {
         app_uri: String,
         document: String,
         frame_domains: Vec<String>,
-        /// Points; the contract needs a positive finite number.
         height: f64,
         restore_label: Option<String>,
     },
@@ -406,7 +398,6 @@ impl FeedRow {
         }
     }
 
-    /// [MAX_SAFE_INTEGER], so a subsequent `appendText` offset can never overflow safe JS integers.
     pub fn validate(&self) -> Result<(), InvalidRow> {
         self.validate_with(true)
     }
@@ -530,8 +521,6 @@ pub enum RowOp {
         base: u64,
         text: String,
     },
-    /// The row's fields; lanes absent from `row` keep their held text, and the kind never changes. The projector
-    /// never sends lanes here: every lane change is an `AppendText` or `ReplaceText`.
     UpdateItem {
         row: FeedRow,
     },
@@ -544,7 +533,6 @@ pub enum RowOp {
 }
 
 impl RowOp {
-    /// The wire name.
     pub fn name(&self) -> &'static str {
         match self {
             Self::Insert { .. } => "insert",
@@ -561,7 +549,6 @@ impl RowOp {
     }
 }
 
-/// Ops drained at once. `from_revision`: the revision the native feed must hold (0 before the first batch);
 #[derive(Clone, Debug, PartialEq)]
 pub struct RowBatch {
     pub from_revision: u64,
@@ -570,8 +557,6 @@ pub struct RowBatch {
     pub has_more: bool,
 }
 
-/// One operation in a structured ingress batch, preserving wire-malformed ops at their exact index so Rust
-/// evaluates every preceding op first (exact first-error ordering parity with `reducer.ts`).
 #[derive(Clone, Debug, PartialEq)]
 #[allow(clippy::large_enum_variant)] // discipline-allow: suppression-reason ingress batches are processed immediately in O(N) without boxing
 pub enum RowOpInput {
@@ -671,7 +656,6 @@ pub struct FeedViewCommands {
     pub reset_kept_same_kind_count: u32,
     pub reset_removed_positions_desc: Vec<u32>,
     pub reset_inserted_positions_asc: Vec<RowPosition>,
-    /// On overlapping reset: new positions of surviving LIS rows that must rebind, strictly ascending.
     pub reset_rebound_positions_asc: Vec<u32>,
     pub removed_positions_desc: Vec<u32>,
     pub inserted_positions_asc: Vec<RowPosition>,
@@ -706,7 +690,6 @@ pub enum FeedApplyOutcome {
     },
 }
 
-/// Hard payload limits checked non-destructively before draining from `RowProjector`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DrainLimits {
     pub max_ops: usize,
@@ -716,7 +699,6 @@ pub struct DrainLimits {
     pub max_nested_items_per_row: usize,
 }
 
-/// Why a bounded drain preflight refused a queued batch without mutating the queue.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DrainBoundsError {
     pub reason: String,

@@ -200,7 +200,6 @@ impl ConnectionSupervisor {
             .collect()
     }
 
-    /// act on it is left out until something changes, so a timer on this value never spins. Read it again after every
     pub fn next_deadline_ms(&self, now_ms: u64) -> Option<u64> {
         let mut due = self.host_deadlines();
         due.extend(self.governor.slots.direct_timer.map(|t| t.deadline_ms));

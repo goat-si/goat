@@ -28,7 +28,6 @@ pub const MAX_ACTIVE_MOBILE_SOCKETS: u32 = 2;
 pub const MAX_RACING_MOBILE_SOCKETS: u32 = 1;
 pub const MAX_CATALOG_HOSTS: usize = 256;
 pub const MAX_DIRECT_ADDRESSES_PER_HOST: usize = 16;
-/// Default bounded capacity of the pull-drain supervisor event ring buffer.
 pub const MAX_QUEUED_SUPERVISOR_EVENTS: usize = 1024;
 pub const SUPERVISOR_EVENT_OVERHEAD_BYTES: u64 = 64;
 
@@ -46,7 +45,6 @@ pub const MOBILE_RESUME_SETTLE_MS: u64 = 3_000;
 pub const QUIET_RESUME_MS: u64 = 5_000;
 
 pub const KEEPALIVE_ACTIVE_INTERVAL_MS: u64 = 5_000;
-/// OPT-4 mobile quiet keepalive silence interval (45 s, skipped whenever traffic arrived).
 pub const KEEPALIVE_MOBILE_QUIET_INTERVAL_MS: u64 = 45_000;
 pub const KEEPALIVE_PONG_TIMEOUT_MS: u64 = 10_000;
 

@@ -1,6 +1,3 @@
-//!   escaped, so distinct keys never share an id.
-//!   kind are removed, then inserted with their lanes; `updateItem` carries fields only, never a lane; lanes change only
-
 pub mod board;
 mod ids;
 mod json;

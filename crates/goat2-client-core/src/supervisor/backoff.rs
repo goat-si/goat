@@ -1,5 +1,4 @@
 // Parity-Pair: packages/goat2-client/src/backoff.ts
-//! Deterministic splitmix64 PRNG and AWS Full Jitter reconnect backoff controller (`backoff.ts` parity).
 
 use super::types::{
     PEN_OVER_CAP_BACKOFF_MS, RECONNECT_BASE_DELAY_MS, RECONNECT_HEALTHY_RESET_MS,
@@ -32,7 +31,6 @@ impl DeterministicRng {
     }
 }
 
-/// Per-host AWS Full Jitter reconnect backoff controller (`backoff.ts` parity).
 #[derive(Debug, Clone)]
 pub struct BackoffController {
     base_ms: u64,

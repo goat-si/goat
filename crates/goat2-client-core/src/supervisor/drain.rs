@@ -1,5 +1,3 @@
-//! Bounded wake-signal pull-drain event queue (`64 KiB` batching + overflow resync).
-
 use std::collections::VecDeque;
 
 use crate::contracts::DEFAULT_DRAIN_BATCH_BYTES;
@@ -18,8 +16,6 @@ struct QueuedEvent {
     event: SupervisorEvent,
 }
 
-/// Bounded FIFO event ring buffer supporting `64 KiB` pull-drain batching.
-/// marker so consumers never apply a gapped delta stream.
 #[derive(Debug)]
 pub struct EventDrainQueue {
     max_events: usize,
@@ -67,7 +63,6 @@ impl EventDrainQueue {
         self.overflow_resyncs
     }
 
-    /// [`SupervisorEvent::FullResyncRequired`] signal so memory stays strictly bounded.
     pub fn push(&mut self, event: SupervisorEvent) -> u64 {
         self.revision = self.revision.saturating_add(1);
         let rev = self.revision;

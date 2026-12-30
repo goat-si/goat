@@ -1,11 +1,8 @@
-//! Shared data types, wire protocol mode, limits, and error taxonomy for Host WS RPC (`M1-B`).
-
 use crate::contracts::{CoreContractError, RpcErrorPayload, RpcResponseEnvelope};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use thiserror::Error;
 
-/// JSON-RPC protocol version emitted and validated when `RpcWireProtocol::JsonRpc2` is selected.
 pub const JSONRPC_VERSION: &str = "2.0";
 
 pub const DEFAULT_RPC_TIMEOUT_MS: u64 = 30_000;
@@ -14,7 +11,6 @@ pub const MAX_RPC_TIMEOUT_MS: u64 = 300_000;
 
 pub const WS_CLOSE_REVOKED: u16 = 4401;
 
-/// Default maximum inbound/outbound frame size in bytes (8 MiB, matching host wire cap).
 pub const MAX_RPC_FRAME_BYTES: usize = 8 * 1024 * 1024;
 
 pub const DEFAULT_MAX_PENDING_REQUESTS: usize = 1024;
@@ -31,7 +27,6 @@ pub const MAX_RPC_IDENTIFIER_BYTES: usize = 256;
 
 pub const MAX_RPC_CURSOR_BYTES: usize = 64 * 1024;
 
-/// Wire protocol spoken by a multiplexer instance.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RpcWireProtocol {
@@ -48,8 +43,6 @@ pub struct StreamTopic {
     pub cursor: Option<String>,
 }
 
-/// Both `Display` and `Debug` redact untrusted host error messages and `data_json` so sensitive
-/// payloads never leak into diagnostic logs.
 #[derive(Clone, PartialEq, Eq, Error)]
 pub enum RpcError {
     #[error("invalid RPC request `{field}`: {reason}")]
@@ -124,7 +117,6 @@ impl fmt::Debug for RpcError {
     }
 }
 
-/// Bounded configuration for [`crate::rpc::RpcMultiplexer`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RpcSessionConfig {
@@ -153,7 +145,6 @@ impl Default for RpcSessionConfig {
 }
 
 impl RpcSessionConfig {
-    /// Validate configuration invariants, failing closed on zero or out-of-range caps.
     pub fn validate(&self) -> Result<(), RpcError> {
         if self.max_frame_bytes == 0 || self.max_frame_bytes > MAX_RPC_FRAME_BYTES {
             return Err(RpcError::InvalidRequest {
@@ -195,8 +186,6 @@ impl RpcSessionConfig {
     }
 }
 
-/// Serialized wire frame produced by the multiplexer for transmission over a fenced socket.
-/// `Debug` redacts `payload_json` so application payloads never leak into logs.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RpcOutboundFrame {
@@ -223,7 +212,6 @@ impl fmt::Debug for RpcOutboundFrame {
     }
 }
 
-/// `Debug` redacts payload/result/error bodies so application payloads never leak into logs.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum RpcInboundEvent {

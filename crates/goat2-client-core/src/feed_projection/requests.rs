@@ -1,12 +1,9 @@
 // Parity-Pair: packages/goat2-client/src/decisionProjection.ts
-//!   `decision`, `secret`, `handoff`, `usage_limit`).
-//! - Reads canonical `allowCustomAnswer` (never typo `allowsCustomAnswer`), `acceptAlways`,
 
 use super::{FeedProjectionError, parse_json_object};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// All 8 wire `RequestKind` variants (`crates/goat2-contracts/src/card.rs`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProjectedRequestKind {
@@ -51,7 +48,6 @@ impl ProjectedRequestKind {
     }
 }
 
-/// All 6 kebab-case `ProviderRequestKind` variants (`crates/goat2-contracts/src/turn_item/types.rs`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ProjectedProviderRequestKind {
@@ -102,7 +98,6 @@ pub struct ProjectedQuestionOption {
     pub value: Option<String>,
 }
 
-/// Canonical question projected from `UserInputQuestion` (`allowCustomAnswer`, NEVER `allowsCustomAnswer`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectedQuestion {
@@ -147,7 +142,6 @@ pub struct ProjectedRequestHandoff {
     pub target: ProjectedHandoffTarget,
 }
 
-/// Canonical secret request metadata (value-free: never holds secret bytes).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectedRequestSecret {
@@ -172,7 +166,6 @@ pub enum ProjectedRequestInteraction {
     ReadOnlyNotice,
 }
 
-/// Projected `request.opened` event (`crates/goat2-contracts/src/log/run_events.rs`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectedRequestOpened {
@@ -223,7 +216,6 @@ pub struct ProjectedRequestResolved {
     pub request_id: String,
     pub raw_outcome: String,
     pub state: ProjectedRequestResolutionState,
-    /// `true` whenever this resolution closes any pending card (including `withdrawn`, `dropped`, `expired`).
     pub closes_pending: bool,
     pub accept_always: bool,
     pub option_id: Option<String>,
@@ -585,15 +577,11 @@ pub fn project_request_resolved(
     })
 }
 
-/// Project one Inbox `DecisionItem` JSON (`crates/goat2-contracts/src/decision.rs`, `P1-11`).
-///   `status == "open"`, and `truncated == true` (must open thread instead of answering).
-///   are NEVER live-answerable via a synthetic `item.id` and instruct the UI to open the thread.
 pub fn project_inbox_item(item_json: &str) -> Result<ProjectedInboxItem, FeedProjectionError> {
     let obj = parse_json_object(item_json)?;
     Ok(project_inbox_object(&obj))
 }
 
-/// `pending.item` and `dock.item` are authoritative `TurnItem` payloads whose wire contract omits
 pub(crate) fn resolve_inbox_approval_exact(
     approval: Option<&serde_json::Map<String, Value>>,
     pending_item: Option<&serde_json::Map<String, Value>>,

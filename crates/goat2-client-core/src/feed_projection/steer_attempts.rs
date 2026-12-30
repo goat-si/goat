@@ -148,7 +148,6 @@ fn shows_message(item: &Line) -> bool {
                 && matches!(path, Some("message.show" | "goat_message_show"))))
 }
 
-/// Items the row never hides: what a person wrote, cards that are still useful or answerable, and
 fn stays_visible(item: &Line) -> bool {
     match text(item, "type").unwrap_or_default() {
         "user_message" | "handoff" | "thread_created" | "system_notice" => true,

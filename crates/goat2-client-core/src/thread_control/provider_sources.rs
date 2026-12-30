@@ -23,7 +23,6 @@ pub struct ProviderSourceSelection {
     pub visible_model_ids: Vec<String>,
 }
 
-/// Normalize and bound a wire `providerSources` list, dropping empty ids/labels and deduplicating
 pub fn normalize_provider_sources(
     sources: &[ProviderModelSourceRecord],
 ) -> Vec<ProviderModelSourceRecord> {

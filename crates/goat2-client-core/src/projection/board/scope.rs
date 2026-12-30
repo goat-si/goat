@@ -1,5 +1,3 @@
-//! One board scope: what it holds and the rules that change it (see [super] for the contract).
-
 use super::{
     BOARD_MAX_HELD_EVENTS, BOARD_MAX_OUTCOMES, BOARD_MAX_REMOVAL_LOG, BOARD_MAX_SETTLED_MARKERS,
     BoardApplyOutcome, BoardAttentionKind, BoardAuthor, BoardChannelRecord, BoardDeliveryState,
@@ -103,7 +101,6 @@ fn check_epoch(key: &BoardScopeKey, epoch: &str) -> Result<(), BoardRejection> {
     }
 }
 
-/// Why an event needs the person, before resolution is considered. The person's own posts never ask
 pub(super) fn attention_kind(event: &BoardEventRecord) -> Option<BoardAttentionKind> {
     if event.author == BoardAuthor::Person {
         return None;

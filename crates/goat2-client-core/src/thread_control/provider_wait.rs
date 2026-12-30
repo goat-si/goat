@@ -40,7 +40,6 @@ pub struct ProviderWaitPresentation {
     pub detail_parts: Vec<ProviderWaitDetailPart>,
     pub run_id: String,
     pub offer_recovery: bool,
-    /// Host failure class such as usage_limit.
     pub cause: Option<String>,
     pub attempt: Option<u64>,
     pub max_attempts: Option<u64>,

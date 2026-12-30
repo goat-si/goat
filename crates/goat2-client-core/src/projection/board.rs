@@ -1,11 +1,3 @@
-//! [BoardPatch] stream out, so the phone shows a board from the Rust SSOT and never re-derives it in JavaScript.
-//! patches with [BoardProjector::drain]. The types here are plain owned data with no dependency on the wire crate:
-//! `goat2-client-ffi` decodes `goat2_contracts::board` JSON and maps it onto them.
-//! - **Events** are ordered by `seq` and deduplicated by `seq` and `eventId`. A new event must be the next sequence
-//!   membership never turns active again at the same generation. `system` events that record a join or a leave apply
-//!   `answer` replies to it; a `read` receipt never clears it. Unresolved attention events are never evicted.
-//! - **Reading**: [BoardProjector::mark_read_up_to] moves `last_read_seq` forward only, never past the high water.
-
 mod patch;
 mod scope;
 
@@ -13,7 +5,6 @@ use scope::ScopeState;
 use std::collections::BTreeMap;
 use std::fmt;
 
-/// Most outcomes a plan carries (the wire contract's `BOARD_PLAN_MAX_OUTCOMES`).
 pub const BOARD_MAX_OUTCOMES: usize = 64;
 pub const BOARD_MAX_HELD_EVENTS: usize = 2_048;
 pub const BOARD_MAX_REMOVAL_LOG: usize = 8_192;
@@ -139,7 +130,6 @@ pub struct BoardEventRecord {
     pub membership_generation: u64,
     pub urgent: bool,
     pub attachment_ids: Vec<String>,
-    /// Set when the text is untrusted data (its source); `None` for trusted text.
     pub untrusted_source: Option<String>,
     pub created_at: String,
     pub system: Option<BoardSystemNote>,
@@ -449,7 +439,6 @@ pub struct BoardScopeStats {
     pub removal_log: usize,
 }
 
-/// earlier attachment of the same key is never taken for a current one.
 #[derive(Debug, Default)]
 pub struct BoardProjector {
     scopes: BTreeMap<BoardScopeKey, ScopeState>,

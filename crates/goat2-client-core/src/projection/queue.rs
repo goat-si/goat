@@ -1,5 +1,3 @@
-//! fold never moves text across a structural op of its row. [OpQueue::drain] hands out ops within a byte budget,
-
 use super::row::{
     DrainBoundsError, DrainLimits, FeedRow, MAX_SAFE_INTEGER, RowBatch, RowBody, RowOp, TextLane,
     TextLaneName,
@@ -253,8 +251,6 @@ pub(crate) struct OpQueue {
     head: u64,
     open: HashMap<LaneKey, u64>,
     revision: u64,
-    /// The highest revision ever handed out: a batch never reuses one, so a stale batch still on its way after a
-    /// restart can only be refused as a gap, never applied to rows it was not made for.
     issued: u64,
 }
 
@@ -278,7 +274,6 @@ impl OpQueue {
         self.issued
     }
 
-    /// Never hand out a revision at or below `floor` (the revisions an earlier projector of the same view issued).
     pub(crate) fn raise_issued(&mut self, floor: u64) {
         self.issued = self.issued.max(floor);
     }
@@ -381,7 +376,6 @@ impl OpQueue {
         (count > 0).then_some(DrainPlan::WholeOps(count))
     }
 
-    /// Validates a planned drain selection against hard limits without mutating `self.ops` or revisions.
     pub(crate) fn check_drain_plan(
         &self,
         plan: DrainPlan,
@@ -563,14 +557,11 @@ impl OpQueue {
         }
     }
 
-    /// its pass goes with it, so a moved row is never missing between two batches. `None` when nothing is queued.
     pub(crate) fn drain(&mut self, byte_budget: u64) -> Option<RowBatch> {
         let plan = self.plan_drain(byte_budget)?;
         Some(self.commit_drain(plan))
     }
 
-    /// Bounded, lossless drain: validates `byte_budget <= limits.max_bytes` before planning, then
-    /// validates the exact planned selection against `limits` before mutating `self.ops` or revisions.
     pub(crate) fn try_drain_bounded(
         &mut self,
         byte_budget: u64,

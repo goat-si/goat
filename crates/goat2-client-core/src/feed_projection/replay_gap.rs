@@ -1,6 +1,4 @@
 // Parity-Pair: packages/goat2-client/src/hostStore.ts
-//! Stateful latest-first `replayGap` & bounded `history_backfill` coordinator (`#6886`).
-//! `HostFrame::ThreadCaughtUp`, issues bounded `ClientFrame::HistoryBackfill` requests without
 
 use std::collections::BTreeMap;
 
@@ -16,12 +14,9 @@ use super::pagination::{
     project_history_backfill, project_thread_caught_up,
 };
 
-/// Default line limit for one `history_backfill` slice when caller passes `0`.
 pub const DEFAULT_HISTORY_BACKFILL_LIMIT: u32 = 100;
 pub const MAX_TRACKED_BACKFILL_SESSIONS: usize = 128;
-/// Maximum `reqId` byte length matching `goat2_contracts::client_frame_id`.
 const MAX_REQ_ID_BYTES: usize = 256;
-/// Safe integer ceiling matching `goat2_contracts::serde_util::safe_u64`.
 const MAX_SAFE_U64: u64 = (1u64 << 53) - 1;
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -153,7 +148,6 @@ pub fn build_history_backfill_wire_json(
     })
 }
 
-/// Pure, bounded store coordinating per-thread latest-first `replayGap` and `history_backfill`.
 #[derive(Debug, Default)]
 pub struct ThreadReplayBackfillStore {
     sessions: BTreeMap<BackfillSessionKey, HeldBackfillSession>,
@@ -275,8 +269,6 @@ impl ThreadReplayBackfillStore {
         self.sessions.get(&key).map(|h| Self::snapshot_of(&key, h))
     }
 
-    /// Starts one bounded `history_backfill` request covering the active `replayGap`
-    /// `[from_seq, to_seq + 1)` and returns the wire-ready `ClientFrame::HistoryBackfill` JSON.
     pub fn begin_history_backfill(
         &mut self,
         environment_id: &str,

@@ -1,28 +1,21 @@
 // Parity-Pair: packages/goat2-client/src/usageLimitRecovery.ts
-//! Usage limit recovery card projection.
-//! Follows `packages/goat2-client/src/usageLimitRecovery.ts`, with the ChatGPT plan guidance of
-//! `apps/mobile/src/features/threads/UsageLimitRecoveryCard.tsx`.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::HashMap;
 
-/// The host's `context` on a usage limit request whose reset time the provider did not give.
 pub const USAGE_LIMIT_UNKNOWN_RESET_CONTEXT: &str =
     "The provider did not say when this limit resets; GOAT checks again at the time shown.";
-/// ChatGPT plan limit codes: `CHATGPT_USAGE_LIMIT_CODE` (`packages/shared/src/usageLimits.ts`) and the
 const CHATGPT_LIMIT_CODES: [&str; 2] = [
     "subscription_sharing_usage_limit_exceeded",
     "chatgpt_usage_limit",
 ];
-/// The same for a limit that only a ChatGPT workspace admin can raise.
 const CHATGPT_WORKSPACE_LIMIT_CODES: [&str; 2] = [
     "subscription_sharing_workplace_individual_usage_limit_exceeded",
     "chatgpt_workspace_usage_limit",
 ];
 const DEFAULT_SUMMARY: &str = "The provider reached a usage limit.";
 
-/// The usage limit card a thread shows now.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectedUsageLimitRecovery {
@@ -62,7 +55,6 @@ fn text(entry: &Entry, key: &str) -> Option<String> {
     (!value.is_empty()).then(|| value.to_owned())
 }
 
-/// Splits `usage_limit:<generation>:<runId>`; other ids (`usage_limit:session:...`) name no run.
 fn parse_request_id(request_id: &str) -> Option<(u64, String)> {
     let (generation, run_id) = request_id.strip_prefix("usage_limit:")?.split_once(':')?;
     if generation.is_empty() || run_id.is_empty() || !generation.bytes().all(|b| b.is_ascii_digit())

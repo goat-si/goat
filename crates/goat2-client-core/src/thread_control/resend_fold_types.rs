@@ -83,7 +83,6 @@ pub enum SwitchBlockerKind {
     StartHold,
 }
 
-/// Host-parity switch-blocker assessment (`crates/goat2-host-ports/src/core/mod.rs` `switch_blocker`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SwitchBlockerState {

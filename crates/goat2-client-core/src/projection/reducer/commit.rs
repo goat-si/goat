@@ -291,7 +291,6 @@ impl OwnedBatchCommit {
     }
 }
 
-/// surviving same-kind rows so Android RecyclerView never runs main-thread `DiffUtil`.
 fn compute_reset_commands(
     old_rows: &[HeldRow],
     new_rows: &[HeldRow],

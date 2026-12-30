@@ -357,7 +357,6 @@ impl ConnectionSupervisor {
         self.tick_hub_failover_and_interest(now_ms);
     }
 
-    /// unroutable host (e.g. `DirectOnly` with no hints) never starves later routable hosts.
     pub(crate) fn schedule_ranked_eligible_hosts(&mut self, ranked: Vec<String>, now_ms: u64) {
         for env_id in ranked {
             if !self.governor.has_free_slot_for(&env_id) {

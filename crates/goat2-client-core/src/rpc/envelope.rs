@@ -1,6 +1,3 @@
-//! 5. Exact wire header synthesis (`reqId` + `clientRequestId`, `reqId`-only, `subId`-only, or
-//!    bare) matching `goat2-contracts::ClientFrame` closed schemas.
-
 use crate::indexes::{REMOTE_MACHINE_ID_PREFIX, js_trim};
 use crate::routing::{
     HostEnvironmentId, MAX_MACHINE_NAME_UTF16, RoutingError, WireMachineRef, parse_remote_thread_id,
@@ -24,7 +21,6 @@ fn is_unparsed_remote_id(id: &str) -> bool {
     js_trim(id).starts_with(REMOTE_MACHINE_ID_PREFIX) || parse_remote_thread_id(id).is_some()
 }
 
-/// `Debug` redacts `payload_json` so application payloads never leak into logs.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RoutedRpcEnvelope {
@@ -155,7 +151,6 @@ fn validate_id_field(field: &str, value: &str) -> Result<(), RoutedRpcError> {
     })
 }
 
-/// Validates ID spaces, `remote_gates` machine-routing rules, reserved envelope keys, and wire
 pub fn build_routed_rpc_envelope(
     method: &str,
     params_json: &str,

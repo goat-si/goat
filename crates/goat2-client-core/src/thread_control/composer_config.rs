@@ -186,7 +186,6 @@ fn read_mode(obj: &Map<String, Value>, key: &str, normalize: fn(&str) -> String)
         .map(normalize)
 }
 
-/// Wire value of a runtime mode given as its wire value or as a picker label
 fn normalize_runtime_mode(raw: &str) -> String {
     let wire = match raw.to_lowercase().replace([' ', '_'], "-").as_str() {
         "full-access" | "전체-권한" => "full-access",

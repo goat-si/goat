@@ -220,7 +220,6 @@ impl SlotGovernor {
         (role, evicted)
     }
 
-    /// Confirm `socket_id` against its reserved slot role (never recalculating role across Home
     pub(crate) fn confirm_connected(
         &mut self,
         environment_id: &str,

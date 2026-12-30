@@ -1,6 +1,4 @@
 // Parity-Pair: packages/goat2-client/src/remoteCommandGates.ts
-//! Sorted static contract tables for `remote_gates` and `envelope` (`R-19A`).
-//!   partition every variant in `crates/goat2-contracts/src/subscribe/client_frame_*.rs`
 
 pub const REMOTE_PANEL_COMMAND_TYPES: &[&str] = &[
     "forge_providers",
@@ -393,7 +391,6 @@ pub const CLIENT_FRAME_REQUIRED_MACHINE_REF: &[&str] = &[
     "set_machine_interest",
 ];
 
-/// `ClientFrame` variants whose wire schema carries `machine: Option<MachineRef>` and that are refused
 pub const CLIENT_FRAME_MACHINE_SCOPED_REFUSED: &[&str] = &[
     "checkpoint_redo",
     "checkpoint_restore",
@@ -518,7 +515,6 @@ pub const CLIENT_FRAME_LOCAL_ONLY: &[&str] = &[
     "write_bot_notes",
 ];
 
-/// `ClientFrame` variants using `subId` (never `reqId` or `clientRequestId`).
 pub const CLIENT_FRAME_SUBSCRIPTION_HEADERS: &[&str] = &[
     "resync_item",
     "subscribe_artifacts",

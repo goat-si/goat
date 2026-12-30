@@ -30,7 +30,6 @@ impl RemoteSubscriptionTopic {
         Self::Projects,
     ];
 
-    /// Canonical wire `ClientFrame` `"type"` string.
     pub const fn wire_frame_type(self) -> &'static str {
         match self {
             Self::Providers => "subscribe_providers",
@@ -94,7 +93,6 @@ impl RemoteSubscriptionCapabilities {
         }
     }
 
-    /// Parses capability flags from a wire `host_status` JSON payload.
     pub fn from_host_status_json(raw_json: &str) -> Result<Self, SupervisorError> {
         if raw_json.len() > MAX_DIRECT_HINTS_JSON_BYTES {
             return Err(SupervisorError::InvalidInput {
@@ -430,7 +428,6 @@ fn dedup_topics(requested: &[RemoteSubscriptionTopic]) -> Vec<RemoteSubscription
         .collect()
 }
 
-/// Deterministic `subId` bounded strictly to `1..=256` valid UTF-8 / `client_frame_id` bytes.
 pub fn canonical_remote_sub_id(topic: RemoteSubscriptionTopic, node_id: &str) -> String {
     let prefix = format!("rsub:{}:", topic.short_tag());
     let candidate = format!("{prefix}{node_id}");

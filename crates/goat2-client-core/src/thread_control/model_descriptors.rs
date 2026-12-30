@@ -185,8 +185,6 @@ pub(super) fn classify_effort_tier(raw: &str) -> Option<EffortTier> {
     }
 }
 
-/// Wire effort of a label or alias when no choices are listed (ModelSwitchOptionsSanitizer.kt
-/// EFFORT_WIRE_ALIASES).
 pub(super) fn canonical_effort(raw: &str) -> Option<&'static str> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "minimal" | "min" => Some("minimal"),

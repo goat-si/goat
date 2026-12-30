@@ -106,7 +106,6 @@ pub struct ModelSwitchReconcileResult {
     pub pending: Option<PendingModelSwitch>,
 }
 
-/// Model selection and modes the composer should show for a thread. A mode the host never
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EffectiveComposerConfig {

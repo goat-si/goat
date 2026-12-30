@@ -1,6 +1,5 @@
 // Parity-Pair: packages/goat2-client/src/queueFold.ts
 // Parity-Pair: packages/goat2-client/src/queueTracker.ts
-//! Line-for-line parity with `crates/goat2-thread-store/src/fold/event.rs`,
 
 mod turn;
 

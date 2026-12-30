@@ -1,5 +1,3 @@
-//! via `goat2-client-ffi` (`mobile_wire_ffi.rs`), fixing Blind-Spot Audit #1 findings
-
 pub mod approval_options;
 pub mod board;
 pub mod log_lines;
@@ -28,7 +26,6 @@ use crate::indexes::js_trim;
 use serde_json::{Map, Value};
 use thiserror::Error;
 
-/// Errors raised when decoding malformed wire JSON in stateless mobile projectors.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum FeedProjectionError {
     #[error("invalid wire JSON: {0}")]
@@ -59,7 +56,6 @@ pub(crate) fn json_string_array(obj: &Map<String, Value>, key: &str) -> Vec<Stri
         .unwrap_or_default()
 }
 
-/// Returns `true` ONLY when `stream_kind` is the assistant markdown stream (`None` — wire default
 pub fn is_assistant_markdown_stream(stream_kind: Option<&str>) -> bool {
     match stream_kind.map(js_trim) {
         None | Some("") | Some("assistant_text") => true,

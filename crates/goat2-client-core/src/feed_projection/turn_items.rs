@@ -9,8 +9,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 
-/// Provider-reported auto-review decision for display only (`goat2_contracts::AutoReviewDecision`).
-/// Never grants permission to execute a tool; unknown values deserialize as `None`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ProjectedAutoReviewDecision {
@@ -149,7 +147,6 @@ pub struct ProjectedToolOutputMeta {
     pub inner_calls_count: u32,
 }
 
-/// One parsed step of a read-only shell command (contract `CommandAction`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectedCommandAction {
@@ -158,7 +155,6 @@ pub struct ProjectedCommandAction {
     pub query: Option<String>,
 }
 
-/// One changed file of a file change item (contract `FileChangeDetail`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectedFileChangeDetail {
@@ -169,7 +165,6 @@ pub struct ProjectedFileChangeDetail {
     pub mime_type: Option<String>,
 }
 
-/// One web search hit (contract `WebSearchResult`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectedWebSearchResult {
@@ -178,7 +173,6 @@ pub struct ProjectedWebSearchResult {
     pub snippet: Option<String>,
 }
 
-/// One file search hit (contract `FileSearchResult`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectedFileSearchResult {
@@ -188,8 +182,6 @@ pub struct ProjectedFileSearchResult {
     pub preview: Option<String>,
 }
 
-/// Exhaustive projection of ALL 21 `TurnItemBody` variants (`crates/goat2-contracts/src/turn_item/body.rs`),
-/// plus `Unknown` for forward compatibility (NEVER silently dropped!).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ProjectedTurnItem {

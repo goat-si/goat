@@ -294,7 +294,6 @@ fn card_running(card: &ChildCard) -> bool {
     !card.fenced && !archived && (card.active_run_id.is_some() || card.status == "running")
 }
 
-/// A card as a work status, after `goat2CardTaskStatus` (`botChannelMethods.ts`): waiting on the person (or never
 pub fn card_work_status(card: &ChildCard) -> WorkStatus {
     let waiting = card.status == "needs_you" || card.needs_you_kind.is_some() || card.open_asks > 0;
     if card.active_run_id.is_some() {
@@ -318,7 +317,6 @@ pub fn card_work_status(card: &ChildCard) -> WorkStatus {
     }
 }
 
-/// A followed thread's task status (`ChannelTaskStatus`, free text on the wire) as a work status. Every value maps:
 pub fn follow_work_status(status: Option<&str>) -> WorkStatus {
     match status {
         Some("completed" | "cancelled" | "stopped") => WorkStatus::Done,

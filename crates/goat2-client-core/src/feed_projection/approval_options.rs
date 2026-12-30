@@ -1,9 +1,6 @@
-//! - `acceptAlways` is offered ONLY when explicitly named by host/engine options (never synthesized).
-
 use super::requests::ProjectedApprovalOption;
 use crate::indexes::js_trim;
 
-/// Canonicalizes a wire approval decision token into GOAT's camelCase contract representation.
 pub fn normalize_approval_decision(raw: &str) -> Option<&'static str> {
     match js_trim(raw) {
         "accept" => Some("accept"),
@@ -15,7 +12,6 @@ pub fn normalize_approval_decision(raw: &str) -> Option<&'static str> {
     }
 }
 
-/// - Never synthesizes `acceptAlways` when the host omitted options.
 pub fn project_thread_approval_options(
     raw_options: &[ProjectedApprovalOption],
     single_call_only: bool,

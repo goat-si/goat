@@ -85,10 +85,8 @@ pub struct ProjectedInheritedHistory {
     pub next_cursor_json: Option<String>,
 }
 
-/// `goat2-host-ws` `BACKFILL_MAX_LIMIT`).
 pub const HISTORY_BACKFILL_MAX_LIMIT: u32 = 500;
 
-/// Safe integer ceiling matching JS `Number.MAX_SAFE_INTEGER` and `goat2_contracts::safe_u64`.
 const MAX_SAFE_U64: u64 = (1u64 << 53) - 1;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -102,7 +100,6 @@ pub struct ProjectedReplayGap {
 }
 
 impl ProjectedReplayGap {
-    /// Returns `true` iff this gap satisfies the `goat2_contracts::ReplayGap` wire invariants.
     pub fn is_valid(&self) -> bool {
         let Some(span) = self
             .to_seq
@@ -385,7 +382,6 @@ pub fn project_history_backfill(
     })
 }
 
-/// consecutive over-budget reconnects never orphan an earlier internal gap on linear threads.
 pub fn merge_replay_gap(
     prev: Option<&ProjectedReplayGap>,
     next: Option<&ProjectedReplayGap>,
@@ -413,7 +409,6 @@ pub fn merge_replay_gap(
     })
 }
 
-/// Advances a `ReplayGap` descriptor after applying a bounded `history_backfill` slice.
 pub fn advance_replay_gap(
     gap: Option<&ProjectedReplayGap>,
     line_seqs: &[u64],
@@ -463,7 +458,6 @@ pub struct HistoryPaginationState {
     pub next_action: PaginationNextAction,
 }
 
-/// Fixes `P0-10`: NEVER hard-stops at `oldest_seq <= 1` when `inheritedHistory` has a
 pub fn compute_history_pagination_state(
     oldest_seq: Option<u64>,
     inherited_history_json: Option<&str>,

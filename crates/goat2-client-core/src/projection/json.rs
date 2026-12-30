@@ -1,9 +1,6 @@
-//! JSON in the feed contract's shape (camelCase field names, optional fields left out), so the native view's
-
 use super::row::{FeedRow, MAX_SAFE_INTEGER, MessageAction, RowBatch, RowBody, RowOp, TextLane};
 
 impl RowBatch {
-    /// The batch as contract JSON.
     pub fn to_json(&self) -> String {
         let mut out = String::with_capacity(64);
         out.push_str("{\"fromRevision\":");
@@ -25,7 +22,6 @@ impl RowBatch {
 }
 
 impl RowOp {
-    /// The op as contract JSON.
     pub fn to_json(&self) -> String {
         let mut out = String::new();
         write_op(&mut out, self);
@@ -34,7 +30,6 @@ impl RowOp {
 }
 
 impl FeedRow {
-    /// The row as contract JSON.
     pub fn to_json(&self) -> String {
         let mut out = String::new();
         write_row(&mut out, self);

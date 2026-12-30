@@ -1,5 +1,3 @@
-//! Native GOAT 2 Host WS (`ClientFrame`/`HostFrame`) wire encoder and ingress decoder (`M1-B`).
-
 use crate::contracts::{RpcErrorPayload, RpcResponseEnvelope};
 use crate::rpc::codec::{
     DecodedIngressFrame, HOST_WS_GIT_ACTION_PROGRESS_TYPE, HOST_WS_UNSUBSCRIBE_TYPE, check_size,
@@ -335,7 +333,6 @@ fn decode_error_frame(
     })
 }
 
-/// `Debug` redacts all untrusted host strings so sensitive payloads never leak into logs.
 #[derive(Clone, PartialEq, Eq)]
 pub struct HostErrorDetails {
     pub error_code: Option<String>,

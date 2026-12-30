@@ -4,7 +4,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeSet;
 
-/// Decoded `BoardPrincipal` (`crates/goat2-contracts/src/board.rs`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ProjectedBoardPrincipal {
@@ -46,7 +45,6 @@ pub struct ProjectedBoardEvent {
     pub is_resolved: bool,
 }
 
-/// Decoded `BoardMembership` (`active` + `muted`, NEVER nonexistent `leftAt`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectedBoardMember {
@@ -108,7 +106,6 @@ pub struct ProjectedBoardReadResult {
     pub members: Vec<ProjectedBoardMember>,
 }
 
-/// Decoded `BoardUpdate` payload variants (`crates/goat2-contracts/src/board_ws.rs`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "updateType", rename_all = "snake_case")]
 pub enum ProjectedBoardUpdateKind {

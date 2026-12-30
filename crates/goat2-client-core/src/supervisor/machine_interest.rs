@@ -12,7 +12,6 @@ use super::types::{
     MAX_HOST_IDENT_BYTES, RouteKind, SupervisorError, normalize_optional_host_id,
 };
 
-/// Wire-level machine interest priority (`Focus > Visible > Summary`).
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, Default,
 )]

@@ -1,5 +1,4 @@
 // Parity-Pair: packages/goat2-client/runtime/shared/model.ts
-//! `providerInstanceId` preservation (never downgrading to `"default"`).
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -536,8 +535,6 @@ fn sanitize_against_descriptors(
     ordered
 }
 
-/// Plans a canonical model switch: resolves and preserves real `providerInstanceId` (never
-/// maps incompatible provider options against `optionDescriptors`, and emits canonical wire
 pub fn model_switch_plan(
     target_model_id: &str,
     target_provider_instance_id: Option<&str>,

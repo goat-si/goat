@@ -1,7 +1,3 @@
-//! Explicit JSON-RPC 2.0 wire encoder and ingress decoder (`M1-B`).
-//! Used ONLY when [`crate::rpc::RpcWireProtocol::JsonRpc2`] is explicitly configured for external
-//! JSON-RPC 2.0 endpoints; GOAT 2 host WebSocket sessions use `RpcWireProtocol::HostWs`.
-
 use crate::contracts::{RpcErrorPayload, RpcResponseEnvelope};
 use crate::rpc::codec::{
     DecodedIngressFrame, STREAM_EVENT_METHOD, STREAM_SUBSCRIBE_METHOD, STREAM_UNSUBSCRIBE_METHOD,

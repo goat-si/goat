@@ -16,7 +16,6 @@ const fn color(id: &'static str, label: &'static str, hex: &'static str) -> BotP
     BotPaletteColor { id, label, hex }
 }
 
-/// Every named color, in picker order. [super::derive_bot_face] picks by position, so the order is part of the contract.
 pub const BOT_PALETTE: [BotPaletteColor; 11] = [
     ZINC,
     color("slate", "Slate", "#5F6672"),

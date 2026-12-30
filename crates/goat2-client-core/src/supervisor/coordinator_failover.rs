@@ -23,7 +23,6 @@ impl ConnectionSupervisor {
         Ok(())
     }
 
-    /// switching preferred hub never triggers a 10 s false failover.
     pub fn set_preferred_hub(
         &mut self,
         preferred_hub_id: Option<String>,

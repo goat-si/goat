@@ -36,7 +36,6 @@ pub fn named_row_id(key: &str) -> String {
     out
 }
 
-/// that moves to another parent is removed and inserted as another row (never a duplicate id within a batch).
 pub fn child_row_id(child_list: &str, node_id: Option<&str>, thread_id: &str) -> String {
     let mut out = String::from("child:");
     push_part(&mut out, child_list);

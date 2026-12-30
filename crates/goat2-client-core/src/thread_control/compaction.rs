@@ -133,7 +133,6 @@ fn parse_object(
     parse_json(raw, field, MAX_MODEL_SWITCH_JSON_BYTES)
 }
 
-/// the server settings object (packages/contracts/src/settings.ts resolveIdleCompaction).
 pub fn resolve_idle_compaction(
     server_settings_json: &str,
     provider_instance_id: &str,

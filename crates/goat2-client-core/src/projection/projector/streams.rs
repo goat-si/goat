@@ -10,7 +10,6 @@ use crate::stream::StreamKind;
 use std::collections::HashSet;
 
 impl RowProjector {
-    /// The core must hold no queued changes (drain them first and hand them to every projector), so the next batch
     pub fn seed_streams(&mut self, core: &ClientCore) -> Result<(), ProjectionError> {
         if self.inert {
             return Err(ProjectionError::ScopeRemoved);

@@ -1,6 +1,3 @@
-//!   cross-provider option mapper, `providerInstanceId` preservation (never downgrading to
-//!   and host-parity switch-blocker state.
-
 mod compaction;
 mod composer_config;
 mod model_descriptors;

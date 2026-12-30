@@ -13,12 +13,10 @@ pub struct PlannedRaceLeg {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RaceWinOutcome {
-    /// Socket was stale (not fenced in); caller must drop the event.
     StaleDropped,
     AlreadyActive {
         candidate: RouteCandidate,
     },
-    /// Socket won and became the active route; losers must be closed.
     Promoted {
         candidate: RouteCandidate,
         loser_socket_ids: Vec<String>,

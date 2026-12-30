@@ -591,7 +591,6 @@ impl ConnectionGovernor {
     }
 }
 
-/// Bounded exponential escalation (1x -> 2x -> 4x) with deterministic 0..25% jitter
 fn compute_circuit_cooldown_ms(
     base_ms: u64,
     consecutive_failures: u32,

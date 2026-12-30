@@ -1,8 +1,6 @@
 // Parity-Pair: packages/goat2-client/src/remoteCommandGates.ts
 // Parity-Pair: packages/goat2-client/src/remoteSettingsFeeds.ts
 // Parity-Pair: packages/goat2-client/src/remoteStorageCleanup.ts
-//! on itself. Also classifies every `goat2-contracts` `ClientFrame` variant by `machine` field
-//! support and wire header shape so [`crate::rpc::envelope::build_routed_rpc_envelope`] fails
 
 use crate::indexes::js_trim;
 use crate::routing::{HostEnvironmentId, MAX_MACHINE_NAME_UTF16, RoutingError, WireMachineRef};
@@ -109,7 +107,6 @@ impl RemoteCommandGateFlags {
         }
     }
 
-    /// Extract remote command gate flags from a `HostFrame::HostStatus` wire JSON object.
     pub fn from_host_status_object(status: &Map<String, Value>) -> Self {
         let flag = |key: &str| status.get(key).and_then(Value::as_bool) == Some(true);
         Self {
@@ -177,7 +174,6 @@ fn sanitize_gate_machine(machine: &WireMachineRef) -> Result<WireMachineRef, Rou
     })
 }
 
-/// (host environment ID space, never Pen node ID; clean display name), then evaluate
 pub fn check_remote_command_gate_json(
     method: &str,
     params_json: &str,
@@ -224,7 +220,6 @@ pub enum RemoteGateCategory {
     Branching,
 }
 
-/// Wire fields (`code`, `reason`, `message`, `retryable`) match `CommandError` in
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RemoteCommandBlock {
@@ -235,7 +230,6 @@ pub struct RemoteCommandBlock {
     pub retryable: bool,
 }
 
-/// Classification of a `goat2-contracts::ClientFrame` variant's `machine` field support.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ClientFrameMachineSupport {
@@ -287,8 +281,6 @@ pub fn is_remote_skills_mcp_command(method: &str) -> bool {
     contains_sorted(REMOTE_SKILLS_MCP_COMMAND_TYPES, method)
 }
 
-/// Classify a canonical snake_case `ClientFrame` wire `type` tag by its `machine` field support.
-/// Returns `None` for unknown methods not present in `goat2-contracts::ClientFrame`.
 pub fn classify_client_frame_machine_support(method: &str) -> Option<ClientFrameMachineSupport> {
     if contains_sorted(CLIENT_FRAME_OPTIONAL_MACHINE_REF, method) {
         Some(ClientFrameMachineSupport::OptionalMachineRef)
@@ -308,8 +300,6 @@ pub fn classify_client_frame_machine_support(method: &str) -> Option<ClientFrame
     }
 }
 
-/// Classify the canonical outer wire envelope header kind for a known `ClientFrame` wire `type`.
-/// Returns `None` for unknown methods not present in `goat2-contracts::ClientFrame`.
 pub fn classify_client_frame_wire_header(method: &str) -> Option<ClientFrameWireHeaderKind> {
     classify_client_frame_machine_support(method)?;
     if contains_sorted(CLIENT_FRAME_SUBSCRIPTION_HEADERS, method) {

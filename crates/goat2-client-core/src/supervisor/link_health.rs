@@ -68,7 +68,6 @@ pub struct LinkHealth {
     pub phase_elapsed_ms: u64,
     pub next_retry_at_ms: Option<u64>,
     pub dial_blocked_until_ms: Option<u64>,
-    /// Tell the person that the connection is slow. A check and a sync never set it.
     pub show_slow_notice: bool,
 }
 

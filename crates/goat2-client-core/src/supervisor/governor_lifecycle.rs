@@ -184,7 +184,6 @@ impl ConnectionGovernor {
         }
     }
 
-    /// out of `Connecting` so it never strands with zero sockets.
     pub(crate) fn on_rejected_last_handshake(
         &mut self,
         environment_id: &str,
