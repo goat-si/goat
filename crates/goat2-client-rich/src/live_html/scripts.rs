@@ -38,12 +38,14 @@ pub enum LiveHtmlScript {
     Theme { theme: LiveHtmlThemeTokens },
     /// Pauses the animations of a [`LiveHtmlSurface::StreamShell`] that is off screen (Android).
     Visibility { visible: bool },
-    /// Brings `#goat-viz-root` to the state of the fragment (iOS).
+    /// Brings `#goat-viz-root` to the state of the fragment (iOS). `surface` decides the size limit.
     Patch {
+        #[serde(default)]
+        surface: LiveHtmlSurface,
         mode: LiveHtmlRenderMode,
         is_final: bool,
     },
-    /// The same through the runtime of a [`LiveHtmlSurface::StreamShell`] (Android). `surface` decides the size limit.
+    /// The same through the runtime of a [`LiveHtmlSurface::StreamShell`] (Android).
     ShellPatch {
         #[serde(default)]
         surface: LiveHtmlSurface,
@@ -73,8 +75,12 @@ pub fn build_live_html_script(
         LiveHtmlScript::Visibility { visible } => format!(
             r#"if(typeof window.__goatVizVisibility==="function")window.__goatVizVisibility({visible});"#
         ),
-        LiveHtmlScript::Patch { mode, is_final } => {
-            LiveHtmlSurface::InlineFragment.check_size(fragment)?;
+        LiveHtmlScript::Patch {
+            surface,
+            mode,
+            is_final,
+        } => {
+            surface.check_size(fragment)?;
             let is_svg = *mode == LiveHtmlRenderMode::Svg;
             let mut html = sanitize_fragment(fragment, *mode, !is_final);
             if is_svg {
@@ -240,7 +246,12 @@ mod tests {
     const NONCE: &str = "</script><script>alert('nonce')";
 
     fn patch(fragment: &str, mode: LiveHtmlRenderMode, is_final: bool) -> String {
-        build_live_html_script(fragment, &LiveHtmlScript::Patch { mode, is_final }).unwrap()
+        let script = LiveHtmlScript::Patch {
+            surface: LiveHtmlSurface::InlineFragment,
+            mode,
+            is_final,
+        };
+        build_live_html_script(fragment, &script).unwrap()
     }
 
     fn shell_patch(
@@ -295,15 +306,15 @@ mod tests {
                 let refused = shell_patch(&source, surface, is_final).unwrap_err();
                 assert_eq!(refused.max_bytes, surface.max_bytes());
                 assert!(shell_patch(&source[1..], surface, is_final).is_ok());
+                let script = LiveHtmlScript::Patch {
+                    surface,
+                    mode: LiveHtmlRenderMode::Svg,
+                    is_final,
+                };
+                assert!(build_live_html_script(&source, &script).is_err());
+                assert!(build_live_html_script(&source[1..], &script).is_ok());
             }
         }
-        let mode = LiveHtmlRenderMode::LiveHtml;
-        let too_long = "x".repeat(super::super::MAX_FRAGMENT_BYTES + 1);
-        let script = LiveHtmlScript::Patch {
-            mode,
-            is_final: false,
-        };
-        assert!(build_live_html_script(&too_long, &script).is_err());
     }
 
     #[test]

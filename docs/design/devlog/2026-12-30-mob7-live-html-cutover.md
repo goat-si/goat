@@ -62,6 +62,11 @@ Made by the lane.
   port. Also taken: raw text elements, `javascript:` addresses, captured built-ins in the Android bridge, no nonce in inline documents.
 - Not taken: `isolatedBridgeScript` in the document answer, because the app needs that script before a document exists. Frames in the MCP mode of
   `LiveHtmlWebView`: no caller uses that mode, and `ThreadMcpAppDocument` shows MCP apps without these scripts.
+- Code review by gemini-4-hydrogen at high effort of `8ee6ac161b`: NO-GO with two P1 findings, both fixed. The Android runtime looked for the
+  theme style under its old id, so a change between light and dark kept the old colors. An SVG artifact between 256 KiB and 1 MiB stayed
+  blank on iOS, because the patch had the limit of a visual in a chat. `patch` now takes the surface, and a refused patch shows the notice.
+- Its P2 is fixed too: without the core iOS shows the error at once and does not rebuild the web view three times.
+- Not taken (P3): while a visual streams, a tag inside `<xmp>` shows as `\3C`. The final patch shows it as written.
 
 ## Verification
 The counts of the final commit are in the pull request.

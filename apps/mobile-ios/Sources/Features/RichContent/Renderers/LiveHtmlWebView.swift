@@ -368,6 +368,7 @@ public struct LiveHtmlWebView: View {
                     bridgeSecret: bridgeSecret,
                     reloadGeneration: reloadGeneration,
                     isDocument: chromeStyle == .document,
+                    allowsArtifactSize: byteLimit > LiveHtmlSecurityPolicy.maxFragmentBytes,
                     allowedFrameDomains: allowedFrameDomains,
                     onHeightChange: { rawHeight in
                         guard chromeStyle != .document else { return }
@@ -434,7 +435,7 @@ public struct LiveHtmlWebView: View {
                 .background(LiveHtmlTouchObserver(gate: touchGate))
                 #endif
 
-                if !isReady {
+                if !isReady, runtimeError == nil {
                     ProgressView()
                         .tint(palette.primary.color)
                 }

@@ -308,7 +308,7 @@ final class Wave10ERichRenderersTests: XCTestCase {
                 html, mode: mode, palette: .resolved(for: scheme), colorScheme: scheme, isFinal: isFinal).text)
         }
         func script(_ kind: LiveHtmlCoreScript, _ fragment: String = "") throws -> String {
-            try XCTUnwrap(RustRichContentBridge.liveHtmlScript(kind, fragment: fragment))
+            try XCTUnwrap(RustRichContentBridge.liveHtmlScript(kind, fragment: fragment).text)
         }
         let lightDoc = try document("<div class=\"card\">Hello</div>", .liveHtml, .light)
 
@@ -419,7 +419,7 @@ final class Wave10ERichRenderersTests: XCTestCase {
 
         // Script breakout escaping
         let escaped = try XCTUnwrap(RustRichContentBridge.liveHtmlScript(
-            .patch(.liveHtml, isFinal: true), fragment: "<b>\u{2028}\u{2029}</b><script>alert(1)</script>"))
+            .patch(.liveHtml, isFinal: true), fragment: "<b>\u{2028}\u{2029}</b><script>alert(1)</script>").text)
         XCTAssertFalse(escaped.contains("</script>"))
         XCTAssertFalse(escaped.contains("<b>"))
         XCTAssertFalse(escaped.contains("\u{2028}"))

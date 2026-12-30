@@ -46,7 +46,7 @@ func makeHardenedConfiguration(
     scripts.append((.isolatedBridge(secret: bridgeSecret, relayAppMessages: mode == .mcpApp), .atDocumentEnd, .defaultClient))
     configuration.userContentController = controller
     for (script, time, world) in scripts {
-        guard let source = RustRichContentBridge.liveHtmlScript(script) else {
+        guard let source = RustRichContentBridge.liveHtmlScript(script).text else {
             coordinator.refuseToLoad()
             return configuration
         }

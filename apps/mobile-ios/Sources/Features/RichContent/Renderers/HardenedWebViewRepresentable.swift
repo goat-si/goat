@@ -22,6 +22,8 @@ final class LiveHtmlWebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDele
     var onProcessTerminated: () -> Void
     var onRuntimeError: ((String) -> Void)?
     var onSizeRefused: ((RichRustSizeRefusal) -> Void)?
+    /// The view shows artifacts, which may hold more than a visual in a chat.
+    var allowsArtifactSize = false
     /// The core's page for an artifact, or its refusal.
     var artifactDocument: (String, GoatColorPalette, ColorScheme) -> LiveHtmlCoreAnswer = {
         RustRichContentBridge.artifactDocument(html: $0, palette: $1, colorScheme: $2)
@@ -115,14 +117,26 @@ final class LiveHtmlWebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDele
         reportUnavailable()
     }
 
+    /// A new web view would find no core either, so this is no crash to recover from.
     /// Runs a turn later: a load can start while SwiftUI updates the view, where its state must not change.
     private func reportUnavailable() {
-        Task { @MainActor [weak self] in self?.onProcessTerminated() }
+        Task { @MainActor [weak self] in self?.onRuntimeError?(LiveHtmlRuntimeError.fallbackMessage) }
+    }
+
+    private func reportRefusal(_ refusal: RichRustSizeRefusal) {
+        Task { @MainActor [weak self] in self?.onSizeRefused?(refusal) }
+    }
+
+    private func patch(_ fragment: String, isFinal: Bool, mode: LiveHtmlRenderMode, in webView: WKWebView) {
+        run(.patch(mode, isFinal: isFinal, isArtifact: allowsArtifactSize), fragment: fragment, in: webView)
     }
 
     private func run(_ script: LiveHtmlCoreScript, fragment: String = "", in webView: WKWebView) {
-        guard let source = RustRichContentBridge.liveHtmlScript(script, fragment: fragment) else { return }
-        webView.evaluateJavaScript(source, in: nil, in: .defaultClient)
+        switch RustRichContentBridge.liveHtmlScript(script, fragment: fragment) {
+        case .ready(let source): webView.evaluateJavaScript(source, in: nil, in: .defaultClient)
+        case .tooLarge(let refusal): reportRefusal(refusal)
+        case .unavailable: reportUnavailable()
+        }
     }
 
     /// Synchronizes content and theme without reloading `WKWebView` when only theme or streaming fragment changes.
@@ -190,8 +204,7 @@ final class LiveHtmlWebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDele
                     case .ready(let page):
                         webView.loadHTMLString(page, baseURL: URL(string: "about:blank"))
                     case .tooLarge(let refusal):
-                        // A later load runs while SwiftUI updates the view, where its state must not change.
-                        Task { @MainActor [weak self] in self?.onSizeRefused?(refusal) }
+                        self.reportRefusal(refusal)
                     case .unavailable:
                         self.reportUnavailable()
                     }
@@ -252,7 +265,7 @@ final class LiveHtmlWebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDele
         if isFinal {
             cancelPendingStreamingPatch()
             lastStreamingPatchAt = Date()
-            run(.patch(mode, isFinal: true), fragment: fragment, in: webView)
+            patch(fragment, isFinal: true, mode: mode, in: webView)
             return
         }
         let now = Date()
@@ -267,12 +280,12 @@ final class LiveHtmlWebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDele
                 guard !Task.isCancelled, let self, let webView, self.didFinishNavigation else { return }
                 self.streamingPatchTask = nil
                 self.lastStreamingPatchAt = Date()
-                self.run(.patch(self.mode, isFinal: self.lastIsFinal), fragment: self.lastFragment, in: webView)
+                self.patch(self.lastFragment, isFinal: self.lastIsFinal, mode: self.mode, in: webView)
             }
         } else {
             cancelPendingStreamingPatch()
             lastStreamingPatchAt = now
-            run(.patch(mode, isFinal: false), fragment: fragment, in: webView)
+            patch(fragment, isFinal: false, mode: mode, in: webView)
         }
     }
 
@@ -289,7 +302,7 @@ final class LiveHtmlWebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDele
 
         if let queuedPatch = pendingFragmentPatch, sourceURL == nil {
             pendingFragmentPatch = nil
-            run(.patch(mode, isFinal: queuedPatch.isFinal), fragment: queuedPatch.fragment, in: webView)
+            patch(queuedPatch.fragment, isFinal: queuedPatch.isFinal, mode: mode, in: webView)
         }
 
         if let queuedTheme = pendingThemeUpdate {
@@ -416,6 +429,7 @@ struct HardenedWebViewRepresentable: UIViewRepresentable {
     let reloadGeneration: Int
     /// The fragment is a page of its own (`LiveHtmlChromeStyle.document`).
     var isDocument = false
+    var allowsArtifactSize = false
     let allowedFrameDomains: [String]
     let onHeightChange: (CGFloat) -> Void
     let onReady: () -> Void
@@ -476,6 +490,7 @@ struct HardenedWebViewRepresentable: UIViewRepresentable {
         coordinator.onProcessTerminated = onProcessTerminated
         coordinator.onRuntimeError = onRuntimeError
         coordinator.onSizeRefused = onSizeRefused
+        coordinator.allowsArtifactSize = allowsArtifactSize
 
         coordinator.sync(
             webView: webView,
@@ -509,6 +524,7 @@ struct HardenedWebViewRepresentable: NSViewRepresentable {
     let reloadGeneration: Int
     /// The fragment is a page of its own (`LiveHtmlChromeStyle.document`).
     var isDocument = false
+    var allowsArtifactSize = false
     let allowedFrameDomains: [String]
     let onHeightChange: (CGFloat) -> Void
     let onReady: () -> Void
@@ -561,6 +577,7 @@ struct HardenedWebViewRepresentable: NSViewRepresentable {
         coordinator.onProcessTerminated = onProcessTerminated
         coordinator.onRuntimeError = onRuntimeError
         coordinator.onSizeRefused = onSizeRefused
+        coordinator.allowsArtifactSize = allowsArtifactSize
 
         coordinator.sync(
             webView: webView,

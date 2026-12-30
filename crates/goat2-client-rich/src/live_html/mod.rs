@@ -875,6 +875,8 @@ mod tests {
         };
         let shell = build_live_html_document("", &shell_opts).unwrap();
         assert!(shell.contains("__goatVizPatch"));
+        assert!(shell.contains("<style id=\"goat-theme\">"));
+        assert!(shell.contains("themeStyle=document.getElementById(\"goat-theme\")"));
         assert!(shell.contains("id=\"goat-viz-root\" data-density=\"compact\"></div><script>"));
         assert!(shell.contains(r"\u003c/script\u003e\u003cscript\u003ealert(1)"));
         assert!(shell.find("__goatSandboxEgressLocked") < shell.find("GoatLiveVisualBridge"));

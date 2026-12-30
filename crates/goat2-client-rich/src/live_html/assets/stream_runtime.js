@@ -55,7 +55,7 @@ function gAttrName(a){return getAttrNameDesc&&getAttrNameDesc.get?apply(getAttrN
 function gAttrVal(a){return getAttrValDesc&&getAttrValDesc.get?apply(getAttrValDesc.get,a,[]):a.value;}
 function gAttrNS(a){return getAttrNSDesc&&getAttrNSDesc.get?apply(getAttrNSDesc.get,a,[]):a.namespaceURI;}
 var root=document.getElementById("goat-viz-root");
-var themeStyle=document.getElementById("goat-viz-theme");
+var themeStyle=document.getElementById("goat-theme");
 var userPinnedTabs=createNull(null);
 var defaultTabs=createNull(null);
 var lastSeq=-1,readySent=false,executedFinal=false,lastReportedH=0,lastOverflow="";
@@ -358,6 +358,7 @@ function applyTheme(theme){
   var mode=theme.mode==="light"?"light":"dark";
   document.documentElement.classList.toggle("dark",mode==="dark");
   document.documentElement.classList.toggle("light",mode==="light");
+  apply(setAttrFn,document.documentElement,["data-theme",mode]);
   if(theme.highContrast){apply(setAttrFn,document.documentElement,["data-high-contrast","true"]);}
   else{apply(removeAttrFn,document.documentElement,["data-high-contrast"]);}
   if(theme.reducedMotion){apply(setAttrFn,document.documentElement,["data-reduced-motion","true"]);}

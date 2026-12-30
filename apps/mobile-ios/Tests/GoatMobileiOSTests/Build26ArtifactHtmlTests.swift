@@ -145,6 +145,10 @@ final class Build26ArtifactHtmlTests: XCTestCase {
         let tail = "<script>tail()</script>"
         let page = try XCTUnwrap(RustRichContentBridge.artifactDocument(html: "<body><p>" + Self.longText + "</p>" + tail, palette: .light, colorScheme: .light).text)
         XCTAssertTrue(page.hasSuffix(Self.longText + "</p>" + tail))
+        // An SVG artifact is patched into the card. It has the limit of an artifact, a visual in a chat has not.
+        let svg = "<svg><text>" + Self.longText + "</text></svg>"
+        XCTAssertNotNil(RustRichContentBridge.liveHtmlScript(.patch(.svg, isFinal: true, isArtifact: true), fragment: svg).text)
+        guard case .tooLarge = RustRichContentBridge.liveHtmlScript(.patch(.svg, isFinal: true), fragment: svg) else { return XCTFail("cut or accepted") }
         let saved = ArtifactSaveable.content(.liveHtml, source: "<p>x</p>" + tail, title: "A & B", palette: .light, colorScheme: .light).text
         XCTAssertTrue(try XCTUnwrap(saved).contains("<p>x</p>" + tail))
         XCTAssertTrue(try XCTUnwrap(saved).contains("<title>A &amp; B</title>"))

@@ -40,7 +40,8 @@ enum LiveHtmlCoreScript {
     case isolatedBridge(secret: String, relayAppMessages: Bool)
     case earlyErrors(secret: String)
     case theme(GoatColorPalette, ColorScheme)
-    case patch(LiveHtmlRenderMode, isFinal: Bool)
+    /// `isArtifact` allows the size of an artifact, the default is that of a visual in a chat.
+    case patch(LiveHtmlRenderMode, isFinal: Bool, isArtifact: Bool = false)
 }
 
 /// The core's refusal of a text over its limit. The sizes are nil where the core left them out.
@@ -283,25 +284,29 @@ public enum RustRichContentBridge {
 
     /// The page an HTML artifact is loaded as.
     static func artifactDocument(html: String, palette: GoatColorPalette, colorScheme: ColorScheme) -> LiveHtmlCoreAnswer {
-        liveHtmlDocument(html, mode: .liveHtml, palette: palette, colorScheme: colorScheme, fullscreen: true, surface: "artifact-document")
+        liveHtmlDocument(html, mode: .liveHtml, palette: palette, colorScheme: colorScheme, fullscreen: true, surface: artifactSurface)
     }
 
-    /// Nil without the core, and for a patch over its limit.
-    static func liveHtmlScript(_ script: LiveHtmlCoreScript, fragment: String = "") -> String? {
+    private static let artifactSurface = "artifact-document"
+
+    /// Only a patch reads `fragment` and can be too large.
+    static func liveHtmlScript(_ script: LiveHtmlCoreScript, fragment: String = "") -> LiveHtmlCoreAnswer {
         var options: [String: Any]
         switch script {
         case .lockdown: options = ["kind": "lockdown"]
         case .isolatedBridge(let secret, let relay): options = ["kind": "isolated-bridge", "bridgeNonce": secret, "relayAppMessages": relay]
         case .earlyErrors(let secret): options = ["kind": "early-errors", "bridgeNonce": secret]
         case .theme(let palette, let colorScheme): options = ["kind": "theme", "theme": themeOptions(palette, colorScheme)]
-        case .patch(let mode, let isFinal): options = ["kind": "patch", "mode": rustRenderModeString(mode), "isFinal": isFinal]
+        case .patch(let mode, let isFinal, let isArtifact):
+            options = ["kind": "patch", "mode": rustRenderModeString(mode), "isFinal": isFinal]
+            if isArtifact { options["surface"] = artifactSurface }
         }
         options["schemaVersion"] = schemaVersion
         #if canImport(GoatClientCore)
-        guard let json = encodeJSONObject(options) else { return nil }
-        return decodeLiveHtmlAnswer(GoatClientCore.richBuildLiveHtmlScriptJson(fragment: fragment, optionsJson: json)).text
+        guard let json = encodeJSONObject(options) else { return .unavailable }
+        return decodeLiveHtmlAnswer(GoatClientCore.richBuildLiveHtmlScriptJson(fragment: fragment, optionsJson: json))
         #else
-        return nil
+        return .unavailable
         #endif
     }
 
