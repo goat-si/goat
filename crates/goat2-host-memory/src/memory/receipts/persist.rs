@@ -229,16 +229,15 @@ fn normalize_loaded_receipt(receipt: TurnMemoryReceipt, thread_id: &ThreadId) ->
         incomplete: receipt.incomplete,
         updated_at: now.clone(),
     };
-    for entry in receipt.entries {
-        push_entry_to_receipt(&mut out, entry, &now);
-    }
-    // Merged entries keep their other chunk ids only in the id lists; carry them over so
-    // forget scrubbing by id keeps finding them after a restart.
+    // Restore merged chunk IDs first so later entries cannot displace them at the cap.
     for id in receipt.recalled_ids {
         record_reference(&mut out.recalled_ids, id, &mut out.truncated);
     }
     for id in receipt.written_ids {
         record_reference(&mut out.written_ids, id, &mut out.truncated);
+    }
+    for entry in receipt.entries {
+        push_entry_to_receipt(&mut out, entry, &now);
     }
     out.updated_at = now;
     out

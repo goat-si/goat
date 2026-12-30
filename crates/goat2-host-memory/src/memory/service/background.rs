@@ -569,7 +569,7 @@ pub(super) fn clamp_gc_deadline_on_activity(
 mod adaptive_gc_tests {
     use super::*;
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn dropping_memory_releases_idle_notification_workers() {
         let dir = tempfile::tempdir().unwrap();
         let svc = MemoryService::open(dir.path().to_owned(), "test", false, false).unwrap();
@@ -577,8 +577,13 @@ mod adaptive_gc_tests {
         let vectors = Arc::downgrade(&svc.vector_sync_dirty);
         svc.start_background();
         drop(svc);
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        assert!(status.upgrade().is_none() && vectors.upgrade().is_none());
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while status.strong_count() != 0 || vectors.strong_count() != 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("idle notification workers survived their service");
     }
 
     #[test]

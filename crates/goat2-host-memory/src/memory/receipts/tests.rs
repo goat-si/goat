@@ -456,12 +456,8 @@ fn repeated_searches_and_recall_collapse_to_unique_memories() {
     let store = TurnMemoryReceiptStore::new();
     let tid = ThreadId::new("thread-recall-dedup");
     store.begin_turn(&tid, "turn-dedup");
-    store.record_provided(
-        &tid,
-        None,
-        &["MEMORY.md".to_owned(), "USER.md".to_owned()],
-        Some("Injected baseline memory"),
-    );
+    let sources = ["MEMORY.md".to_owned(), "USER.md".to_owned()];
+    store.record_provided(&tid, None, &sources, Some("Injected baseline memory"));
     let chunk = |id, path, text| recalled_item(id, path, "shared", text, None);
     let chunks = [
         chunk("projects/p0.md:aaaa", "projects/p0.md#L3", "p0 chunk"),
@@ -486,36 +482,34 @@ fn repeated_searches_and_recall_collapse_to_unique_memories() {
     let shown = recalled_or_provided(&receipt);
     assert_eq!(shown.len(), 14);
     assert!(!receipt.truncated);
-    let mut sources: Vec<&str> = shown.iter().filter_map(|e| e.path.as_deref()).collect();
-    sources.sort_unstable();
-    sources.dedup();
+    let sources: HashSet<_> = shown.iter().filter_map(|e| e.path.as_deref()).collect();
     assert_eq!(sources.len(), 14);
     assert_eq!(shown[0].kind, TurnMemoryEntryKind::Provided);
     assert_eq!(shown[0].path.as_deref(), Some("MEMORY.md"));
-    assert!(receipt.recalled_ids.contains(&"MEMORY.md:bbbb".to_owned()));
-    assert!(
-        receipt
-            .recalled_ids
-            .contains(&"projects/p0.md:aaaa".to_owned())
-    );
+    for id in ["MEMORY.md:bbbb", "projects/p0.md:aaaa"] {
+        assert!(receipt.recalled_ids.iter().any(|item| item == id));
+    }
 
     let doc = sample_doc("MEMORY.md", "# Memory\nfact", "rev-2");
     store.record_read(&tid, None, &doc);
     store.record_read(&tid, None, &doc);
-    let reads = store
-        .receipt_for_turn(&tid, "turn-dedup")
-        .unwrap()
+    let after = store.latest_receipt(&tid).unwrap();
+    let reads = after
         .entries
         .iter()
-        .filter(|e| e.kind == TurnMemoryEntryKind::Read)
-        .count();
-    assert_eq!(reads, 2);
+        .filter(|e| e.kind == TurnMemoryEntryKind::Read);
+    assert_eq!(reads.count(), 2);
 
     for i in 0..=MAX_RECEIPT_ENTRIES_PER_TURN {
         let hit = recalled_item(&format!("m{i}"), "MEMORY.md", "shared", "fact", None);
         store.record_recalled_items(&tid, None, "q", &[hit], false);
     }
+    store.record_read(&tid, None, &sample_doc("later.md", "later", "rev-3"));
     let receipt = store.latest_receipt(&tid).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    store.save_thread_receipts(dir.path(), &tid).unwrap();
+    let loaded = store.load_thread_receipts(dir.path(), &tid).unwrap();
+    assert_eq!(loaded[0].recalled_ids, receipt.recalled_ids);
     assert!(receipt.truncated);
     assert_eq!(receipt.recalled_ids.len(), MAX_RECEIPT_ENTRIES_PER_TURN);
 }
