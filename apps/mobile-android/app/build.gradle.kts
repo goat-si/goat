@@ -1078,6 +1078,7 @@ val rustListTestPatterns = listOf(
     "si.goat.mobile.Beta24ThreadListInboxTest",
     "si.goat.mobile.Beta26SmallParityTest",
     "si.goat.mobile.Beta27BotRecipientSendTest",
+    "si.goat.mobile.BotThreadRoutingLiveTest.aNotificationThatStartsTheAppFollowsToTheBotsChat",
     "si.goat.mobile.LiveTF3AndroidMediaLiveFoldTest",
     "si.goat.mobile.MarkAllReadRenderTest",
     "si.goat.mobile.OfflineHostWorkingSpinnerRegressionTest",
