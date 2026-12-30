@@ -46,3 +46,18 @@ Made by the lane.
 - Plan audit by gemini-4-hydrogen at high effort, two rounds: FAIL, FAIL. The first round's blocking points were withdrawn or planned work.
   The second found the leaked tags in `stripEnvelope`, which is fixed, and the closing tag at the end of a sentence, which is decided above.
 - Review of `ad530f021f` by the same model at high effort: PASS, no P0 or P1.
+
+## Verification
+On `4bf8da01e42`, which contains `goat2` `5e5dd622f5`. Later commits only change this file. The Android counts are in the pull request.
+
+- iOS without the core, whole package without `rust-list-tests.txt`: 4,184 passed, 14 skipped, 3 failed. The three failed on `106ddf112a8` too.
+- iOS with the core, only `rust-list-tests.txt`: 528 passed, 0 failed. On `d96e0df8d8` the whole package with the core had the 58 failures of
+  the base and one more test, which also fails on the base without the core and passes on this head.
+- `swift build --build-tests -Xswiftc -warnings-as-errors` with and without the core, and the iOS Simulator build of `native-ios.yml`: pass.
+- `cargo test -p goat2-client-core -p goat2-client-ffi`: 1,772 passed, 0 failed.
+- NOT RUN: the three `Build26NewTaskListInboxTests.testALinkIn...` tests. They click in a real window and hang on this Mac, on the base too.
+- NOT RUN: a paired simulator or emulator. The screenshots are headless renders of the real feed from host lines.
+
+## Open
+- The iOS coding thread draws a settled reply that is only `NO_REPLY`. The base does the same. Android hides it.
+- `GoatBotCleanView.kt` and the child wake, PR update and board card parsers of both apps still read host text with rules of their own.
