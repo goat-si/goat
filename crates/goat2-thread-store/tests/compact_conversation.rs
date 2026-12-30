@@ -4,6 +4,33 @@ use common::*;
 use goat2_thread_store::contract::*;
 use goat2_thread_store::{Store, StoreOptions};
 
+fn open_thread(dir: &std::path::Path) -> (Store, ThreadId) {
+    let (store, _) = open(dir);
+    let id = tid("t");
+    store
+        .create_thread(Some(id.clone()), created("t", "/w"))
+        .unwrap();
+    (store, id)
+}
+
+fn remove_conversation_cache(dir: &std::path::Path) -> std::path::PathBuf {
+    let path = dir.join("threads/t/card.json");
+    let mut doc: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    doc["card"]
+        .as_object_mut()
+        .unwrap()
+        .remove("hasDeliveredConversation");
+    std::fs::write(&path, doc.to_string()).unwrap();
+    let db = rusqlite::Connection::open(dir.join("cards.sqlite")).unwrap();
+    db.execute(
+        "UPDATE cards SET doc = ?1 WHERE id = 't'",
+        [doc.to_string()],
+    )
+    .unwrap();
+    path
+}
+
 fn cancel(id: &str) -> LogEvent {
     LogEvent::InputChanged(InputChanged {
         input_id: InputId::new(id),
@@ -18,11 +45,7 @@ fn cancel(id: &str) -> LogEvent {
 #[test]
 fn cancelled_queue_never_counts_and_later_cancellation_keeps_delivered_history() {
     let dir = tempfile::tempdir().unwrap();
-    let (store, _) = open(dir.path());
-    let id = tid("t");
-    store
-        .create_thread(Some(id.clone()), created("t", "/w"))
-        .unwrap();
+    let (store, id) = open_thread(dir.path());
     store
         .append(&id, vec![input("cancelled", "hello"), cancel("cancelled")])
         .unwrap();
@@ -60,11 +83,7 @@ fn cancelled_queue_never_counts_and_later_cancellation_keeps_delivered_history()
 #[test]
 fn bare_compact_is_not_conversation_but_structured_compact_is() {
     let dir = tempfile::tempdir().unwrap();
-    let (store, _) = open(dir.path());
-    let id = tid("t");
-    store
-        .create_thread(Some(id.clone()), created("t", "/w"))
-        .unwrap();
+    let (store, id) = open_thread(dir.path());
     store
         .append(
             &id,
@@ -120,11 +139,7 @@ fn bare_compact_is_not_conversation_but_structured_compact_is() {
 #[test]
 fn accepted_run_without_delivery_record_stays_unknown_until_delivery() {
     let dir = tempfile::tempdir().unwrap();
-    let (store, _) = open(dir.path());
-    let id = tid("t");
-    store
-        .create_thread(Some(id.clone()), created("t", "/w"))
-        .unwrap();
+    let (store, id) = open_thread(dir.path());
     store
         .append(
             &id,
@@ -168,11 +183,7 @@ fn imported_native_session_starts_unknown() {
 #[test]
 fn an_unsettled_steer_does_not_prove_the_message_was_read() {
     let dir = tempfile::tempdir().unwrap();
-    let (store, _) = open(dir.path());
-    let id = tid("t");
-    store
-        .create_thread(Some(id.clone()), created("t", "/w"))
-        .unwrap();
+    let (store, id) = open_thread(dir.path());
     store
         .append(
             &id,
@@ -263,21 +274,7 @@ fn an_older_cached_card_stays_unknown_and_readable() {
             .append(&id, full_run("r", "i", "a real question"))
             .unwrap();
     }
-    let path = dir.path().join("threads/t/card.json");
-    let mut doc: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    doc["card"]
-        .as_object_mut()
-        .unwrap()
-        .remove("hasDeliveredConversation");
-    std::fs::write(&path, doc.to_string()).unwrap();
-    let db = rusqlite::Connection::open(dir.path().join("cards.sqlite")).unwrap();
-    db.execute(
-        "UPDATE cards SET doc = ?1 WHERE id = 't'",
-        [doc.to_string()],
-    )
-    .unwrap();
-    drop(db);
+    let path = remove_conversation_cache(dir.path());
     let (store, _) = open(dir.path());
     for _ in 0..2 {
         assert_eq!(
@@ -330,20 +327,7 @@ fn older_compacted_thread(dir: &std::path::Path) -> (ThreadId, StoreOptions) {
     }
     assert!(checkpoints > 0);
     std::fs::write(&log, format!("{}\n", lines.join("\n"))).unwrap();
-    let path = dir.join("threads/t/card.json");
-    let mut doc: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    doc["card"]
-        .as_object_mut()
-        .unwrap()
-        .remove("hasDeliveredConversation");
-    std::fs::write(&path, doc.to_string()).unwrap();
-    let db = rusqlite::Connection::open(dir.join("cards.sqlite")).unwrap();
-    db.execute(
-        "UPDATE cards SET doc = ?1 WHERE id = 't'",
-        [doc.to_string()],
-    )
-    .unwrap();
+    let _ = remove_conversation_cache(dir);
     (id, options)
 }
 
@@ -407,21 +391,7 @@ fn older_history_beyond_probe_budget_remains_explicitly_unknown() {
         }
     }
     assert!(std::fs::metadata(log_path(dir.path(), "t")).unwrap().len() > 1024 * 1024);
-    let path = dir.path().join("threads/t/card.json");
-    let mut doc: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    doc["card"]
-        .as_object_mut()
-        .unwrap()
-        .remove("hasDeliveredConversation");
-    std::fs::write(&path, doc.to_string()).unwrap();
-    let db = rusqlite::Connection::open(dir.path().join("cards.sqlite")).unwrap();
-    db.execute(
-        "UPDATE cards SET doc = ?1 WHERE id = 't'",
-        [doc.to_string()],
-    )
-    .unwrap();
-    drop(db);
+    let _path = remove_conversation_cache(dir.path());
     let (store, _) = Store::open(dir.path(), options).unwrap();
     for _ in 0..2 {
         assert_eq!(

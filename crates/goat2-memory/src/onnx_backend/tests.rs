@@ -3,6 +3,18 @@ use super::*;
 use crate::semantic::{BekkoOnnxConfig, BekkoOnnxEmbedder, Embedder};
 use goat2_contracts::MemorySemanticState;
 
+fn write_model_fixture(
+    dir: &std::path::Path,
+    model_name: &str,
+    model: Vec<u8>,
+) -> (std::path::PathBuf, std::path::PathBuf) {
+    let model_path = dir.join(model_name);
+    let tokenizer_path = dir.join("tokenizer.json");
+    fs::write(&model_path, model).unwrap();
+    fs::write(&tokenizer_path, minimal_wordlevel_tokenizer_json()).unwrap();
+    (model_path, tokenizer_path)
+}
+
 #[test]
 fn ort_backend_reports_cpu_provider() {
     let backend = OrtBekkoInferenceBackend::new();
@@ -426,10 +438,11 @@ fn cosine(a: &[f32], b: &[f32]) -> f32 {
 #[test]
 fn ort_backend_load_embed_and_unload_3d_hidden_state() {
     let dir = tempfile::tempdir().unwrap();
-    let model_path = dir.path().join("model_quantized.onnx");
-    let tokenizer_path = dir.path().join("tokenizer.json");
-    fs::write(&model_path, build_test_onnx_3d_model()).unwrap();
-    fs::write(&tokenizer_path, minimal_wordlevel_tokenizer_json()).unwrap();
+    let (model_path, tokenizer_path) = write_model_fixture(
+        dir.path(),
+        "model_quantized.onnx",
+        build_test_onnx_3d_model(),
+    );
 
     let backend = OrtBekkoInferenceBackend::new();
     assert!(!backend.is_loaded());
@@ -496,10 +509,8 @@ fn ort_backend_batch_vectors_match_one_input_at_a_time() {
     // Runs are sorted by window length across all inputs, so each vector must still land on its
     // own input: a long multi-window text and short ones of different lengths, mixed.
     let dir = tempfile::tempdir().unwrap();
-    let model_path = dir.path().join("model.onnx");
-    let tokenizer_path = dir.path().join("tokenizer.json");
-    fs::write(&model_path, build_test_onnx_3d_model()).unwrap();
-    fs::write(&tokenizer_path, minimal_wordlevel_tokenizer_json()).unwrap();
+    let (model_path, tokenizer_path) =
+        write_model_fixture(dir.path(), "model.onnx", build_test_onnx_3d_model());
     let backend = OrtBekkoInferenceBackend::new();
     backend.load(&model_path, &tokenizer_path).unwrap();
 
@@ -533,16 +544,11 @@ fn ort_backend_batch_vectors_match_one_input_at_a_time() {
 #[test]
 fn bekko_onnx_embedder_with_default_backend_lifecycle() {
     let dir = tempfile::tempdir().unwrap();
-    fs::write(
-        dir.path().join("model_quantized.onnx"),
+    write_model_fixture(
+        dir.path(),
+        "model_quantized.onnx",
         build_test_onnx_3d_model(),
-    )
-    .unwrap();
-    fs::write(
-        dir.path().join("tokenizer.json"),
-        minimal_wordlevel_tokenizer_json(),
-    )
-    .unwrap();
+    );
 
     let mut embedder = BekkoOnnxEmbedder::with_default_backend(BekkoOnnxConfig::new(dir.path()));
     assert!(!embedder.is_ready());
@@ -586,10 +592,8 @@ fn bekko_onnx_embedder_with_default_backend_lifecycle() {
 #[test]
 fn ort_backend_2d_sentence_embedding_output() {
     let dir = tempfile::tempdir().unwrap();
-    let model_path = dir.path().join("model.onnx");
-    let tokenizer_path = dir.path().join("tokenizer.json");
-    fs::write(&model_path, build_test_onnx_2d_model()).unwrap();
-    fs::write(&tokenizer_path, minimal_wordlevel_tokenizer_json()).unwrap();
+    let (model_path, tokenizer_path) =
+        write_model_fixture(dir.path(), "model.onnx", build_test_onnx_2d_model());
 
     let backend = OrtBekkoInferenceBackend::new();
     let ram_bytes = backend.load(&model_path, &tokenizer_path).unwrap();
@@ -610,12 +614,11 @@ fn ort_backend_2d_sentence_embedding_output() {
 #[test]
 fn ort_backend_rejects_corrupt_onnx_and_stays_unloaded() {
     let dir = tempfile::tempdir().unwrap();
-    fs::write(dir.path().join("model_quantized.onnx"), b"not-valid-onnx").unwrap();
-    fs::write(
-        dir.path().join("tokenizer.json"),
-        minimal_wordlevel_tokenizer_json(),
-    )
-    .unwrap();
+    write_model_fixture(
+        dir.path(),
+        "model_quantized.onnx",
+        b"not-valid-onnx".to_vec(),
+    );
 
     let mut embedder = BekkoOnnxEmbedder::with_default_backend(BekkoOnnxConfig::new(dir.path()));
     assert_eq!(
@@ -675,12 +678,8 @@ fn thread_probe_process() {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
-    let (model, tokenizer) = (
-        dir.path().join("model.onnx"),
-        dir.path().join("tokenizer.json"),
-    );
-    fs::write(&model, build_test_onnx_3d_model()).unwrap();
-    fs::write(&tokenizer, minimal_wordlevel_tokenizer_json()).unwrap();
+    let (model, tokenizer) =
+        write_model_fixture(dir.path(), "model.onnx", build_test_onnx_3d_model());
     let backend = OrtBekkoInferenceBackend::new();
     backend.load(&model, &tokenizer).unwrap();
     backend.embed_batch(&["hello".to_owned()]).unwrap();

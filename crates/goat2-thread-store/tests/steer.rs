@@ -13,6 +13,38 @@ fn ids(queue: &[QueuedInput]) -> Vec<&str> {
     queue.iter().map(|q| q.input_id.as_str()).collect()
 }
 
+fn steer_outcome(outcome: DeliveryOutcome) -> LogEvent {
+    delivered("s1", "r1", DeliveredAs::Steer, outcome)
+}
+
+fn open_compacting(
+    dir: &std::path::Path,
+    compact_bytes: u64,
+) -> (goat2_thread_store::Store, goat2_thread_store::StartupReport) {
+    goat2_thread_store::Store::open(
+        dir,
+        goat2_thread_store::StoreOptions {
+            compact_bytes,
+            ..Default::default()
+        },
+    )
+    .unwrap()
+}
+
+fn remove_card_cache(dir: &std::path::Path, id: &str) {
+    let _ = std::fs::remove_file(dir.join("threads").join(id).join("card.json"));
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with("index.sqlite"))
+        {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
 /// Thread t with run r1 running (input i1 delivered as its turn) and two queued inputs:
 /// s1 (a steer) and q1 (a followup).
 fn running_with_queue(dir: &std::path::Path) -> goat2_thread_store::Store {
@@ -43,28 +75,12 @@ fn an_accepted_steer_the_engine_cancels_goes_to_the_end_of_the_queue_as_a_follow
     let store = running_with_queue(dir.path());
     let t = tid("t");
     let out = store
-        .append(
-            &t,
-            vec![delivered(
-                "s1",
-                "r1",
-                DeliveredAs::Steer,
-                DeliveryOutcome::Accepted,
-            )],
-        )
+        .append(&t, vec![steer_outcome(DeliveryOutcome::Accepted)])
         .unwrap();
     assert_eq!(ids(&out.fold.queued_inputs), vec!["q1"]);
     assert_eq!(ids(&out.fold.steered_inputs), vec!["s1"]);
     let out = store
-        .append(
-            &t,
-            vec![delivered(
-                "s1",
-                "r1",
-                DeliveredAs::Steer,
-                DeliveryOutcome::Declined,
-            )],
-        )
+        .append(&t, vec![steer_outcome(DeliveryOutcome::Declined)])
         .unwrap();
     assert_eq!(ids(&out.fold.queued_inputs), vec!["q1", "s1"]);
     assert!(out.fold.steered_inputs.is_empty());
@@ -94,7 +110,7 @@ fn a_cancel_after_run_finished_still_requeues_until_the_next_run_starts() {
         .append(
             &t,
             vec![
-                delivered("s1", "r1", DeliveredAs::Steer, DeliveryOutcome::Accepted),
+                steer_outcome(DeliveryOutcome::Accepted),
                 finished("r1", RunOutcome::Completed),
             ],
         )
@@ -107,15 +123,7 @@ fn a_cancel_after_run_finished_still_requeues_until_the_next_run_starts() {
         vec!["s1"]
     );
     let out = store
-        .append(
-            &t,
-            vec![delivered(
-                "s1",
-                "r1",
-                DeliveredAs::Steer,
-                DeliveryOutcome::Declined,
-            )],
-        )
+        .append(&t, vec![steer_outcome(DeliveryOutcome::Declined)])
         .unwrap();
     assert_eq!(ids(&out.fold.queued_inputs), vec!["q1", "s1"]);
     assert!(out.fold.steered_inputs.is_empty());
@@ -131,22 +139,14 @@ fn the_next_run_start_settles_accepted_steers_and_a_late_cancel_is_refused() {
         .append(
             &t,
             vec![
-                delivered("s1", "r1", DeliveredAs::Steer, DeliveryOutcome::Accepted),
+                steer_outcome(DeliveryOutcome::Accepted),
                 finished("r1", RunOutcome::Completed),
                 started("r2", &["q1"]),
             ],
         )
         .unwrap();
     assert!(out.fold.steered_inputs.is_empty());
-    let late = store.append(
-        &t,
-        vec![delivered(
-            "s1",
-            "r1",
-            DeliveredAs::Steer,
-            DeliveryOutcome::Declined,
-        )],
-    );
+    let late = store.append(&t, vec![steer_outcome(DeliveryOutcome::Declined)]);
     assert!(matches!(late, Err(StoreError::InvalidEvent(_))), "{late:?}");
 }
 
@@ -156,15 +156,7 @@ fn a_declined_steer_that_is_still_queued_stays_where_it_is() {
     let store = running_with_queue(dir.path());
     let t = tid("t");
     let out = store
-        .append(
-            &t,
-            vec![delivered(
-                "s1",
-                "r1",
-                DeliveredAs::Steer,
-                DeliveryOutcome::Declined,
-            )],
-        )
+        .append(&t, vec![steer_outcome(DeliveryOutcome::Declined)])
         .unwrap();
     assert_eq!(ids(&out.fold.queued_inputs), vec!["s1", "q1"]);
     assert_eq!(out.fold.queued_inputs[0].mode, InputMode::Steer);
@@ -233,10 +225,7 @@ fn each_steer_outcome_settles_a_pending_steer() {
         let t = tid("t");
         store.append(&t, vec![steering("s1", "r1")]).unwrap();
         let out = store
-            .append(
-                &t,
-                vec![delivered("s1", "r1", DeliveredAs::Steer, outcome.clone())],
-            )
+            .append(&t, vec![steer_outcome(outcome.clone())])
             .unwrap();
         assert!(out.fold.pending_steers.is_empty(), "{outcome:?}");
         assert_eq!(ids(&out.fold.queued_inputs), queued, "{outcome:?}");
@@ -374,7 +363,7 @@ fn input_steer_read_removes_accepted_steer_and_is_validated() {
             &t,
             vec![
                 steering("s1", "r1"),
-                delivered("s1", "r1", DeliveredAs::Steer, DeliveryOutcome::Accepted),
+                steer_outcome(DeliveryOutcome::Accepted),
             ],
         )
         .unwrap();
@@ -392,15 +381,7 @@ fn input_steer_read_removes_accepted_steer_and_is_validated() {
         Err(StoreError::InvalidEvent(_))
     ));
     assert!(matches!(
-        store.append(
-            &t,
-            vec![delivered(
-                "s1",
-                "r1",
-                DeliveredAs::Steer,
-                DeliveryOutcome::Declined
-            )]
-        ),
+        store.append(&t, vec![steer_outcome(DeliveryOutcome::Declined)]),
         Err(StoreError::InvalidEvent(_))
     ));
 }
@@ -409,14 +390,7 @@ fn input_steer_read_removes_accepted_steer_and_is_validated() {
 fn pre_change_log_with_post_run_finished_decline_folds_identically_full_vs_compacted_checkpoint() {
     let build = |compact_bytes: u64| {
         let dir = tempfile::tempdir().unwrap();
-        let (store, _) = goat2_thread_store::Store::open(
-            dir.path(),
-            goat2_thread_store::StoreOptions {
-                compact_bytes,
-                ..Default::default()
-            },
-        )
-        .unwrap();
+        let (store, _) = open_compacting(dir.path(), compact_bytes);
         let t = tid("t");
         store
             .create_thread(Some(t.clone()), created("steer", "/w"))
@@ -431,21 +405,13 @@ fn pre_change_log_with_post_run_finished_decline_folds_identically_full_vs_compa
                     delivered("i1", "r1", DeliveredAs::Turn, DeliveryOutcome::Accepted),
                     input_mode("s1", "steer this", InputMode::Steer),
                     input_mode("q1", "after that", InputMode::Followup),
-                    delivered("s1", "r1", DeliveredAs::Steer, DeliveryOutcome::Accepted),
+                    steer_outcome(DeliveryOutcome::Accepted),
                     finished("r1", RunOutcome::Completed),
                 ],
             )
             .unwrap();
         let out = store
-            .append(
-                &t,
-                vec![delivered(
-                    "s1",
-                    "r1",
-                    DeliveredAs::Steer,
-                    DeliveryOutcome::Declined,
-                )],
-            )
+            .append(&t, vec![steer_outcome(DeliveryOutcome::Declined)])
             .unwrap();
         let live_card = out.card.clone();
         let live_fold = out.fold.clone();
@@ -464,14 +430,7 @@ fn pre_change_log_with_post_run_finished_decline_folds_identically_full_vs_compa
                 "expected full uncompacted log starting at thread.created: {first_event}"
             );
         }
-        let (reopened, _) = goat2_thread_store::Store::open(
-            dir.path(),
-            goat2_thread_store::StoreOptions {
-                compact_bytes,
-                ..Default::default()
-            },
-        )
-        .unwrap();
+        let (reopened, _) = open_compacting(dir.path(), compact_bytes);
         let reopened_card = reopened.card(&t).unwrap().unwrap();
         let reopened_fold = reopened.fold(&t).unwrap().unwrap();
         assert_eq!(live_fold, reopened_fold);
@@ -480,25 +439,8 @@ fn pre_change_log_with_post_run_finished_decline_folds_identically_full_vs_compa
 
         // Remove cached card.json and index so Store::open must refold strictly from goat.jsonl
         // (either full log from thread.created or compacted log starting at checkpoint).
-        let _ = std::fs::remove_file(dir.path().join("threads/t/card.json"));
-        for entry in std::fs::read_dir(dir.path()).unwrap() {
-            let path = entry.unwrap().path();
-            if path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.starts_with("index.sqlite"))
-            {
-                let _ = std::fs::remove_file(path);
-            }
-        }
-        let (refolded, _) = goat2_thread_store::Store::open(
-            dir.path(),
-            goat2_thread_store::StoreOptions {
-                compact_bytes,
-                ..Default::default()
-            },
-        )
-        .unwrap();
+        remove_card_cache(dir.path(), "t");
+        let (refolded, _) = open_compacting(dir.path(), compact_bytes);
         let refolded_card = refolded.card(&t).unwrap().unwrap();
         let refolded_fold = refolded.fold(&t).unwrap().unwrap();
         assert_eq!(live_fold, refolded_fold);
@@ -547,14 +489,7 @@ fn legacy_196_steer_log_recovers_echoes_and_groups_unconfirmed_into_one_hold() {
             let dir = tempfile::tempdir().unwrap();
             let t = tid("legacy-196");
             {
-                let (store, _) = goat2_thread_store::Store::open(
-                    dir.path(),
-                    goat2_thread_store::StoreOptions {
-                        compact_bytes,
-                        ..Default::default()
-                    },
-                )
-                .unwrap();
+                let (store, _) = open_compacting(dir.path(), compact_bytes);
                 store
                     .create_thread(Some(t.clone()), created("legacy-196", "/w"))
                     .unwrap();
@@ -595,14 +530,7 @@ fn legacy_196_steer_log_recovers_echoes_and_groups_unconfirmed_into_one_hold() {
                 goat2_thread_store::testing::crash(store);
             }
 
-            let (store, report) = goat2_thread_store::Store::open(
-                dir.path(),
-                goat2_thread_store::StoreOptions {
-                    compact_bytes,
-                    ..Default::default()
-                },
-            )
-            .unwrap();
+            let (store, report) = open_compacting(dir.path(), compact_bytes);
             assert_eq!(report.settled.len(), 1);
             let fold = store.fold(&t).unwrap().unwrap();
             assert!(fold.steered_inputs.is_empty());
@@ -656,25 +584,8 @@ fn legacy_196_steer_log_recovers_echoes_and_groups_unconfirmed_into_one_hold() {
             drop(store);
 
             // Delete cache/index and reopen to verify full vs compacted checkpoint refold parity.
-            let _ = std::fs::remove_file(dir.path().join("threads/legacy-196/card.json"));
-            for entry in std::fs::read_dir(dir.path()).unwrap() {
-                let path = entry.unwrap().path();
-                if path
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .is_some_and(|n| n.starts_with("index.sqlite"))
-                {
-                    let _ = std::fs::remove_file(path);
-                }
-            }
-            let (reopened, _) = goat2_thread_store::Store::open(
-                dir.path(),
-                goat2_thread_store::StoreOptions {
-                    compact_bytes,
-                    ..Default::default()
-                },
-            )
-            .unwrap();
+            remove_card_cache(dir.path(), "legacy-196");
+            let (reopened, _) = open_compacting(dir.path(), compact_bytes);
             assert_eq!(reopened.fold(&t).unwrap().unwrap(), settled_fold);
         }
     }
@@ -699,7 +610,7 @@ fn torn_trailing_input_steer_read_recovers_prefix_and_conservatively_holds_steer
                     delivered("i1", "r1", DeliveredAs::Turn, DeliveryOutcome::Accepted),
                     input_mode("s1", "steer msg", InputMode::Steer),
                     steering("s1", "r1"),
-                    delivered("s1", "r1", DeliveredAs::Steer, DeliveryOutcome::Accepted),
+                    steer_outcome(DeliveryOutcome::Accepted),
                     steer_read("s1", "r1"),
                 ],
             )
@@ -765,7 +676,7 @@ fn downgrade_skipping_unknown_steer_read_conservatively_holds_steer_without_pars
                     delivered("i1", "r1", DeliveredAs::Turn, DeliveryOutcome::Accepted),
                     input_mode("s1", "steer msg", InputMode::Steer),
                     steering("s1", "r1"),
-                    delivered("s1", "r1", DeliveredAs::Steer, DeliveryOutcome::Accepted),
+                    steer_outcome(DeliveryOutcome::Accepted),
                 ],
             )
             .unwrap();
