@@ -134,7 +134,7 @@ internal fun ThreadComputerUseHistoryDialog(state: ComputerUseHistoryState, onLo
                 Modifier.fillMaxWidth().heightIn(max = 360.dp).testTag("computer_use_history"),
                 verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(vertical = 4.dp),
             ) {
-                items(state.entries, key = { it.id }) { item ->
+                items(state.entries, key = { "entry:${it.id}" }) { item ->
                     Text("${item.timestampLabel} · ${resolveWorkLogRowLabel(item, expanded = false)}", style = PendingNoteStyle, color = colors.foreground)
                 }
                 item(key = "end") {

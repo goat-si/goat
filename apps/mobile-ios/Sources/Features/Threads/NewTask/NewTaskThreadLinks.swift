@@ -9,7 +9,7 @@ enum NewTaskThreadLinks {
     /// without its host it would name a thread of the wrong computer.
     static func mentionDraft(_ text: String, isKnown: (_ host: String, _ threadID: String) -> Bool) -> String {
         guard text.contains("](thread:"), let link else { return text }
-        let source = text as NSString, code = ComposerContextSerializer.closedCodeRanges(in: text)
+        let source = text as NSString, code = ComposerContextWire.codeRanges(in: text)
         var out = "", cursor = 0
         for match in link.matches(in: text, range: NSRange(location: 0, length: source.length)) {
             let end = NSMaxRange(match.range)

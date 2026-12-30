@@ -72,5 +72,48 @@ Resolve the four explicit follow-up items recorded by Aside parity review after 
 - Native mobile iOS/Android builds and Playwright UI E2E (no UI or native mobile changes).
 
 ## Open Gaps
-- P3 follow-up (non-blocking): if Aside's `/remote/hosts` API adds a stable per-machine ID matching local Aside config, replace name-based locality fallback in `crates/goat2-aside-acp/src/remote.rs` with stable ID comparison.
-- P3 follow-up (non-blocking): retry `scutil` locality detection if an initial timeout occurs rather than caching a partial `OnceLock`, and add a dedicated continuation-steer integration test for `SigninPending`.
+- P3 follow-up (non-blocking): if Aside's `/remote/hosts` API adds a stable per-machine ID matching local Aside config, replace name-based locality fallback in `crates/goat2-aside-acp/src/remote_locality.rs` with stable ID comparison.
+- P3 follow-up (non-blocking): add a dedicated continuation-steer integration test for `SigninPending`, and optionally reject resuming a legacy session previously bound to a remote host when `host: "local"` is configured once PR #7867 lands on `server.rs`.
+
+---
+
+# Aside Parity Follow-ups — Round 2 (Post-Train #14)
+
+## Goal
+Resolve the 3 remaining polish items recorded by Aside parity review on PR #7915 on top of `origin/goat2` (`204e1710d3f`, post-Train #14), each proven RED -> GREEN, with zero overlap with open PR #7867, zero `goat2-host-core/src` or native mobile edits, and all `#7884` bloat ratchets strictly `<= origin/goat2`, delivered as an unmerged Stage 1 PR (`feat/aside-parity-followups-2`).
+
+## Decisions & Fixes
+1. **P2 — One-time diagnostic notice & structured warning log on generic machine name (`crates/goat2-aside-acp/src/{remote_locality.rs,remote.rs,prompt.rs,turn.rs}`):**
+   - Added `HostLocality::{ConfirmedLocal, OmittedGenericMachineName, Unconfirmed}` and `ExtractedPrompt::has_goat_turn()`.
+   - Normalizes macOS NBSP (`\u{a0}`) and hyphen/space variants (`MacBook-Pro.local` <-> `MacBook Pro`). Classifies `OmittedGenericMachineName` only when local identity is complete with no unique local name (`local.names.is_empty()`), the host is not explicitly remote, and neither `hostname` nor `deviceName` is non-generic.
+   - Emits a one-time (`AtomicBool` on `RemoteControlClient`) non-identifying ACP `sessionUpdate: "notice"` (`severity: "warning"`) and structured stderr JSON warning log explaining why `goatTurn` was omitted and how to fix it in System Settings (then start a new thread or restart GOAT), never leaking raw `goatTurn` values or machine identifiers.
+2. **P3-1 — Bounded retry TTL for incomplete `scutil` local identity (`crates/goat2-aside-acp/src/{remote_locality.rs,remote.rs}`):**
+   - Replaced permanent `OnceLock<LocalMachineIdentity>` with `LocalIdentityCache` (`INCOMPLETE_IDENTITY_RETRY_TTL = 5s`, probed outside the mutex) distinguishing `ScutilProbe::{Value, NotSet, TransientFailure}` while keeping the single `Command::new("/usr/sbin/scutil")` site registered in `crates/goat2-host/tests/vault_fence_starts.rs`.
+   - Replaced `RemoteControlClient::host_locality` `HashMap<String, bool>` with `CachedHostLocality { hosts, results, identity_complete }`, reclassifying current cached hosts in place on subsequent turns until complete, and freezing once complete.
+   - In `discover_host_id`, when `host: "local"` fails with an incomplete identity, runs one bounded TTL-bypassing async re-probe before failing with a distinct computer-name lookup error so a single transient `scutil` timeout does not poison `resolve_catalog` with CLI fallback.
+3. **P3-2 — Fail closed for explicit `host: "local"` (`crates/goat2-aside-acp/src/{remote_locality.rs,remote.rs}`):**
+   - `resolve_local_host_id` no longer falls back to `online.first()`. It preserves confirmed-local resolution (`isLocal == true`, `id == "local"` including matching generic hostnames, or unique local name match) and fails closed with `HOST_DISABLED`, `HOST_OFFLINE`, `NO_ONLINE_HOST`, or actionable `HOST_FORBIDDEN` for remote (`isLocal == false`), non-local, or unconfirmed hosts.
+   - Accepted limit (C4 P3-4): previously persisted sessions already bound to a remote host in `server.rs` keep their existing binding until `server.rs` is unlocked after PR #7867 (`goatTurn` remains withheld).
+
+## Cross-Model C4 Pre-PR Review (Round 2)
+- Reviewer: `codex` / `anthropic/claude-opus-5-6` (`reasoningEffort: high`, `runtimeMode: full-access`), thread `thr_74d024aafe2958df4bd23cdf96b858c6`, reviewing `d0c4cc3ab9dc6284edea0c1cb313ae89a2565d49`.
+- Verdict: **`PASS WITH P2/P3`** (0 P0, 0 P1, 2 P2, 5 P3).
+- Addressed post-review before opening PR:
+  - **P2-1**: Added one-shot TTL-bypass re-probe in `discover_host_id` + distinct incomplete-name error + `probe_catalog` recovery test.
+  - **P2-2**: Preserved `ConfirmedLocal` when `isLocal: true` / `id: "local"` carries a matching generic `hostname`.
+  - **P3-1 / P3-2 / P3-3 / P3-5**: Tightened `host_matches_generic_local_name` (`local.names.is_empty()` and no non-generic `deviceName`), added start-new-thread/restart guidance to notice/stderr/error, reclassified current `cache.hosts` in place to prevent stale host-list overwrites, and updated this devlog.
+
+## Verification Proofs (Round 2, fresh on final HEAD)
+- `scripts/disk-preflight.sh` -> exit 0.
+- `cargo fmt --all -- --check` -> exit 0.
+- `cargo clippy --locked --all-targets -p goat2-aside-acp -- -D warnings` -> exit 0.
+- `RUST_TEST_THREADS=4 cargo test --locked -p goat2-aside-acp` -> exit 0 (unit + all integration suites green).
+- `pnpm check:ratchets` -> exit 0 (`test-files-total`, `test-lines-total`, `comment-lines-total` all `<= origin/goat2`).
+- `python3 scripts/check-layers.py --manifests` -> exit 0 (0 violations).
+- `node scripts/check-discipline.ts origin/goat2 HEAD` -> exit 0 (0 findings).
+- `ls target/debug/deps/*.dSYM 2>/dev/null | wc -l` -> `0`.
+
+**NOT RUN (Round 2):**
+- `cargo test --workspace` (scoped to `goat2-aside-acp`; full workspace runs on CI).
+- Live Aside `/remote/hosts` network probe, Linux/Windows builds, and ignored installed-Aside tests.
+- Native mobile iOS/Android builds and Playwright UI E2E (`no UI change`).

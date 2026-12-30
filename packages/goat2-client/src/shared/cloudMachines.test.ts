@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 
 import {
   BOAT_MACHINE_STATUS_LABEL,
-  boatMachineStatus,
   type CloudMachineStatusInput,
   identifyBoatMachine,
 } from "./cloudMachines.ts";
@@ -16,7 +15,7 @@ const record = (overrides: Partial<Record> = {}): Record => ({
   ...overrides,
 });
 
-describe("boatMachineStatus", () => {
+describe("identifyBoatMachine", () => {
   it("collapses Boat's lifecycle into what a user can act on", () => {
     const states = [
       ["ready", "running"],
@@ -32,30 +31,37 @@ describe("boatMachineStatus", () => {
       ["cancelled", "cancelled"],
     ] as const;
     for (const [state, status] of states) {
-      expect(boatMachineStatus(record({ state })), state).toBe(status);
+      expect(identifyBoatMachine({ record: record({ state }), aliases: [] })?.status, state).toBe(
+        status,
+      );
     }
   });
 
   it("lets a pending delete and Boat's own answer outrank the last state", () => {
-    expect(boatMachineStatus(record({ deletePending: true, presence: "not_found" }))).toBe(
-      "deleting",
+    expect(
+      identifyBoatMachine({
+        record: record({ deletePending: true, presence: "not_found" }),
+        aliases: [],
+      })?.status,
+    ).toBe("deleting");
+    expect(
+      identifyBoatMachine({ record: record({ presence: "not_found" }), aliases: [] })?.status,
+    ).toBe("gone");
+    expect(
+      identifyBoatMachine({ record: record({ presence: "unknown" }), aliases: [] })?.status,
+    ).toBe("unknown");
+    expect(identifyBoatMachine({ record: record({ state: null }), aliases: [] })?.status).toBe(
+      "unknown",
     );
-    expect(boatMachineStatus(record({ presence: "not_found" }))).toBe("gone");
-    expect(boatMachineStatus(record({ presence: "unknown" }))).toBe("unknown");
-    expect(boatMachineStatus(record({ state: null }))).toBe("unknown");
   });
 
   it("keeps the words Settings has always shown", () => {
-    expect(BOAT_MACHINE_STATUS_LABEL[boatMachineStatus(record({ state: "archived" }))]).toBe(
-      "Stopped",
-    );
-    expect(BOAT_MACHINE_STATUS_LABEL[boatMachineStatus(record({ state: "cloning" }))]).toBe(
-      "Starting",
-    );
+    const archived = identifyBoatMachine({ record: record({ state: "archived" }), aliases: [] });
+    const cloning = identifyBoatMachine({ record: record({ state: "cloning" }), aliases: [] });
+    expect(archived && BOAT_MACHINE_STATUS_LABEL[archived.status]).toBe("Stopped");
+    expect(cloning && BOAT_MACHINE_STATUS_LABEL[cloning.status]).toBe("Starting");
   });
-});
 
-describe("identifyBoatMachine", () => {
   it("trusts the record over any alias", () => {
     expect(
       identifyBoatMachine({ record: record({ state: "archived" }), aliases: ["devbox"] }),

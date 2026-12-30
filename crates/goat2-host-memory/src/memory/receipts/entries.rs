@@ -144,6 +144,16 @@ fn clean_bounded_opt_str(value: Option<&str>, max_chars: usize) -> Option<String
     (!bounded.is_empty()).then_some(bounded)
 }
 
+pub(super) fn record_reference(ids: &mut Vec<String>, id: String, truncated: &mut bool) {
+    if !ids.contains(&id) {
+        if ids.len() < MAX_RECEIPT_ENTRIES_PER_TURN {
+            ids.push(id);
+        } else {
+            *truncated = true;
+        }
+    }
+}
+
 pub(super) fn push_entry_to_receipt(
     receipt: &mut TurnMemoryReceipt,
     entry: TurnMemoryReceiptEntry,
@@ -155,9 +165,7 @@ pub(super) fn push_entry_to_receipt(
     if let Some(existing) = find_same_memory(receipt, &entry) {
         let ref_id = entry_reference_id(&entry);
         merge_same_memory(&mut receipt.entries[existing], entry);
-        if !receipt.recalled_ids.contains(&ref_id) {
-            receipt.recalled_ids.push(ref_id);
-        }
+        record_reference(&mut receipt.recalled_ids, ref_id, &mut receipt.truncated);
         return;
     }
 
@@ -167,21 +175,13 @@ pub(super) fn push_entry_to_receipt(
     }
 
     let ref_id = entry_reference_id(&entry);
-    match entry.kind {
+    let ids = match entry.kind {
         TurnMemoryEntryKind::Recalled
         | TurnMemoryEntryKind::Provided
-        | TurnMemoryEntryKind::Read => {
-            if !receipt.recalled_ids.contains(&ref_id) {
-                receipt.recalled_ids.push(ref_id);
-            }
-        }
-        TurnMemoryEntryKind::Write | TurnMemoryEntryKind::Forgotten => {
-            if !receipt.written_ids.contains(&ref_id) {
-                receipt.written_ids.push(ref_id);
-            }
-        }
-    }
-
+        | TurnMemoryEntryKind::Read => &mut receipt.recalled_ids,
+        TurnMemoryEntryKind::Write | TurnMemoryEntryKind::Forgotten => &mut receipt.written_ids,
+    };
+    record_reference(ids, ref_id, &mut receipt.truncated);
     receipt.entries.push(entry);
 }
 
@@ -217,7 +217,7 @@ fn find_same_memory(receipt: &TurnMemoryReceipt, entry: &TurnMemoryReceiptEntry)
 /// Fills gaps in the first entry for a memory from a repeat. The excerpt moves only between
 /// entries with the same `memory_id` (both absent counts as the same) and the id itself never
 /// moves, so an entry never holds text under an id that text does not belong to and forget
-/// scrubbing by `memory_id` stays exact (the repeat's id still lands in `recalled_ids`).
+/// scrubbing by `memory_id` stays exact (the id list has its own cap).
 fn merge_same_memory(existing: &mut TurnMemoryReceiptEntry, repeat: TurnMemoryReceiptEntry) {
     if existing.excerpt.is_none() && existing.memory_id == repeat.memory_id {
         existing.excerpt = repeat.excerpt;

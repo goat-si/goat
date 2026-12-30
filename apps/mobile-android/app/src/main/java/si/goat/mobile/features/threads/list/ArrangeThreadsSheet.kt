@@ -139,7 +139,7 @@ internal fun ArrangeThreadsList(
         }
         if (rows.unpinned.isNotEmpty()) {
             item(key = "arrange-unpinned-header") { ArrangeHeader(stringResource(R.string.b22_list_arrange_not_pinned)) }
-            items(rows.unpinned, key = { it.id }) { thread ->
+            items(rows.unpinned, key = { "thread:${it.id}" }) { thread ->
                 ArrangeRow(thread, showsMachine, isPinned = false, isBusy = state.isBusy, onSetPinned = onSetPinned, modifier = Modifier.heightIn(min = 56.dp))
             }
         }

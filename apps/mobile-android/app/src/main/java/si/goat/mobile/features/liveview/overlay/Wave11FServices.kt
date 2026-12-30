@@ -1,6 +1,8 @@
 package si.goat.mobile.features.liveview.overlay
 
+import java.lang.ref.WeakReference
 import java.util.WeakHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.flow.StateFlow
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.rpc.isLiveBacked
@@ -67,13 +69,39 @@ class Wave11FServices(
     val remoteBrowserSource: RemoteBrowserSource? = null,
     val devicePreviewSource: DevicePreviewSource? = null,
     val thread: Wave11FThreadServices? = null,
-) {
+) : AutoCloseable {
+    private var windows = 0
+
+    /** Counts a window that shows these services, until its handle closes. The last window to go calls [close]. */
+    fun openWindow(): AutoCloseable {
+        synchronized(this) { windows += 1 }
+        val isOpen = AtomicBoolean(true)
+        return AutoCloseable {
+            if (isOpen.compareAndSet(true, false)) synchronized(this) {
+                windows -= 1
+                if (windows == 0) close()
+            }
+        }
+    }
+
+    /** Ends the work that only a screen needs. The next screen starts it again. */
+    override fun close() {
+        (thread as? AutoCloseable)?.close()
+    }
+
     companion object {
         val None = Wave11FServices()
     }
 }
 
-private val servicesByClient = WeakHashMap<GoatCoreClient, Wave11FServices>()
+/** Live services hold their client. A strong value would then keep its own weak key, and with it the client, for ever. */
+private class KnownServices(services: Wave11FServices, holdsClient: Boolean) {
+    private val strong = services.takeUnless { holdsClient }
+    private val weak = WeakReference(services)
+    val services: Wave11FServices? get() = strong ?: weak.get()
+}
+
+private val servicesByClient = WeakHashMap<GoatCoreClient, KnownServices>()
 
 /**
  * The render and showcase harness switch (RN's showcase capture, VoiceInputProvider.tsx:51-56,
@@ -101,11 +129,13 @@ fun wave11fDictationTranscriber(coreClient: GoatCoreClient, services: Wave11FSer
 
 /** The services for [coreClient], one instance per client so the shell and every thread screen share state. */
 fun wave11fServicesFor(coreClient: GoatCoreClient): Wave11FServices = synchronized(servicesByClient) {
-    servicesByClient.getOrPut(coreClient) {
-        when {
+    servicesByClient[coreClient]?.services ?: run {
+        val isLive = coreClient !is PreviewGoatCoreClient && coreClient.isLiveBacked()
+        val services = when {
+            isLive -> liveWave11FServices(coreClient)
             coreClient is PreviewGoatCoreClient -> previewWave11FServices()
-            coreClient.isLiveBacked() -> liveWave11FServices(coreClient)
             else -> Wave11FServices.None
         }
+        services.also { servicesByClient[coreClient] = KnownServices(it, holdsClient = isLive) }
     }
 }

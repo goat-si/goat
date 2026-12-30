@@ -2,12 +2,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HostClient } from "./client.ts";
 import type { FleetUpdateCheckAnswer, FleetUpdateCheckInput } from "./fleetUpdateRpc.ts";
 import { fleetUpdateProbe } from "./fleetUpdateProbe.ts";
-import { countFleetUpdateMachines } from "../surfaces.ts";
+import { countFleetUpdateMachines } from "../updates/updateEverything.logic.ts";
 
 const partial: FleetUpdateCheckAnswer = { ok: true, value: { checkedAt: "", checkingMore: true, appAndServers: [], runtimes: [] } };
 const settled: FleetUpdateCheckAnswer = { ok: true, value: { ...partial.value, checkingMore: false } };
 
 function harness() {
+  vi.useFakeTimers();
   let open = true;
   let outbox: "queued" | "sending" | null = null;
   const connectionListeners = new Set<() => void>();
@@ -27,7 +28,6 @@ function harness() {
   return {
     client, check,
     reply: (answer: FleetUpdateCheckAnswer) => { const resolve = replies.shift(); if (!resolve) throw new Error("no outstanding check"); resolve(answer); },
-    send: (value: boolean) => { outbox = value ? "sending" : null; for (const cb of outboxListeners) cb(); },
     setOutbox: (value: "queued" | "sending" | null) => { outbox = value; for (const cb of outboxListeners) cb(); },
     connect: (value: boolean) => { open = value; for (const cb of connectionListeners) cb(); },
   };
@@ -37,7 +37,6 @@ afterEach(() => { vi.useRealTimers(); });
 
 describe("connection-scoped fleet update probe", () => {
   it("shares one check through five rail remounts and retries at 5, 15, and 60 seconds", async () => {
-    vi.useFakeTimers();
     const h = harness();
     const probe = fleetUpdateProbe(h.client);
     for (let i = 0; i < 5; i++) {
@@ -62,20 +61,19 @@ describe("connection-scoped fleet update probe", () => {
   });
 
   it("defers checks while sending and for two seconds after the last send", async () => {
-    vi.useFakeTimers();
     const h = harness();
-    h.send(true);
+    h.setOutbox("sending");
     const probe = fleetUpdateProbe(h.client);
     probe.subscribeAuto(() => {});
     const joined = probe.request();
     expect(h.check).toHaveBeenCalledTimes(0);
     await vi.advanceTimersByTimeAsync(5000);
-    h.send(false);
+    h.setOutbox(null);
     await vi.advanceTimersByTimeAsync(1999);
     expect(h.check).toHaveBeenCalledTimes(0);
-    h.send(true);
+    h.setOutbox("sending");
     await vi.advanceTimersByTimeAsync(1000);
-    h.send(false);
+    h.setOutbox(null);
     await vi.advanceTimersByTimeAsync(2000);
     expect(h.check).toHaveBeenCalledTimes(1);
     h.reply(settled);
@@ -85,7 +83,6 @@ describe("connection-scoped fleet update probe", () => {
   });
 
   it("checks with queued entries and wakes after sending ends while entries remain queued", async () => {
-    vi.useFakeTimers();
     const h = harness();
     h.setOutbox("queued");
     const probe = fleetUpdateProbe(h.client);
@@ -105,7 +102,6 @@ describe("connection-scoped fleet update probe", () => {
   });
 
   it("polls partial answers for five minutes and stops on settlement without overlapping checks", async () => {
-    vi.useFakeTimers();
     const h = harness();
     const probe = fleetUpdateProbe(h.client);
     probe.subscribeAuto(() => {});
@@ -127,7 +123,6 @@ describe("connection-scoped fleet update probe", () => {
   });
 
   it("does not probe again on repeated view subscriptions", async () => {
-    vi.useFakeTimers();
     const h = harness();
     const probe = fleetUpdateProbe(h.client);
     probe.subscribeView(() => {})();
@@ -138,7 +133,6 @@ describe("connection-scoped fleet update probe", () => {
   });
 
   it("keeps polling after a host-specific settled reply while the fleet round is partial", async () => {
-    vi.useFakeTimers();
     const h = harness();
     const probe = fleetUpdateProbe(h.client);
     probe.start();
@@ -155,7 +149,6 @@ describe("connection-scoped fleet update probe", () => {
   });
 
   it("retains partial results and retries transient failures at the capped cadence", async () => {
-    vi.useFakeTimers();
     const h = harness();
     const probe = fleetUpdateProbe(h.client);
     probe.start();
@@ -175,7 +168,6 @@ describe("connection-scoped fleet update probe", () => {
   });
 
   it("retains a positive partial count across disconnect and reconnect failure until a newer answer", async () => {
-    vi.useFakeTimers();
     const h = harness();
     const probe = fleetUpdateProbe(h.client);
     const positive = { ok: true as const, value: { ...partial.value, appAndServers: [{ id: "one", kind: "app" as const, hostId: "one", hostName: "One", status: "update_available" as const }] } };
@@ -204,7 +196,6 @@ describe("connection-scoped fleet update probe", () => {
   });
 
   it("serializes forced checks, retains the settled result, and resets on reconnect", async () => {
-    vi.useFakeTimers();
     const h = harness();
     const probe = fleetUpdateProbe(h.client);
     probe.subscribeAuto(() => {});
@@ -227,6 +218,60 @@ describe("connection-scoped fleet update probe", () => {
     expect(h.check).toHaveBeenCalledTimes(3);
     await vi.advanceTimersByTimeAsync(1);
     expect(h.check).toHaveBeenCalledTimes(4);
+    h.connect(false);
+  });
+});
+
+describe("fleet probe regressions", () => {
+  it("settles a rejected check and drains the next request", async () => {
+    const h = harness();
+    h.check.mockRejectedValueOnce(new Error("offline"));
+    const probe = fleetUpdateProbe(h.client);
+    const first = probe.request();
+    const next = probe.request({ force: true });
+    const observed = vi.fn();
+    void first.then(observed);
+    await flush();
+    expect(observed).toHaveBeenCalledWith({ ok: false, unsupported: false });
+    expect(h.check).toHaveBeenCalledTimes(2);
+    h.reply(settled);
+    await next;
+    expect(probe.getSnapshot().checking).toBe(false);
+    h.connect(false);
+  });
+
+  it("preserves other machines' auto update settings on a host retry", async () => {
+    const h = harness();
+    const probe = fleetUpdateProbe(h.client);
+    const state = { runtimes: true, servers: true, outcome: "waiting" as const };
+    const first = probe.request();
+    h.reply({ ok: true, value: { ...settled.value, autoUpdate: [{ host: "local", state }, { host: "remote", state }] } });
+    await first; await flush();
+    const retry = probe.request({ hosts: ["remote"] });
+    h.reply({ ok: true, value: { ...settled.value, autoUpdate: [{ host: "remote", state: { ...state, servers: false } }] } });
+    await retry; await flush();
+    expect(probe.getSnapshot().latest?.autoUpdate).toEqual([{ host: "local", state }, { host: "remote", state: { ...state, servers: false } }]);
+    const absent = probe.request({ hosts: ["remote"] });
+    h.reply(settled);
+    await absent; await flush();
+    expect(probe.getSnapshot().latest?.autoUpdate).toEqual([{ host: "local", state }, { host: "remote", state: { ...state, servers: false } }]);
+    h.connect(false);
+  });
+
+  it("keeps one entry per machine when a remote retry also reports this machine", async () => {
+    const h = harness();
+    const probe = fleetUpdateProbe(h.client);
+    const state = { runtimes: true, servers: true, outcome: "waiting" as const };
+    const first = probe.request();
+    h.reply({ ok: true, value: { ...settled.value, autoUpdate: [{ host: "local", state }, { host: "remote", state }] } });
+    await first; await flush();
+    // The host always reports its own (local) entry, also when only "remote" was asked for.
+    const retry = probe.request({ hosts: ["remote"] });
+    h.reply({ ok: true, value: { ...settled.value, autoUpdate: [{ host: "local", state: { ...state, runtimes: false } }, { host: "remote", state }] } });
+    await retry; await flush();
+    const entries = probe.getSnapshot().latest?.autoUpdate ?? [];
+    expect(entries.filter((entry) => entry.host === "local")).toEqual([{ host: "local", state: { ...state, runtimes: false } }]);
+    expect(entries.filter((entry) => entry.host === "remote")).toHaveLength(1);
     h.connect(false);
   });
 });

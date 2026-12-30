@@ -157,6 +157,23 @@ impl SupervisorHandle {
         })
     }
 
+    /// One lifecycle step: `is_current`, the mode of the process links and `apply` under one lock. A newer step that began
+    /// after the check waits for this lock and so lands last. `is_current` must take no lock.
+    pub(crate) fn publish_lifecycle(
+        &self,
+        phase: FfiSupervisorLifecyclePhase,
+        is_current: impl FnOnce() -> bool,
+        apply: impl FnOnce(&mut ConnectionSupervisor),
+    ) -> Result<(), FfiSupervisorError> {
+        self.mutate(|sup| {
+            if is_current() {
+                super::link_recovery::follow_lifecycle(phase);
+                apply(sup);
+            }
+            Ok(())
+        })
+    }
+
     /// Invoke a claimed wake outside all locks; re-arms ONLY the exact `(sub_id, cycle)` on failure.
     fn deliver_wake(&self, pending: PendingWake) -> Result<(), FfiSupervisorError> {
         let PendingWake {
@@ -335,11 +352,11 @@ impl SupervisorHandle {
         phase: FfiSupervisorLifecyclePhase,
         now_ms: u64,
     ) -> Result<(), FfiSupervisorError> {
-        super::link_recovery::follow_lifecycle(phase);
-        self.mutate(|sup| {
-            sup.set_lifecycle_phase(phase.into(), now_ms);
-            Ok(())
-        })
+        self.publish_lifecycle(
+            phase,
+            || true,
+            |sup| sup.set_lifecycle_phase(phase.into(), now_ms),
+        )
     }
 
     pub fn on_network_path_changed(&self, now_ms: u64) -> Result<(), FfiSupervisorError> {
@@ -350,11 +367,11 @@ impl SupervisorHandle {
     }
 
     pub fn on_background_quiesce(&self, now_ms: u64) -> Result<(), FfiSupervisorError> {
-        super::link_recovery::follow_lifecycle(FfiSupervisorLifecyclePhase::Background);
-        self.mutate(|sup| {
-            sup.on_background_quiesce(now_ms);
-            Ok(())
-        })
+        self.publish_lifecycle(
+            FfiSupervisorLifecyclePhase::Background,
+            || true,
+            |sup| sup.on_background_quiesce(now_ms),
+        )
     }
 
     pub fn request_connect(

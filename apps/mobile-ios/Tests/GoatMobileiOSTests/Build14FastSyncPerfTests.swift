@@ -2,13 +2,6 @@ import Foundation
 import XCTest
 @testable import GoatMobileiOSCore
 
-/// Red-first regression & performance suite for Build 14 Fast Sync & Compression fixes:
-/// 1. `client_ws.zstd/1` transport negotiation on machine sockets (+ speech skip & graceful grant/error)
-/// 2. O(1) dictionary mutation (zero CoW O(N^2)) & fast winning lifecycles across 21 environments
-/// 3. `card_changed` burst coalescing into `cards_changed` batches (<= 256 cards) before Rust FFI
-/// 4. Skip `sessionStore.ingestHostFrameJSON` for non-bot coding thread cards
-/// 5. Unblock `bot_changed` / bot roster frames from `card_changed` HoL blocking while preserving `cards_reset` -> `bot_changed` -> `cards_caught_up`
-/// 6. Cursor `after` persistence across reconnects & cold restarts (without `projectPage`), cleared on `cards_reset`
 final class Build14FastSyncPerfTests: XCTestCase {
     // MARK: - Helpers
 

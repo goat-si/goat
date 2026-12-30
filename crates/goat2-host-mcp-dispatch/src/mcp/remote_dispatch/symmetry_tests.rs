@@ -18,11 +18,8 @@ use crate::api::Caller;
 use crate::api::SurfaceResult;
 use crate::api::WsHost;
 use crate::core::Host;
-use crate::core::HostOptions;
-use crate::engine::fake::{FakeEngine, FakeScript};
 use crate::mcp::remote_dispatch::remote_queue::handle_remote_projects;
 use crate::mcp::remote_dispatch::remote_queue::handle_remote_queue;
-use crate::stall::StallRecorder;
 use crate::ws::peer::Peer;
 use async_trait::async_trait;
 use goat2_contracts::RunId;
@@ -49,25 +46,9 @@ impl PeerDialer for Bound {
 }
 
 pub(super) async fn open_host(dir: &Path, machine: &str) -> Host {
-    let (store, _) = crate::store::LaneAStore::open(dir).unwrap();
-    let host = Host::open(
-        HostOptions::new(dir.to_path_buf(), 1, "t".into(), dir.display().to_string())
-            .with_peer_tools(Arc::new(crate::McpDispatch)),
-        Arc::new(store),
-        Arc::new(FakeEngine::new(FakeScript {
-            auto_finish: false,
-            ..Default::default()
-        })),
-        StallRecorder::open(dir).unwrap(),
-    )
-    .unwrap();
-    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
-    host.set_machine(MachineRef {
-        node_id: machine.into(),
-        name: machine.into(),
-    });
-    host.start(&[]).await.unwrap();
-    host
+    crate::mcp::extra_dispatch::test_support::open_peer_host(dir, machine)
+        .await
+        .0
 }
 
 pub(super) fn access() -> Arc<PeerAccess> {

@@ -1,7 +1,11 @@
 // discipline-allow: test-bloat-ratio These fixtures exercise the new classifier and pinned Git tree reader.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { RATCHET_DESCRIPTIONS, RATCHET_IDS, analyzeRustSource, analyzePlaceholderSource, analyzeSource, staleAllowlistFindings, stalePlaceholderWaitStateFindings } from './ratchets.ts';
+import {
+  RATCHET_DESCRIPTIONS, RATCHET_IDS, analyzeRustSource, analyzePlaceholderSource, analyzeSource,
+  evaluateRatchets, formatRatchetReport, staleAllowlistFindings, stalePlaceholderWaitStateFindings,
+  type RatchetConfig, type RatchetId, type RatchetFinding,
+} from './ratchets.ts';
 import {
   ANDROID_GLYPH_EXCLUDED_FILES,
   IOS_GLYPH_EXCLUDED_FILES,
@@ -11,14 +15,8 @@ import {
   analyzeNativeMobileSource,
 } from './ratchet-native-mobile.ts';
 import {
-  TEST_BLOAT_DESCRIPTIONS,
-  TEST_BLOAT_RATCHET_IDS,
-  checkDownwardOnlyCeilings, loadBaseRatchetConfig,
-  countCommentLines,
-  inlineTestLines,
-  isAuthoredCodeFile,
-  isAuthoredTestFile,
-  measureTestBloatRatchets,
+  TEST_BLOAT_DESCRIPTIONS, TEST_BLOAT_RATCHET_IDS, checkDownwardOnlyCeilings, loadBaseRatchetConfig,
+  countCommentLines, inlineTestLines, isAuthoredCodeFile, isAuthoredTestFile, measureTestBloatRatchets,
 } from './ratchet-test-bloat.ts';
 import { execFileSync } from 'node:child_process';
 import { homedir } from 'node:os';
@@ -29,7 +27,6 @@ import { windowsReadonlySyncFindings, windowsSplitPathsFindings } from './ratche
 import * as NodeCrypto from 'node:crypto';
 import * as NodeFS from 'node:fs';
 import * as NodePath from 'node:path';
-import { fileURLToPath } from 'node:url';
 import {
   PROMPT_CONTRACT_SCHEMAS,
   PROMPT_REGISTRY_FILE,
@@ -41,6 +38,8 @@ import {
   rustItem,
   rustStringLiteralBytes,
 } from './ratchets-prompt-budget.ts';
+
+const repoRoot = NodePath.resolve(import.meta.dirname, '../..');
 
 test('use-render-phase-calls counts useRenderPhase calls in production web code only', () => {
   const lines = (file: string, source: string) => analyzeSource(file, source).filter(x => x.ratchet === 'use-render-phase-calls').map(x => x.line);
@@ -450,7 +449,6 @@ test('prompt-budget listedContractSchema inlines defs and drops $schema, root ti
 });
 
 test('prompt-budget listed contract schemas equal the Rust catalog listing (prompt_budget.json)', () => {
-  const repoRoot = NodePath.resolve(NodePath.dirname(fileURLToPath(import.meta.url)), '..', '..');
   const read = (file: string) => NodeFS.readFileSync(NodePath.join(repoRoot, file), 'utf8');
   const snapshot = JSON.parse(read('crates/goat2-host-core/src/core/prompt_budget.json')) as {
     tools: Record<string, number>;
@@ -622,64 +620,84 @@ test('android-prod-reflection flags java.lang.reflect and Class.forName in si/go
   assert.deepEqual(lines('apps/mobile-android/app/src/main/java/other/pkg/Bridge.kt', sample), []);
 });
 
-test('native mobile ratchets are registered in RATCHET_IDS, RATCHET_DESCRIPTIONS, and scripts/ratchets.json', () => {
-  const repoRoot = NodePath.resolve(NodePath.dirname(fileURLToPath(import.meta.url)), '..', '..');
-  const config = JSON.parse(NodeFS.readFileSync(NodePath.join(repoRoot, 'scripts/ratchets.json'), 'utf8')) as {
-    ratchets: Record<string, { max: number; description: string }>;
-  };
-  for (const id of NATIVE_MOBILE_RATCHET_IDS) {
-    assert.equal(RATCHET_IDS.includes(id), true, `${id} missing from RATCHET_IDS`);
-    assert.equal(RATCHET_DESCRIPTIONS[id], NATIVE_MOBILE_DESCRIPTIONS[id], `${id} description mismatch`);
-    assert.equal(config.ratchets[id]?.description, NATIVE_MOBILE_DESCRIPTIONS[id], `${id} ratchets.json description mismatch`);
-    assert.equal(typeof config.ratchets[id]?.max, 'number', `${id} missing numeric ceiling in scripts/ratchets.json`);
+test('android-lazy-unprefixed-dynamic-key flags keys without fixed text beside fixed keys and in scope extensions', () => {
+  const found = (source: string) =>
+    analyzeNativeMobileSource(`apps/mobile-android/app/src/main/java/si/goat/mobile/A.kt`, source)
+      .filter(f => f.ratchet === 'android-lazy-unprefixed-dynamic-key').map(f => [f.line, f.detail]);
+  const list = (...rows: string[]) => ['LazyColumn(', '  state = list, // item(key = it.id)', ') {', '  item(key = "footer") { Text(key = it.id) }', ...rows, '}'].join('\n');
+
+  assert.deepEqual(found(list('  items(labels, key = { it.name }) { Row(it) }')), [[5, 'it.name']]);
+  assert.deepEqual(found(list('  itemsIndexed(', '    items = labels,', '    key = { _, item -> item.name },', '  ) { _, _ -> }')), [[5, 'item.name']]);
+  for (const key of ['"${it.thread}:${it.sha}"', 'section + it.id', 'it.env + ":" + it.job', 'stream.id ?: TAIL_KEY']) {
+    assert.deepEqual(found(list(`  items(rows, contentType = { f(1, 2) }, key = { ${key} }) { }`)), [[5, key]], key);
+  }
+  for (const key of ['"label:${it.name}"', 'it.key', 'it.stableKey', 'keys[index]', 'reviewerKey(it.kind, it.id)', 'it.first']) {
+    assert.deepEqual(found(list(`  items(rows, key = { ${key} }) { }`)), [], key);
+  }
+  assert.deepEqual(found(list('  item(key = FOOTER_KEY) { }', '  item(key = env) { }')), [[6, 'env']]);
+  assert.deepEqual(found('LazyRow { items(rows, key = { it.id }) { } }'), [], 'no fixed key to meet');
+  assert.deepEqual(found('private fun LazyListScope.rows() {\n  items(rows, key = { it.id }) { }\n}'), [[2, 'it.id']]);
+  assert.deepEqual(found('fun LazyListScope.rows(all: List<Row>) =\n  items(all, key = { it.name }) { }\n\nval other = items(all, key = { it.id })'), [[2, 'it.name']]);
+  assert.deepEqual(found('fun LazyListScope.rows(): Unit {\n  stickyHeader(name) { }\n}'), [[2, 'name']]);
+  assert.deepEqual(found('LazyColumn {\n  item("top") { }\n  items(rows, { it.id }) { }\n  item(contentType = "a") { }\n}'), [[3, 'it.id']]);
+  assert.deepEqual(found('LazyColumn {\n  item(key = "a") {\n    LazyRow { item(key = "b") { }; items(x, key = { it.id }) { } }\n  }\n}'), [[3, 'it.id']]);
+});
+
+const config: RatchetConfig = JSON.parse(NodeFS.readFileSync(NodePath.join(repoRoot, 'scripts/ratchets.json'), 'utf8'));
+
+test('native mobile and test metrics are registered with matching descriptions and numeric limits', () => {
+  const descriptions = { ...NATIVE_MOBILE_DESCRIPTIONS, ...TEST_BLOAT_DESCRIPTIONS };
+  for (const id of [...NATIVE_MOBILE_RATCHET_IDS, ...TEST_BLOAT_RATCHET_IDS]) {
+    assert.ok(RATCHET_IDS.includes(id), id);
+    assert.equal(RATCHET_DESCRIPTIONS[id], descriptions[id], id);
+    assert.equal(config.ratchets[id]?.description, descriptions[id], id);
+    assert.equal(typeof config.ratchets[id]?.max, 'number', id);
   }
   for (const glyph of [...IOS_GLYPH_EXCLUDED_FILES, ...ANDROID_GLYPH_EXCLUDED_FILES]) {
     assert.equal(NodeFS.existsSync(NodePath.join(repoRoot, glyph)), true, `excluded glyph missing: ${glyph}`);
   }
 });
 
-test('test-bloat & comment-diet ratchets classify authored tests, count comments, and forbid ceiling raises', () => {
-  assert.equal(isAuthoredTestFile('apps/web/src/a.test.tsx'), true);
-  assert.equal(isAuthoredTestFile('crates/goat2-host/tests/it.rs'), true);
-  assert.equal(isAuthoredTestFile('apps/mobile-ios/Tests/AppTests.swift'), true);
-  assert.equal(isAuthoredTestFile('apps/mobile-android/app/src/test/java/si/goat/A.kt'), true);
-  assert.equal(isAuthoredTestFile('packages/contracts-rs/test/fixtures.gen.ts'), false);
-  assert.equal(isAuthoredTestFile('apps/desktop/src/snapShot/MacSnapShot.test.ts'), true);
+test('only repo volume totals may exceed their recorded values', () => {
+  const totals = ['test-files-total', 'test-lines-total', 'comment-lines-total'];
+  const measured = {} as Record<RatchetId, RatchetFinding[]>;
+  for (const id of RATCHET_IDS) {
+    const max = config.ratchets[id].max + 1;
+    measured[id] = [{ ratchet: id, weight: max, file: 'a.ts', line: 1, detail: id }];
+    const next = { ratchets: { ...config.ratchets, [id]: { max } } };
+    assert.equal(checkDownwardOnlyCeilings(config, next).length, totals.includes(id) ? 0 : 1, id);
+  }
+  const results = evaluateRatchets(measured, config);
+  for (const item of results) {
+    assert.equal(item.status, totals.includes(item.id) ? 'report' : 'fail', item.id);
+    assert.equal(item.current, item.max + 1);
+  }
+  const report = formatRatchetReport(results, 1);
+  assert.deepEqual([...report.matchAll(/\[REPORT\s*\]\s+(\S+)/g)].map(m => m[1]), totals);
+  for (const max of [undefined, null, -1, 1.5, '5', NaN, Infinity]) {
+    const invalid = { ratchets: { ...config.ratchets, 'test-lines-total': { max } } } as never;
+    assert.equal(checkDownwardOnlyCeilings(invalid, config).length, 1);
+    assert.equal(checkDownwardOnlyCeilings(config, invalid).length, 1);
+  }
+  assert.deepEqual(checkDownwardOnlyCeilings(config, { ratchets: { ...config.ratchets, 'test-files-over-1000': { max: 0 } } }), []);
+  assert.equal(checkDownwardOnlyCeilings({ ratchets: { ...config.ratchets, previous: { max: 1 } } }, config).length, 1);
+});
+
+test('authored code and tests use the same exclusions at every root', () => {
   assert.equal(countCommentLines('// a\nconst u = "https://x";\n/* b\n c */\nconst r = /\\/\\//;\n', 'a.ts'), 3);
   assert.equal(countCommentLines('const re = /[/*]/;\nconst r2 = /["\']/; // ok\nconst a = 1;\n', 'a.ts'), 1);
   assert.equal(countCommentLines("fn f<'a>() { let s = \"a\n// no\nb\"; let r = r#\"// no\"#; /* outer /* inner */ */ }\n// ok\n", 'a.rs'), 2);
   assert.equal(countCommentLines('val s = """a\\"""\n// real\n', 'a.kt'), 1);
-  const base = { ratchets: { 'test-files-total': { max: 10 }, 'test-lines-total': { max: 100 }, 'test-files-over-1000': { max: 1 }, 'comment-lines-total': { max: 50 } } };
-  const okNext = { baselineCommit: 'a', ratchets: { 'test-files-total': { max: 9, description: '' }, 'test-lines-total': { max: 100, description: '' }, 'test-files-over-1000': { max: 0, description: '' }, 'comment-lines-total': { max: 49, description: '' } } } as never;
-  const badNext = { baselineCommit: 'a', ratchets: { 'test-files-total': { max: 11, description: '' }, 'test-lines-total': { max: 100, description: '' }, 'test-files-over-1000': { max: 1, description: '' }, 'comment-lines-total': { max: 51, description: '' } } } as never;
-  assert.deepEqual(checkDownwardOnlyCeilings(base, okNext), []);
-  assert.equal(checkDownwardOnlyCeilings(base, badNext).length, 2);
-  assert.equal(checkDownwardOnlyCeilings({ratchets: {...base.ratchets, previous: {max: 1}}}, okNext).length, 1);
-  for (const max of [undefined, null, -1, 1.5, '5', NaN, Infinity]) {
-    const invalid = {ratchets: {...base.ratchets, 'test-lines-total': {max}}} as never;
-    assert.equal(checkDownwardOnlyCeilings(invalid, okNext).length, 1);
-    assert.equal(checkDownwardOnlyCeilings(base, invalid).length, 1);
-  }
-  const repoRoot = NodePath.resolve(NodePath.dirname(fileURLToPath(import.meta.url)), '..', '..');
-  const config = JSON.parse(NodeFS.readFileSync(NodePath.join(repoRoot, 'scripts/ratchets.json'), 'utf8')) as {
-    ratchets: Record<string, { max: number; description: string }>;
-  };
-  for (const id of TEST_BLOAT_RATCHET_IDS) {
-    assert.equal(RATCHET_IDS.includes(id), true, `${id} missing from RATCHET_IDS`);
-    assert.equal(config.ratchets[id]?.description, TEST_BLOAT_DESCRIPTIONS[id], `${id} description mismatch`);
-    assert.equal(typeof config.ratchets[id]?.max, 'number', `${id} missing numeric ceiling`);
-  }
-});
-
-test('authored code and tests use the same exclusions at every root', () => {
-  for (const path of ['pen/route_test.go', 'foo-test.ts', '.github/scripts/gate.test.cjs', 'lib\\__tests__\\x.mts',
+  for (const path of ['apps/web/src/a.test.tsx', 'crates/goat2-host/tests/it.rs', 'apps/mobile-ios/Tests/AppTests.swift',
+    'apps/mobile-android/app/src/test/java/si/goat/A.kt', 'apps/desktop/src/snapShot/MacSnapShot.test.ts',
+    'pen/route_test.go', 'foo-test.ts', '.github/scripts/gate.test.cjs', 'lib\\__tests__\\x.mts',
     'new/Tests/Helper.swift', 'kit/src/androidTestDebug/A.kt', 'src/store_tests/helpers.rs', 'src/test_support.rs']) {
     assert.ok(isAuthoredCodeFile(path) && isAuthoredTestFile(path), path);
   }
   for (const path of ['main.go', 'other/src/lib.rs', 'src/contest.ts', 'src/latest.java', 'src/testingGround/A.kt']) {
     assert.ok(isAuthoredCodeFile(path) && !isAuthoredTestFile(path), path);
   }
-  for (const path of ['test/readme.md', 'tests/x.d.cts', 'test/x.pb.go', 'a/fixtures/x-test.ts', 'a/__fixtures__/a.test.ts',
+  for (const path of ['packages/contracts-rs/test/fixtures.gen.ts', 'test/readme.md', 'tests/x.d.cts', 'test/x.pb.go', 'a/fixtures/x-test.ts', 'a/__fixtures__/a.test.ts',
     'src/generated/A.swift', 'src/a.generated.test.ts', 'vendor/a_test.go', 'target/tests/a.rs', 'build/src/test/A.java']) {
     assert.ok(!isAuthoredCodeFile(path) && !isAuthoredTestFile(path), path);
   }
@@ -736,14 +754,16 @@ test('tree measurements use Git blob byte lengths and count only test lines in m
     blob('x.generated.rs', '// ignored\n#[test] fn t() {}'),
   ].join(''));
   assert.throws(() => loadBaseRatchetConfig(repo, 'not-a-ref'));
-  const config = (body: string) => {
+  const commitConfig = (body: string) => {
     const scripts = git(['mktree', '-z'], blob('ratchets.json', body) + blob('lib.ts', ''));
     const tree = git(['mktree'], `040000 tree ${scripts}\tscripts\n`);
     return git(['-c', 'user.name=CI', '-c', 'user.email=ci@example.invalid', 'commit-tree', tree, '-m', 'policy']);
   };
   for (const invalid of ['{', '{}', '{"baselineCommit":"abc","ratchets":{"fake":{"max":"0"}}}']) {
-    assert.throws(() => loadBaseRatchetConfig(repo, config(invalid)));
+    assert.throws(() => loadBaseRatchetConfig(repo, commitConfig(invalid)));
   }
+  const pinned = loadBaseRatchetConfig(repo, commitConfig('{"baselineCommit":"abc","ratchets":{"fake":{"max":0}}}'));
+  assert.deepEqual(pinned.measured, { 'test-files-over-1000': 0 });
   const results = measureTestBloatRatchets(repo, ref);
   assert.deepEqual(TEST_BLOAT_RATCHET_IDS.map(id => results[id].reduce((sum, f) => sum + (f.weight ?? 1), 0)), [3, 1007, 1, 2]);
   assert.deepEqual(results['test-files-over-1000'].map(f => f.file), ['tests.rs']);

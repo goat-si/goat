@@ -2,7 +2,7 @@
 import { useRailDestinationMeta } from "../app/rail.tsx";
 import { ExpandedImageDialog } from "../components/chat/ExpandedImageDialog.tsx";
 import { act, createElement, useRef, useState } from "react";
-import { createRoot } from "react-dom/client";
+import { createTestDom } from "../test/virtualListLayout.ts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   isGoat2RailCustomized,
@@ -28,19 +28,7 @@ import { popupRoot } from "../popup/popupRoot.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
-let cleanup: (() => void) | null = null;
-
-function render(node: ReturnType<typeof createElement>) {
-  const host = document.createElement("div");
-  document.body.appendChild(host);
-  const root = createRoot(host);
-  act(() => root.render(node));
-  cleanup = () => {
-    act(() => root.unmount());
-    host.remove();
-  };
-  return host;
-}
+const { cleanup, render } = createTestDom();
 
 function makeThreadFrame(overrides: Partial<Parameters<typeof ThreadFrame>[0]>) {
   return createElement(ThreadFrame, {
@@ -103,8 +91,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  cleanup?.();
-  cleanup = null;
+  cleanup();
   document.body.innerHTML = "";
   vi.restoreAllMocks();
 });
@@ -714,8 +701,7 @@ describe("ThreadFrame and ExpandedImageDialog portal", () => {
     });
     expect(threadWell?.getAttribute("data-edge-hover")).toBeNull();
 
-    cleanup?.();
-    cleanup = null;
+    cleanup();
 
     const frameHost = render(
       createElement(P.Frame, {
@@ -831,8 +817,7 @@ describe("macOS top-left chrome follows the page zoom and full screen (traffic l
       // The traffic-light placeholder sits out of the flow: it no longer sets the toggle at a fixed 16 + 52 + 23 = 91px.
       const lights = host.querySelector<HTMLElement>("[data-topbar-lights]");
       expect(lights?.style.position).toBe("absolute");
-      cleanup?.();
-      cleanup = null;
+      cleanup();
       delete (window as { goat2Desktop?: unknown }).goat2Desktop;
     }
   });

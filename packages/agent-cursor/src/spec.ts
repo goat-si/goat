@@ -7,7 +7,6 @@
 // (apps/web/src/browser/recordingCompositor.ts:157-183), the name pill is GOAT 2's native pill (Overlay.swift
 // updateCursorLabel). Surfaces draw from these values only; nothing here is per-surface.
 import type { AgentCursorPhase } from "@goat2/contracts-rs";
-import type { MotionStyle, MotionTiming } from "./motion/index.ts";
 import raw from "./cursorSpec.json" with { type: "json" };
 
 interface XY {
@@ -108,12 +107,6 @@ interface CursorSpec {
 }
 
 export const cursorSpec: CursorSpec = raw;
-
-/** The goat-cu motion knobs, for planSnapshotMove callers; no surface draws with them any more. */
-export const cursorMotion = {
-  style: "signature_arc" as MotionStyle,
-  timing: "steady" as MotionTiming,
-};
 
 /** Where the cursor is drawn: the browser panel and mirrors dim on human input, native overlays hide. */
 export type CursorSurface = "browser" | "native";

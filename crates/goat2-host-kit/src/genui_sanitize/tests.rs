@@ -37,7 +37,8 @@ fn an_approval_whose_text_changes_is_no_longer_exact() {
 
 #[test]
 fn accepts_null_optional_collections_matching_ts_validator() {
-    let card = r#"{"version":1,"cardId":"null_opts","title":null,"initialState":null,"bindings":null,"intents":null,"root":{"type":"divider","id":"d1"}}"#;
+    // The same id in two lists stays valid, so stored cards that repeat an id across tabs still render.
+    let card = r#"{"version":1,"cardId":"null_opts","title":null,"initialState":null,"bindings":null,"intents":null,"root":{"type":"stack","id":"d1","children":[{"type":"divider","id":"d1"}]}}"#;
     let md = format!("```genui\n{card}\n```");
     assert_eq!(sanitize_markdown_genui_blocks(&md).as_ref(), md);
 }
@@ -61,6 +62,10 @@ fn rejects_egress_scripts_path_traversal_proto_pollution_and_duplicate_keys() {
         (
             r#"{"version":1,"cardId":"c1","title":"<script>alert(1)</script>","title":"safe","root":{"type":"divider","id":"d1"}}"#,
             "duplicate_key",
+        ),
+        (
+            r#"{"version":1,"cardId":"c1","root":{"type":"stack","id":"s","children":[{"type":"divider","id":"d1"},{"type":"divider","id":"d1"}]}}"#,
+            "duplicate_node_id",
         ),
         ("not valid json", "invalid_json"),
     ];

@@ -104,12 +104,16 @@ impl CardSource for ObservedSource {
     }
 }
 
-#[tokio::test(start_paused = true)]
-async fn retry_wakes_only_the_current_backoff_and_reports_its_deadline() {
-    let hub = RemoteCards::new(NonZeroUsize::new(10).unwrap());
-    let (inner, _opened) = fake(true, Duration::ZERO);
-    let (tx, mut statuses) = mpsc::unbounded_channel();
-    let retry = RetryWake::default();
+fn observe_link(
+    hub: &Arc<RemoteCards>,
+    inner: Fake,
+    retry: RetryWake,
+) -> (
+    tokio::task::JoinHandle<()>,
+    mpsc::UnboundedReceiver<MachineLinkStatus>,
+    Arc<Mutex<LinkStats>>,
+) {
+    let (tx, statuses) = mpsc::unbounded_channel();
     let stats = Arc::new(Mutex::new(LinkStats::default()));
     let task = tokio::spawn(run_link_with_retry(
         hub.attach(machine("m")).unwrap(),
@@ -121,8 +125,17 @@ async fn retry_wakes_only_the_current_backoff_and_reports_its_deadline() {
         DialRank::Direct,
         stats.clone(),
         Arc::new(tokio::sync::Notify::new()),
-        retry.clone(),
+        retry,
     ));
+    (task, statuses, stats)
+}
+
+#[tokio::test(start_paused = true)]
+async fn retry_wakes_only_the_current_backoff_and_reports_its_deadline() {
+    let hub = RemoteCards::new(NonZeroUsize::new(10).unwrap());
+    let (inner, _opened) = fake(true, Duration::ZERO);
+    let retry = RetryWake::default();
+    let (task, mut statuses, stats) = observe_link(&hub, inner, retry.clone());
     assert_eq!(
         statuses.recv().await.unwrap().phase,
         MachineLinkPhase::Connecting
@@ -150,20 +163,8 @@ async fn retry_wakes_only_the_current_backoff_and_reports_its_deadline() {
 async fn explicit_retry_resets_escalated_backoff() {
     let hub = RemoteCards::new(NonZeroUsize::new(10).unwrap());
     let (inner, _) = fake(true, Duration::ZERO);
-    let (tx, mut statuses) = mpsc::unbounded_channel();
     let retry = RetryWake::default();
-    let task = tokio::spawn(run_link_with_retry(
-        hub.attach(machine("m")).unwrap(),
-        ObservedSource {
-            inner,
-            statuses: tx,
-        },
-        DialGate::default(),
-        DialRank::Direct,
-        Arc::new(Mutex::new(LinkStats::default())),
-        Arc::new(tokio::sync::Notify::new()),
-        retry.clone(),
-    ));
+    let (task, mut statuses, _) = observe_link(&hub, inner, retry.clone());
     statuses.recv().await.unwrap();
     for _ in 0..3 {
         assert!(statuses.recv().await.unwrap().retry_at.is_some());
@@ -196,19 +197,7 @@ async fn explicit_retry_resets_escalated_backoff() {
 async fn reported_deadline_tracks_the_timer_that_actually_fires() {
     let hub = RemoteCards::new(NonZeroUsize::new(10).unwrap());
     let (inner, _) = fake(true, Duration::ZERO);
-    let (tx, mut statuses) = mpsc::unbounded_channel();
-    let task = tokio::spawn(run_link_with_retry(
-        hub.attach(machine("m")).unwrap(),
-        ObservedSource {
-            inner,
-            statuses: tx,
-        },
-        DialGate::default(),
-        DialRank::Direct,
-        Arc::new(Mutex::new(LinkStats::default())),
-        Arc::new(tokio::sync::Notify::new()),
-        RetryWake::default(),
-    ));
+    let (task, mut statuses, _) = observe_link(&hub, inner, RetryWake::default());
     statuses.recv().await.unwrap();
     let backoff = statuses.recv().await.unwrap();
     let remaining = backoff.retry_at.unwrap().saturating_sub(now_ms());
@@ -227,20 +216,8 @@ async fn reported_deadline_tracks_the_timer_that_actually_fires() {
 async fn connected_and_resumed_link_reports_clean_state_and_no_stale_retry() {
     let hub = RemoteCards::new(NonZeroUsize::new(10).unwrap());
     let (inner, mut opened) = fake(false, Duration::ZERO);
-    let (tx, mut statuses) = mpsc::unbounded_channel();
     let retry = RetryWake::default();
-    let task = tokio::spawn(run_link_with_retry(
-        hub.attach(machine("m")).unwrap(),
-        ObservedSource {
-            inner,
-            statuses: tx,
-        },
-        DialGate::default(),
-        DialRank::Direct,
-        Arc::new(Mutex::new(LinkStats::default())),
-        Arc::new(tokio::sync::Notify::new()),
-        retry.clone(),
-    ));
+    let (task, mut statuses, _) = observe_link(&hub, inner, retry.clone());
     assert_eq!(
         statuses.recv().await.unwrap().phase,
         MachineLinkPhase::Connecting
@@ -256,12 +233,7 @@ async fn connected_and_resumed_link_reports_clean_state_and_no_stale_retry() {
         }
     );
     assert!(!retry.request());
-    frames
-        .send(SourceFrame::CaughtUp {
-            epoch: Epoch::new("e"),
-            card_seq: 7,
-        })
-        .unwrap();
+    frames.send(caught_up(7)).unwrap();
     let mut events = hub.subscribe();
     while !matches!(
         events.recv().await.unwrap(),
@@ -293,11 +265,7 @@ async fn a_dropped_link_resumes_from_the_last_caught_up_cursor() {
     assert_eq!(after, None);
     tx.send(SourceFrame::Changed(Box::new(card("x", 10, T))))
         .unwrap();
-    tx.send(SourceFrame::CaughtUp {
-        epoch: Epoch::new("e"),
-        card_seq: 10,
-    })
-    .unwrap();
+    tx.send(caught_up(10)).unwrap();
     let mut rx = hub.subscribe();
     tx.send(SourceFrame::Changed(Box::new(card("x", 11, T))))
         .unwrap();
@@ -330,11 +298,7 @@ async fn frames_of_one_window_are_one_event() {
         tx.send(SourceFrame::Changed(Box::new(card(&format!("t{i}"), i, T))))
             .unwrap();
     }
-    tx.send(SourceFrame::CaughtUp {
-        epoch: Epoch::new("e"),
-        card_seq: 100,
-    })
-    .unwrap();
+    tx.send(caught_up(100)).unwrap();
     let mut events = Vec::new();
     loop {
         match rx.recv().await.unwrap() {
@@ -400,11 +364,7 @@ async fn a_flood_is_cut_into_batches_of_at_most_4096() {
     let (_task, _) = start(&hub, "m", source, &DialGate::default());
     let (_, tx) = opened.recv().await.unwrap();
     // synced first (an empty replay), so the flood is live and not staged
-    tx.send(SourceFrame::CaughtUp {
-        epoch: Epoch::new("e"),
-        card_seq: 0,
-    })
-    .unwrap();
+    tx.send(caught_up(0)).unwrap();
     while !matches!(
         rx.recv().await.unwrap(),
         RemoteEvent::Changes { synced: true, .. }
@@ -461,11 +421,7 @@ async fn a_projection_that_wants_a_replay_reconnects_without_a_cursor() {
         "2026-11-30T00:00:01Z",
     ))))
     .unwrap();
-    tx.send(SourceFrame::CaughtUp {
-        epoch: Epoch::new("e"),
-        card_seq: 2,
-    })
-    .unwrap();
+    tx.send(caught_up(2)).unwrap();
     let mut rx = hub.subscribe();
     while !matches!(
         rx.recv().await.unwrap(),
@@ -684,11 +640,7 @@ async fn pinning_an_omitted_card_wakes_an_idle_link_for_a_full_replay() {
     .unwrap();
     tx.send(SourceFrame::Changed(Box::new(card("hot", 2, T))))
         .unwrap();
-    tx.send(SourceFrame::CaughtUp {
-        epoch: Epoch::new("e"),
-        card_seq: 2,
-    })
-    .unwrap();
+    tx.send(caught_up(2)).unwrap();
     loop {
         if matches!(
             events.recv().await.unwrap(),
@@ -717,12 +669,7 @@ async fn pinning_an_omitted_card_wakes_an_idle_link_for_a_full_replay() {
     replay
         .send(SourceFrame::Changed(Box::new(card("hot", 2, T))))
         .unwrap();
-    replay
-        .send(SourceFrame::CaughtUp {
-            epoch: Epoch::new("e"),
-            card_seq: 2,
-        })
-        .unwrap();
+    replay.send(caught_up(2)).unwrap();
     loop {
         if matches!(events.recv().await.unwrap(), RemoteEvent::Changes { ref changes, .. } if changes.iter().any(|c| matches!(c, CardChange::Changed(card) if card.id == ThreadId::new("cold"))))
         {

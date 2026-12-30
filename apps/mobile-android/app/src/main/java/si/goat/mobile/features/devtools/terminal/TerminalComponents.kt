@@ -506,7 +506,7 @@ fun TerminalViewportCard(
             verticalArrangement = Arrangement.spacedBy(3.dp),
             modifier = listModifier,
         ) {
-            items(session.outputLines, key = { it.id }) { line ->
+            items(session.outputLines, key = { "line:${it.id}" }) { line ->
                 val annotated = remember(
                     line.id,
                     line.text,

@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use goat2_contracts::{
     ClientFrame, EngineConfig, InputMode, LaunchLineage, LaunchLineageKind, LaunchLineageVia,
-    ModelSelection, ProjectText, RuntimeMode, ThreadKind,
+    ProjectText, RuntimeMode, ThreadKind,
 };
 
 use super::test_support::*;
@@ -793,23 +793,8 @@ impl ControlledWatchBackend {
 
 fn watch_input(client_request_id: &str, text: &str) -> crate::core::actor::NewInput {
     crate::core::actor::NewInput {
-        caller_run: None,
-        from: InputSource::System,
-        created_by: None,
-        sender_thread_id: None,
-        creation_source: None,
-        text: text.into(),
-        attachments: vec![],
-        context_records: Vec::new(),
         mode: Some(InputMode::Followup),
-        client_request_id: client_request_id.into(),
-        kind: None,
-        source: None,
-        request_hash: None,
-        target_boundary: None,
-        model_override: None,
-        quoted_message: None,
-        trigger: None,
+        ..crate::core::actor::NewInput::system(text.into(), client_request_id.into())
     }
 }
 
@@ -1760,11 +1745,7 @@ async fn bot_thread_caller(
                 image_url: None,
                 image_crop: None,
             },
-            model_selection: ModelSelection {
-                instance_id: "codex".into(),
-                model: "gpt-6.1-terra".into(),
-                options: None,
-            },
+            model_selection: crate::core::test_hosts::selection(),
             approved_fallbacks: None,
             final_confirm: None,
         })
@@ -1796,32 +1777,7 @@ async fn bot_thread_caller(
                 .expect("input accepted");
         }
     }
-    let start = Instant::now();
-    let token = loop {
-        let token = codex.calls().into_iter().rev().find_map(|c| match c {
-            crate::engine::fake::FakeCall::Start {
-                thread_id,
-                mcp_token,
-                ..
-            } if thread_id == id => Some(mcp_token),
-            _ => None,
-        });
-        if let Some(token) = token {
-            break token;
-        }
-        assert!(start.elapsed() < Duration::from_secs(10));
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    };
-    let grant = host.mcp().grant(&token).expect("token valid");
-    let start = Instant::now();
-    let caller = loop {
-        if let Ok(c) = host.mcp().caller(&grant).await {
-            break c;
-        }
-        assert!(start.elapsed() < Duration::from_secs(10));
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    };
-    (id, caller)
+    started_caller(host, codex, id).await
 }
 
 /// Owner 2026-12-06 (IMG_3251): the person asked their bot to use Calendar. On the bot's
@@ -1862,23 +1818,10 @@ async fn computer_use_request_auto_admits_person_runs_on_full_access_bot_thread_
     assert!(host.store().fold(&bot).unwrap().open_requests.is_empty());
 
     let agent_sent = crate::core::actor::NewInput {
-        caller_run: None,
-        from: goat2_contracts::InputSource::System,
         created_by: Some(goat2_contracts::Actor::Agent),
         sender_thread_id: Some(ThreadId::new("other-agent")),
         creation_source: Some(goat2_contracts::CreationSource::Mcp),
-        text: "open Calendar".into(),
-        attachments: Vec::new(),
-        context_records: Vec::new(),
-        mode: None,
-        client_request_id: "agent-send-bot".into(),
-        kind: None,
-        source: None,
-        request_hash: None,
-        target_boundary: None,
-        model_override: None,
-        quoted_message: None,
-        trigger: None,
+        ..crate::core::actor::NewInput::system("open Calendar".into(), "agent-send-bot".into())
     };
     let (_, agent_caller) = bot_thread_caller(&host, &codex, "bot-agent", Some(agent_sent)).await;
     assert!(!caller_person_started(&host, &agent_caller).await);
@@ -2354,17 +2297,12 @@ async fn launched_by_lineage_authorizes_extra_dispatch_after_restart() {
     let (launcher_tid, caller) = start_thread(&host, &codex, "launcher-thread", &cwd).await;
     let mcp = Dispatch(&host, &caller);
 
-    let make_engine = || EngineConfig {
-        additional_workspace_roots: None,
-        interaction_mode: None,
-        provider_instance_id: "codex".into(),
-        model_selection: ModelSelection {
-            instance_id: "codex".into(),
-            model: "gpt-6.1-terra".into(),
-            options: None,
-        },
-        runtime_mode: RuntimeMode::FullAccess,
-        cwd: cwd.clone(),
+    let make_engine = || {
+        EngineConfig::new(
+            crate::core::test_hosts::selection(),
+            RuntimeMode::FullAccess,
+            cwd.clone(),
+        )
     };
 
     // Persisted local launch (card.launched_by with environment_id: None) WITHOUT any
@@ -2373,11 +2311,6 @@ async fn launched_by_lineage_authorizes_extra_dispatch_after_restart() {
         &host,
         None,
         NewThread {
-            project_id: None,
-            kind: ThreadKind::User,
-            title: "Launched by launcher".into(),
-            bot_id: None,
-            parent: None,
             launched_by: Some(LaunchLineage {
                 kind: LaunchLineageKind::Launch,
                 thread_id: ProjectText::parse(launcher_tid.as_str()).unwrap(),
@@ -2388,9 +2321,7 @@ async fn launched_by_lineage_authorizes_extra_dispatch_after_restart() {
                 work_kind: None,
                 run_id: None,
             }),
-            side_chat_of: None,
-            engine: make_engine(),
-            bot_work_kind: None,
+            ..thread_spec("Launched by launcher", make_engine())
         },
     )
     .unwrap();
@@ -2400,11 +2331,6 @@ async fn launched_by_lineage_authorizes_extra_dispatch_after_restart() {
         &host,
         None,
         NewThread {
-            project_id: None,
-            kind: ThreadKind::User,
-            title: "Remote origin launch".into(),
-            bot_id: None,
-            parent: None,
             launched_by: Some(LaunchLineage {
                 kind: LaunchLineageKind::Launch,
                 thread_id: ProjectText::parse(launcher_tid.as_str()).unwrap(),
@@ -2415,9 +2341,7 @@ async fn launched_by_lineage_authorizes_extra_dispatch_after_restart() {
                 work_kind: None,
                 run_id: None,
             }),
-            side_chat_of: None,
-            engine: make_engine(),
-            bot_work_kind: None,
+            ..thread_spec("Remote origin launch", make_engine())
         },
     )
     .unwrap();
@@ -2918,13 +2842,11 @@ async fn approval_required_gates_all_extra_write_paths_without_mutating_until_ap
     };
 
     // 1) Pre-approval validation refuses bad args / foreign threads without opening any card.
-    let (val_tid, val_caller) = start_thread_with_parent_and_mode(
+    let (val_tid, val_caller) = start_thread_with_mode(
         &host,
         &codex,
         "appr-validate",
         &cwd,
-        None,
-        "hello",
         RuntimeMode::ApprovalRequired,
     )
     .await;
@@ -3010,13 +2932,11 @@ async fn approval_required_gates_all_extra_write_paths_without_mutating_until_ap
     );
 
     // 2) Decline path: pull_request.link (pr.open), queue.edit (threads.launch), review_findings.record.
-    let (dec_tid, dec_caller) = start_thread_with_parent_and_mode(
+    let (dec_tid, dec_caller) = start_thread_with_mode(
         &host,
         &codex,
         "appr-decline",
         &cwd,
-        None,
-        "hello",
         RuntimeMode::ApprovalRequired,
     )
     .await;
@@ -3155,13 +3075,11 @@ async fn approval_required_gates_all_extra_write_paths_without_mutating_until_ap
     ));
 
     // 3) Accept path: verify all 7 paths gate first, then execute cleanly after Accept.
-    let (acc_tid, acc_caller) = start_thread_with_parent_and_mode(
+    let (acc_tid, acc_caller) = start_thread_with_mode(
         &host,
         &codex,
         "appr-accept",
         &cwd,
-        None,
-        "hello",
         RuntimeMode::ApprovalRequired,
     )
     .await;
@@ -3374,13 +3292,11 @@ fn approval_decisions(item: &TurnItem) -> Vec<ApprovalDecision> {
 async fn approval_required_extra_writes_inside_code_cell_attach_meta_and_are_single_call_scoped() {
     let (host, codex, dir) = make_host().await;
     let cwd = dir.path().display().to_string();
-    let (tid, caller) = start_thread_with_parent_and_mode(
+    let (tid, caller) = start_thread_with_mode(
         &host,
         &codex,
         "appr-codecell",
         &cwd,
-        None,
-        "hello",
         RuntimeMode::ApprovalRequired,
     )
     .await;

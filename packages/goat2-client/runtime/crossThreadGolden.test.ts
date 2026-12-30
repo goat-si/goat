@@ -23,6 +23,9 @@ interface Ask {
   readonly nodeId?: string;
 }
 
+// Only TypeScript gives the call's own text.
+const cards = (input: Feed) => collectCrossThreadTargets(input.entries).map(({ sentText: _sentText, ...target }) => target);
+
 const answers = await replaySharedGolden("tests/fixtures/cross-thread.json", {
   botMentionAliases: (input: { readonly query: string; readonly name: string; readonly botId: string }) =>
     botMentionAliases(input.query, input.name, input.botId),
@@ -32,8 +35,8 @@ const answers = await replaySharedGolden("tests/fixtures/cross-thread.json", {
   },
   koreanAddress: (input: { readonly text: string }) => koreanAddress(input.text),
   redactedText: (input: { readonly text: string }) => redactSecretText(input.text),
-  // Only TypeScript gives the call's own text.
-  turnThreadTargets: (input: Feed) => collectCrossThreadTargets(input.entries).map(({ sentText: _sentText, ...target }) => target),
+  turnThreadSameMachine: cards,
+  turnThreadTargets: cards,
 });
 
 describe("messages between threads: golden vectors shared with crates/goat2-client-core", () => {

@@ -2,14 +2,6 @@ import Foundation
 import XCTest
 @testable import GoatMobileiOSCore
 
-/// Focused red-first regression suite for Build 11 CorePerf fixes:
-/// - P0-1: 20-host `.goatLiveWorkspaceDidChange` coalescing across all 13+ frame types & outbox cancellation/empty-cache
-/// - P0-2: Non-blocking off-MainActor hot-shell & shellSummary helpers
-/// - P1-1: Eliminate connect-time `LocalUiOnly` `list_bots {}` spam while preserving valid Pen bot paths
-/// - P1-2: `LiveSubscriptionHub.ensureHookInstalled` active at startup (`fleet_delta` dedup + `artifact_updated` epochs)
-/// - P1-4: `ensureThreadSubscribed` transient `subscribeTopic` failure recovery
-/// - P1-5: Outbox attachment preservation on drain & post-restart `retryOutboxMessage`
-/// - P1-6: `NSNull` handling in `LiveGoatCoreClientFrames+CardParsing.swift`
 final class Build11CorePerfFixesTests: XCTestCase {
 
     // MARK: - Instrumented Bridge Wrapper

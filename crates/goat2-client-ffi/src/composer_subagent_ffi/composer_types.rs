@@ -3,10 +3,6 @@
 use goat2_client_core::composer_subagent as core;
 use thiserror::Error;
 
-// ============================================================================
-// R-20D UniFFI Types (Triggers, Slash Router, Context Serializer)
-// ============================================================================
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum FfiCanonicalTriggerKind {
     Mention,

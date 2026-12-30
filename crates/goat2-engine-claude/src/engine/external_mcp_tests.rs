@@ -136,30 +136,20 @@ fn mcp_spec(dir: &std::path::Path, thread: &str, instance: &str, model: &str) ->
 
 #[cfg(unix)]
 fn clear_anthropic_auth(options: &mut ClaudeEngineOptions) {
-    options
-        .launch
-        .env
-        .push(("ANTHROPIC_API_KEY".into(), String::new()));
-    options
-        .launch
-        .env
-        .push(("ANTHROPIC_AUTH_TOKEN".into(), String::new()));
+    for key in ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"] {
+        options.launch.env.push((key.into(), String::new()));
+    }
 }
 
 #[cfg(unix)]
 fn clear_cloud_providers(options: &mut ClaudeEngineOptions) {
-    options
-        .launch
-        .env
-        .push(("CLAUDE_CODE_USE_BEDROCK".into(), String::new()));
-    options
-        .launch
-        .env
-        .push(("CLAUDE_CODE_USE_VERTEX".into(), String::new()));
-    options
-        .launch
-        .env
-        .push(("CLAUDE_CODE_USE_FOUNDRY".into(), String::new()));
+    for key in [
+        "CLAUDE_CODE_USE_BEDROCK",
+        "CLAUDE_CODE_USE_VERTEX",
+        "CLAUDE_CODE_USE_FOUNDRY",
+    ] {
+        options.launch.env.push((key.into(), String::new()));
+    }
 }
 
 #[cfg(unix)]

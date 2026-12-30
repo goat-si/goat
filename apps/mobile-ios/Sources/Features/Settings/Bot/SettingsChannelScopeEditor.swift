@@ -107,7 +107,7 @@ struct SettingsChannelScopeEditor: View {
                 .foregroundStyle(palette.foregroundMuted.color)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        ForEach(draft.scope.channelIDs, id: \.self) { id in
+        ForEach(draft.scope.channelIDs.uniqued(), id: \.self) { id in
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(channelOptions.first(where: { $0.id == id })?.name ?? id)

@@ -1,5 +1,6 @@
 package si.goat.mobile
 
+import si.goat.mobile.testsupport.foregroundApplication
 import si.goat.mobile.testsupport.InMemorySecretStore
 import android.graphics.BitmapFactory
 import android.graphics.Color
@@ -21,7 +22,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
-import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import si.goat.mobile.core.ffi.NativeChangeKind
@@ -92,7 +92,7 @@ class Beta20SettingsAccountMediaMaskTest {
         envId: String = "env-b20-1",
         httpHandler: ((method: String, path: String, body: String?) -> Pair<Int, String>)? = null,
     ): Pair<LiveGoatCoreClient, String> {
-        val appContext = RuntimeEnvironment.getApplication()
+        val appContext = foregroundApplication()
         val store = InMemorySecretStore()
         store.putString(
             LiveGoatCoreClientPairing.KEY_PAIRED_HOSTS,

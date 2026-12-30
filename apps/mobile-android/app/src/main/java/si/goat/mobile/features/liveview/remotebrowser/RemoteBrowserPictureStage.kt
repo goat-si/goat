@@ -262,7 +262,7 @@ private fun RemoteBrowserPictureCard(
         }
 
         if (zoom.showsResetChip) {
-            val resetLabel = stringResource(R.string.secondary_ux_reset_zoom)
+            val resetLabel = stringResource(R.string.secondary_ux_reset_zoom, 100)
             Surface(
                 onClick = { zoom = RemoteBrowserViewportZoomState.IDENTITY },
                 shape = RoundedCornerShape(10.dp),

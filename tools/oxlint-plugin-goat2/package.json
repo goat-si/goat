@@ -2,7 +2,7 @@
   "name": "@goat2/oxlint-plugin",
   "version": "0.0.0",
   "private": true,
-  "description": "GOAT 2 oxlint JS plugin: AST rules for store selectors, IME Enter guards, quadratic buffer growth, render-time schema builds, host wire bypasses, hand-written MCP tools and Hermes-unsafe APIs.",
+  "description": "GOAT 2 oxlint JS plugin: AST rules for store selectors, IME Enter guards, quadratic buffer growth, render-time schema builds, host wire bypasses, hand-written MCP tools, Hermes-unsafe APIs and ambiguous React keys.",
   "type": "module",
   "exports": {
     ".": "./src/index.js"

@@ -7,6 +7,9 @@
 //! root and the input's internal mark are stored before an agent input is sent, the B3 hand-off
 //! contract); from there the bots talk through `thread.send`.
 
+#[path = "support/send_input.rs"]
+mod send_input;
+
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
 use goat2_host_mcp_dispatch::HostMcp as _;
 use goat2_host_testkit as _;
@@ -15,7 +18,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use goat2_contracts::{
-    Actor, BotRole, ClientFrame, InputMode, InputSource, LogEvent, NotifyKind, RunId, ThreadId,
+    Actor, BotRole, InputMode, InputSource, LogEvent, NotifyKind, RunId, ThreadId,
 };
 use goat2_host::api::{
     BotNotesChangeArgs, Caller, McpHost, SurfaceResult, ThreadLive, ThreadSendArgs, UserSendArgs,
@@ -425,20 +428,13 @@ async fn a_persons_message_during_board_work_is_answered_after_it_across_a_resta
     board_delivery(&t, &b, "board-2", "review the plan for Critic").await;
     let cb = caller(&t, &b).await;
     t.host
-        .command(ClientFrame::SendInput {
-            machine: None,
-            context_records: None,
-            req_id: "r-p1".into(),
-            client_request_id: "p-1".into(),
-            thread_id: b.clone(),
-            text: "are you there?".into(),
-            mode: InputMode::Steer,
-            attachments: None,
-            workspace_strategy: None,
-            expected_pool_owner: None,
-            model_override: None,
-            quoted_message: None,
-        })
+        .command(send_input::send_input(
+            &b,
+            "r-p1",
+            "p-1",
+            "are you there?",
+            InputMode::Steer,
+        ))
         .await
         .unwrap();
     let steered = || {

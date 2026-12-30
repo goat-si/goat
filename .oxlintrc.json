@@ -16,6 +16,7 @@
     "goat2/no-inline-schema-compile": "error",
     "goat2/no-raw-host-wire-bypass": "error",
     "goat2/no-unregistered-mcp-tool": "error",
-    "goat2/no-hermes-unsupported-apis": "error"
+    "goat2/no-hermes-unsupported-apis": "error",
+    "goat2/no-ambiguous-react-keys": "error"
   }
 }

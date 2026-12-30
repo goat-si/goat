@@ -437,39 +437,27 @@ final class LiveTF3GoatBotParityTests: XCTestCase {
         let vm = await GoatBotFullTestHarness.loaded(service)
         vm.apply(.turnRunning(false))
 
-        // Failed send gets classified reason and survives a server snapshot refresh.
+        // A message the lost connection held back waits, and survives a server snapshot refresh.
         await service.setError("send", GoatCoreError.environmentOffline(environmentID: "mac-studio"))
         vm.composerText = "offline test"
         vm.send()
         await service.arrived("send")
-        for _ in 0..<100 {
-            if let row = vm.rows.last(where: { $0.text == "offline test" }),
-               case .failed = row.delivery {
-                break
-            }
-            await Task.yield()
-        }
-        let failedRow = try XCTUnwrap(vm.rows.last(where: { $0.text == "offline test" }))
-        XCTAssertEqual(failedRow.delivery, .failed(rejection: nil, reason: .connection))
+        await eventually("the message waits") { vm.rows.last { $0.text == "offline test" }?.delivery == .waitingForConnection }
+        let waitingRow = try XCTUnwrap(vm.rows.last(where: { $0.text == "offline test" }))
 
         vm.apply(.snapshot(GoatBotChatSnapshot(botID: "bot-goat", chatID: "chat-main", rows: [
             GoatBotChatRow(id: "srv-1", kind: .user, text: "older", createdAt: GoatBotFullFixtures.referenceDate)
         ])))
-        XCTAssertTrue(vm.rows.contains(where: { $0.id == failedRow.id }), "Failed optimistic row must survive snapshot updates")
+        XCTAssertTrue(vm.rows.contains(where: { $0.id == waitingRow.id }), "Waiting optimistic row must survive snapshot updates")
 
-        // Successful send transitions to .sent and dedupes cleanly once server echoes it.
+        // The next send takes the waiting message along, and dedupes cleanly once server echoes it.
         await service.setError("send", nil)
         vm.composerText = "live ok"
         vm.send()
-        await service.arrived("send", times: 2)
-        for _ in 0..<100 {
-            if vm.rows.last(where: { $0.text == "live ok" })?.delivery == .sent {
-                break
-            }
-            await Task.yield()
-        }
-        let sentLocal = try XCTUnwrap(vm.rows.last(where: { $0.text == "live ok" }))
-        XCTAssertEqual(sentLocal.delivery, .sent)
+        await eventually("both are sent") { ["offline test", "live ok"].allSatisfy { text in vm.rows.last { $0.text == text }?.delivery == .sent } }
+        let sent = await service.sent
+        XCTAssertEqual(sent.map(\.text), ["offline test", "offline test", "live ok"])
+        XCTAssertEqual(sent.filter { $0.text == "offline test" }.map(\.key), [waitingRow.id, waitingRow.id], "the same message, not a second one")
 
         vm.apply(.snapshot(GoatBotChatSnapshot(botID: "bot-goat", chatID: "chat-main", rows: [
             GoatBotChatRow(id: "srv-2", kind: .user, text: "live ok", createdAt: GoatBotFullFixtures.referenceDate)
@@ -971,24 +959,17 @@ final class LiveTF3GoatBotParityTests: XCTestCase {
             "Background snapshot with pre-existing 'ok' MUST NOT drop the newly enqueued .sending 'ok'"
         )
 
-        // Fail the in-flight send: row must become .failed and remain visible.
         await service.setError("send", GoatCoreError.environmentOffline(environmentID: "mac-studio"))
         await service.release("send")
-        for _ in 0..<100 {
-            if vm.rows.last(where: { $0.text == "ok" })?.delivery != .sending { break }
-            await Task.yield()
-        }
-        let failedLocal = try XCTUnwrap(vm.rows.last(where: { $0.text == "ok" }))
-        XCTAssertEqual(failedLocal.delivery, .failed(rejection: nil, reason: .connection))
+        await eventually("the row leaves sending") { vm.rows.last { $0.text == "ok" }?.delivery != .sending }
+        let waiting = try XCTUnwrap(vm.rows.last(where: { $0.text == "ok" }))
+        guard waiting.delivery == .waitingForConnection else { return XCTFail("Retry sends nothing for \(waiting.delivery)") }
 
         // Retry succeeds, then server echoes TWO "ok" rows -> local row reconciles away cleanly.
         await service.setError("send", nil)
-        vm.retry(rowID: failedLocal.id)
+        vm.retry(rowID: waiting.id)
         await service.arrived("send", times: 2)
-        for _ in 0..<100 {
-            if vm.rows.last(where: { $0.text == "ok" })?.delivery == .sent { break }
-            await Task.yield()
-        }
+        await eventually("the retry is sent") { vm.rows.last { $0.text == "ok" }?.delivery == .sent }
         vm.apply(.snapshot(GoatBotChatSnapshot(botID: "bot-goat", chatID: "chat-main", rows: [
             GoatBotChatRow(id: "srv-existing-ok", kind: .user, text: "ok", createdAt: GoatBotFullFixtures.referenceDate),
             GoatBotChatRow(id: "srv-second-ok", kind: .user, text: "ok", createdAt: GoatBotFullFixtures.referenceDate),

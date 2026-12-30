@@ -2,6 +2,7 @@
 //! disabled service, capacity; plus Go's exact statuses, texts and headers).
 
 use bytes::Bytes;
+use goat2_pen_proto::identity::PenIdentity;
 use http_body_util::{BodyExt, Full};
 use hyper::{Method, Request};
 
@@ -9,8 +10,12 @@ use super::serve_push;
 use crate::extensions::push::http::push_unregister_message;
 use crate::extensions::push::service::PushConfig;
 use crate::extensions::push::service::testutil::{
-    ACCT, Env, FakeGate, IOS_TOKEN, b64, ident, signed_reg,
+    ACCT, Env, FakeGate, IOS_TOKEN, RegReq, b64, ident, signed_reg,
 };
+
+pub(super) fn ios_registration(id: &PenIdentity, device: &str, ts: i64) -> RegReq {
+    signed_reg(id, ACCT, device, "ios", IOS_TOKEN, "production", ts)
+}
 
 #[tokio::test]
 async fn p3d_register_ownership_replay_and_unregister() {
@@ -18,7 +23,7 @@ async fn p3d_register_ownership_replay_and_unregister() {
     let (phone, thief) = (ident(), ident());
     let ent = e.gate.ent(ACCT, "", &["client"]);
     let ts = e.now_ms();
-    let r = signed_reg(&phone, ACCT, "dev-1", "ios", IOS_TOKEN, "production", ts);
+    let r = ios_registration(&phone, "dev-1", ts);
     let (code, body) = e.put(&r, &ent).await;
     assert!(
         code == 200 && body.contains(r#""registered":true"#),
@@ -77,15 +82,7 @@ async fn p3d_register_answer_is_gos_json() {
     let e = Env::new(PushConfig::default(), false);
     let phone = ident();
     let ent = e.gate.ent(ACCT, "", &["client"]);
-    let r = signed_reg(
-        &phone,
-        ACCT,
-        "dev-1",
-        "ios",
-        IOS_TOKEN,
-        "production",
-        e.now_ms(),
-    );
+    let r = ios_registration(&phone, "dev-1", e.now_ms());
     let (code, body, headers) = e
         .request(
             Method::PUT,
@@ -112,25 +109,9 @@ async fn p3d_register_rejects_bad_requests() {
     let phone = ident();
     let ent = e.gate.ent(ACCT, "", &["client"]);
     let now = e.now_ms();
-    let good = signed_reg(&phone, ACCT, "dev-1", "ios", IOS_TOKEN, "production", now);
-    let stale = signed_reg(
-        &phone,
-        ACCT,
-        "dev-1",
-        "ios",
-        IOS_TOKEN,
-        "production",
-        now - 6 * 60 * 1000,
-    );
-    let future = signed_reg(
-        &phone,
-        ACCT,
-        "dev-1",
-        "ios",
-        IOS_TOKEN,
-        "production",
-        now + 6 * 60 * 1000,
-    );
+    let good = ios_registration(&phone, "dev-1", now);
+    let stale = ios_registration(&phone, "dev-1", now - 6 * 60 * 1000);
+    let future = ios_registration(&phone, "dev-1", now + 6 * 60 * 1000);
     let mut bad_sig = good.clone();
     bad_sig.push_token = "ee".repeat(32); // signed over another token
     let mut other_acct = good.clone();
@@ -280,15 +261,7 @@ async fn p3d_register_headers_must_agree_with_the_body() {
     let e = Env::new(PushConfig::default(), false);
     let phone = ident();
     let ent = e.gate.ent(ACCT, "", &["client"]);
-    let r = signed_reg(
-        &phone,
-        ACCT,
-        "dev-1",
-        "ios",
-        IOS_TOKEN,
-        "production",
-        e.now_ms(),
-    );
+    let r = ios_registration(&phone, "dev-1", e.now_ms());
     let auth = ("authorization", format!("Bearer {ent}"));
     for h in [
         ("x-pen-timestamp", (r.ts + 1).to_string()),
@@ -401,15 +374,7 @@ async fn p3d_disabled_without_service_or_verifier() {
     e.gate
         .configured
         .store(false, std::sync::atomic::Ordering::Relaxed);
-    let r = signed_reg(
-        &ident(),
-        ACCT,
-        "dev-1",
-        "ios",
-        IOS_TOKEN,
-        "production",
-        e.now_ms(),
-    );
+    let r = ios_registration(&ident(), "dev-1", e.now_ms());
     assert_eq!(
         e.put(&r, "x.y.z").await,
         (403, "relay entitlement verifier not configured\n".into())
@@ -455,15 +420,7 @@ async fn p3d_routing_methods_and_paths() {
     // Go routes the decoded path: an escaped device id is the plain one.
     let phone = ident();
     let ent = e.gate.ent(ACCT, "", &["client"]);
-    let r = signed_reg(
-        &phone,
-        ACCT,
-        "dev-1",
-        "ios",
-        IOS_TOKEN,
-        "production",
-        e.now_ms(),
-    );
+    let r = ios_registration(&phone, "dev-1", e.now_ms());
     let (code, body, _) = e
         .request(
             Method::PUT,
@@ -513,51 +470,19 @@ async fn p3d_entitlement_refusals() {
         (&proxy_only, 403, "entitlement scope denied\n"),
     ];
     for (i, (ent, code, text)) in cases.into_iter().enumerate() {
-        let r = signed_reg(
-            &phone,
-            ACCT,
-            "dev-1",
-            "ios",
-            IOS_TOKEN,
-            "production",
-            now + i as i64,
-        );
+        let r = ios_registration(&phone, "dev-1", now + i as i64);
         assert_eq!(e.put(&r, ent).await, (code, text.to_string()), "case {i}");
     }
     // Legacy tokens without scopes, and a phone token naming the signing node, may register.
-    let r = signed_reg(
-        &phone,
-        ACCT,
-        "dev-1",
-        "ios",
-        IOS_TOKEN,
-        "production",
-        now + 10,
-    );
+    let r = ios_registration(&phone, "dev-1", now + 10);
     assert_eq!(e.put(&r, &no_scopes).await.0, 200);
-    let r = signed_reg(
-        &phone,
-        ACCT,
-        "dev-2",
-        "ios",
-        IOS_TOKEN,
-        "production",
-        now + 11,
-    );
+    let r = ios_registration(&phone, "dev-2", now + 11);
     assert_eq!(e.put(&r, &own_node).await.0, 200);
 
     // Multi-tenant relays read explicit scopes only: "control" alone does not register.
     let m = Env::new(PushConfig::default(), true);
     let control = m.gate.ent(ACCT, "", &["control"]);
-    let r = signed_reg(
-        &phone,
-        ACCT,
-        "dev-1",
-        "ios",
-        IOS_TOKEN,
-        "production",
-        m.now_ms(),
-    );
+    let r = ios_registration(&phone, "dev-1", m.now_ms());
     assert_eq!(
         m.put(&r, &control).await,
         (403, "entitlement scope denied\n".into())
@@ -585,26 +510,10 @@ async fn p3d_capacity_bounds() {
     let phone = ident();
     let ent = e.gate.ent(ACCT, "", &["client"]);
     for (i, want) in [200, 200, 409].into_iter().enumerate() {
-        let r = signed_reg(
-            &phone,
-            ACCT,
-            &format!("dev-{i}"),
-            "ios",
-            IOS_TOKEN,
-            "production",
-            e.now_ms(),
-        );
+        let r = ios_registration(&phone, &format!("dev-{i}"), e.now_ms());
         assert_eq!(e.put(&r, &ent).await.0, want, "device {i}");
     }
-    let r = signed_reg(
-        &phone,
-        ACCT,
-        "dev-9",
-        "ios",
-        IOS_TOKEN,
-        "production",
-        e.now_ms(),
-    );
+    let r = ios_registration(&phone, "dev-9", e.now_ms());
     assert_eq!(
         e.put(&r, &ent).await.1,
         "too many devices for this account\n"
@@ -641,15 +550,7 @@ async fn p3d_requests_after_close_are_refused() {
     e.register_device(&phone, "dev-1", "ios", IOS_TOKEN).await;
     e.push.close().await.unwrap();
     let ent = e.gate.ent(ACCT, "", &["client"]);
-    let r = signed_reg(
-        &phone,
-        ACCT,
-        "dev-2",
-        "ios",
-        IOS_TOKEN,
-        "production",
-        e.now_ms(),
-    );
+    let r = ios_registration(&phone, "dev-2", e.now_ms());
     assert_eq!(
         e.put(&r, &ent).await,
         (503, "push registry unavailable\n".into())

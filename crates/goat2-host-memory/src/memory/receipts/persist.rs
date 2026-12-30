@@ -12,7 +12,7 @@ use goat2_memory::MemoryError;
 use goat2_memory::io::atomic_write;
 use goat2_memory::paths::{resolve_no_symlinks, sanitize_slug};
 
-use super::entries::{normalize_turn_id, push_entry_to_receipt};
+use super::entries::{normalize_turn_id, push_entry_to_receipt, record_reference};
 use super::{MAX_RECEIPT_TURNS_PER_THREAD, RECEIPTS_DIR, TurnMemoryReceiptStore};
 use crate::memory::sidecar_gc::{SidecarRetention, SidecarSweep, sweep_folder};
 
@@ -37,23 +37,14 @@ impl TurnMemoryReceiptStore {
         });
     }
 
-    /// Lazy-loads persisted receipts for `thread_id` once when a persistence root is configured
-    /// and the thread has not yet been loaded into RAM (e.g. after a host restart).
+    /// Loads receipts on demand, caching misses separately so they cannot evict active turns.
     /// Serialized with `disk_io_lock` so lazy reads never race concurrent cross-thread scrubs.
     pub(super) fn ensure_thread_loaded(&self, thread_id: &ThreadId) {
         let Some(root) = self.persistence_root.get() else {
             return;
         };
-        // Fast path without acquiring disk_io_lock if already loaded/resident in RAM.
-        {
-            let mut state = self.lock_state();
-            if state.loaded_threads.contains(thread_id) {
-                return;
-            }
-            if state.threads.contains_key(thread_id) {
-                state.loaded_threads.insert(thread_id.clone());
-                return;
-            }
+        if self.lock_state().is_loaded(thread_id) {
+            return;
         }
         let _io = self
             .disk_io_lock
@@ -63,15 +54,8 @@ impl TurnMemoryReceiptStore {
     }
 
     fn ensure_thread_loaded_under_io_lock(&self, root: &Path, thread_id: &ThreadId) {
-        {
-            let mut state = self.lock_state();
-            if state.loaded_threads.contains(thread_id) {
-                return;
-            }
-            if state.threads.contains_key(thread_id) {
-                state.loaded_threads.insert(thread_id.clone());
-                return;
-            }
+        if self.lock_state().is_loaded(thread_id) {
+            return;
         }
 
         let loaded = match read_persisted_receipts(root, thread_id) {
@@ -88,8 +72,8 @@ impl TurnMemoryReceiptStore {
         };
 
         let mut state = self.lock_state();
-        state.loaded_threads.insert(thread_id.clone());
         if loaded.is_empty() {
+            state.remember_missing(thread_id);
             return;
         }
         let thread = state.touch_thread(thread_id);
@@ -182,7 +166,6 @@ impl TurnMemoryReceiptStore {
         let normalized = read_persisted_receipts(memory_root, thread_id)?;
 
         let mut state = self.lock_state();
-        state.loaded_threads.insert(thread_id.clone());
         let thread = state.touch_thread(thread_id);
         thread.turn_order.clear();
         thread.turns.clear();
@@ -246,20 +229,15 @@ fn normalize_loaded_receipt(receipt: TurnMemoryReceipt, thread_id: &ThreadId) ->
         incomplete: receipt.incomplete,
         updated_at: now.clone(),
     };
-    for entry in receipt.entries {
-        push_entry_to_receipt(&mut out, entry, &now);
-    }
-    // Merged entries keep their other chunk ids only in the id lists; carry them over so
-    // forget scrubbing by id keeps finding them after a restart.
+    // Restore merged chunk IDs first so later entries cannot displace them at the cap.
     for id in receipt.recalled_ids {
-        if !out.recalled_ids.contains(&id) {
-            out.recalled_ids.push(id);
-        }
+        record_reference(&mut out.recalled_ids, id, &mut out.truncated);
     }
     for id in receipt.written_ids {
-        if !out.written_ids.contains(&id) {
-            out.written_ids.push(id);
-        }
+        record_reference(&mut out.written_ids, id, &mut out.truncated);
+    }
+    for entry in receipt.entries {
+        push_entry_to_receipt(&mut out, entry, &now);
     }
     out.updated_at = now;
     out

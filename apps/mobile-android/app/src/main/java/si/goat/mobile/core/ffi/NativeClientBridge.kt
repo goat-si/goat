@@ -269,6 +269,8 @@ interface NativeClientBridge {
     /** Sends a `client_ping` and returns the number its `client_pong` carries, or null when it was not sent. */
     fun sendClientPing(socketId: String): Long? = null
 
+    fun noteNetworkChanged() = Unit
+
     /** What the transport sees of [socketId] below the frames, or null when the library does not say. */
     fun socketLinkHealth(socketId: String): si.goat.mobile.core.transport.SocketLinkHealth? = null
 

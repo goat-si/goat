@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="secondary_ux_collapse_view">Ansicht ausblenden</string>
+    <string name="secondary_ux_take_control">Steuerung übernehmen</string>
+    <string name="secondary_ux_browser_open_status">Browser geöffnet (%1$d)</string>
+    <string name="secondary_ux_show_preview">Vorschau anzeigen</string>
+    <string name="secondary_ux_pc_tab_explainer">Browser-Tab auf dem PC – am Computer schließen</string>
+    <string name="secondary_ux_agent_tab_badge">Agenten-Tab</string>
+    <string name="secondary_ux_unknown_tab_badge">Browser-Tab</string>
+    <string name="secondary_ux_close_all_agent_tabs">Alle Agenten-Tabs schließen (%1$d)</string>
+    <string name="secondary_ux_close_all_agent_tabs_title">%1$d Agenten-Tabs auf dem Computer schließen?</string>
+    <string name="secondary_ux_close_all_agent_tabs_message">Alle Browser-Tabs der Agenten auf %1$s werden geschlossen. Persönliche Tabs auf dem Computer bleiben offen.</string>
+    <string name="secondary_ux_this_machine">diesem Computer</string>
+    <string name="secondary_ux_copied_url">URL kopiert</string>
+    <string name="secondary_ux_copy_page_url">Seitenadresse %1$s kopieren</string>
+    <string name="secondary_ux_open_in_browser">Im Browser öffnen</string>
+    <string name="secondary_ux_reset_zoom">Zoom auf %1$d%% zurücksetzen</string>
+    <string name="secondary_ux_controlling_short">Steuerung aktiv</string>
+    <string name="secondary_ux_release_short">Freigeben</string>
+    <string name="secondary_ux_side_chat_done">Fertig</string>
+    <string name="secondary_ux_side_chat_finish_a11y">Side-Chat beenden und archivieren</string>
+    <string name="secondary_ux_side_chat_archive_action">Beenden und archivieren</string>
+    <string name="secondary_ux_side_chat_archive_swipe">Archivieren</string>
+    <string name="secondary_ux_side_chat_reopen">Wieder öffnen</string>
+    <string name="secondary_ux_side_chat_delete">Löschen</string>
+    <string name="secondary_ux_side_chat_delete_menu">Side-Chat löschen</string>
+    <string name="secondary_ux_side_chat_delete_title">Side-Chat löschen?</string>
+    <string name="secondary_ux_side_chat_delete_message">„%1$s“ und die zugehörige Unterhaltung werden gelöscht.</string>
+    <string name="secondary_ux_side_chat_no_open">Keine offenen Side-Chats</string>
+    <string name="secondary_ux_side_chat_archived_disclosure">Archivierte Side-Chats (%1$d)</string>
+    <string name="secondary_ux_side_chat_more_actions">Weitere Aktionen</string>
+    <string name="secondary_ux_side_chat_update_failed">Side-Chat konnte nicht aktualisiert werden.</string>
+    <string name="secondary_ux_side_chat_delete_failed">Side-Chat konnte nicht gelöscht werden.</string>
+</resources>

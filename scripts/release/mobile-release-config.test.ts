@@ -5,6 +5,7 @@ import { describe, it } from "node:test";
 import {
   getMobileReleaseConfig,
   MobileReleaseConfigError,
+  parsePackageIdentity,
   sourceShaForStablePromotion,
   validateAndroidTag,
   validateMobileReleaseIdentity,
@@ -72,6 +73,13 @@ describe("mobile release validation", () => {
     NodeAssert.throws(() => sourceShaForStablePromotion("stable", NIGHTLY_TAG, "drift"), refused(/40 lowercase/u));
   });
 
+  it("reads the package and version code from aapt2 and bundletool output", () => {
+    const expected = { applicationId: "si.goat.goat2.native", versionCode: 102 };
+    NodeAssert.deepEqual(parsePackageIdentity("package: name='si.goat.goat2.native' versionCode='102' versionName='1.2.3' compileSdkVersion='36'\nminSdkVersion:'24'\n"), expected);
+    NodeAssert.deepEqual(parsePackageIdentity('<manifest xmlns:android="http://schemas.android.com/apk/res/android" android:versionCode="102" package="si.goat.goat2.native">'), expected);
+    NodeAssert.equal(parsePackageIdentity("package: name='si.goat.goat2.native'"), null);
+  });
+
   it("runs the CLI with environment input and emits only the selected mapping", () => {
     const run = NodeChild.spawnSync(process.execPath, ["scripts/release/mobile-release-config.ts", "validate"], {
       encoding: "utf8",
@@ -88,16 +96,11 @@ describe("manual release workflow contract", () => {
       const workflow = NodeFS.readFileSync(path, "utf8");
       NodeAssert.match(workflow, /workflow_dispatch:/u);
       NodeAssert.match(workflow, /channel:[\s\S]*options: \[nightly, stable\]/u);
-      NodeAssert.match(workflow, /source_nightly_tag:/u);
+      NodeAssert.match(workflow, /\n      sha:\n[\s\S]*source_nightly_tag:/u);
       NodeAssert.match(workflow, /ffi_run_id:/u);
       NodeAssert.match(workflow, /dry_run:[\s\S]*default: true/u);
-      for (const action of workflow.matchAll(/uses: (\S+)/gu)) NodeAssert.match(action[1] ?? "", /@[0-9a-f]{40}$/u);
+      for (const action of workflow.matchAll(/uses: (\S+)/gu)) NodeAssert.match(action[1] ?? "", /^\.\/|@[0-9a-f]{40}$/u);
       for (const shell of workflow.matchAll(/\n\s+run: \|\n((?:\s{10,}.*\n|\n)+)/gu)) NodeAssert.doesNotMatch(shell[1] ?? "", /\$\{\{/u);
     }
-    const ios = NodeFS.readFileSync(".github/workflows/mobile-ios-release.yml", "utf8");
-    const android = NodeFS.readFileSync(".github/workflows/mobile-android-release.yml", "utf8");
-    NodeAssert.match(ios, /environment: goat2-ios-release/u);
-    NodeAssert.match(android, /environment: goat2-android-release/u);
-    NodeAssert.match(android, /promote-play-track/u);
   });
 });

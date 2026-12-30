@@ -37,6 +37,15 @@ fn refused(ap: SocketAddr) -> bool {
     TcpStream::connect_timeout(&ap, Duration::from_millis(500)).is_err()
 }
 
+async fn stop(r: Running, reason: StopReason) {
+    r.core.stop(reason);
+    tokio::time::timeout(WAIT, r.task)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+}
+
 /// A daemon started with a loopback listener (`GOAT2_PEN_DIRECT=127.0.0.1:0`); its address, already serving.
 async fn listening(
     s: &Scratch,
@@ -79,12 +88,7 @@ async fn failing_closed_ends_the_listener_at_once() {
     );
     assert!(lane.direct().direct_addr().is_none());
     assert!(refused(ap));
-    r.core.stop(StopReason::Signal);
-    tokio::time::timeout(WAIT, r.task)
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
+    stop(r, StopReason::Signal).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -92,32 +96,11 @@ async fn leaving_the_mesh_ends_the_listener() {
     let s = scratch(&[]);
     let lane = DiscoveryLane::new(opts());
     let (r, ap) = listening(&s, &lane, Duration::from_secs(3600)).await;
-    let me = s.id.sign_pub_b64();
-    let at = r.core.now_ms();
-    r.core
-        .commit_mesh(|mf| {
-            mf.set
-                .append(
-                    &s.id,
-                    TYPE_REVOKE,
-                    at,
-                    &RecordFields {
-                        subjects: Some(vec![me.clone()]),
-                        ..RecordFields::default()
-                    },
-                )
-                .map_err(|e| e.to_string())
-        })
-        .unwrap();
-    assert!(r.core.view().revoked.contains_key(&me));
+    revoke_self(&s, &r.core).await;
+    assert!(r.core.view().revoked.contains_key(&s.id.sign_pub_b64()));
     until(|| refused(ap)).await;
     until(|| r.core.direct().get().state == "off").await;
-    r.core.stop(StopReason::Left);
-    tokio::time::timeout(WAIT, r.task)
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
+    stop(r, StopReason::Left).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -240,12 +223,7 @@ async fn a_slow_tailscale_call_holds_no_lock_and_brings_nothing_back_after_fail_
     assert!(!s.path(SERVE_OWNER_FILE).exists());
     assert!(refused(backend));
     assert_eq!(r.core.direct().get().state, "off");
-    r.core.stop(StopReason::Signal);
-    tokio::time::timeout(WAIT, r.task)
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
+    stop(r, StopReason::Signal).await;
 }
 
 async fn revoke_self(s: &Scratch, core: &Arc<goat2_pen_node::Core>) {
@@ -319,12 +297,7 @@ async fn leaving_stops_mdns_and_every_lane_op() {
     );
     assert!(refused(ap));
     let _ = peer.stop().await;
-    r.core.stop(StopReason::Left);
-    tokio::time::timeout(WAIT, r.task)
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
+    stop(r, StopReason::Left).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -387,10 +360,5 @@ async fn leaving_removes_the_tailscale_serve_route() {
     until(|| !s.path(SERVE_OWNER_FILE).exists()).await;
     assert_eq!(r.core.direct().get().state, "off");
     assert!(refused(format!("127.0.0.1:{port}").parse().unwrap()));
-    r.core.stop(StopReason::Left);
-    tokio::time::timeout(WAIT, r.task)
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
+    stop(r, StopReason::Left).await;
 }

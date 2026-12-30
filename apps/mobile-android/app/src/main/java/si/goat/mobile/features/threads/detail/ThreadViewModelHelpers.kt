@@ -106,10 +106,8 @@ internal fun mergeLiveComposerSuggestions(
             ComposerSuggestion(
                 id = "thread:${t.id}",
                 trigger = SuggestionTrigger.MENTION,
-                insertText = ComposerContextWireCodec.formatThreadMention(
-                    title = t.title,
-                    rawThreadId = rawTid,
-                    remoteHostNodeId = if (isRemote) tEnv else null,
+                insertText = ComposerContextWire.link(
+                    ComposerContextWireRecord.Thread(rawTid, rawTid, t.title.ifBlank { rawTid }, if (isRemote) ComposerMachineRef(tEnv, tEnv) else null),
                 ),
                 title = t.title,
                 subtitle = t.projectName.ifBlank { t.environmentName },

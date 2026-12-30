@@ -38,6 +38,9 @@ Emit a single JSON object inside a fenced `genui` code block:
   intents, `<= 128` state entries, `<= 4096` chars per string, `<= 100` items per collection.
 - **Identifiers**: `1..=64` ASCII `[A-Za-z0-9_.-]`. Never use `__proto__`, `constructor`,
   `prototype`, `toString`, `valueOf`, or `hasOwnProperty`.
+- **Unique values**: give every node its own `id` in the whole card, because bindings find nodes by `id`. A card is
+  refused when one `children` list repeats a node `id`, one `tabs` node a tab `id`, one `table` a column `key`, or
+  one `select` or `radio_group` an option `value`.
 - **Zero-egress / CSP**: never include `http://`, `https://`, `javascript:`, `vbscript:`, `data:`,
   `blob:`, `file:`, `about:`, `url(`, `@import`, `<script`, `<iframe`, `<object`, `<embed`,
   protocol-relative `//host.tld`, or NUL bytes in any text/state/template field.

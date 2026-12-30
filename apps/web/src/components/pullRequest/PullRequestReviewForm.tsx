@@ -38,7 +38,7 @@ export function PullRequestReviewForm({ onSubmitted }: { onSubmitted: () => void
       {!review.draftsAllowed ? <p role="status" className="mt-2 text-xs text-muted-foreground">{t("prDetail.commentPermissionsChanged")}</p> : null}
       {review.working ? <div role="status" className="mt-2 text-xs text-muted-foreground"><p>{t("prDetail.finishInlineDraft")}</p>{!review.canSubmitReview ? <><p className="whitespace-pre-wrap break-words">{review.working.path} · <CardPreview text={review.working.body} /></p><Button size="xs" variant="ghost" onClick={() => { if (review.working) review.setWorking(review.working.sourceRevision, null); }}>{t("sidebar.row.discardDraft")}</Button></> : null}</div> : null}
       {review.staleWorking.map((draft) => (
-        <div key={`${draft.sourceRevision.headSha}:${draft.path}`} className="mt-2 text-xs text-muted-foreground" role="status">
+        <div key={`${draft.sourceRevision.baseSha}:${draft.sourceRevision.headSha}:${draft.path}`} className="mt-2 text-xs text-muted-foreground" role="status">
           <p>{t("prDetail.staleWorkingComment")} {draft.path} · <CardPreview text={draft.body} /></p>
           <Button size="xs" variant="ghost" onClick={() => review.setWorking(draft.sourceRevision, null)}>{t("prDetail.discardComment")}</Button>
         </div>

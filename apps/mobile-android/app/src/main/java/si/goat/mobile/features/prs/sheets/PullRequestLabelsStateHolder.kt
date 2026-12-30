@@ -38,6 +38,10 @@ data class PullRequestLabelsUiState(
         if (pending?.name == candidate.name) pending.applied else candidate.isApplied
 }
 
+/** A forge can list one name twice, for example for a project and its group. A change applies to the name, so one row stands for all. */
+private fun PullRequestLabelCandidateList.withUniqueNames() =
+    copy(candidates = candidates.groupBy { it.name }.values.map { same -> same.firstOrNull { it.isApplied } ?: same.first() })
+
 /**
  * State holder for [PullRequestLabelsScreen] (`PullRequestLabelsScreen.tsx:55-192`).
  * Preserves host order (never re-sorts on toggle so rows do not move under a tap), shows optimistic
@@ -81,7 +85,7 @@ class PullRequestLabelsStateHolder(
             }
             when (val labelsResult = coreClient.loadPullRequestLabelCandidates(target.ref)) {
                 is CoreValueResult.Success -> {
-                    loaded = labelsResult.value
+                    loaded = labelsResult.value.withUniqueNames()
                     loadError = null
                 }
                 is CoreValueResult.Failure -> {
@@ -122,7 +126,7 @@ class PullRequestLabelsStateHolder(
                     coreClient.invalidatePullRequests(target.environmentId, target.ref)
                     PullRequestRefreshSignals.changed(target)
                     when (val refreshed = coreClient.loadPullRequestLabelCandidates(target.ref)) {
-                        is CoreValueResult.Success -> loaded = refreshed.value
+                        is CoreValueResult.Success -> loaded = refreshed.value.withUniqueNames()
                         is CoreValueResult.Failure -> {
                             loaded = loaded?.copy(
                                 candidates = loaded!!.candidates.map { item ->

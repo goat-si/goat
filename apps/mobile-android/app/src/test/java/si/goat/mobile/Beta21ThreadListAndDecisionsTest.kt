@@ -417,10 +417,10 @@ class Beta21ThreadListAndDecisionsTest {
 
     // ---- P2-76: operate scope and remote commands ----
 
-    private fun menuIds(metadata: ThreadListItemMetadata, canSetParent: Boolean = true): List<String> {
+    private fun menuIds(metadata: ThreadListItemMetadata, canSetParent: Boolean = true, remoteFork: Boolean = false): List<String> {
         val row = previewRow().copy(variant = ThreadListV2RowVariant.CARD, isUnread = false)
         return ThreadRowActionResolver.resolveMenu(
-            ThreadRowActionContext(row, metadata, ThreadListActionCall.entries.toSet(), canSetParent = canSetParent),
+            ThreadRowActionContext(row, metadata, ThreadListActionCall.entries.toSet(), canSetParent = canSetParent, remoteSideChatFork = remoteFork),
         ).map { it.id }
     }
 
@@ -441,7 +441,9 @@ class Beta21ThreadListAndDecisionsTest {
         assertEquals(listOf(ThreadHostRoute("env_1", "node_2", "Laptop")), ThreadHostAccessStore.snapshot.value.routes["env_2"])
         hello("env_1", "orchestration:operate")
         status("env_1")
-        assertEquals(listOf("copy-thread", "copy-thread-id"), menuIds(remote.withHostAccess(access("env_2"))))
+        assertEquals(listOf("copy-thread", "mark-unread", "copy-thread-id"), menuIds(remote.withHostAccess(access("env_2")), remoteFork = access("env_2")!!.remoteSideChatFork))
+        status("env_1", "remoteSideChatFork" to true)
+        assertTrue(menuIds(remote.withHostAccess(access("env_2")), remoteFork = access("env_2")!!.remoteSideChatFork).contains("fork:current"))
         status("env_1", "remoteThreadCommands" to true)
         val forwarded = menuIds(remote.withHostAccess(access("env_2")))
         assertTrue("$forwarded", forwarded.containsAll(listOf("pin", "settle", "snooze", "rename", "move-under-thread")))

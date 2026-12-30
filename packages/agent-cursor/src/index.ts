@@ -1,4 +1,5 @@
-export * from "./motion/index.ts";
-export * from "./spec.ts";
-export * from "./ordering.ts";
-export * from "./snapshot.ts";
+export { cursorSpec, phaseLook, withAlpha, arrowPath, windowBorderLook } from "./spec.ts";
+export type { CursorSurface } from "./spec.ts";
+export { acceptsCursorState, sameOwner } from "./ordering.ts";
+export { pointToPixels, snapshotSeed } from "./snapshot.ts";
+export type { TargetSize } from "./snapshot.ts";

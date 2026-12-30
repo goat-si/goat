@@ -166,11 +166,17 @@ impl LimitAutoResumeQueue {
         conn.pragma_update(None, "foreign_keys", true)?;
         schema_version(&conn)?;
 
+        crate::sqlite_space::prefer_incremental(&conn)?;
         let mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
         if !mode.eq_ignore_ascii_case("wal") {
             return Err(LimitAutoResumeError::WalUnavailable);
         }
         conn.pragma_update(None, "synchronous", "FULL")?;
+        conn.pragma_update(
+            None,
+            "journal_size_limit",
+            crate::sqlite_space::JOURNAL_SIZE_LIMIT_BYTES,
+        )?;
 
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         if schema_version(&tx)? == 0 {

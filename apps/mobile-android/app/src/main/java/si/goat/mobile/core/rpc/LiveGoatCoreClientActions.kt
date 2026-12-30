@@ -1,6 +1,7 @@
 package si.goat.mobile.core.rpc
 
 import si.goat.mobile.features.inbox.InboxQuestionAnswer
+import si.goat.mobile.core.ffi.RustComposerSendPath
 import si.goat.mobile.core.transport.LiveSideChats
 import si.goat.mobile.features.threads.PendingUserInput
 import si.goat.mobile.features.threads.UserInputQuestion
@@ -22,7 +23,7 @@ import java.util.concurrent.ConcurrentHashMap
 import si.goat.mobile.features.threads.ChatApprovalBinding
 import si.goat.mobile.features.threads.ComposerAttachment
 import si.goat.mobile.features.threads.ComposerSelection
-import si.goat.mobile.features.threads.detail.ComposerContextWireCodec
+import si.goat.mobile.features.threads.detail.ComposerContextWire
 import si.goat.mobile.features.threads.detail.ComposerContextWireContext
 import si.goat.mobile.features.threads.detail.ComposerDispatchMode
 import si.goat.mobile.features.threads.detail.ComposerDispatchModeContext
@@ -252,16 +253,15 @@ internal class LiveGoatCoreClientActions(
         )
         val effectiveDispatchMode = dispatchMode ?: currentCoroutineContext()[ComposerDispatchModeContext]?.dispatchMode
         val inputMode = effectiveDispatchMode?.wireInputMode ?: LiveGoatCoreClientProjections.mapComposerModeToInputMode(selection.mode)
-        val preparedWire = ComposerContextWireCodec.prepareForWire(
-            text = text.trim(),
-            trackedRecords = currentCoroutineContext()[ComposerContextWireContext]?.records.orEmpty(),
-        )
+        val picked = currentCoroutineContext()[ComposerContextWireContext]?.records.orEmpty()
+        val preparedWire = ComposerContextWire.prepare(text.trim(), picked, RustComposerSendPath.SEND_INPUT, targetNodeId)
+            ?: return CoreActionResult.Rejected(ComposerContextWire.REFUSED)
         val quote = currentQuote()
         val payload = JSONObject().apply {
             put("threadId", scoped.threadId); put("text", preparedWire.text); put("mode", inputMode)
             QuotedReplies.outgoing(quote, preparedWire.text)?.let { put(QuotedReplies.FIELD, it) }
             if (encodedAttachments != null) put("attachments", encodedAttachments)
-            if (preparedWire.contextRecords.isNotEmpty()) put("contextRecords", ComposerContextWireCodec.toJsonArray(preparedWire.contextRecords))
+            if (preparedWire.contextRecords.length() > 0) put("contextRecords", preparedWire.contextRecords)
             remoteMachine?.let { (nodeId, name) -> put("machine", JSONObject().put("nodeId", nodeId).put("name", name)) }
             expectedPoolOwner?.let { put("expectedPoolOwner", it) }
         }
@@ -382,11 +382,14 @@ internal class LiveGoatCoreClientActions(
         val scoped = runtime.resolveScopedThreadId(threadId)
         val rawPrompt = prompt?.trim()?.takeIf { it.isNotEmpty() }
         val trackedRecords = currentCoroutineContext()[ComposerContextWireContext]?.records.orEmpty()
-        val prepared = rawPrompt?.let { ComposerContextWireCodec.prepareForWire(it, trackedRecords) }
+        val prepared = rawPrompt?.let {
+            ComposerContextWire.prepare(it, trackedRecords, RustComposerSendPath.CREATE_SIDE_CHAT, scoped.environmentId.ifBlank { null })
+                ?: return CoreActionResult.Rejected(ComposerContextWire.REFUSED) to null
+        }
         val params = JSONObject().put("threadId", scoped.threadId).apply {
             prepared?.let {
                 put("prompt", it.text)
-                if (it.contextRecords.isNotEmpty()) put("contextRecords", ComposerContextWireCodec.toJsonArray(it.contextRecords))
+                if (it.contextRecords.length() > 0) put("contextRecords", it.contextRecords)
             }
         }
         return when (val res = runtime.performRoutedRpc(scoped.environmentId.ifBlank { null }, "create_side_chat", params, "crq-${UUID.randomUUID()}")) {

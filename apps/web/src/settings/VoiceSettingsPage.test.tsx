@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, createElement } from "react";
-import { createRoot } from "react-dom/client";
+import { createTestDom } from "../test/virtualListLayout.ts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setWebLocaleForTest } from "../i18n/index.ts";
 import { captureLocationAuthToken, resetCapturedHostAuthTokenForTest } from "../host/hostHttpBase.ts";
@@ -15,19 +15,8 @@ import {
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
-let cleanup: (() => void) | null = null;
+const { cleanup, render } = createTestDom();
 const HOST = { wsUrl: "ws://127.0.0.1:3873/ws", token: "tok-voice" };
-
-function render(node: ReturnType<typeof createElement>) {
-  const host = document.createElement("div");
-  document.body.appendChild(host);
-  const root = createRoot(host);
-  act(() => root.render(node));
-  cleanup = () => { act(() => root.unmount()); host.remove(); };
-  return host;
-}
-
-function unmountRendered(): void { cleanup?.(); cleanup = null; }
 
 async function flushMicrotasks(rounds = 1): Promise<void> {
   for (let i = 0; i < rounds; i += 1) {
@@ -120,7 +109,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  unmountRendered();
+  cleanup();
   localStorage.clear();
   setWebLocaleForTest(null);
   delete (window as { goat2Host?: unknown }).goat2Host;
@@ -299,7 +288,7 @@ describe("VoiceSettingsMain", () => {
       if (select) { select.value = "gemini_live"; select.dispatchEvent(new Event("change", { bubbles: true })); }
     });
     expect(JSON.stringify(localStorage)).toContain("gemini_live");
-    unmountRendered();
+    cleanup();
 
     // Kill switch disables v2 descriptor
     resetSpeechStatusForTest();
@@ -308,7 +297,7 @@ describe("VoiceSettingsMain", () => {
     const off = render(createElement(VoiceSettingsMain));
     await flushMicrotasks();
     expect(off.querySelector("[data-voice-live-transport-select]")).toBeNull();
-    unmountRendered();
+    cleanup();
 
     // OpenAI v2 route enables byok_realtime without gemini_live
     resetSpeechStatusForTest();
@@ -318,7 +307,7 @@ describe("VoiceSettingsMain", () => {
     const secondSelect = second.querySelector<HTMLSelectElement>("[data-voice-live-transport-select]");
     expect(secondSelect?.querySelector<HTMLOptionElement>('option[value="byok_realtime"]')?.disabled).toBe(false);
     expect(secondSelect?.querySelector('option[value="gemini_live"]')).toBeNull();
-    unmountRendered();
+    cleanup();
 
     // Unavailable v2 descriptor hides transport selector
     resetSpeechStatusForTest();
@@ -335,7 +324,6 @@ describe("VoiceSettingsMain", () => {
       providers: [
         makeByokProvider("elevenlabs", "ElevenLabs", "JBFqnCBsd6RMkjVDRZzb", [
           { id: "JBFqnCBsd6RMkjVDRZzb", name: "George", category: "premade" },
-          { id: "21m00Tcm4TlvDq8ikWAM", name: "Rachel", category: "premade" },
         ], { supportsRealtime: false }),
         makeByokProvider("openai", "OpenAI", "marin", [{ id: "marin", name: "Marin", category: "realtime" }], { hasStoredKey: true }),
         makeByokProvider("gemini", "Gemini", "Kore", [{ id: "Kore", name: "Kore", category: "prebuilt" }]),
@@ -361,9 +349,11 @@ describe("VoiceSettingsMain", () => {
           providers: byokConfig.providers.map((p) =>
             p.provider === "elevenlabs" ? { ...p, hasStoredKey: true, keySource: "vault", ready: true } : p,
           ),
-          settings: { ...byokConfig.settings, hearingProvider: "elevenlabs", speakingProvider: "elevenlabs" },
+          settings: { ...byokConfig.settings, voices: { elevenlabs: "my_saved_id" } },
         });
       }
+      if (url.endsWith("/live/tts")) return jsonRes({ code: "tts_voice_unavailable", message: "Select an account voice" }, 503);
+      if (url.endsWith("/elevenlabs/voices")) return jsonRes([{ id: "new_id", name: "New voice" }]);
       if (url.endsWith("/api/speech/live/providers")) return jsonRes(byokConfig);
       if (url.endsWith("/api/speech/live/capabilities")) return jsonRes(liveVoice);
       if (url.endsWith("/api/speech/live/v2/capabilities")) {
@@ -384,6 +374,8 @@ describe("VoiceSettingsMain", () => {
     }
     expect(host.querySelector("[data-voice-live-grok]")).not.toBeNull();
 
+    const voice = () => host.querySelector<HTMLInputElement>('[data-voice-byok-voice="elevenlabs"]')!;
+    expect(voice().value).toBe("");
     const addButton = host.querySelector<HTMLButtonElement>('[data-voice-byok-edit="elevenlabs"]');
     expect(addButton).not.toBeNull();
     act(() => addButton?.click());
@@ -398,6 +390,12 @@ describe("VoiceSettingsMain", () => {
     expect(savedBodies).toEqual([JSON.stringify({ apiKey: "sk_elevenlabs_ui_test_0123456789abcd" })]);
     expect(host.querySelector('[data-voice-byok-input="elevenlabs"]')).toBeNull();
     expect(host.textContent).not.toContain("sk_elevenlabs_ui_test");
+    expect(voice().value).toBe("my_saved_id");
+    await clickAndSettle(host, '[data-voice-byok-refresh-voices="elevenlabs"]');
+    expect(voice().value).toBe("my_saved_id");
+    expect(host.querySelector('option[value="new_id"]')).not.toBeNull();
+    await clickAndSettle(host, '[data-voice-byok-test="elevenlabs"]');
+    expect(host.textContent).toContain("Select an account voice");
   });
 });
 
@@ -460,7 +458,7 @@ describe("VoiceSettingsMain recovery", () => {
     await flushMicrotasks(4);
     expect(offline.querySelector("[data-voice-models-refresh]")).not.toBeNull();
     expect(offline.querySelector("[data-voice-models-provider-keys]")).toBeNull();
-    unmountRendered();
+    cleanup();
 
     resetSpeechStatusForTest();
     const routes: { status: unknown; providers?: unknown } = {

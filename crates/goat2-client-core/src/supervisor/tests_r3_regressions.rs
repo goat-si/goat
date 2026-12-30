@@ -1,31 +1,14 @@
 //! Deterministic regression tests proving every R3 and R4 P1/P2 finding is fixed.
 
+use super::tests_regressions::{host, lan, relay};
 use crate::contracts::{AppLifecyclePhase, DEFAULT_DRAIN_BATCH_BYTES};
 
 use super::{
-    CatalogHostInput, ConnectionStatus, ConnectionSupervisor, DIRECT_SOCKET_SWITCH_GRACE_MS,
-    DirectAddressHint, DrainState, GovernorHostState, HostRole, KEEPALIVE_MOBILE_QUIET_INTERVAL_MS,
-    MachineConnectionKind, NetworkConnectivity, PEN_OVER_CAP_CLOSE_CODE, PeerReachability,
-    RouteCandidate, RouteKind, RoutePreference, STICKY_WINNER_HYSTERESIS_MS,
-    SocketEventDisposition, SupervisorCommand, SupervisorEvent,
+    ConnectionStatus, ConnectionSupervisor, DIRECT_SOCKET_SWITCH_GRACE_MS, DirectAddressHint,
+    GovernorHostState, KEEPALIVE_MOBILE_QUIET_INTERVAL_MS, MachineConnectionKind,
+    NetworkConnectivity, PEN_OVER_CAP_CLOSE_CODE, RouteKind, RoutePreference,
+    STICKY_WINNER_HYSTERESIS_MS, SocketEventDisposition, SupervisorCommand, SupervisorEvent,
 };
-
-fn host(id: &str) -> CatalogHostInput {
-    CatalogHostInput {
-        environment_id: id.into(),
-        display_name: format!("Host {id}"),
-        role: HostRole::Linked,
-        connection_kind: MachineConnectionKind::Pen,
-        is_hub: id == "home",
-        enabled: true,
-        reachability: PeerReachability::Reachable,
-        server_version: Some("0.2.0".into()),
-        drain_state: DrainState::Active,
-        route_preference: RoutePreference::Auto,
-        direct_addresses: vec![],
-        last_seen_ms: Some(1_000),
-    }
-}
 
 #[test]
 fn r3_p1_1_deferred_focused_peer_dials_once_slot_vacates_after_switch_grace() {
@@ -78,12 +61,7 @@ fn r3_p1_2_empty_replacement_preserves_pending_race_and_direct_only_ip_swap_redi
     let empty = sup
         .request_connect(
             "env-ro",
-            vec![RouteCandidate {
-                route_id: "lan-only".into(),
-                route_kind: RouteKind::DirectLan,
-                endpoint: "192.168.1.10:8443".into(),
-                rtt_estimate_ms: Some(5),
-            }],
+            vec![lan("lan-only", "192.168.1.10:8443", 5)],
             1_100,
         )
         .expect("direct probe on RelayOnly");
@@ -136,28 +114,14 @@ fn r3_p1_3_failed_upgrade_4430_preserves_connected_incumbent_and_keepalive() {
     let mut sup = ConnectionSupervisor::with_default_config();
     sup.upsert_host(host("env-inc")).expect("seed");
     let r = sup
-        .request_connect(
-            "env-inc",
-            vec![RouteCandidate {
-                route_id: "relay".into(),
-                route_kind: RouteKind::PenRelay,
-                endpoint: "wss://relay.goat.si".into(),
-                rtt_estimate_ms: Some(50),
-            }],
-            1_000,
-        )
+        .request_connect("env-inc", vec![relay("relay", 50)], 1_000)
         .expect("relay");
     sup.on_socket_connected("env-inc", &r[0], Some(50), 1_050);
 
     let upg = sup
         .request_connect(
             "env-inc",
-            vec![RouteCandidate {
-                route_id: "lan".into(),
-                route_kind: RouteKind::DirectLan,
-                endpoint: "192.168.1.9:8443".into(),
-                rtt_estimate_ms: Some(5),
-            }],
+            vec![lan("lan", "192.168.1.9:8443", 5)],
             1_050 + STICKY_WINNER_HYSTERESIS_MS + 100,
         )
         .expect("upgrade");
@@ -215,12 +179,7 @@ fn r3_p1_4_slot_confirmation_respects_reservation_and_duplicate_incumbent_keeps_
     let upg = sup
         .request_connect(
             "b",
-            vec![RouteCandidate {
-                route_id: "lan-b".into(),
-                route_kind: RouteKind::DirectLan,
-                endpoint: "192.168.1.33:8443".into(),
-                rtt_estimate_ms: Some(4),
-            }],
+            vec![lan("lan-b", "192.168.1.33:8443", 4)],
             1_120 + STICKY_WINNER_HYSTERESIS_MS + 100,
         )
         .expect("upg");
@@ -252,20 +211,7 @@ fn r3_p1_4_slot_confirmation_respects_reservation_and_duplicate_incumbent_keeps_
     let legs = sup3
         .request_connect(
             "race",
-            vec![
-                RouteCandidate {
-                    route_id: "lan".into(),
-                    route_kind: RouteKind::DirectLan,
-                    endpoint: "192.168.1.44:8443".into(),
-                    rtt_estimate_ms: Some(5),
-                },
-                RouteCandidate {
-                    route_id: "relay".into(),
-                    route_kind: RouteKind::PenRelay,
-                    endpoint: "wss://relay.goat.si".into(),
-                    rtt_estimate_ms: Some(50),
-                },
-            ],
+            vec![lan("lan", "192.168.1.44:8443", 5), relay("relay", 50)],
             1_000,
         )
         .expect("race");
@@ -370,16 +316,7 @@ fn r4_p1_2_duplicate_active_incumbent_connected_is_idempotent_under_4430_bg_and_
     let mut sup = ConnectionSupervisor::with_default_config();
     sup.upsert_host(host("env-inc")).expect("seed");
     let r = sup
-        .request_connect(
-            "env-inc",
-            vec![RouteCandidate {
-                route_id: "relay".into(),
-                route_kind: RouteKind::PenRelay,
-                endpoint: "wss://relay.goat.si".into(),
-                rtt_estimate_ms: Some(50),
-            }],
-            1_000,
-        )
+        .request_connect("env-inc", vec![relay("relay", 50)], 1_000)
         .expect("relay");
     sup.on_socket_connected("env-inc", &r[0], Some(50), 1_050);
 
@@ -387,12 +324,7 @@ fn r4_p1_2_duplicate_active_incumbent_connected_is_idempotent_under_4430_bg_and_
     let upg = sup
         .request_connect(
             "env-inc",
-            vec![RouteCandidate {
-                route_id: "lan".into(),
-                route_kind: RouteKind::DirectLan,
-                endpoint: "192.168.1.9:8443".into(),
-                rtt_estimate_ms: Some(5),
-            }],
+            vec![lan("lan", "192.168.1.9:8443", 5)],
             1_050 + STICKY_WINNER_HYSTERESIS_MS + 100,
         )
         .expect("upgrade");

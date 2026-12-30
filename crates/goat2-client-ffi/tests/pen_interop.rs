@@ -2,161 +2,22 @@
 //! "Go/Rust interop harness", L1-D; both ends are Rust since Phase 4c; failback L1-C). Unix only: the daemon's control socket is AF_UNIX here.
 #![cfg(unix)]
 
-mod pen_support;
+mod support;
 
 use goat2_client_ffi::{
-    PenChannel, PenCloseEvent, PenIdentityKeys, PenListenerError, PenOpenOptions, PenPathKind,
-    PenPqMode, PenSocketListener, PenTransportConfig, PenTransportError, PenTransportManager,
-    pen_new_identity,
+    PenChannel, PenPathKind, PenPqMode, PenTransportError, PenTransportManager,
 };
 use goat2_mobile_transport::pen::failback::manual::ManualClock;
 use goat2_mobile_transport::pen::failback::{
     FailbackClock, REDIAL_CLOSE_CODE, REDIAL_REASON, WsRelayProber,
 };
-use pen_support::{
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+use support::pen::{config, list, open, phone, relay_node, ws_manager};
+use support::pen_support::{
     EchoService, GatedProxy, Node, NodeOptions, Registration, Relay, Root, poll_until,
 };
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
-use std::time::Duration;
-
-const WAIT: Duration = Duration::from_secs(20);
-
-#[derive(Debug)]
-enum Ev {
-    Open(PenPathKind),
-    Text(String),
-    Close(PenCloseEvent),
-}
-
-struct Listener(Mutex<mpsc::Sender<Ev>>);
-
-impl Listener {
-    fn send(&self, ev: Ev) {
-        let _ = self.0.lock().unwrap().send(ev);
-    }
-}
-
-impl PenSocketListener for Listener {
-    fn on_open(
-        &self,
-        _id: String,
-        _generation: u64,
-        path: PenPathKind,
-    ) -> Result<(), PenListenerError> {
-        self.send(Ev::Open(path));
-        Ok(())
-    }
-    fn on_text_frame(
-        &self,
-        _id: String,
-        _generation: u64,
-        text: String,
-    ) -> Result<(), PenListenerError> {
-        self.send(Ev::Text(text));
-        Ok(())
-    }
-    fn on_binary_frame(
-        &self,
-        _id: String,
-        _generation: u64,
-        _data: Vec<u8>,
-    ) -> Result<(), PenListenerError> {
-        Ok(())
-    }
-    fn on_close(&self, event: PenCloseEvent) -> Result<(), PenListenerError> {
-        self.send(Ev::Close(event));
-        Ok(())
-    }
-}
-
-fn config(channel: PenChannel, pq: PenPqMode) -> PenTransportConfig {
-    PenTransportConfig {
-        channel,
-        pq_mode: pq,
-        allow_loopback_direct: true,
-        enforce_relay_allowlist: false,
-        ..PenTransportConfig::default()
-    }
-}
-
-/// One phone socket of a test.
-struct Sock {
-    id: String,
-    rx: mpsc::Receiver<Ev>,
-}
-
-static NEXT: AtomicU64 = AtomicU64::new(1);
-
-fn open(
-    mgr: &PenTransportManager,
-    phone: &PenIdentityKeys,
-    node: &Node,
-    relays: Vec<String>,
-    direct: Vec<String>,
-) -> Sock {
-    let n = NEXT.fetch_add(1, Ordering::Relaxed);
-    let id = format!("s{n}");
-    let (tx, rx) = mpsc::channel();
-    mgr.open_socket(
-        PenOpenOptions {
-            socket_id: id.clone(),
-            generation: n,
-            node_id: node.node_id.clone(),
-            remote_noise_pub_b64: node.noise_pub_b64.clone(),
-            local_noise_key_b64: phone.noise_key_b64.clone(),
-            local_sign_key_b64: phone.sign_key_b64.clone(),
-            relays,
-            fallback_relays: Vec::new(),
-            direct,
-            service: "goat2".into(),
-            ws_path: "/ws".into(),
-            timeout_ms: 15_000,
-        },
-        Arc::new(Listener(Mutex::new(tx))),
-    )
-    .expect("open_socket accepted");
-    Sock { id, rx }
-}
-
-impl Sock {
-    fn next(&self) -> Ev {
-        self.rx
-            .recv_timeout(WAIT)
-            .expect("a socket event within 20 s")
-    }
-
-    fn opened(&self) -> PenPathKind {
-        match self.next() {
-            Ev::Open(path) => path,
-            other => panic!("socket {} did not open: {other:?}", self.id),
-        }
-    }
-
-    fn closed(&self) -> PenCloseEvent {
-        loop {
-            match self.next() {
-                Ev::Close(ev) => return ev,
-                Ev::Open(_) => panic!("socket {} opened where it must not", self.id),
-                Ev::Text(_) => {}
-            }
-        }
-    }
-
-    fn echo(&self, mgr: &PenTransportManager, text: &str) {
-        mgr.send_text(self.id.clone(), text.to_owned())
-            .expect("send");
-        match self.next() {
-            Ev::Text(back) => assert!(
-                back == text,
-                "echo of {} bytes came back as {} bytes",
-                text.len(),
-                back.len()
-            ),
-            other => panic!("no echo: {other:?}"),
-        }
-    }
-}
 
 /// A relay, a node on it (optionally with a direct listener), the echo service and the goat2 registration.
 struct World {
@@ -168,18 +29,7 @@ struct World {
 }
 
 fn world(direct: bool, register: bool) -> World {
-    let root = Root::new();
-    let relay = Relay::start(&root);
-    let node = Node::start(
-        &root,
-        "n",
-        &NodeOptions {
-            relays: vec![relay.url()],
-            direct,
-            ..NodeOptions::default()
-        },
-    );
-    node.wait_uplinks(&[relay.url()]);
+    let (root, relay, node) = relay_node(false, direct);
     let service = EchoService::start();
     let reg = register.then(|| node.register_goat2(&service));
     World {
@@ -191,27 +41,12 @@ fn world(direct: bool, register: bool) -> World {
     }
 }
 
-fn phone() -> PenIdentityKeys {
-    pen_new_identity().expect("phone identity")
-}
-
-fn list(reg: &mut Registration, phones: &[&PenIdentityKeys], vouch: bool) {
-    let clients: Vec<(String, String)> = phones
-        .iter()
-        .map(|p| (p.node_id.clone(), p.noise_pub_b64.clone()))
-        .collect();
-    reg.set_clients(&clients);
-    if vouch {
-        reg.vouch();
-    }
-}
-
 #[test]
 fn a_listed_phone_reaches_its_service_through_a_real_relay() {
     let mut w = world(false, true);
     let p = phone();
     list(w.reg.as_mut().unwrap(), &[&p], true);
-    let mgr = PenTransportManager::new(config(PenChannel::Release, PenPqMode::Prefer)).unwrap();
+    let mgr = ws_manager();
     let s = open(&mgr, &p, &w.node, vec![w.relay.url()], Vec::new());
     assert_eq!(s.opened(), PenPathKind::Relay);
     assert_eq!(
@@ -244,7 +79,7 @@ fn a_listed_phone_reaches_its_service_on_the_direct_listener() {
     let p = phone();
     list(w.reg.as_mut().unwrap(), &[&p], true);
     let direct = w.node.direct_addr();
-    let mgr = PenTransportManager::new(config(PenChannel::Release, PenPqMode::Prefer)).unwrap();
+    let mgr = ws_manager();
     let s = open(&mgr, &p, &w.node, Vec::new(), vec![direct]);
     assert_eq!(s.opened(), PenPathKind::Direct);
     assert_eq!(mgr.socket_relay(&s.id), None);
@@ -258,7 +93,7 @@ fn a_race_of_relay_and_direct_ends_on_one_path() {
     let p = phone();
     list(w.reg.as_mut().unwrap(), &[&p], true);
     let direct = w.node.direct_addr();
-    let mgr = PenTransportManager::new(config(PenChannel::Release, PenPqMode::Prefer)).unwrap();
+    let mgr = ws_manager();
     // Direct gets its head start and wins on loopback; the relay candidate is cancelled or closed unconfirmed.
     for _ in 0..3 {
         let s = open(&mgr, &p, &w.node, vec![w.relay.url()], vec![direct.clone()]);
@@ -281,7 +116,7 @@ fn the_node_explains_an_unlisted_phone() {
     let listed = phone();
     list(w.reg.as_mut().unwrap(), &[&listed], true);
     let stranger = phone();
-    let mgr = PenTransportManager::new(config(PenChannel::Release, PenPqMode::Prefer)).unwrap();
+    let mgr = ws_manager();
     let s = open(&mgr, &stranger, &w.node, vec![w.relay.url()], Vec::new());
     let ev = s.closed();
     assert_eq!(ev.code, 4401, "{ev:?}");
@@ -294,7 +129,7 @@ fn the_node_explains_an_unlisted_phone() {
 fn the_node_explains_a_missing_registration() {
     let w = world(false, false);
     let p = phone();
-    let mgr = PenTransportManager::new(config(PenChannel::Release, PenPqMode::Prefer)).unwrap();
+    let mgr = ws_manager();
     let s = open(&mgr, &p, &w.node, vec![w.relay.url()], Vec::new());
     let ev = s.closed();
     assert_eq!(ev.code, 4401, "{ev:?}");
@@ -308,7 +143,7 @@ fn a_list_nobody_vouched_for_refuses_without_an_explanation() {
     let listed = phone();
     list(w.reg.as_mut().unwrap(), &[&listed], false);
     let stranger = phone();
-    let mgr = PenTransportManager::new(config(PenChannel::Release, PenPqMode::Prefer)).unwrap();
+    let mgr = ws_manager();
     let s = open(&mgr, &stranger, &w.node, vec![w.relay.url()], Vec::new());
     let ev = s.closed();
     assert_eq!(ev.code, 4401, "{ev:?}");
@@ -404,7 +239,7 @@ fn losing_the_relay_ends_the_socket_and_the_next_dial_takes_the_other_relay() {
     let mut reg = node.register_goat2(&service);
     let p = phone();
     list(&mut reg, &[&p], true);
-    let mgr = PenTransportManager::new(config(PenChannel::Release, PenPqMode::Prefer)).unwrap();
+    let mgr = ws_manager();
     let s = open(
         &mgr,
         &p,
@@ -500,10 +335,7 @@ fn a_socket_on_the_fallback_relay_moves_to_the_primary_once_it_carries_the_node_
     let before = clock.armed_total();
     assert!(clock.advance_to_next());
     rearmed(&clock, before);
-    assert!(
-        s.rx.try_recv().is_err(),
-        "the socket moved after one good probe"
-    );
+    s.assert_idle("the socket moved after one good probe");
     s.echo(&mgr, "one good probe");
 
     // The service stops reading and the phone sends until its outbound queue is full: the socket's writer is then

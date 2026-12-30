@@ -1,11 +1,11 @@
 //! Exhaustive 21-variant `TurnItemBody` projection + `DynamicTool.outputMeta` extraction (`P0-09`, `P1-10`).
 
-use super::FeedProjectionError;
 use super::approval_options::{project_thread_approval_options, supports_accept_always};
 use super::requests::{
     ProjectedApprovalOption, ProjectedProviderRequestKind, ProjectedQuestion,
     parse_approval_options, parse_questions,
 };
+use super::{FeedProjectionError, json_string_array};
 use crate::indexes::js_trim;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -700,16 +700,7 @@ pub(crate) fn project_turn_item(
             }),
         },
         "web_search" => ProjectedTurnItem::WebSearch {
-            patterns: o
-                .get("patterns")
-                .and_then(Value::as_array)
-                .map(|a| {
-                    a.iter()
-                        .filter_map(Value::as_str)
-                        .map(str::to_owned)
-                        .collect()
-                })
-                .unwrap_or_default(),
+            patterns: json_string_array(o, "patterns"),
             result_count: o
                 .get("results")
                 .and_then(Value::as_array)
@@ -784,16 +775,7 @@ pub(crate) fn project_turn_item(
         },
         "handoff" => ProjectedTurnItem::Handoff {
             context_handoff_id: req_str_or_empty(o, "contextHandoffId"),
-            from_provider_instance_ids: o
-                .get("fromProviderInstanceIds")
-                .and_then(Value::as_array)
-                .map(|a| {
-                    a.iter()
-                        .filter_map(Value::as_str)
-                        .map(str::to_owned)
-                        .collect()
-                })
-                .unwrap_or_default(),
+            from_provider_instance_ids: json_string_array(o, "fromProviderInstanceIds"),
             to_provider_instance_id: req_str_or_empty(o, "toProviderInstanceId"),
             to_model: opt_str(o, "toModel"),
             strategy: req_str_or_empty(o, "strategy"),

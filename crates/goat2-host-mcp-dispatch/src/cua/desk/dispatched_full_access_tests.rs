@@ -3,7 +3,7 @@
 use crate::api::{Caller, McpHost, SurfaceResult, WsHost};
 use crate::core::actor::{Msg, NewInput};
 use crate::cua::engine::CuaAppEngine;
-use crate::engine::fake::{FakeEngine, FakeScript};
+use crate::engine::fake::FakeEngine;
 use crate::mcp::extra_dispatch::handle_host;
 use crate::screen::app_port::{AppCallCtx, AppEngine, AppError, AppLimits, AppMethod};
 use std::sync::Arc;
@@ -14,52 +14,35 @@ fn desk_command(v: serde_json::Value) -> crate::api::Command {
 
 async fn open_desk_host(
     enable_plan: bool,
-    refresh: Option<(&str, &str)>,
+    refresh: Option<(&str, &str, &str)>,
 ) -> (tempfile::TempDir, Arc<HostDesk>, FakeEngine, Host) {
-    use crate::core::HostOptions;
-    use crate::stall::StallRecorder;
-    use crate::store::LaneAStore;
+    use crate::mcp::extra_dispatch::test_support::{host_options, manual_engine, open_fake_host};
     let dir = tempfile::tempdir().unwrap();
-    let (store, _) = LaneAStore::open(dir.path()).unwrap();
     let desk = Arc::new(HostDesk::default());
-    let mut opts = HostOptions::new(
-        dir.path().to_path_buf(),
-        1,
-        "token".into(),
-        dir.path().display().to_string(),
-    );
+    let mut opts = host_options(dir.path(), "token");
     opts.cua_desk = Some(desk.clone());
     if enable_plan {
         opts.plan_mode_enabled = true;
     }
-    let codex = FakeEngine::new(FakeScript {
-        auto_finish: false,
-        ..FakeScript::default()
-    });
+    let codex = manual_engine();
     if enable_plan {
         codex.set_supports_plan_mode(true);
     }
-    if refresh.is_some() {
+    if let Some((_, _, checked_at)) = refresh {
         codex.set_probe(Ok(serde_json::from_value(serde_json::json!({
             "installed": true,
             "version": "1.0.0",
             "status": "ready",
             "auth": {"status": "authenticated", "type": "chatgpt"},
             "models": [],
-            "checkedAt": "2026-12-10T00:00:00Z"
+            "checkedAt": checked_at
         }))
         .unwrap()));
     }
-    let host = Host::open(
-        opts,
-        Arc::new(store),
-        Arc::new(codex.clone()),
-        StallRecorder::open(dir.path()).unwrap(),
-    )
-    .unwrap();
+    let host = open_fake_host(opts, Arc::new(codex.clone()));
     host.start(&[]).await.unwrap();
 
-    if let Some((req_id, client_request_id)) = refresh {
+    if let Some((req_id, client_request_id, _)) = refresh {
         host.command(desk_command(serde_json::json!({
             "type": "refresh_providers",
             "reqId": req_id,
@@ -254,7 +237,11 @@ async fn create_desk_worker(
 async fn dispatched_full_access_thread_launch_and_task_create_auto_admit_zero_prompts() {
     use goat2_contracts::RuntimeMode;
 
-    let (_dir, desk, _codex, host) = open_desk_host(true, Some(("r-prov", "refresh-prov"))).await;
+    let (_dir, desk, _codex, host) = open_desk_host(
+        true,
+        Some(("r-prov", "refresh-prov", "2026-12-10T00:00:00Z")),
+    )
+    .await;
     let engine = CuaAppEngine::new(None, None, desk.clone());
 
     // 1. Root FullAccess user thread.
@@ -1273,7 +1260,10 @@ async fn issue_4917_local_full_access_child_wake_provenance_positive_and_fail_cl
     use sha2::{Digest as _, Sha256};
 
     let (_dir, desk, codex, host) =
-        open_desk_host(true, Some(("r-prov-4917", "refresh-prov-4917"))).await;
+        open_desk_host(
+                true,
+                Some(("r-prov-4917", "refresh-prov-4917", "2026-12-10T00:00:00Z")),
+            ).await;
     let engine = CuaAppEngine::new(None, None, desk.clone());
 
     // Helper to evict all prior `DispatchedInputRuns` entries (>4096) so durable parsing is proven.

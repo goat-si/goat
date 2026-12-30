@@ -2,15 +2,6 @@ import Foundation
 import XCTest
 @testable import GoatMobileiOSCore
 
-/// Build 15 Wave A + B1 regression suite (red-first):
-/// - Wave A1: Roaming path recovery (`penForgetPaths`, `penRetireTunnels`, `noteDirectHintNetworkChanged`),
-///   `cancelOpen(socketId:generation:)` on superseded pending dials, foreground zombie-socket liveness probe,
-///   and background redial suppression.
-/// - Wave A5: Offline artifacts disk persistence (`ArtifactPersistentCache` / Rust `CacheShellHandle` KV
-///   with 32-detail cap, 16-text / 512 KiB single / 1 MiB total caps, and 7-day TTL) surviving cold restarts.
-/// - Wave B1: Delegated inbox frame projection (`WireInboxItemProjection` / Rust `wireProjectInboxItem`)
-///   preserving 5-kind parity, `usage_limit` drop, `codex-hooks`, `routedToParent`, `escalation`, and
-///   `unlistedApprovals` badge accounting.
 final class Build15RoamingArtifactsInboxRustTests: XCTestCase {
     private final class SendableOnceFlag: @unchecked Sendable {
         private let lock = NSLock()
@@ -32,6 +23,7 @@ final class Build15RoamingArtifactsInboxRustTests: XCTestCase {
         private var _forgetPathsCount = 0
         private var _retireTunnelsCount = 0
         private var _noteNetworkChangedCount = 0
+        private var _httpEvictions = 0
         private var _canceledOpens: [(socketID: String, generation: UInt64)] = []
         private var _closedSockets: [(socketID: String, reason: String)] = []
         private var _sentRawFrames: [(socketID: String, text: String)] = []
@@ -42,6 +34,8 @@ final class Build15RoamingArtifactsInboxRustTests: XCTestCase {
         var forgetPathsCount: Int { lock.withLock { _forgetPathsCount } }
         var retireTunnelsCount: Int { lock.withLock { _retireTunnelsCount } }
         var noteNetworkChangedCount: Int { lock.withLock { _noteNetworkChangedCount } }
+        var httpEvictions: Int { lock.withLock { _httpEvictions } }
+        var statusProbes: Int { sentRawFrames.filter { $0.text.contains("probe-fg-") && $0.text.contains("subscribe_host_status") }.count }
         var canceledOpens: [(socketID: String, generation: UInt64)] { lock.withLock { _canceledOpens } }
         var closedSockets: [(socketID: String, reason: String)] { lock.withLock { _closedSockets } }
         var sentRawFrames: [(socketID: String, text: String)] { lock.withLock { _sentRawFrames } }
@@ -81,6 +75,8 @@ final class Build15RoamingArtifactsInboxRustTests: XCTestCase {
             lock.withLock { _noteNetworkChangedCount += 1 }
         }
 
+        func evictIdleHttpSessions() { lock.withLock { _httpEvictions += 1 } }
+
         @discardableResult
         func cancelPendingSocketOpen(socketID: String, generation: UInt64) -> Bool {
             lock.withLock { _canceledOpens.append((socketID, generation)) }
@@ -91,7 +87,6 @@ final class Build15RoamingArtifactsInboxRustTests: XCTestCase {
             lock.withLock { _relaySocketIDs.contains(socketID) }
         }
 
-        // MARK: NativeClientBridgeProtocol Forwarding
         func openManagedSocket(environmentID: String, request: PenOpenSocketRequest) throws {
             try inner.openManagedSocket(environmentID: environmentID, request: request)
             notifyStateChanged()
@@ -389,6 +384,113 @@ final class Build15RoamingArtifactsInboxRustTests: XCTestCase {
             bridge.sentRawFrames.contains(where: { $0.socketID == firstSocket && $0.text.contains("\"unsubscribe\"") && $0.text.contains("probe-fg-") }),
             "Satisfied foreground liveness probe must unsubscribe its temporary probe subId"
         )
+    }
+
+    // MARK: - Recovery that waits in the queue
+
+    private func connectedClient(_ bridge: RoamingSpyBridge) async throws -> (client: LiveGoatCoreClient, socket: String) {
+        let client = LiveGoatCoreClient(
+            bridge: bridge, machineStore: makeStore(), reconnectBaseDelaySeconds: 10, reconnectMaxDelaySeconds: 30, enableNetworkMonitor: false
+        )
+        client.setForegroundProbeTimeoutForTesting(60)
+        _ = try await client.loadWorkspaceSnapshot()
+        await client.waitForDrainIdle()
+        return (client, try XCTUnwrap(bridge.inner.openedSockets.first).socketID)
+    }
+
+    private func settle(_ client: LiveGoatCoreClient, whileQueued events: () -> Void = {}) async {
+        client.reconnectQueue.suspend()
+        events()
+        client.reconnectQueue.resume()
+        for _ in 0..<2 { await client.waitForDrainIdle() }
+    }
+
+    func testAResumeOvertakenByTheBackgroundDoesNothingAndTheNextOneDoesItsWork() async throws {
+        for isDown in [false, true] {
+            let bridge = RoamingSpyBridge(), (client, socket) = try await connectedClient(bridge)
+            client.handleSceneDidEnterBackground(at: Date().addingTimeInterval(-600))
+            if isDown {
+                bridge.inner.triggerWake(with: NativeChangeBatch(changes: [.socketStateChanged(
+                    environmentID: "env-roam-1", socketID: socket, state: "disconnected", detail: "closeCode=1006"
+                )], hasMore: false))
+                await client.waitForDrainIdle()
+            } else {
+                bridge.markRelaySocket(socket)
+                client.handleNetworkPathSatisfied(isExpensive: false)
+            }
+            await settle(client) {
+                client.handleSceneDidBecomeActive()
+                client.handleSceneDidEnterBackground()
+            }
+            XCTAssertEqual(bridge.inner.openedSockets.count, 1, "down \(isDown)")
+            XCTAssertEqual(bridge.closedSockets.count, 0)
+            XCTAssertEqual(bridge.statusProbes, 0)
+
+            await settle(client) { client.handleSceneDidBecomeActive() }
+            XCTAssertEqual(bridge.closedSockets.map(\.reason), isDown ? [] : ["roaming-direct-upgrade"], "The upgrade is still owed")
+            XCTAssertEqual(bridge.inner.openedSockets.count, 2)
+            client.handleSceneDidEnterBackground()
+        }
+    }
+
+    func testAQueuedProbeIsNotSentFromTheBackground() async throws {
+        let bridge = RoamingSpyBridge(), (client, _) = try await connectedClient(bridge)
+        client.handleSceneDidEnterBackground(at: Date().addingTimeInterval(-600))
+        await settle(client) {
+            client.handleSceneDidBecomeActive()
+            client.handleSceneDidEnterBackground()
+        }
+        XCTAssertEqual(bridge.statusProbes, 0)
+        XCTAssertFalse(client.hasActiveForegroundProbeForTesting)
+        await settle(client) { client.handleSceneDidBecomeActive() }
+        XCTAssertEqual(bridge.statusProbes, 1)
+        client.handleSceneDidEnterBackground()
+    }
+
+    func testAPathChangeSkippedInTheBackgroundStillLeavesTheRelayLater() async throws {
+        let bridge = RoamingSpyBridge(), (client, socket) = try await connectedClient(bridge)
+        bridge.markRelaySocket(socket)
+        await settle(client) {
+            client.handleNetworkPathSatisfied(isExpensive: false)
+            client.handleSceneDidEnterBackground()
+        }
+        XCTAssertEqual(bridge.closedSockets.count, 0)
+        await settle(client) { client.handleSceneDidBecomeActive() }
+        XCTAssertEqual(bridge.closedSockets.map(\.reason), ["roaming-direct-upgrade"])
+        client.handleSceneDidEnterBackground()
+    }
+
+    /// The phone was on Wi-Fi for a moment and is on cellular, or on something unknown, when the work runs.
+    func testABriefWiFiStopKeepsTheRelay() async throws {
+        for last in [true, nil] as [Bool?] {
+            for isAway in [false, true] {
+                let bridge = RoamingSpyBridge(), (client, socket) = try await connectedClient(bridge)
+                bridge.markRelaySocket(socket)
+                if isAway { client.handleSceneDidEnterBackground() }
+                await settle(client) {
+                    client.handleNetworkPathSatisfied(isExpensive: false)
+                    client.handleNetworkPathSatisfied(isExpensive: last)
+                    if isAway { client.handleSceneDidBecomeActive() }
+                }
+                XCTAssertEqual(bridge.closedSockets.count, 0, "last \(String(describing: last)) away \(isAway)")
+                XCTAssertEqual(bridge.inner.openedSockets.count, 1)
+                client.handleSceneDidEnterBackground()
+            }
+        }
+    }
+
+    func testEachPathChangeEvictsTheHttpSessionsOnce() async throws {
+        let bridge = RoamingSpyBridge(), (client, _) = try await connectedClient(bridge)
+        client.connectionRecovery.updateIntervals { $0.settleDeadline = 0.05 }
+        await settle(client) { client.handleNetworkPathSatisfied(isExpensive: true) }
+        XCTAssertEqual(bridge.httpEvictions, 1)
+        client.handleSceneDidEnterBackground()
+        client.handleNetworkPathSatisfied(isExpensive: false)
+        XCTAssertEqual(bridge.httpEvictions, 2)
+        await settle(client) { client.handleSceneDidBecomeActive() }
+        await client.forceReconnectAndRefresh()
+        XCTAssertEqual(bridge.httpEvictions, 2, "Neither a return nor a refresh is a path change")
+        client.handleSceneDidEnterBackground()
     }
 
     // MARK: - Wave A5 Tests: Offline Artifacts Persistence via CacheShellHandle KV

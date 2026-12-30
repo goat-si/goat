@@ -165,7 +165,7 @@ public struct GoatBotQuestionCardView: View {
                 .fixedSize(horizontal: false, vertical: true)
 
             VStack(alignment: .leading, spacing: 6) {
-                ForEach(Array(question.options.enumerated()), id: \.element.submitValue) { index, option in
+                ForEach(Array(question.options.enumerated()), id: \.offset) { index, option in
                     optionRow(option, index: index, question: question, draft: draft)
                 }
 

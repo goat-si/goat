@@ -221,7 +221,7 @@ internal fun PullRequestLabelsBody(
             } else {
                 itemsIndexed(
                     items = state.candidates,
-                    key = { _, item -> item.name },
+                    key = { _, item -> "label:${item.name}" },
                 ) { index, item ->
                     LabelChoiceRow(
                         item = item,

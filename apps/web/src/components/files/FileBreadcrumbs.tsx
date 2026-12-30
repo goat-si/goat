@@ -323,7 +323,7 @@ export function FileBreadcrumbs(props: FileBreadcrumbsProps) {
           const current = index === currentIndex;
           return (
             <li
-              key={crumb.path || "project"}
+              key={`${crumb.kind}:${crumb.path}`}
               className="flex min-w-0 shrink-0 items-center"
               data-file-crumb
               data-current-file-crumb={current}

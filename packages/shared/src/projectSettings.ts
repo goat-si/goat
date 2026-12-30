@@ -35,16 +35,6 @@ const ENVIRONMENT_SOURCES: ProjectSettingSources = Object.fromEntries(
   PROJECT_SCOPED_SERVER_SETTING_KEYS.map((key) => [key, "environment"]),
 ) as Record<ProjectScopedServerSettingKey, ProjectSettingSource>;
 
-export function hasProjectSettingsOverrides(
-  settings: Pick<ServerSettings, "projectSettingsOverrides">,
-): boolean {
-  for (const entry of Object.values(settings.projectSettingsOverrides)) {
-    // Forward-compatible decoding can leave a present undefined, which is not an override.
-    if (Object.values(entry).some((value) => value !== undefined)) return true;
-  }
-  return false;
-}
-
 /** Legacy aggregate fields apply only until folded into overrides, so stale values cannot undo later resets. */
 interface LegacyProjectSettingsFields {
   readonly defaultModelSelection?: ModelSelection | null | undefined;

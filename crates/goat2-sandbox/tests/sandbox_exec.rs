@@ -110,6 +110,16 @@ fn run_with_payload_fd(
     output
 }
 
+fn run_shell(payload: &[u8], script: &str) -> Output {
+    run_with_payload_fd(
+        3,
+        payload,
+        &["--policy-fd", "3", "--", "/bin/sh", "-c", script],
+        &[],
+        None,
+    )
+}
+
 fn base_shell_policy() -> SandboxPolicy {
     #[allow(unused_mut)]
     let mut read_paths = vec![PathBuf::from("/bin"), PathBuf::from("/usr/bin")];
@@ -229,20 +239,7 @@ fn sandbox_allows_write_in_write_paths_and_blocks_outside() {
     );
     let payload = serde_json::to_vec(&allow_policy).unwrap();
 
-    let out = run_with_payload_fd(
-        3,
-        &payload,
-        &[
-            "--policy-fd",
-            "3",
-            "--",
-            "/bin/sh",
-            "-c",
-            r#"printf "ok" > "$TARGET_PATH""#,
-        ],
-        &[],
-        None,
-    );
+    let out = run_shell(&payload, r#"printf "ok" > "$TARGET_PATH""#);
     assert!(
         out.status.success(),
         "write inside write_paths failed: status={:?}, stderr={}",
@@ -263,20 +260,7 @@ fn sandbox_allows_write_in_write_paths_and_blocks_outside() {
     );
     let payload = serde_json::to_vec(&deny_write_policy).unwrap();
 
-    let out = run_with_payload_fd(
-        3,
-        &payload,
-        &[
-            "--policy-fd",
-            "3",
-            "--",
-            "/bin/sh",
-            "-c",
-            r#"printf "nope" > "$TARGET_PATH""#,
-        ],
-        &[],
-        None,
-    );
+    let out = run_shell(&payload, r#"printf "nope" > "$TARGET_PATH""#);
     assert!(
         !out.status.success(),
         "write outside write_paths unexpectedly succeeded"
@@ -298,19 +282,9 @@ fn sandbox_allows_write_in_write_paths_and_blocks_outside() {
     );
     let payload = serde_json::to_vec(&deny_read_policy).unwrap();
 
-    let out = run_with_payload_fd(
-        3,
+    let out = run_shell(
         &payload,
-        &[
-            "--policy-fd",
-            "3",
-            "--",
-            "/bin/sh",
-            "-c",
-            r#"read -r line < "$SECRET_PATH" && printf "%s" "$line""#,
-        ],
-        &[],
-        None,
+        r#"read -r line < "$SECRET_PATH" && printf "%s" "$line""#,
     );
     assert!(
         !out.status.success(),
@@ -371,13 +345,7 @@ fn applies_working_dir_and_check_only_mode() {
     );
 
     // Real execution enters working_dir.
-    let exec_out = run_with_payload_fd(
-        3,
-        &payload,
-        &["--policy-fd", "3", "--", "/bin/sh", "-c", "pwd -P"],
-        &[],
-        None,
-    );
+    let exec_out = run_shell(&payload, "pwd -P");
     assert!(
         exec_out.status.success(),
         "pwd failed: {}",
@@ -398,13 +366,7 @@ fn network_policy_refuses_unreachable_hosts_and_enforces_loopback_boundary() {
         ports: vec![443],
     };
     let payload = serde_json::to_vec(&allowlist_policy).unwrap();
-    let out = run_with_payload_fd(
-        3,
-        &payload,
-        &["--policy-fd", "3", "--", "/bin/sh", "-c", "printf ok"],
-        &[],
-        None,
-    );
+    let out = run_shell(&payload, "printf ok");
     assert!(
         !out.status.success(),
         "a listed metadata address must not start anything"
@@ -513,13 +475,7 @@ fn network_policy_refuses_unreachable_hosts_and_enforces_loopback_boundary() {
             allow_local_ports: Vec::new(),
         };
         let lb_payload = serde_json::to_vec(&lb_policy).unwrap();
-        let out = run_with_payload_fd(
-            3,
-            &lb_payload,
-            &["--policy-fd", "3", "--", "/bin/sh", "-c", "printf ok"],
-            &[],
-            None,
-        );
+        let out = run_shell(&lb_payload, "printf ok");
         assert!(
             !out.status.success(),
             "loopback_only must fail closed on Linux without a dedicated network namespace"
@@ -546,44 +502,23 @@ fn fails_closed_on_bad_cli_and_bad_policy_payloads() {
     }
 
     // Invalid JSON
-    let out = run_with_payload_fd(
-        3,
-        b"{not valid json",
-        &["--policy-fd", "3", "--", "/bin/sh", "-c", "true"],
-        &[],
-        None,
-    );
+    let out = run_shell(b"{not valid json", "true");
     assert!(!out.status.success());
 
     // Unknown field
-    let out = run_with_payload_fd(
-        3,
-        br#"{"version": 1, "allow_everything": true}"#,
-        &["--policy-fd", "3", "--", "/bin/sh", "-c", "true"],
-        &[],
-        None,
-    );
+    let out = run_shell(br#"{"version": 1, "allow_everything": true}"#, "true");
     assert!(!out.status.success());
 
     // Dangerous env key in policy
-    let out = run_with_payload_fd(
-        3,
+    let out = run_shell(
         br#"{"version": 1, "env": {"allow_keys": ["LD_PRELOAD"]}}"#,
-        &["--policy-fd", "3", "--", "/bin/sh", "-c", "true"],
-        &[],
-        None,
+        "true",
     );
     assert!(!out.status.success());
 
     // Oversized payload
     let oversized = vec![b' '; MAX_POLICY_BYTES + 64];
-    let out = run_with_payload_fd(
-        3,
-        &oversized,
-        &["--policy-fd", "3", "--", "/bin/sh", "-c", "true"],
-        &[],
-        None,
-    );
+    let out = run_shell(&oversized, "true");
     assert!(!out.status.success());
 }
 
@@ -593,20 +528,7 @@ fn fork_policy_and_rlimits_are_enforced_by_kernel() {
     let mut no_fork = base_shell_policy();
     no_fork.allow_fork = false;
     let payload = serde_json::to_vec(&no_fork).unwrap();
-    let out = run_with_payload_fd(
-        3,
-        &payload,
-        &[
-            "--policy-fd",
-            "3",
-            "--",
-            "/bin/sh",
-            "-c",
-            "/bin/echo spawned && printf after",
-        ],
-        &[],
-        None,
-    );
+    let out = run_shell(&payload, "/bin/echo spawned && printf after");
     assert!(
         !out.status.success(),
         "forking a child process should fail when allow_fork is false"
@@ -618,19 +540,9 @@ fn fork_policy_and_rlimits_are_enforced_by_kernel() {
     with_fork.limits.disable_core_dumps = true;
     with_fork.limits.max_open_files = Some(64);
     let payload = serde_json::to_vec(&with_fork).unwrap();
-    let out = run_with_payload_fd(
-        3,
+    let out = run_shell(
         &payload,
-        &[
-            "--policy-fd",
-            "3",
-            "--",
-            "/bin/sh",
-            "-c",
-            r#"printf "core=%s nofile=%s sub=%s" "$(ulimit -c)" "$(ulimit -n)" "$(/bin/echo ok)""#,
-        ],
-        &[],
-        None,
+        r#"printf "core=%s nofile=%s sub=%s" "$(ulimit -c)" "$(ulimit -n)" "$(/bin/echo ok)""#,
     );
     assert!(
         out.status.success(),

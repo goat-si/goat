@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedReceiver;
 
 use super::Session;
-use super::fake::{Fake, input, instant, params, settings, tick};
+use super::fake::{Fake, Gate, input, instant, params, settings, tick};
 use super::recovery_tests::instant_session;
 use super::session_tests::{answer, answered, me, open, status, turn_id};
 use super::settle::walk_notices;
@@ -28,6 +28,16 @@ pub(super) async fn offer_wake(fake: &Fake, sink: &RecordingSink) {
         sink.wait_until(|s| !s.of("continuation_requested").is_empty())
             .await
     );
+}
+
+async fn hold_child_wake(fake: &Fake, sink: &RecordingSink) -> Gate {
+    let gate = fake.hold("prompt");
+    fake.emit(
+        "session.created",
+        json!({"sessionID": "child", "parentID": me()}),
+    );
+    offer_wake(fake, sink).await;
+    gate
 }
 
 pub(super) fn rejected(fake: &Fake) {
@@ -514,12 +524,7 @@ async fn a_rejected_takeover_restores_a_wake_that_ended_during_admission() {
 async fn a_child_request_after_a_rejected_takeover_remains_answerable() {
     let fake = Fake::new().await;
     let (sink, session) = open(&fake).await;
-    let gate = fake.hold("prompt");
-    fake.emit(
-        "session.created",
-        json!({"sessionID": "child", "parentID": me()}),
-    );
-    offer_wake(&fake, &sink).await;
+    let gate = hold_child_wake(&fake, &sink).await;
     let starting = spawn_turn(&session, "i");
     gate.reached().await;
     fake.emit("session.execution.succeeded", json!({"sessionID": me()}));
@@ -550,12 +555,7 @@ async fn a_child_request_after_a_rejected_takeover_remains_answerable() {
 async fn a_request_cancelled_during_rejected_admission_is_not_left_open() {
     let fake = Fake::new().await;
     let (sink, session) = open(&fake).await;
-    let gate = fake.hold("prompt");
-    fake.emit(
-        "session.created",
-        json!({"sessionID": "child", "parentID": me()}),
-    );
-    offer_wake(&fake, &sink).await;
+    let gate = hold_child_wake(&fake, &sink).await;
     let starting = spawn_turn(&session, "i");
     gate.reached().await;
     fake.emit("session.execution.succeeded", json!({"sessionID": me()}));
@@ -591,12 +591,7 @@ async fn a_request_cancelled_during_rejected_admission_is_not_left_open() {
 async fn a_live_cancellation_cannot_overtake_a_recovered_request() {
     let fake = Fake::new().await;
     let (sink, session) = open(&fake).await;
-    let gate = fake.hold("prompt");
-    fake.emit(
-        "session.created",
-        json!({"sessionID": "child", "parentID": me()}),
-    );
-    offer_wake(&fake, &sink).await;
+    let gate = hold_child_wake(&fake, &sink).await;
     let starting = spawn_turn(&session, "i");
     gate.reached().await;
     fake.emit("session.execution.succeeded", json!({"sessionID": me()}));
@@ -738,12 +733,7 @@ async fn a_missing_native_session_form_closes_the_request_while_other_errors_rem
 async fn a_new_turn_cannot_misattribute_requests_while_rejection_recovery_drains() {
     let fake = Fake::new().await;
     let (sink, session) = open(&fake).await;
-    let gate = fake.hold("prompt");
-    fake.emit(
-        "session.created",
-        json!({"sessionID": "child", "parentID": me()}),
-    );
-    offer_wake(&fake, &sink).await;
+    let gate = hold_child_wake(&fake, &sink).await;
     let first = spawn_turn(&session, "first");
     gate.reached().await;
     fake.emit("session.execution.succeeded", json!({"sessionID": me()}));

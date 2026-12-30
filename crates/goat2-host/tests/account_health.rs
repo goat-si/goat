@@ -2,6 +2,12 @@
 //! 2026-12-22-multi-account-detection-core.md): what an engine says about its account reaches the
 //! providers list, and signing one account out leaves the other's session, cooldown and usage alone.
 
+#[path = "support/start_thread.rs"]
+mod start_thread;
+
+#[path = "support/send_input.rs"]
+mod send_input;
+
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
 use goat2_host_testkit as _;
 
@@ -9,8 +15,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use goat2_contracts::{
-    AccountClosedReason, AccountHealthStatus, ClientFrame, InputMode, ModelSelection,
-    ProviderAccountHealth, ThreadId, ThreadKind,
+    AccountClosedReason, AccountHealthStatus, ClientFrame, InputMode, ProviderAccountHealth,
+    ThreadId,
 };
 use goat2_engine_api::{AccountErrorCode, AccountSignal, EngineEvent};
 use goat2_host::api::WsHost;
@@ -89,31 +95,9 @@ async fn setup() -> (Host, FakeEngine, tempfile::TempDir) {
 
 async fn running_thread(host: &Host, fake: &FakeEngine, instance: &str) -> ThreadId {
     let id = host
-        .command(ClientFrame::StartThread {
-            additional_workspace_roots: None,
-            context_records: None,
-            interaction_mode: None,
-            attachments: None,
-            machine: None,
-            project_id: None,
-            req_id: "r".into(),
-            client_request_id: format!("start-{instance}"),
-            kind: ThreadKind::User,
-            title: Some("accounts".into()),
-            bot_id: None,
-            parent: None,
-            side_chat_of: None,
-            model_selection: Some(ModelSelection {
-                instance_id: instance.into(),
-                model: "gpt-6.1-terra".into(),
-                options: None,
-            }),
-            runtime_mode: None,
-            cwd: Some("/tmp".into()),
-            text: Some("hello".into()),
-            mode: None,
-            workspace_strategy: None,
-        })
+        .command(start_thread::start_thread(&format!("start-{instance}"), serde_json::json!({
+            "reqId": "r", "title": "accounts", "text": "hello", "modelSelection": {"instanceId": instance, "model": "gpt-6.1-terra"}
+        })))
         .await
         .unwrap()
         .thread_id
@@ -237,20 +221,13 @@ async fn a_turn_started_after_a_stated_limit_reopens_the_account() {
     eventually("the first run ends", idle).await;
     assert!(cooling(), "that turn started before the limit");
 
-    host.command(ClientFrame::SendInput {
-        machine: None,
-        context_records: None,
-        req_id: "again".into(),
-        client_request_id: "again".into(),
-        thread_id: running.clone(),
-        text: "again".into(),
-        mode: InputMode::Followup,
-        attachments: None,
-        workspace_strategy: None,
-        expected_pool_owner: None,
-        model_override: None,
-        quoted_message: None,
-    })
+    host.command(send_input::send_input(
+        &running,
+        "again",
+        "again",
+        "again",
+        InputMode::Followup,
+    ))
     .await
     .unwrap();
     eventually("the next turn runs", || {

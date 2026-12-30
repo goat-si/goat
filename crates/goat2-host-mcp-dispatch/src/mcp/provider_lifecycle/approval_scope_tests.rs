@@ -3,145 +3,30 @@
 //! - `provider.remove` / `provider.logout` / `provider.install (remove)`: approving instance A
 //!   must NEVER authorize instance B (both local and remote).
 
-use std::collections::BTreeMap;
-use std::sync::Arc;
-use std::time::Duration;
-
-use goat2_contracts::{
-    ClientFrame, MachineRef, ProviderProbeResult, RequestId, RequestOutcome, RuntimeMode,
-    ServerProviderAuth, ServerProviderAuthStatus, ServerProviderModel, ServerProviderState,
-    ThreadId,
-};
+use goat2_contracts::{RequestOutcome, RuntimeMode};
 use goat2_host_ports::mcp::provider_lifecycle::{gate_policy_spec, pre_key_gate_target};
 use serde_json::json;
 
 use super::handle_host;
 use crate::HostMcp as _;
-use crate::api::{ErrorCode, MachineForgetArgs, McpHost, SurfaceResult, WsHost};
+use crate::api::{ErrorCode, MachineForgetArgs, McpHost, SurfaceResult};
 use crate::control::gate::authorize_control_write;
-use crate::core::{Host, HostOptions};
-use crate::engine::fake::{FakeEngine, FakeScript};
-use crate::mcp::extra_dispatch::test_support::start_thread_with_mode;
-use crate::stall::StallRecorder;
-use crate::store::LaneAStore;
-
-fn ready_probe() -> ProviderProbeResult {
-    ProviderProbeResult {
-        slash_commands: None,
-        skills: None,
-        installed: true,
-        version: Some("1.0.0".to_owned()),
-        installed_version: None,
-        cli: None,
-        binary_path: None,
-        status: ServerProviderState::Ready,
-        auth: ServerProviderAuth::with_status(ServerProviderAuthStatus::Authenticated),
-        provider_sources: None,
-        models: vec![ServerProviderModel {
-            slug: "gpt-6.1-terra".to_owned(),
-            name: "gpt-6.1-terra".to_owned(),
-            short_name: None,
-            sub_provider: None,
-            aliases: None,
-            badge: None,
-            is_custom: false,
-            is_default: Some(true),
-            is_legacy: None,
-            supports_text_generation: Some(true),
-            capabilities: None,
-        }],
-        catalog_freshness: None,
-        catalog_fetched_at: None,
-        checked_at: "2026-12-01T00:00:00Z".to_owned(),
-        message: None,
-    }
-}
+use crate::core::Host;
+use crate::engine::fake::FakeEngine;
+use crate::mcp::extra_dispatch::test_support::{
+    make_provider_host, resolve_approval, sample_probe, start_thread_with_mode,
+};
 
 pub(super) async fn make_test_host() -> (Host, FakeEngine, tempfile::TempDir) {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().to_path_buf();
-    let opts = HostOptions {
-        memory_sample: Duration::from_secs(3600),
-        grant_wait: Duration::ZERO,
-        plan_mode_enabled: true,
-        ..HostOptions::new(
-            path.clone(),
-            1,
-            "ui-token".into(),
-            path.display().to_string(),
-        )
-    };
-    let (store, _) = LaneAStore::open(&path).unwrap();
-    let stall = StallRecorder::open(&path).unwrap();
-    let codex = FakeEngine::new(FakeScript {
-        auto_finish: false,
-        ..FakeScript::default()
-    });
-    codex.set_probe(Ok(ready_probe()));
-    let claude = FakeEngine::new(FakeScript {
-        auto_finish: false,
-        ..FakeScript::default()
-    });
-    claude.set_probe(Ok(ready_probe()));
-    let opencode = FakeEngine::new(FakeScript {
-        auto_finish: false,
-        ..FakeScript::default()
-    });
-    opencode.set_probe(Ok(ready_probe()));
-    let factories: BTreeMap<String, Arc<dyn crate::engine::EngineFactory>> = [
-        (
-            "codex".to_owned(),
-            Arc::new(codex.clone()) as Arc<dyn crate::engine::EngineFactory>,
-        ),
-        (
-            "claude".to_owned(),
-            Arc::new(claude) as Arc<dyn crate::engine::EngineFactory>,
-        ),
-        (
-            "opencode".to_owned(),
-            Arc::new(opencode) as Arc<dyn crate::engine::EngineFactory>,
-        ),
-    ]
-    .into();
-    let host = Host::open_with_factories(opts, Arc::new(store), factories, stall).unwrap();
-    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
-    host.set_machine(MachineRef {
-        node_id: "local-dev".to_owned(),
-        name: "Local Dev".to_owned(),
-    });
-    host.start(&[]).await.unwrap();
-    host.command(ClientFrame::RefreshProviders {
-        cwd: None,
-        req_id: "init".to_owned(),
-        client_request_id: "init-refresh".to_owned(),
-        instance_id: None,
-        refresh_models: Some(true),
-        machine: None,
-    })
+    let mut probe = sample_probe();
+    probe.models[0].is_default = Some(true);
+    make_provider_host(
+        tempfile::tempdir().unwrap(),
+        probe,
+        &["claude", "opencode"],
+        |_| {},
+    )
     .await
-    .unwrap();
-    (host, codex, dir)
-}
-
-async fn resolve_approval(
-    host: &Host,
-    thread_id: &ThreadId,
-    request_id: &str,
-    outcome: RequestOutcome,
-) {
-    host.command(ClientFrame::ResolveRequest {
-        machine: None,
-        req_id: format!("res-{request_id}"),
-        client_request_id: format!("res-{request_id}"),
-        thread_id: thread_id.clone(),
-        request_id: RequestId::new(request_id),
-        outcome,
-        text: None,
-        answers: None,
-        option_id: None,
-    })
-    .await
-    .expect("resolve approval request");
 }
 
 fn needs_human_id(res: SurfaceResult, expected_path: &str) -> String {

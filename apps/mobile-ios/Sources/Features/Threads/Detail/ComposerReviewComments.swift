@@ -15,7 +15,7 @@ enum ComposerReviewComments {
         // The fences inside the comments open and close no code around them.
         let blanked = NSMutableString(string: text)
         for match in matches { blanked.replaceCharacters(in: match.range, with: String(repeating: " ", count: match.range.length)) }
-        let code = ComposerContextSerializer.closedCodeRanges(in: blanked as String)
+        let code = ComposerContextWire.codeRanges(in: blanked as String)
         // Two comments share the line between them.
         var taken = 0, leads = true
         return matches.compactMap { match in

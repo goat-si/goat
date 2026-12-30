@@ -3,6 +3,12 @@
 //! Hub's generation) between two real hosts whose peer routers talk over loopback, plus an online
 //! Fleet Hub move of a bot's busy board (unix: the Hub fixture uses private Unix sockets).
 
+#[path = "support/remote_pair.rs"]
+pub mod remote_pair;
+
+#[path = "support/start_thread.rs"]
+mod start_thread;
+
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
 use goat2_host_mcp_dispatch::HostMcp as _;
 use goat2_host_testkit as _;
@@ -21,7 +27,7 @@ use async_trait::async_trait;
 use goat2_contracts::{
     BoardEventId, BoardEventKind, BoardId, BoardMemberId, BoardMembersInput, BoardPostInput,
     BoardSummary, BoardTrustPartition, BoardWaitInput, BoardWaitResult, BoardWaiterView,
-    ClientFrame, LogEvent, MachineRef, ModelSelection, RuntimeMode, ThreadId, ThreadKind,
+    ClientFrame, LogEvent, MachineRef, ThreadId,
 };
 use goat2_host::api::{
     Caller, McpHost, ReportDeliveryMode, SurfaceResult, ThreadLaunchArgs, WsHost as _,
@@ -243,41 +249,8 @@ impl PeerDialer for Dialer {
         tx.send((peer_io(Vec::new(), server), self.caller.clone()))
             .await
             .map_err(|_| RemoteDialError::Unreachable(format!("peer '{host}' closed")))?;
-        Ok(opened_peer(host, client))
+        Ok(remote_pair::scripted_stream(client, host))
     }
-}
-
-fn opened_peer(host: &str, client: tokio::io::DuplexStream) -> OpenedPeerStream {
-    OpenedPeerStream {
-        stream: peer_io(Vec::new(), client),
-        peer_node_id: host.to_owned(),
-        peer_name: host.to_owned(),
-        expect_device: Some(host.to_owned()),
-    }
-}
-
-async fn older_peer_hello(
-    server: tokio::io::DuplexStream,
-    node: &str,
-    capabilities: Vec<String>,
-) -> tokio_tungstenite::WebSocketStream<tokio::io::DuplexStream> {
-    use futures_util::SinkExt;
-    use goat2_contracts::{HostFrame, MeshHello};
-    use tokio_tungstenite::tungstenite::Message;
-    let mut ws = tokio_tungstenite::accept_async(server).await.unwrap();
-    let hello = HostFrame::MeshHello {
-        hello: MeshHello {
-            protocol_version: 1,
-            min_protocol_version: 1,
-            capabilities,
-            host_version: "older".into(),
-        },
-        machine: serde_json::from_value(serde_json::json!({"nodeId":node,"name":node})).unwrap(),
-    };
-    ws.send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
-        .await
-        .unwrap();
-    ws
 }
 
 async fn assert_no_frames(closed: tokio::sync::oneshot::Receiver<usize>) {
@@ -376,31 +349,10 @@ async fn until(what: &str, mut ready: impl AsyncFnMut() -> bool) {
 
 async fn active_thread(host: &Host, fake: &FakeEngine, key: &str) -> (ThreadId, Caller) {
     let tid = host
-        .command(ClientFrame::StartThread {
-            additional_workspace_roots: None,
-            context_records: None,
-            interaction_mode: None,
-            attachments: None,
-            machine: None,
-            req_id: format!("req-{key}"),
-            client_request_id: key.to_owned(),
-            kind: ThreadKind::User,
-            title: Some("Coordinator".into()),
-            bot_id: None,
-            parent: None,
-            side_chat_of: None,
-            model_selection: Some(ModelSelection {
-                instance_id: "codex".into(),
-                model: "gpt-6.1-terra".into(),
-                options: None,
-            }),
-            runtime_mode: Some(RuntimeMode::FullAccess),
-            cwd: Some("/tmp".into()),
-            text: Some("boot".into()),
-            mode: None,
-            workspace_strategy: None,
-            project_id: None,
-        })
+        .command(start_thread::start_thread(key, serde_json::json!({
+            "reqId": format!("req-{key}"), "title": "Coordinator", "text": "boot",
+            "runtimeMode": goat2_contracts::RuntimeMode::FullAccess, "modelSelection": {"instanceId": "codex", "model": "gpt-6.1-terra"}
+        })))
         .await
         .unwrap()
         .thread_id
@@ -855,15 +807,21 @@ async fn a_peer_without_board_1_is_never_sent_a_board_frame() {
             let (client, server) = tokio::io::duplex(1 << 16);
             let frames = self.0.clone();
             tokio::spawn(async move {
-                let mut ws =
-                    older_peer_hello(server, "peer-old", vec!["remote_dispatch/1".into()]).await;
+                let mut ws = remote_pair::accept_peer(
+                    server,
+                    "peer-old",
+                    "peer-old",
+                    "older",
+                    vec!["remote_dispatch/1".into()],
+                )
+                .await;
                 while let Some(Ok(message)) = ws.next().await {
                     if matches!(message, Message::Text(_)) {
                         frames.fetch_add(1, Ordering::SeqCst);
                     }
                 }
             });
-            Ok(opened_peer("peer-old", client))
+            Ok(remote_pair::scripted_stream(client, "peer-old"))
         }
     }
     let dir = tempfile::tempdir().unwrap();
@@ -1290,7 +1248,8 @@ impl PeerDialer for OlderOrigin {
         }
         let done = self.closed.lock().unwrap().take().unwrap();
         tokio::spawn(async move {
-            let mut ws = older_peer_hello(server, "peer-a", capabilities).await;
+            let mut ws =
+                remote_pair::accept_peer(server, "peer-a", "peer-a", "older", capabilities).await;
             let mut frames = 0;
             while let Some(Ok(message)) = ws.next().await {
                 if matches!(message, Message::Text(_)) {
@@ -1299,7 +1258,7 @@ impl PeerDialer for OlderOrigin {
             }
             let _ = done.send(frames);
         });
-        Ok(opened_peer("peer-a", client))
+        Ok(remote_pair::scripted_stream(client, "peer-a"))
     }
 }
 

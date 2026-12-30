@@ -44,6 +44,16 @@ fn sample_card(machine_idx: usize, card_idx: usize) -> ShellCardRecord {
     }
 }
 
+fn put_kv(key: &str, value: &[u8], updated_at_ms: i64, expires_at_ms: Option<i64>) -> CacheWrite {
+    CacheWrite::PutKv {
+        key: key.into(),
+        value: value.to_vec(),
+        version: 1,
+        updated_at_ms,
+        expires_at_ms,
+    }
+}
+
 #[test]
 fn schema_v1_migrates_cleanly_to_v2_preserving_scopes_and_deltas() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -93,13 +103,7 @@ fn schema_v1_migrates_cleanly_to_v2_preserving_scopes_and_deltas() {
         .write(
             1,
             WriteClass::Essential,
-            CacheWrite::PutKv {
-                key: "boot:route".into(),
-                value: b"Home".to_vec(),
-                version: 1,
-                updated_at_ms: 100,
-                expires_at_ms: None,
-            },
+            put_kv("boot:route", b"Home", 100, None),
         )
         .expect("put kv");
     let kv = cache
@@ -149,20 +153,8 @@ fn kv_entries_roundtrip_versioning_ttl_and_bounds() {
             1,
             WriteClass::Essential,
             CacheWrite::Batch(vec![
-                CacheWrite::PutKv {
-                    key: "shell:cursor:m1".into(),
-                    value: b"seq-10".to_vec(),
-                    version: 1,
-                    updated_at_ms: 1_000,
-                    expires_at_ms: None,
-                },
-                CacheWrite::PutKv {
-                    key: "shell:ephemeral".into(),
-                    value: b"temp".to_vec(),
-                    version: 1,
-                    updated_at_ms: 1_000,
-                    expires_at_ms: Some(2_000),
-                },
+                put_kv("shell:cursor:m1", b"seq-10", 1_000, None),
+                put_kv("shell:ephemeral", b"temp", 1_000, Some(2_000)),
             ]),
         )
         .expect("put batch");
@@ -173,13 +165,7 @@ fn kv_entries_roundtrip_versioning_ttl_and_bounds() {
         .write(
             1,
             WriteClass::Optional,
-            CacheWrite::PutKv {
-                key: "shell:cursor:m1".into(),
-                value: b"seq-10".to_vec(),
-                version: 1,
-                updated_at_ms: 1_000,
-                expires_at_ms: None,
-            },
+            put_kv("shell:cursor:m1", b"seq-10", 1_000, None),
         )
         .expect("idempotent put");
     assert_eq!(
@@ -217,27 +203,9 @@ fn kv_entries_roundtrip_versioning_ttl_and_bounds() {
             1,
             WriteClass::Essential,
             CacheWrite::Batch(vec![
-                CacheWrite::PutKv {
-                    key: "page:a".into(),
-                    value: b"1".to_vec(),
-                    version: 1,
-                    updated_at_ms: 1_000,
-                    expires_at_ms: None,
-                },
-                CacheWrite::PutKv {
-                    key: "page:b".into(),
-                    value: b"2".to_vec(),
-                    version: 1,
-                    updated_at_ms: 1_000,
-                    expires_at_ms: None,
-                },
-                CacheWrite::PutKv {
-                    key: "page:c".into(),
-                    value: b"3".to_vec(),
-                    version: 1,
-                    updated_at_ms: 1_000,
-                    expires_at_ms: None,
-                },
+                put_kv("page:a", b"1", 1_000, None),
+                put_kv("page:b", b"2", 1_000, None),
+                put_kv("page:c", b"3", 1_000, None),
             ]),
         )
         .expect("put paged kv");
@@ -306,16 +274,14 @@ fn kv_entries_roundtrip_versioning_ttl_and_bounds() {
 
     // Negative bounds checks.
     assert!(matches!(
+        cache.write(1, WriteClass::Essential, put_kv("", b"x", 1, None)),
+        Err(CacheError::InvalidInput(_))
+    ));
+    assert!(matches!(
         cache.write(
             1,
             WriteClass::Essential,
-            CacheWrite::PutKv {
-                key: String::new(),
-                value: b"x".to_vec(),
-                version: 1,
-                updated_at_ms: 1,
-                expires_at_ms: None,
-            },
+            put_kv(&"k".repeat(MAX_KV_KEY_BYTES + 1), b"x", 1, None),
         ),
         Err(CacheError::InvalidInput(_))
     ));
@@ -323,27 +289,7 @@ fn kv_entries_roundtrip_versioning_ttl_and_bounds() {
         cache.write(
             1,
             WriteClass::Essential,
-            CacheWrite::PutKv {
-                key: "k".repeat(MAX_KV_KEY_BYTES + 1),
-                value: b"x".to_vec(),
-                version: 1,
-                updated_at_ms: 1,
-                expires_at_ms: None,
-            },
-        ),
-        Err(CacheError::InvalidInput(_))
-    ));
-    assert!(matches!(
-        cache.write(
-            1,
-            WriteClass::Essential,
-            CacheWrite::PutKv {
-                key: "k".into(),
-                value: vec![0u8; MAX_KV_VALUE_BYTES + 1],
-                version: 1,
-                updated_at_ms: 1,
-                expires_at_ms: None,
-            },
+            put_kv("k", &vec![0u8; MAX_KV_VALUE_BYTES + 1], 1, None),
         ),
         Err(CacheError::InvalidInput(_))
     ));

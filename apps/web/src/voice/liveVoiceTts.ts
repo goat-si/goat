@@ -33,6 +33,7 @@ export interface SpeakModularTtsOptions {
   readonly voice?: string | undefined;
   readonly model?: string | undefined;
   readonly ignoreCallMute?: boolean | undefined;
+  readonly onVoiceUnavailable?: (message: string) => void;
   /** The call and turn this speech belongs to. The host stops making it when the person speaks. */
   readonly call?: { readonly sessionId: string; readonly turnId: number | undefined } | undefined;
   readonly fetchImpl?: typeof fetch | undefined;
@@ -80,7 +81,14 @@ export async function speakModularLiveTts(
   } catch {
     return false;
   }
-  if (controller.signal.aborted || !response.ok) {
+  if (controller.signal.aborted) return false;
+  if (!response.ok) {
+    if (options.onVoiceUnavailable && response.status === 503) {
+      const error = await response.json().catch(() => null);
+      if (error?.code === "tts_voice_unavailable" && typeof error.message === "string") {
+        options.onVoiceUnavailable(error.message);
+      }
+    }
     return false;
   }
   const contentType = response.headers.get("content-type") ?? "";

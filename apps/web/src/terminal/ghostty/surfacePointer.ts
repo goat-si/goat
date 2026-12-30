@@ -93,7 +93,7 @@ export abstract class SurfacePointer extends SurfaceInput {
   } | null = null;
   protected selectionScrollTimer: number | null = null;
   private selectionScrollDelta = 0;
-  private selectionPointer: { x: number; y: number } | null = null;
+  private selectionPointer: { x: number; y: number; id: number } | null = null;
   private mouseReportingPointerId: number | null = null;
   private mouseReportingButton: number | null = null;
   private linkActivationPointerId: number | null = null;
@@ -358,7 +358,7 @@ export abstract class SurfacePointer extends SurfaceInput {
       return;
     }
     this.clearHoveredLink();
-    this.selectionPointer = { x: event.clientX, y: event.clientY };
+    this.selectionPointer = { x: event.clientX, y: event.clientY, id: event.pointerId };
     const bounds = this.canvas.getBoundingClientRect();
     const top = Math.max(bounds.top, 0) + CONTENT_PADDING;
     const bottom = Math.min(bounds.bottom, window.innerHeight) - CONTENT_PADDING;
@@ -409,18 +409,18 @@ export abstract class SurfacePointer extends SurfaceInput {
   protected setSelectionAutoscroll(delta: number): void {
     this.selectionScrollDelta = delta;
     if (delta === 0) {
-      if (this.selectionScrollTimer !== null) {
-        window.clearInterval(this.selectionScrollTimer);
-        this.selectionScrollTimer = null;
-      }
+      if (this.selectionScrollTimer !== null) window.clearInterval(this.selectionScrollTimer);
+      this.selectionScrollTimer = null;
       return;
     }
     if (this.selectionScrollTimer !== null) return;
     this.selectionScrollTimer = window.setInterval(() => {
-      if (this.disposed || this.selectionScrollDelta === 0) return;
-      this.scrollViewport(this.selectionScrollDelta);
       const pointer = this.selectionPointer;
-      if (pointer) this.extendSelectionTo(pointer.x, pointer.y);
+      if (this.disposed || !pointer || !this.canvas.hasPointerCapture(pointer.id)) {
+        return this.setSelectionAutoscroll(0);
+      }
+      this.scrollViewport(this.selectionScrollDelta);
+      this.extendSelectionTo(pointer.x, pointer.y);
     }, 80);
   }
 

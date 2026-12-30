@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="adaptive_sidebar_maximize">Vollbild</string>
+    <string name="adaptive_sidebar_show">Seitenleiste einblenden</string>
+</resources>

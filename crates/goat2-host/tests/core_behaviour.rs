@@ -1,6 +1,9 @@
 //! Host core behaviour on the fake engine: caps, follow-up modes, Stop, child wake, restart
 //! settlement, MCP caller rules, memory limit, command dedupe.
 
+#[path = "support/thread_created.rs"]
+mod thread_created;
+
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
 use goat2_host_mcp_dispatch::HostMcp as _;
 use goat2_host_testkit as _;
@@ -280,6 +283,23 @@ async fn setup(script: FakeScript) -> T {
     open_at(&path, Some(dir), FakeEngine::new(script), 1).await
 }
 
+fn fork_from(
+    target: &ThreadId,
+    card: &goat2_contracts::ThreadCard,
+) -> goat2_contracts::ThreadCreated {
+    goat2_contracts::ThreadCreated {
+        project_id: card.project_id.clone(),
+        forked_from: Some(goat2_contracts::ForkedFrom {
+            thread_id: target.clone(),
+            epoch: Some(card.epoch.clone()),
+            seq: card.applied_seq,
+            run_id: None,
+        }),
+        engine: card.engine.clone(),
+        ..thread_created::thread_created("fork")
+    }
+}
+
 #[tokio::test]
 async fn merge_back_refuses_incomplete_run_and_invalid_lineage() {
     let t = setup(manual()).await;
@@ -288,33 +308,7 @@ async fn merge_back_refuses_incomplete_run_and_invalid_lineage() {
     let source = ThreadId::new("merge-incomplete-source");
     t.host
         .store()
-        .create(
-            &source,
-            goat2_contracts::ThreadCreated {
-                capability_ceiling: None,
-                kind: ThreadKind::User,
-                title: "fork".into(),
-                project_id: card.project_id.clone(),
-                bot_id: None,
-                parent: None,
-                launched_by: None,
-                side_chat_of: None,
-                forked_from: Some(goat2_contracts::ForkedFrom {
-                    thread_id: target.clone(),
-                    epoch: Some(card.epoch.clone()),
-                    seq: card.applied_seq,
-                    run_id: None,
-                }),
-                engine_ref: None,
-                workspace: None,
-                client_request_id: None,
-                request_hash: None,
-                engine: card.engine.clone(),
-                follow_up_mode: goat2_contracts::FollowUpMode::Steer,
-                bot_work_kind: None,
-                google_workspace_connectors: None,
-            },
-        )
+        .create(&source, fork_from(&target, &card))
         .unwrap();
     t.host
         .store()
@@ -480,33 +474,7 @@ async fn merge_back_durable_replay_and_busy_target() {
     let source = ThreadId::new("merge-source");
     t.host
         .store()
-        .create(
-            &source,
-            goat2_contracts::ThreadCreated {
-                capability_ceiling: None,
-                kind: ThreadKind::User,
-                title: "fork".into(),
-                project_id: card.project_id.clone(),
-                bot_id: None,
-                parent: None,
-                launched_by: None,
-                side_chat_of: None,
-                forked_from: Some(goat2_contracts::ForkedFrom {
-                    thread_id: target.clone(),
-                    epoch: Some(card.epoch.clone()),
-                    seq: card.applied_seq,
-                    run_id: None,
-                }),
-                engine_ref: None,
-                workspace: None,
-                client_request_id: None,
-                request_hash: None,
-                engine: card.engine.clone(),
-                follow_up_mode: goat2_contracts::FollowUpMode::Steer,
-                bot_work_kind: None,
-                google_workspace_connectors: None,
-            },
-        )
+        .create(&source, fork_from(&target, &card))
         .unwrap();
     t.host
         .store()
@@ -653,33 +621,7 @@ async fn merge_back_expired_key_accepts_different_source_and_target() {
         let card = t.host.store().card(target).unwrap();
         t.host
             .store()
-            .create(
-                source,
-                goat2_contracts::ThreadCreated {
-                    capability_ceiling: None,
-                    kind: ThreadKind::User,
-                    title: "fork".into(),
-                    project_id: card.project_id.clone(),
-                    bot_id: None,
-                    parent: None,
-                    launched_by: None,
-                    side_chat_of: None,
-                    forked_from: Some(goat2_contracts::ForkedFrom {
-                        thread_id: target.clone(),
-                        epoch: Some(card.epoch.clone()),
-                        seq: card.applied_seq,
-                        run_id: None,
-                    }),
-                    engine_ref: None,
-                    workspace: None,
-                    client_request_id: None,
-                    request_hash: None,
-                    engine: card.engine.clone(),
-                    follow_up_mode: goat2_contracts::FollowUpMode::Steer,
-                    bot_work_kind: None,
-                    google_workspace_connectors: None,
-                },
-            )
+            .create(source, fork_from(target, &card))
             .unwrap();
         t.host
             .store()
@@ -1727,15 +1669,23 @@ async fn child_cap_depth_and_child_wake_order() {
     assert!(ev.iter().any(|e| matches!(e, LogEvent::ChildReported(r) if r.summary == "result zero" && r.status == ChildResultStatus::Completed)));
 }
 
-#[tokio::test]
-async fn stop_holds_queue_stops_wait_children_and_keeps_async_children() {
-    let t = setup(manual()).await;
-    // The Part 1 queue rule on a bot thread (v1 queues behind a running turn); steering a
-    // person's message into a bot turn is covered in bot_runtime.rs.
-    t.fake.without_steering();
-    let bot = t.running_bot("s-1", "work").await;
-    let me = caller(&t, &bot).await;
-    let async_child = t.child(&me, "async").await;
+async fn wait_for_worker(t: &T) -> ThreadId {
+    let worker = || {
+        t.host
+            .store()
+            .cards()
+            .into_iter()
+            .find(|c| c.kind == ThreadKind::Worker)
+    };
+    eventually("child exists", || worker().is_some()).await;
+    worker().unwrap().id
+}
+
+async fn start_children(
+    t: &T,
+    me: &Caller,
+) -> (ThreadId, ThreadId, tokio::task::JoinHandle<SurfaceResult>) {
+    let async_child = t.child(me, "async").await;
     let host = t.host.clone();
     let me2 = me.clone();
     let wait_call =
@@ -1759,9 +1709,21 @@ async fn stop_holds_queue_stops_wait_children_and_keeps_async_children() {
         .unwrap()
         .id;
     eventually("children running", || {
-        running(&t, &async_child) && running(&t, &wait_child)
+        running(t, &async_child) && running(t, &wait_child)
     })
     .await;
+    (async_child, wait_child, wait_call)
+}
+
+#[tokio::test]
+async fn stop_holds_queue_stops_wait_children_and_keeps_async_children() {
+    let t = setup(manual()).await;
+    // The Part 1 queue rule on a bot thread (v1 queues behind a running turn); steering a
+    // person's message into a bot turn is covered in bot_runtime.rs.
+    t.fake.without_steering();
+    let bot = t.running_bot("s-1", "work").await;
+    let me = caller(&t, &bot).await;
+    let (async_child, wait_child, wait_call) = start_children(&t, &me).await;
     let queued = send(&t, &bot, "s-2", "queued meanwhile", InputMode::Followup)
         .await
         .input_id
@@ -1794,33 +1756,7 @@ async fn stop_stops_a_promoted_wait_child_and_keeps_async_children() {
     let t = setup(manual()).await;
     let bot = t.running_bot("p-1", "work").await;
     let me = caller(&t, &bot).await;
-    let async_child = t.child(&me, "async").await;
-    let host = t.host.clone();
-    let me2 = me.clone();
-    let wait_call =
-        tokio::spawn(async move { host.mcp().thread_start(&me2, wait_task("wait")).await });
-    eventually("two children", || {
-        t.host
-            .store()
-            .cards()
-            .iter()
-            .filter(|c| c.kind == ThreadKind::Worker)
-            .count()
-            == 2
-    })
-    .await;
-    let wait_child = t
-        .host
-        .store()
-        .cards()
-        .into_iter()
-        .find(|c| c.kind == ThreadKind::Worker && c.id != async_child)
-        .unwrap()
-        .id;
-    eventually("children running", || {
-        running(&t, &async_child) && running(&t, &wait_child)
-    })
-    .await;
+    let (async_child, wait_child, wait_call) = start_children(&t, &me).await;
     send(&t, &bot, "p-2", "a person's follow-up", InputMode::Followup).await;
     let released = tokio::time::timeout(WAIT, wait_call)
         .await
@@ -1849,22 +1785,7 @@ async fn wait_mode_returns_the_result_without_an_extra_parent_input() {
     let me = caller(&t, &bot).await;
     let host = t.host.clone();
     let call = tokio::spawn(async move { host.mcp().thread_start(&me, wait_task("quick")).await });
-    eventually("child exists", || {
-        t.host
-            .store()
-            .cards()
-            .iter()
-            .any(|c| c.kind == ThreadKind::Worker)
-    })
-    .await;
-    let child = t
-        .host
-        .store()
-        .cards()
-        .into_iter()
-        .find(|c| c.kind == ThreadKind::Worker)
-        .unwrap()
-        .id;
+    let child = wait_for_worker(&t).await;
     eventually("child running", || running(&t, &child)).await;
     t.fake.finish_turn(&child, "the answer");
     let result = call.await.unwrap();
@@ -2273,22 +2194,7 @@ async fn stop_cancels_a_wait_child_that_has_not_started_yet() {
     t.fake.hold_starts(true);
     let host = t.host.clone();
     let call = tokio::spawn(async move { host.mcp().thread_start(&me, wait_task("slow")).await });
-    eventually("child exists", || {
-        t.host
-            .store()
-            .cards()
-            .iter()
-            .any(|c| c.kind == ThreadKind::Worker)
-    })
-    .await;
-    let child = t
-        .host
-        .store()
-        .cards()
-        .into_iter()
-        .find(|c| c.kind == ThreadKind::Worker)
-        .unwrap()
-        .id;
+    let child = wait_for_worker(&t).await;
     eventually("the child's engine is starting", || {
         t.fake.starts_in_flight() == 1
     })
@@ -2482,22 +2388,21 @@ async fn child_report_and_wake_input_are_written_together() {
     );
 }
 
+fn isolated_runtime<R: Send + 'static>(body: impl Future<Output = R> + Send + 'static) -> R {
+    std::thread::spawn(move || tokio::runtime::Runtime::new().unwrap().block_on(body))
+        .join()
+        .unwrap()
+}
+
 /// Run the first host generation on its own runtime; dropping it releases the store lock.
 fn first_generation<R: Send + 'static>(
     path: std::path::PathBuf,
     f: impl FnOnce(T) -> std::pin::Pin<Box<dyn std::future::Future<Output = R> + Send>> + Send + 'static,
 ) -> R {
-    std::thread::spawn(move || {
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        let out = rt.block_on(async move {
-            let t = open_at(&path, None, FakeEngine::new(manual()), 1).await;
-            f(t).await
-        });
-        drop(rt);
-        out
+    isolated_runtime(async move {
+        let t = open_at(&path, None, FakeEngine::new(manual()), 1).await;
+        f(t).await
     })
-    .join()
-    .unwrap()
 }
 
 #[tokio::test]
@@ -2511,22 +2416,7 @@ async fn a_wait_result_lost_in_a_crash_wakes_the_parent_after_restart() {
             let host = t.host.clone();
             let call =
                 tokio::spawn(async move { host.mcp().thread_start(&me, wait_task("c")).await });
-            eventually("child", || {
-                t.host
-                    .store()
-                    .cards()
-                    .iter()
-                    .any(|c| c.kind == ThreadKind::Worker)
-            })
-            .await;
-            let child = t
-                .host
-                .store()
-                .cards()
-                .into_iter()
-                .find(|c| c.kind == ThreadKind::Worker)
-                .unwrap()
-                .id;
+            let child = wait_for_worker(&t).await;
             eventually("child running", || running(&t, &child)).await;
             t.fake.finish_turn(&child, "the result");
             // The wait got it; the parent run is still active when the process "crashes".
@@ -2635,27 +2525,15 @@ async fn a_keyed_retry_finishes_a_half_made_child() {
         .create(
             &child,
             goat2_contracts::ThreadCreated {
-                capability_ceiling: None,
                 kind: ThreadKind::Worker,
-                title: "half".into(),
-                project_id: None,
                 bot_id: parent_card.bot_id.clone(),
-                launched_by: None,
-                side_chat_of: None,
-                forked_from: None,
-                engine_ref: None,
-                workspace: None,
-                client_request_id: None,
-                request_hash: None,
                 parent: Some(goat2_contracts::ParentRef {
                     thread_id: bot.clone(),
                     by_item_id: "mcp:old:thread.start:half-key".into(),
                     wake_policy: Default::default(),
                 }),
                 engine: parent_card.engine.clone(),
-                follow_up_mode: goat2_contracts::FollowUpMode::Steer,
-                bot_work_kind: None,
-                google_workspace_connectors: None,
+                ..thread_created::thread_created("half")
             },
         )
         .unwrap();
@@ -2696,22 +2574,7 @@ async fn recovery_cut_short_by_a_crash_is_finished_by_the_next_start() {
             let host = t.host.clone();
             let call =
                 tokio::spawn(async move { host.mcp().thread_start(&me, wait_task("c")).await });
-            eventually("child", || {
-                t.host
-                    .store()
-                    .cards()
-                    .iter()
-                    .any(|c| c.kind == ThreadKind::Worker)
-            })
-            .await;
-            let child = t
-                .host
-                .store()
-                .cards()
-                .into_iter()
-                .find(|c| c.kind == ThreadKind::Worker)
-                .unwrap()
-                .id;
+            let child = wait_for_worker(&t).await;
             eventually("child running", || running(&t, &child)).await;
             t.fake.finish_turn(&child, "kept result");
             let _ = call.await.unwrap();
@@ -5617,8 +5480,21 @@ async fn flaky_setup(
 ) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().to_path_buf();
+    flaky_at(&path, Some(dir), script, 1).await
+}
+
+async fn flaky_at(
+    path: &std::path::Path,
+    dir: Option<tempfile::TempDir>,
+    script: FakeScript,
+    generation: u64,
+) -> (
+    T,
+    Arc<std::sync::atomic::AtomicBool>,
+    Arc<std::sync::Mutex<Option<&'static str>>>,
+) {
     let fake = FakeEngine::new(script);
-    let (inner, _) = LaneAStore::open(&path).unwrap();
+    let (inner, _) = LaneAStore::open(path).unwrap();
     let fail = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let fail_type = Arc::new(std::sync::Mutex::new(None));
     let store = FlakyStore {
@@ -5628,10 +5504,10 @@ async fn flaky_setup(
         folds: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
     };
     let host = Host::open(
-        opts(&path, 1),
+        opts(path, generation),
         Arc::new(store),
         Arc::new(fake.clone()),
-        StallRecorder::open(&path).unwrap(),
+        StallRecorder::open(path).unwrap(),
     )
     .unwrap();
     host.set_mcp_url("http://127.0.0.1:1/mcp".into());
@@ -5640,7 +5516,7 @@ async fn flaky_setup(
         T {
             host,
             fake,
-            _dir: Some(dir),
+            _dir: dir,
         },
         fail,
         fail_type,
@@ -7721,39 +7597,10 @@ fn flaky_first_generation<R: Send + 'static>(
     + Send
     + 'static,
 ) -> R {
-    std::thread::spawn(move || {
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        let out = rt.block_on(async move {
-            let fake = FakeEngine::new(manual());
-            let (inner, _) = LaneAStore::open(&path).unwrap();
-            let fail_type = Arc::new(std::sync::Mutex::new(None));
-            let store = FlakyStore {
-                inner,
-                fail: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-                fail_type: fail_type.clone(),
-                folds: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
-            };
-            let host = Host::open(
-                opts(&path, 1),
-                Arc::new(store),
-                Arc::new(fake.clone()),
-                StallRecorder::open(&path).unwrap(),
-            )
-            .unwrap();
-            host.set_mcp_url("http://127.0.0.1:1/mcp".into());
-            host.start(&[]).await.unwrap();
-            let t = T {
-                host,
-                fake,
-                _dir: None,
-            };
-            f(t, fail_type).await
-        });
-        drop(rt);
-        out
+    isolated_runtime(async move {
+        let (t, _, fail_type) = flaky_at(&path, None, manual(), 1).await;
+        f(t, fail_type).await
     })
-    .join()
-    .unwrap()
 }
 
 fn steers_of(t: &T, id: &ThreadId) -> usize {
@@ -10636,33 +10483,7 @@ async fn a_person_stop_is_marked_through_a_restart_and_its_cascade_is_not() {
         Box::pin(async move {
             let bot = t.running_bot("sbc-1", "work").await;
             let me = caller(&t, &bot).await;
-            let async_child = t.child(&me, "async").await;
-            let host = t.host.clone();
-            let wait_call =
-                tokio::spawn(async move { host.mcp().thread_start(&me, wait_task("wait")).await });
-            eventually("two children", || {
-                t.host
-                    .store()
-                    .cards()
-                    .iter()
-                    .filter(|c| c.kind == ThreadKind::Worker)
-                    .count()
-                    == 2
-            })
-            .await;
-            let wait_child = t
-                .host
-                .store()
-                .cards()
-                .into_iter()
-                .find(|c| c.kind == ThreadKind::Worker && c.id != async_child)
-                .unwrap()
-                .id;
-            eventually("children running", || {
-                running(&t, &async_child) && running(&t, &wait_child)
-            })
-            .await;
-
+            let (async_child, wait_child, wait_call) = start_children(&t, &me).await;
             t.command_ok(stop_frame(bot.clone(), "r", "sbc-stop")).await;
             // Wait on the log: the fake clears its turns before the actors write run.finished.
             eventually("bot run finished", || run_finishes(&t, &bot).len() == 1).await;

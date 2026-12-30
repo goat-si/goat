@@ -393,6 +393,15 @@ final class Build26ProjectsRoutinesMemoryTests: XCTestCase {
         SettingsMemoryV2FileItem(path: path, title: path, group: .core, bytes: 1, updatedAt: "2026-12-22T00:00:00Z", synced: true, kind: "l1")
     }
 
+    func testAnEntityKindNamedAllAddsNoSecondAllChip() {
+        let files = ["all", "person", "person"].enumerated().map {
+            SettingsMemoryV2FileItem(path: "people/\($0).md", title: "", group: .people, entityKind: $1, bytes: 1, updatedAt: "", synced: true)
+        }
+        let model = SettingsMemoryV2ViewModel(environmentID: "mac", snapshot: Self.memorySnapshot(files))
+        XCTAssertEqual(model.entityKinds, ["person"])
+        XCTAssertEqual(model.fileSections.first { $0.group == .people }?.files.count, 3, "All still lists that file")
+    }
+
     static func memorySnapshot(_ files: [SettingsMemoryV2FileItem]) -> SettingsMemoryV2Snapshot {
         SettingsMemoryV2Snapshot(
             deviceID: "device-1", deviceLabel: "Mac", memoryEnabled: true, hasGitDir: false, syncedDeviceCount: 1, totalDeviceCount: 1,

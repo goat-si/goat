@@ -94,14 +94,10 @@ public enum NewTaskComposerTriggerLogic {
     }
 
     public static func appCandidates(_ apps: [NewTaskMentionApp]) -> [ComposerTriggerCandidate] {
-        let allowed = CharacterSet.urlPathAllowed.subtracting(CharacterSet(charactersIn: "()"))
         return apps.flatMap { app -> [ComposerTriggerCandidate] in
             let bundle = app.bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !bundle.isEmpty else { return [] }
             let label = app.name.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty ?? bundle
-            let safeLabel = label.replacingOccurrences(of: "[", with: "(").replacingOccurrences(of: "]", with: ")")
-                .replacingOccurrences(of: "`", with: "'")
-            let encoded = bundle.addingPercentEncoding(withAllowedCharacters: allowed) ?? bundle
+            guard let link = composerSerializeAppLink(name: ComposerMentionSource.linkLabel(label), appId: bundle) else { return [] }
             var aliases = [bundle]
             for alias in app.aliases {
                 let trimmed = alias.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -116,7 +112,7 @@ public enum NewTaskComposerTriggerLogic {
                 subtitle: bundle == label ? nil : bundle,
                 symbol: "desktopcomputer",
                 aliases: aliases,
-                action: .insert("[\(safeLabel)](goat-context://v1/app/\(encoded))")
+                action: .insert(link)
             )] + ComposerMentionSource.windowCandidates(appName: label, bundleID: bundle, windows: app.windows)
         }
     }

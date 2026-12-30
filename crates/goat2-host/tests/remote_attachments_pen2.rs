@@ -1,5 +1,11 @@
 //! The app uploads drafts on peer-b and sends them to a thread owned by peer-a.
 
+#[path = "support/remote_pair.rs"]
+pub mod remote_pair;
+
+#[path = "support/start_thread.rs"]
+mod start_thread;
+
 use goat2_host_testkit as _;
 
 #[path = "support/attachment_peers.rs"]
@@ -16,8 +22,7 @@ use attachment_peers::{
 };
 use futures_util::{SinkExt, StreamExt};
 use goat2_contracts::{
-    ChatAttachment, ChatAttachmentType, ClientFrame, InputMode, LogEvent, RuntimeMode, ThreadId,
-    ThreadKind,
+    ChatAttachment, ChatAttachmentType, ClientFrame, InputMode, LogEvent, ThreadId,
 };
 use goat2_host::api::WsHost;
 use goat2_host::core::Host;
@@ -34,27 +39,12 @@ async fn node(node_id: &str) -> Node {
 }
 
 async fn thread(host: &Host) -> ThreadId {
-    host.command(ClientFrame::StartThread {
-        additional_workspace_roots: None,
-        context_records: None,
-        interaction_mode: None,
-        attachments: None,
-        machine: None,
-        req_id: "start".into(),
-        client_request_id: "start".into(),
-        kind: ThreadKind::User,
-        title: Some("Owner thread".into()),
-        bot_id: None,
-        parent: None,
-        side_chat_of: None,
-        model_selection: Some(test_model()),
-        runtime_mode: Some(RuntimeMode::Auto),
-        cwd: Some("/tmp".into()),
-        text: None,
-        mode: None,
-        workspace_strategy: None,
-        project_id: None,
-    })
+    host.command(start_thread::start_thread(
+        "start",
+        serde_json::json!({
+            "title": "Owner thread", "modelSelection": test_model(), "runtimeMode": goat2_contracts::RuntimeMode::Auto
+        }),
+    ))
     .await
     .unwrap()
     .thread_id
@@ -520,48 +510,16 @@ async fn a_stream_closed_after_the_last_chunk_leaves_no_transfer_behind() {
 
 #[tokio::test]
 async fn an_older_owner_keeps_the_update_reason_and_gets_nothing() {
-    use goat2_contracts::{HostFrame, MeshHello};
     use goat2_host::ws::peer::{MESH_CAP_REMOTE_DISPATCH, MESH_CAP_UI_THREAD_CONTROL};
-    struct OlderOwner(Arc<AtomicUsize>);
-    #[async_trait]
-    impl PeerDialer for OlderOwner {
-        async fn open_rpc_stream(&self, _: &str) -> Result<OpenedPeerStream, RemoteDialError> {
-            let (client, server) = tokio::io::duplex(1 << 16);
-            let frames = self.0.clone();
-            tokio::spawn(async move {
-                let mut ws = tokio_tungstenite::accept_async(server).await.unwrap();
-                let hello = HostFrame::MeshHello {
-                    hello: MeshHello {
-                        protocol_version: 1,
-                        min_protocol_version: 1,
-                        capabilities: vec![
-                            MESH_CAP_REMOTE_DISPATCH.into(),
-                            MESH_CAP_UI_THREAD_CONTROL.into(),
-                        ],
-                        host_version: "test".into(),
-                    },
-                    machine: machine("peer-a"),
-                };
-                ws.send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
-                    .await
-                    .unwrap();
-                while let Some(Ok(message)) = ws.next().await {
-                    if matches!(message, Message::Text(_)) {
-                        frames.fetch_add(1, Ordering::SeqCst);
-                    }
-                }
-            });
-            Ok(OpenedPeerStream {
-                stream: peer_io(Vec::new(), client),
-                peer_node_id: "peer-a".into(),
-                peer_name: "peer-a".into(),
-                expect_device: Some("peer-a".into()),
-            })
-        }
-    }
     let frames = Arc::new(AtomicUsize::new(0));
     let b = node("peer-b").await;
-    b.host.set_peer_dialer(Arc::new(OlderOwner(frames.clone())));
+    b.host
+        .set_peer_dialer(Arc::new(remote_pair::ReplyPeer::Count {
+            peer: "peer-a",
+            capabilities: &[MESH_CAP_REMOTE_DISPATCH, MESH_CAP_UI_THREAD_CONTROL],
+            frames: frames.clone(),
+            closed: None,
+        }));
     let shot = draft_shot(&b.host).await;
     let error = b
         .host

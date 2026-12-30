@@ -2,23 +2,9 @@ import { describe, expect, it, vi } from "vitest";
 import { HostClient } from "./client.ts";
 import { memoryStorage } from "./outbox.ts";
 import { demoWorld } from "./demoWorld.ts";
-import type { ClientFrame, HostFrame } from "./wire.ts";
-import type { ConnectionState, Transport } from "./transport.ts";
+import { ScriptedTransport } from "./__tests__/clientFixtures.ts";
 
 describe("late mutation results", () => {
-  class ScriptedTransport implements Transport {
-    state: ConnectionState = "connecting";
-    sent: ClientFrame[] = [];
-    private frameCbs = new Set<(f: HostFrame) => void>();
-    private stateCbs = new Set<(s: ConnectionState) => void>();
-    send(frame: ClientFrame) { this.sent.push(frame); }
-    onFrame(cb: (f: HostFrame) => void) { this.frameCbs.add(cb); return () => { this.frameCbs.delete(cb); }; }
-    onState(cb: (s: ConnectionState) => void) { this.stateCbs.add(cb); return () => { this.stateCbs.delete(cb); }; }
-    open() { this.state = "open"; for (const cb of this.stateCbs) cb("open"); }
-    emit(frame: HostFrame) { for (const cb of this.frameCbs) cb(frame); }
-    close() { this.state = "closed"; for (const cb of this.stateCbs) cb("closed"); }
-  }
-
   it("keeps a start pending past 15 seconds and accepts its late result", async () => {
     vi.useFakeTimers();
     try {

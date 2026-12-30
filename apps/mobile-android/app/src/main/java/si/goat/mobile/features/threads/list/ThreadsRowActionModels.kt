@@ -143,6 +143,8 @@ internal data class ThreadRowActionContext(
     val canArrange: Boolean = false,
     /** The paired host forwards archive and delete to the machine that owns the thread. */
     val remoteDeleteArchive: Boolean = false,
+    /** The paired host forwards a fork to the machine that owns the thread. */
+    val remoteSideChatFork: Boolean = false,
     val groups: ThreadRowGroups = ThreadRowGroups(),
 ) {
     val isRemote: Boolean get() = metadata?.isRemoteMachine == true

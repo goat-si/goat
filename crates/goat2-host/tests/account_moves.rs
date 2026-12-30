@@ -1,6 +1,12 @@
 //! Threads follow their provider's default account, and a thread stopped at a limit goes on with another one
 //! (goat-si/goat#7245, docs/design/devlog/2026-12-24-running-session-account-switch.md).
 
+#[path = "support/start_thread.rs"]
+mod start_thread;
+
+#[path = "support/send_input.rs"]
+mod send_input;
+
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
 use goat2_host_mcp_dispatch::HostMcp as _;
 use goat2_host_testkit as _;
@@ -11,7 +17,7 @@ use std::time::{Duration, Instant};
 use goat2_contracts::account_move::{REASON, is_continue_input};
 use goat2_contracts::{
     ClientFrame, InputMode, LogEvent, ModelSelection, ProviderAccountEdit, ProviderAccounts,
-    RequestKind, RequestOutcome, RunOutcome, RunningSessionSwitchPolicy, ThreadId, ThreadKind,
+    RequestKind, RequestOutcome, RunOutcome, RunningSessionSwitchPolicy, ThreadId,
 };
 use goat2_engine_api::{AccountErrorCode, AccountSignal, EngineEvent, TurnOutcome};
 use goat2_host::api::{Caller, McpHost, SurfaceResult, WsHost};
@@ -200,31 +206,9 @@ impl T {
     async fn thread(&self, key: &str, account: &str) -> ThreadId {
         let id = self
             .host
-            .command(ClientFrame::StartThread {
-                additional_workspace_roots: None,
-                context_records: None,
-                interaction_mode: None,
-                attachments: None,
-                machine: None,
-                project_id: None,
-                req_id: "r".into(),
-                client_request_id: format!("start-{key}"),
-                kind: ThreadKind::User,
-                title: Some(key.into()),
-                bot_id: None,
-                parent: None,
-                side_chat_of: None,
-                model_selection: Some(ModelSelection {
-                    instance_id: account.into(),
-                    model: "gpt-6.1-terra".into(),
-                    options: None,
-                }),
-                runtime_mode: None,
-                cwd: Some("/tmp".into()),
-                text: Some(format!("work on {key}")),
-                mode: None,
-                workspace_strategy: None,
-            })
+            .command(start_thread::start_thread(&format!("start-{key}"), serde_json::json!({
+                "reqId": "r", "title": key, "text": format!("work on {key}"), "modelSelection": {"instanceId": account, "model": "gpt-6.1-terra"}
+            })))
             .await
             .unwrap()
             .thread_id
@@ -801,20 +785,13 @@ async fn a_queued_message_runs_after_the_moved_work() {
     let t = setup().await;
     let id = t.thread("mine", "codex").await;
     t.host
-        .command(ClientFrame::SendInput {
-            machine: None,
-            context_records: None,
-            req_id: "r".into(),
-            client_request_id: "next".into(),
-            thread_id: id.clone(),
-            text: "and then this".into(),
-            mode: InputMode::Followup,
-            attachments: None,
-            workspace_strategy: None,
-            expected_pool_owner: None,
-            model_override: None,
-            quoted_message: None,
-        })
+        .command(send_input::send_input(
+            &id,
+            "r",
+            "next",
+            "and then this",
+            InputMode::Followup,
+        ))
         .await
         .unwrap();
     t.set_default("codex-2").await;

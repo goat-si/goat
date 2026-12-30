@@ -8,7 +8,7 @@ pub use goat2_host_projects::*;
 
 pub mod auto_pull;
 pub mod frames;
-pub mod goat_file;
+pub use goat2_host_worktree::projects::goat_file;
 pub mod scripts;
 
 pub use auto_pull::{

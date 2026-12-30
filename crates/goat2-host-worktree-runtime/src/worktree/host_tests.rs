@@ -153,6 +153,20 @@ fn worktree_strategy(branch: &str) -> WorkspaceStrategy {
     .unwrap()
 }
 
+fn carry_input(
+    input: CreateWorktreeInput,
+    path: &Path,
+    reference: &str,
+    oid: &str,
+) -> CreateWorktreeInput {
+    CreateWorktreeInput {
+        path: Some(path.to_path_buf()),
+        carry_snapshot: Some(reference.into()),
+        carry_snapshot_oid: Some(oid.into()),
+        ..input
+    }
+}
+
 fn carry_extras(r: &str, oid: &str) -> PrepareExtras {
     PrepareExtras {
         skip_setup: false,
@@ -174,6 +188,10 @@ fn prepare_req(root: &Path, data: &Path, branch: &str) -> PrepareRequest {
         resume: None,
         planned_branch: None,
     }
+}
+
+fn fake_engine() -> Arc<FakeEngine> {
+    Arc::new(FakeEngine::new(FakeScript::default()))
 }
 
 fn engine_cfg(cwd: &Path) -> EngineConfig {
@@ -379,11 +397,8 @@ async fn carry_failure_removes_new_checkout_and_refuses_reused_checkout() {
         }
         let path = dir.path().join(branch);
         let (reference, oid) = capture_published(&git, &root).await;
-        let mut req = input(&root, dir.path(), branch);
-        req.path = Some(path.clone());
+        let mut req = carry_input(input(&root, dir.path(), branch), &path, &reference, &oid);
         req.reuse_existing_branch = branch == "added";
-        req.carry_snapshot = Some(reference.clone());
-        req.carry_snapshot_oid = Some(oid.clone());
         let launch_id = ThreadId::new(format!("materialize-{branch}"));
         save_carry_launch(
             dir.path(),
@@ -419,11 +434,13 @@ async fn carry_failure_removes_new_checkout_and_refuses_reused_checkout() {
     add_worktree(&root, "existing", &existing);
     wr(&existing.join("ignored-local"), b"keep");
     let (published, published_oid) = capture_published(&git, &root).await;
-    let mut req = input(&root, dir.path(), "existing");
-    req.path = Some(existing.clone());
+    let mut req = carry_input(
+        input(&root, dir.path(), "existing"),
+        &existing,
+        &published,
+        &published_oid,
+    );
     req.reuse_existing_branch = true;
-    req.carry_snapshot = Some(published.clone());
-    req.carry_snapshot_oid = Some(published_oid.clone());
     assert!(create_worktree(&git, &req, &sink).await.is_err());
     assert_eq!(rd(&existing.join("ignored-local")), b"keep");
     assert_eq!(rd(&root.join("README.md")), b"changed\n");
@@ -616,7 +633,7 @@ async fn carried_checkout_recovers_stop_after_ref_deletion() {
         dir.path(),
         Path::new("/tmp"),
         Arc::new(store),
-        Arc::new(FakeEngine::new(FakeScript::default())),
+        fake_engine(),
         |opts| opts.host_generation = 2,
     )
     .await;
@@ -719,11 +736,13 @@ async fn interrupted_unrecorded_carry_keeps_snapshot_and_refuses_adoption() {
         Some("interrupted-carry".into()),
         None,
     );
-    let mut inp = input(&root, dir.path(), "interrupted-carry");
     let checkout_path = dir.path().join("interrupted-checkout");
-    inp.path = Some(checkout_path.clone());
-    inp.carry_snapshot = Some(reference.clone());
-    inp.carry_snapshot_oid = Some(oid.clone());
+    let inp = carry_input(
+        input(&root, dir.path(), "interrupted-carry"),
+        &checkout_path,
+        &reference,
+        &oid,
+    );
     let pause = Arc::new(super::carry::test_hooks::Pause {
         ready: tokio::sync::Notify::new(),
         release: tokio::sync::Notify::new(),
@@ -742,7 +761,7 @@ async fn interrupted_unrecorded_carry_keeps_snapshot_and_refuses_adoption() {
         dir.path(),
         Path::new("/tmp"),
         Arc::new(store),
-        Arc::new(FakeEngine::new(FakeScript::default())),
+        fake_engine(),
         |_| {},
     )
     .await;
@@ -1133,7 +1152,7 @@ pub(super) mod removal_tests {
         Host::open(
             host_opts(&f.data, &f.root),
             Arc::new(store),
-            Arc::new(FakeEngine::new(FakeScript::default())),
+            fake_engine(),
             StallRecorder::open(&f.data).unwrap(),
         )
         .unwrap()
@@ -1478,7 +1497,7 @@ pub(super) mod removal_tests {
             &f.data,
             &f.root,
             Arc::new(store),
-            Arc::new(FakeEngine::new(FakeScript::default())),
+            fake_engine(),
             move |opts| opts.terminal_config = Some(terminal_cfg(&data, socket)),
         )
         .await;
@@ -1664,7 +1683,7 @@ pub(super) mod removal_tests {
         tid: &ThreadId,
         scripts: Value,
     ) -> Host {
-        let fake = Arc::new(FakeEngine::new(FakeScript::default()));
+        let fake = fake_engine();
         worktree_thread_host_with_engine(f, wt, branch, tid, scripts, fake).await
     }
 
@@ -2051,14 +2070,7 @@ pub(super) mod removal_tests {
     ) -> Host {
         register_project(&f.data, "proj", "proj", &f.root, None);
         let (store, _) = LaneAStore::open(&f.data).unwrap();
-        open_started_host(
-            &f.data,
-            &f.root,
-            Arc::new(store),
-            Arc::new(FakeEngine::new(FakeScript::default())),
-            tweak,
-        )
-        .await
+        open_started_host(&f.data, &f.root, Arc::new(store), fake_engine(), tweak).await
     }
 
     async fn projects_host(data: &Path, roots: &[PathBuf]) -> Host {
@@ -2066,14 +2078,7 @@ pub(super) mod removal_tests {
             register_project(data, &format!("proj{i}"), &format!("proj{i}"), root, None);
         }
         let (store, _) = LaneAStore::open(data).unwrap();
-        open_started_host(
-            data,
-            &roots[0],
-            Arc::new(store),
-            Arc::new(FakeEngine::new(FakeScript::default())),
-            |_| {},
-        )
-        .await
+        open_started_host(data, &roots[0], Arc::new(store), fake_engine(), |_| {}).await
     }
 
     #[tokio::test]
@@ -3218,14 +3223,8 @@ pub(super) mod removal_tests {
         store
             .create(&tid, thread_created("managed-sched", &wt, Some(ws), None))
             .unwrap();
-        let host = open_started_host(
-            &data,
-            dir.path(),
-            Arc::new(store),
-            Arc::new(FakeEngine::new(FakeScript::default())),
-            |_| {},
-        )
-        .await;
+        let host =
+            open_started_host(&data, dir.path(), Arc::new(store), fake_engine(), |_| {}).await;
         ws_cmd(
             &host,
             json!({"type": "archive_thread", "reqId": "arch-managed-1", "clientRequestId": "arch-managed-1", "threadId": tid.as_str(), "archived": true}),
@@ -3441,14 +3440,7 @@ mod worktree_safety_tests {
 
         async fn host(&self, root: &Path) -> Host {
             let (store, _) = LaneAStore::open(&self.data).unwrap();
-            open_started_host(
-                &self.data,
-                root,
-                Arc::new(store),
-                Arc::new(FakeEngine::new(FakeScript::default())),
-                |_| {},
-            )
-            .await
+            open_started_host(&self.data, root, Arc::new(store), fake_engine(), |_| {}).await
         }
     }
 
@@ -3728,7 +3720,7 @@ mod worktree_safety_tests {
             &env.data,
             &root,
             Arc::new(store),
-            Arc::new(FakeEngine::new(FakeScript::default())),
+            fake_engine(),
             move |opts| opts.skills_home_dir = Some(home),
         )
         .await;

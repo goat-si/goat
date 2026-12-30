@@ -1,6 +1,9 @@
 //! Gap G9 (owner decision following v1 deriveLockedProvider): a thread keeps its provider; a
 //! model on another provider instance is refused instead of running on the old driver.
 
+#[path = "support/start_thread.rs"]
+mod start_thread;
+
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
 use goat2_host_mcp_dispatch::HostMcp as _;
 use goat2_host_testkit as _;
@@ -12,7 +15,7 @@ use send_input::send_input;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use goat2_contracts::{ClientFrame, ModelSelection, ThreadId, ThreadKind};
+use goat2_contracts::{ClientFrame, ModelSelection, ThreadId};
 use goat2_host::api::{McpHost, SurfaceResult, ThreadStartMcpInput, WsHost, thread_start_input};
 use goat2_host::core::{Host, HostOptions};
 use goat2_host::engine::fake::{FakeCall, FakeEngine, FakeScript};
@@ -53,27 +56,13 @@ fn selection(instance: &str, model: &str) -> ModelSelection {
 }
 
 fn user_thread(key: &str, title: &str, text: Option<&str>) -> ClientFrame {
-    ClientFrame::StartThread {
-        additional_workspace_roots: None,
-        context_records: None,
-        interaction_mode: None,
-        attachments: None,
-        machine: None,
-        req_id: "r".into(),
-        client_request_id: key.into(),
-        kind: ThreadKind::User,
-        title: Some(title.into()),
-        bot_id: None,
-        parent: None,
-        side_chat_of: None,
-        model_selection: Some(selection("codex", "gpt-6.1-terra")),
-        runtime_mode: None,
-        cwd: Some("/tmp".into()),
-        text: text.map(str::to_owned),
-        mode: None,
-        workspace_strategy: None,
-        project_id: None,
-    }
+    start_thread::start_thread(
+        key,
+        serde_json::json!({
+            "reqId": "r", "title": title, "text": text,
+            "modelSelection": selection("codex", "gpt-6.1-terra")
+        }),
+    )
 }
 
 async fn started_thread(host: &Host) -> ThreadId {

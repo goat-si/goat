@@ -43,7 +43,7 @@ internal object ComposerContextDisplay {
     fun forDraft(text: String): String {
         val shown = forDisplay(StandingInstructionsParser.split(text).text)
         if ("](goat-context://v1/" !in shown) return shown
-        return ComposerContextWireCodec.replaceOutsideCode(shown) { segment ->
+        return ComposerContextWire.replaceOutsideCode(shown) { segment ->
             CAPABILITY_LINK.replace(segment) { CAPABILITIES.getValue(it.groupValues[1]).draftLink }
         }
     }
@@ -62,7 +62,7 @@ internal object ComposerContextDisplay {
         if (offered.isEmpty()) return null
 
         val found = HashSet<String>()
-        val body = ComposerContextWireCodec.replaceOutsideCode(text.substring(0, bodyEnd(text, open))) { segment ->
+        val body = ComposerContextWire.replaceOutsideCode(text.substring(0, bodyEnd(text, open))) { segment ->
             MARKER.replace(segment) { match ->
                 val id = match.groupValues[1]
                 if (id !in offered) match.value else CAPABILITIES.getValue(id).displayLink.also { found += id }

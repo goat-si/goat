@@ -71,7 +71,7 @@ extension LiveGoatCoreClient: NewTaskStartReplayClient {
             files = try NewTaskQueuedFiles.live.copy(request.attachments, entryID: entryID)
             params["attachments"] = Self.encodeLocalOutboxAttachments(files)
             params["title"] = LiveThreadTitleSeed.derive(
-                text: ComposerContextWireSerializer.plainTextForTitleSeed(text),
+                text: ComposerContextWire.titleText(text),
                 attachments: files.map { .init(type: $0.mimeType.lowercased().hasPrefix("image/") ? "image" : "file", name: $0.fileName) }
             )
         }

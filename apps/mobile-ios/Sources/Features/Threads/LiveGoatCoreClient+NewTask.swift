@@ -366,15 +366,11 @@ extension LiveGoatCoreClient: GoatCoreNewTaskFleetClient {
 
     /// Applies canonical `ComposerContextRecord` extraction (`thread`, `app`) and `<goat_context version="1">`
     /// capability serialization (`@Computer`, `@Browser`, `@Phone`) to `start_thread` params.
-    public static func applyStartThreadContextWire(
-        to params: inout [String: Any],
-        text: String,
-        remoteMachineForThread: (String) -> ComposerContextWireMachine?
-    ) {
-        let prepared = ComposerContextWireSerializer.prepareForSend(
-            text: text,
-            remoteMachineForThread: remoteMachineForThread
-        )
+    static func applyStartThreadContextWire(
+        to params: inout [String: Any], text: String, target: String, records: [FfiComposerContextRecordInput] = [],
+        machineOfThread: @escaping ComposerContextWire.MachineOfThread
+    ) throws {
+        let prepared = try ComposerContextWire.prepare(text, for: .startThread, target: target, records: records, machineOfThread: machineOfThread)
         let trimmedText = prepared.text.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmedText.isEmpty {
             params["text"] = trimmedText
@@ -385,50 +381,40 @@ extension LiveGoatCoreClient: GoatCoreNewTaskFleetClient {
         }
     }
 
-    private func remoteMachineForMentionedThread(
-        rawThreadID: String,
-        targetEnvironmentID: String
-    ) -> ComposerContextWireMachine? {
+    /// The machine a mentioned thread runs on, or the one it is reached through. Nil when that is the target.
+    func remoteMachineForMentionedThread(rawThreadID: String, targetEnvironmentID: String) -> FfiWireMachineRef? {
         for (_, card) in frames.threadList.allLifecycleRecords() where card.rawThreadID == rawThreadID {
             let transportLabel = frames.hostLabel(for: card.transportEnvironmentID)
                 ?? lock.withLock { pairedMachines[card.transportEnvironmentID]?.displayName }
-            if let resolved = ComposerContextWireSerializer.resolveRemoteMachine(
-                remoteMachineNodeID: card.remoteMachineNodeID,
-                remoteMachineName: card.remoteMachineName,
-                transportEnvironmentID: card.transportEnvironmentID,
-                transportLabel: transportLabel,
-                targetEnvironmentID: targetEnvironmentID
-            ) {
-                return resolved
-            }
+            let own = card.remoteMachineNodeID?.trimmedNonEmpty
+            if let machine = ComposerContextWire.machine(
+                own ?? card.transportEnvironmentID, name: own == nil ? transportLabel : card.remoteMachineName, target: targetEnvironmentID
+            ) { return machine }
         }
         return nil
     }
 
     /// A new thread's message is queued the way the host gets it, so an edited one is prepared again. Keeps the records the
     /// text still refers to; its links to threads give theirs again.
-    func editedStartThreadPayload(_ payload: [String: Any], text: String, environmentID: String) -> [String: Any] {
+    func editedStartThreadPayload(_ payload: [String: Any], text: String, environmentID: String) throws -> [String: Any] {
         var edited = payload
         edited["contextRecords"] = nil
         let node = (payload["machine"] as? [String: Any])?["nodeId"] as? String ?? environmentID
-        Self.applyStartThreadContextWire(
-            to: &edited, text: text,
-            remoteMachineForThread: { self.remoteMachineForMentionedThread(rawThreadID: $0, targetEnvironmentID: node) }
-        )
-        let wireText = edited["text"] as? String ?? ""
-        let kept = (payload["contextRecords"] as? [[String: Any]] ?? []).filter { record in
-            guard record["threadId"] == nil else { return false }
-            guard let bundleID = record["appBundleId"] as? String, let mention = record["mentionId"] as? String else { return true }
-            return wireText.contains("](\(ComposerContextWireSerializer.appLinkTarget(bundleID)))") || wireText.contains("; ref=\(mention)]")
+        let kept = try ComposerContextWire.records(payload["contextRecords"]).filter { $0.kind != .thread }.map { record in
+            var record = record
+            // The text names a tab by its address, and an app of an older build by a marker.
+            record.alwaysAttach = record.kind == .tab || text.contains("; ref=\(record.mentionId)]")
+            return record
         }
-        let keptMentions = Set(kept.compactMap { $0["mentionId"] as? String })
-        let added = (edited["contextRecords"] as? [[String: Any]] ?? []).filter { !keptMentions.contains($0["mentionId"] as? String ?? "") }
-        edited["contextRecords"] = kept.isEmpty && added.isEmpty ? nil : kept + added
+        try Self.applyStartThreadContextWire(
+            to: &edited, text: text, target: node, records: kept,
+            machineOfThread: { self.remoteMachineForMentionedThread(rawThreadID: $0, targetEnvironmentID: node) }
+        )
         // The thread is named after what it starts with, by the rule `buildStartThreadParams` uses.
         let files = (payload["attachments"] as? [[String: Any]] ?? []).map {
             LiveThreadTitleSeed.AttachmentInput(type: $0["type"] as? String ?? "file", name: $0["name"] as? String ?? "")
         }
-        edited["title"] = LiveThreadTitleSeed.derive(text: ComposerContextWireSerializer.plainTextForTitleSeed(text), attachments: files)
+        edited["title"] = LiveThreadTitleSeed.derive(text: ComposerContextWire.titleText(text), attachments: files)
         return edited
     }
 
@@ -438,14 +424,11 @@ extension LiveGoatCoreClient: GoatCoreNewTaskFleetClient {
     ) throws -> [String: Any] {
         var params: [String: Any] = ["kind": "user", "runtimeMode": configuration.runtimeMode.rawValue, "interactionMode": configuration.interactionMode.rawValue]
         let targetEnvID = remoteMachine?.nodeID ?? environmentID
-        Self.applyStartThreadContextWire(
-            to: &params,
-            text: text,
-            remoteMachineForThread: { rawThreadID in
-                self.remoteMachineForMentionedThread(rawThreadID: rawThreadID, targetEnvironmentID: targetEnvID)
-            }
+        try Self.applyStartThreadContextWire(
+            to: &params, text: text, target: targetEnvID,
+            machineOfThread: { self.remoteMachineForMentionedThread(rawThreadID: $0, targetEnvironmentID: targetEnvID) }
         )
-        let titleSeedText = ComposerContextWireSerializer.plainTextForTitleSeed(text)
+        let titleSeedText = ComposerContextWire.titleText(text)
         params["title"] = LiveThreadTitleSeed.derive(text: titleSeedText, attachments: uploadedAttachments.map { att in
             let meta = cachedUploadedAttachmentMetadata(environmentID: att.transportEnvironmentId.isEmpty ? transportEnvironmentID : att.transportEnvironmentId, uploadedAttachmentID: att.uploadedAttachmentId)
             return LiveThreadTitleSeed.AttachmentInput(type: meta?.type ?? (att.mimeType.lowercased().hasPrefix("image/") ? "image" : "file"), name: meta?.name ?? att.fileName)

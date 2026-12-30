@@ -14,9 +14,9 @@ import { HostProvider } from "../host/HostProvider.tsx";
 import { memoryStorage } from "../host/outbox.ts";
 import {
   getAgentCursorSettings,
+  getHostAgentCursorSettings,
   resetAgentCursorSettingsForTests,
-} from "../surfaces.ts";
-import { getHostAgentCursorSettings } from "../surfaces.ts";
+} from "../browser/agentCursorSettings.ts";
 import { ComputerUseCursorSettingsCard } from "./ComputerUseCursorSettingsCard.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;

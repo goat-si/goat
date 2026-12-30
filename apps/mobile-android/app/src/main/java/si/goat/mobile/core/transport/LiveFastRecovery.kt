@@ -3,6 +3,7 @@ package si.goat.mobile.core.transport
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -36,7 +37,12 @@ internal class LiveFastRecovery(
     },
 ) {
     /** A question that waits for its answer. [isWantedAgain]: the network changed meanwhile, so the answer says nothing about the new one. */
-    private class Probe { var isWantedAgain = false }
+    internal class Probe {
+        var isWantedAgain = false
+        @Volatile var isAbandoned = false
+        @Volatile var question: String? = null
+        @Volatile var job: Job? = null
+    }
 
     /** [ping] is the socket and the number of a client_ping. Without one the question is a subscription and its name the id. */
     private class Question(val environmentId: String, val askedAtMs: Long, val isQuiet: Boolean) {
@@ -45,6 +51,9 @@ internal class LiveFastRecovery(
     }
 
     private val questions = ConcurrentHashMap<String, Question>()
+    /** Subscriptions that only ask, each with the socket it was opened on. They end there and nowhere else. */
+    private val openSubscriptions = ConcurrentHashMap<String, LiveGoatCoreClientRuntime.AttachedSocket>()
+    private val lastFrames = ConcurrentHashMap<String, Long>()
     private val lastPongs = ConcurrentHashMap<String, Long>()
     /** The last question over each computer's connection, until it has its answer. Only that answer is news for the supervisor. */
     private val newest = ConcurrentHashMap<String, Question>()
@@ -69,7 +78,21 @@ internal class LiveFastRecovery(
     private val _isForeground = MutableStateFlow(true)
     val isForeground: StateFlow<Boolean> = _isForeground.asStateFlow()
 
-    fun setForeground(active: Boolean) { _isForeground.value = active }
+    fun setForeground(active: Boolean) {
+        _isForeground.value = active
+        if (active) return
+        val abandoned = synchronized(probes) { probes.values.toList().also { probes.clear() } }
+        for (probe in abandoned) {
+            probe.isAbandoned = true
+            probe.question?.let(::endQuestion) // Now, while the socket still takes frames.
+            probe.job?.cancel()
+        }
+    }
+
+    fun noteFrame(environmentId: String) { lastFrames[environmentId] = rt.clockMs() }
+    fun lastFrameMs(environmentId: String): Long = lastFrames[environmentId] ?: 0L
+
+    fun forgetOldPaths() { runCatching(forgetPaths) }
 
     /**
      * 3, 6, 12, 24, then 30 seconds. A slow link that brings a large page needs them, or it would be cut off again and again.
@@ -116,6 +139,7 @@ internal class LiveFastRecovery(
         val question = Question(id, rt.clockMs(), isQuiet)
         if (isQuiet) questions.entries.removeIf { it.value.isQuiet && it.value.environmentId == id }
         questions[asked] = question
+        if (!isPing) openSubscriptions[asked] = attached
         newest[id] = question
         rt.linkHealth.onAsked(id) // The answer can be here before the call that sends the question returns.
         val isSent = if (isPing) {
@@ -128,6 +152,7 @@ internal class LiveFastRecovery(
         }
         if (isSent) return asked
         questions.remove(asked, question)
+        openSubscriptions.remove(asked)
         newest.remove(id, question)
         return null
     }
@@ -152,8 +177,9 @@ internal class LiveFastRecovery(
 
     fun isAnswered(name: String): Boolean = !questions.containsKey(name)
 
-    fun endQuestion(environmentId: String, name: String) {
-        if (!name.startsWith(CLIENT_PING_PREFIX)) rt.unsubscribeOnHost(environmentId, name)
+    fun endQuestion(name: String) {
+        val (id, socketId) = openSubscriptions.remove(name) ?: return
+        if (rt.attachedSockets[id]?.socketId == socketId) rt.unsubscribeOnHost(id, name)
     }
 
     /**
@@ -260,13 +286,13 @@ internal class LiveFastRecovery(
             }
             probes[attached.socketId] = probe
         }
-        rt.scope.launch {
+        val job = rt.scope.launch {
             var isWantedAgain = false
             val isAnswered = try {
-                answers(attached)
+                answers(attached, probe)
             } finally {
                 synchronized(probes) {
-                    probes.remove(attached.socketId)
+                    if (probes[attached.socketId] === probe) probes.remove(attached.socketId)
                     isWantedAgain = probe.isWantedAgain
                 }
             }
@@ -276,25 +302,32 @@ internal class LiveFastRecovery(
                 isWantedAgain -> probe(attached, reason, isNetworkNew = false)
             }
         }
+        probe.job = job
+        if (probe.isAbandoned) job.cancel()
     }
 
     /**
      * Asks the computer at the other end of [attached] and waits until it was silent for [probeTimeoutMs]. What still arrives from
-     * it means that the answer is behind that, as on a slow link, but no longer than [maxMs].
+     * it means that the answer is behind that, as on a slow link, but no longer than [maxMs] and [AnswerDeadline] allow.
      */
     suspend fun answers(
         attached: LiveGoatCoreClientRuntime.AttachedSocket,
+        probe: Probe? = null,
         maxMs: () -> Long = { Long.MAX_VALUE },
     ): Boolean {
         val id = attached.environmentId
         val subId = ask(attached, "$LINK_QUESTION_PREFIX$id-${questionSeq.incrementAndGet()}", isQuiet = false) ?: return false
+        probe?.question = subId
+        val deadline = AnswerDeadline(askedAtMs = 0L)
         try {
             var lastFrameMs = rt.lastInboundFrameMsByEnv[id]
             val question = questions[subId]
             var patience = probeTimeoutMs(id)
             var waited = 0L
             var heardAt = 0L
-            while (!isAnswered(subId) && rt.attachedSockets[id] == attached && waited - heardAt < patience && waited < maxMs()) {
+            while (!isAnswered(subId) && rt.attachedSockets[id] == attached && waited - heardAt < patience && waited < maxMs() &&
+                !deadline.isOver(waited, patience, rt.linkHealth.progress(id)?.transfer)
+            ) {
                 patience = maxOf(patience, probeTimeoutMs(id)) // An upload that began meanwhile.
                 withTimeoutOrNull(POLL_MS) { question?.answer?.await() }
                 waited += POLL_MS
@@ -308,10 +341,10 @@ internal class LiveFastRecovery(
             }
             if (!isAnswered(subId) || rt.attachedSockets[id] != attached) return false
             onAnswer(id, waited)
-            endQuestion(id, subId)
             return true
         } finally {
             questions.remove(subId)
+            endQuestion(subId)
         }
     }
 

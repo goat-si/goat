@@ -359,11 +359,8 @@ impl OpQueue {
         }
     }
 
-    fn pop(&mut self) -> RowOp {
-        let (_, op) = self
-            .ops
-            .pop_front()
-            .expect("pop is called on a non-empty queue");
+    fn pop(&mut self) -> Option<RowOp> {
+        let (_, op) = self.ops.pop_front()?;
         if let RowOp::AppendText { id, lane, .. } | RowOp::ReplaceText { id, lane, .. } = &op {
             let key = (id.clone(), *lane);
             if self.open.get(&key) == Some(&self.head) {
@@ -371,7 +368,7 @@ impl OpQueue {
             }
         }
         self.head += 1;
-        op
+        Some(op)
     }
 
     /// Non-destructively computes the exact next drain selection for `byte_budget`.
@@ -566,7 +563,10 @@ impl OpQueue {
             DrainPlan::WholeOps(count) => {
                 let mut out = Vec::with_capacity(count);
                 for _ in 0..count {
-                    out.push(self.pop());
+                    let Some(op) = self.pop() else {
+                        break;
+                    };
+                    out.push(op);
                 }
                 out
             }

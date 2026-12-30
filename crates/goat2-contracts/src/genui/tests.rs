@@ -280,6 +280,18 @@ fn validates_and_roundtrips_all_22_nodes_5_bindings_8_intents() {
 }
 
 #[test]
+fn shared_uniqueness_vectors_match_the_typescript_validator() {
+    let vectors: Vec<serde_json::Value> =
+        serde_json::from_str(include_str!("unique_vectors.json")).expect("vectors");
+    for vector in vectors {
+        let card = serde_json::json!({"version": 1, "cardId": "c", "root": vector["root"]});
+        let result = validate_genui_card(&serde_json::from_value(card).expect("card"));
+        let code = result.err().map(|error| error.code);
+        assert_eq!(code, vector["code"].as_str(), "{}", vector["name"]);
+    }
+}
+
+#[test]
 fn rejects_egress_scripts_path_traversal_and_prototype_pollution() {
     let mut card = sample_all_features_card();
     card.title = Some("See https://evil.example/pixel.png".into());

@@ -24,6 +24,7 @@
 
 use super::*;
 use crate::api::ThreadUnwatchArgs;
+use crate::mcp::refusal;
 
 /// The [crate::api::McpHost::thread_unwatch] effect.
 pub async fn thread_unwatch(
@@ -32,12 +33,7 @@ pub async fn thread_unwatch(
     args: ThreadUnwatchArgs,
 ) -> SurfaceResult {
     if args.thread_id.as_str().trim().is_empty() {
-        return SurfaceResult::err(
-            ErrorCode::InvalidRequest,
-            "invalid_params",
-            "threadId must not be blank",
-            false,
-        );
+        return refusal::invalid_params("threadId must not be blank");
     }
     let remote = match resolve_target_host(host, args.host.as_deref()) {
         Ok(remote) => remote,
@@ -69,13 +65,11 @@ pub async fn thread_unwatch(
 
 fn not_launcher(target: &ThreadId, on: Option<&str>) -> SurfaceResult {
     let place = on.map(|peer| format!(" on {peer}")).unwrap_or_default();
-    SurfaceResult::err(
-        ErrorCode::PermissionDenied,
+    refusal::denied(
         "not_authorized",
         format!(
             "Only the thread that launched {target}{place} can stop its completion wakes, and this thread did not launch it."
         ),
-        false,
     )
 }
 
@@ -124,25 +118,18 @@ fn unwatch_local(host: &Host, caller: &Caller, target: &ThreadId, seq: u64) -> S
     let Some(binding) = guard.persisted.local_launches.get_mut(target.as_str()) else {
         drop(guard);
         return match host.store().card(target) {
-            None => SurfaceResult::err(
-                ErrorCode::NotFound,
-                "thread_not_found",
-                format!("thread {target} not found"),
-                false,
-            ),
+            None => refusal::not_found("thread_not_found", format!("thread {target} not found")),
             Some(card)
                 if card
                     .parent
                     .as_ref()
                     .is_some_and(|parent| parent.thread_id == caller.thread_id) =>
             {
-                SurfaceResult::err(
-                    ErrorCode::FailedPrecondition,
+                refusal::precondition(
                     "child_reports_to_parent",
                     format!(
                         "{target} is a child task of this thread: it reports to it when it ends, and thread.unwatch cannot stop that. End it with task.cancel or thread.stop."
                     ),
-                    false,
                 )
             }
             Some(_) => not_launcher(target, None),

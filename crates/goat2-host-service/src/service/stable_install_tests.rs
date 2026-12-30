@@ -21,6 +21,16 @@ fn layout(prefix: &Path) -> Layout {
     Layout::new(prefix, LABEL).unwrap()
 }
 
+fn commit_install(layout: &Layout, source: &Path, version: &str) {
+    layout
+        .prepare(source, version)
+        .unwrap()
+        .activate()
+        .unwrap()
+        .commit()
+        .unwrap();
+}
+
 fn read(path: PathBuf) -> String {
     fs::read_to_string(path).unwrap()
 }
@@ -43,13 +53,7 @@ fn first_activation_creates_a_real_folder_at_the_stable_path() {
     let layout = layout(prefix);
     assert_eq!(layout.version().unwrap(), None);
 
-    layout
-        .prepare(&v1, "1.0.0")
-        .unwrap()
-        .activate()
-        .unwrap()
-        .commit()
-        .unwrap();
+    commit_install(&layout, &v1, "1.0.0");
 
     let canonical = fs::canonicalize(prefix).unwrap();
     assert_eq!(
@@ -94,13 +98,7 @@ fn update_keeps_the_path_swaps_the_contents_and_keeps_the_old_copy() {
     let v2 = publish(prefix, "2.0.0", "two");
     let v3 = publish(prefix, "3.0.0", "three");
     let layout = layout(prefix);
-    layout
-        .prepare(&v1, "1.0.0")
-        .unwrap()
-        .activate()
-        .unwrap()
-        .commit()
-        .unwrap();
+    commit_install(&layout, &v1, "1.0.0");
     let exe = layout.exe();
 
     let activation = layout.prepare(&v2, "2.0.0").unwrap().activate().unwrap();
@@ -113,13 +111,7 @@ fn update_keeps_the_path_swaps_the_contents_and_keeps_the_old_copy() {
     assert_eq!(read(layout.previous().join(HOST)), "host one");
     assert_eq!(read(layout.previous().join("node/bin/node")), "node one");
 
-    layout
-        .prepare(&v3, "3.0.0")
-        .unwrap()
-        .activate()
-        .unwrap()
-        .commit()
-        .unwrap();
+    commit_install(&layout, &v3, "3.0.0");
     assert_eq!(read(exe), "host three");
     // Only the last replaced copy is kept.
     assert_eq!(read(layout.previous().join(HOST)), "host two");
@@ -134,13 +126,7 @@ fn revert_restores_the_old_copy_exactly() {
     let v1 = publish(prefix, "1.0.0", "one");
     let v2 = publish(prefix, "2.0.0", "two");
     let layout = layout(prefix);
-    layout
-        .prepare(&v1, "1.0.0")
-        .unwrap()
-        .activate()
-        .unwrap()
-        .commit()
-        .unwrap();
+    commit_install(&layout, &v1, "1.0.0");
     let ino = fs::metadata(layout.exe()).unwrap();
 
     let activation = layout.prepare(&v2, "2.0.0").unwrap().activate().unwrap();
@@ -194,13 +180,7 @@ fn a_dropped_stage_and_stale_leftovers_are_removed() {
         .join(".si.goat.goat2.host.abcd1234.next.live");
     fs::create_dir_all(stale.join("x")).unwrap();
     fs::create_dir_all(&other).unwrap();
-    layout
-        .prepare(&v1, "1.0.0")
-        .unwrap()
-        .activate()
-        .unwrap()
-        .commit()
-        .unwrap();
+    commit_install(&layout, &v1, "1.0.0");
     assert!(!stale.exists());
     assert!(other.exists());
 }
@@ -211,25 +191,13 @@ fn a_stable_copy_can_seed_another_service() {
     let prefix = tmp.path();
     let v1 = publish(prefix, "1.0.0", "one");
     let first = layout(prefix);
-    first
-        .prepare(&v1, "1.0.0")
-        .unwrap()
-        .activate()
-        .unwrap()
-        .commit()
-        .unwrap();
+    commit_install(&first, &v1, "1.0.0");
 
     let source = managed_source(&first.exe()).unwrap();
     assert_eq!(source.version, "1.0.0");
     assert_eq!(source.dir, first.dir());
     let second = Layout::new(prefix, "si.goat.goat2.host.abcd1234").unwrap();
-    second
-        .prepare(&source.dir, &source.version)
-        .unwrap()
-        .activate()
-        .unwrap()
-        .commit()
-        .unwrap();
+    commit_install(&second, &source.dir, &source.version);
     assert_eq!(read(second.exe()), "host one");
     assert_eq!(second.version().unwrap().as_deref(), Some("1.0.0"));
     assert_ne!(first.exe(), second.exe());
@@ -309,13 +277,7 @@ fn version_at_reads_only_this_prefixs_stable_copies() {
     let prefix = tmp.path();
     let v1 = publish(prefix, "1.0.0", "one");
     let layout = layout(prefix);
-    layout
-        .prepare(&v1, "1.0.0")
-        .unwrap()
-        .activate()
-        .unwrap()
-        .commit()
-        .unwrap();
+    commit_install(&layout, &v1, "1.0.0");
     assert_eq!(version_at(prefix, &layout.exe()).as_deref(), Some("1.0.0"));
     assert_eq!(version_at(prefix, &v1.join(HOST)), None);
     let other = tempfile::tempdir().unwrap();
@@ -331,13 +293,7 @@ fn an_interrupted_swap_keeps_the_known_good_copy_as_previous() {
     let a = publish(prefix, "1.0.0", "a");
     let b = publish(prefix, "2.0.0", "b");
     let layout = layout(prefix);
-    layout
-        .prepare(&a, "1.0.0")
-        .unwrap()
-        .activate()
-        .unwrap()
-        .commit()
-        .unwrap();
+    commit_install(&layout, &a, "1.0.0");
 
     let activation = layout.prepare(&b, "2.0.0").unwrap().activate().unwrap();
     let aside = activation.aside().to_path_buf();
@@ -373,13 +329,7 @@ fn an_interrupted_stage_before_the_swap_is_discarded() {
     let a = publish(prefix, "1.0.0", "a");
     let b = publish(prefix, "2.0.0", "b");
     let layout = layout(prefix);
-    layout
-        .prepare(&a, "1.0.0")
-        .unwrap()
-        .activate()
-        .unwrap()
-        .commit()
-        .unwrap();
+    commit_install(&layout, &a, "1.0.0");
     let staged = layout.prepare(&b, "2.0.0").unwrap();
     let path = staged.path().to_path_buf();
     staged.journal_and_die();
@@ -413,13 +363,7 @@ fn holds_checks_the_stable_binary_not_only_the_marker() {
     let a = publish(prefix, "1.0.0", "a");
     let layout = layout(prefix);
     assert!(!layout.holds(&a, "1.0.0"));
-    layout
-        .prepare(&a, "1.0.0")
-        .unwrap()
-        .activate()
-        .unwrap()
-        .commit()
-        .unwrap();
+    commit_install(&layout, &a, "1.0.0");
     assert!(layout.holds(&a, "1.0.0"));
     assert!(!layout.holds(&a, "2.0.0"));
     fs::write(layout.exe(), "damaged").unwrap();
@@ -437,13 +381,7 @@ fn recovery_refuses_when_the_install_id_cannot_be_read() {
     let a = publish(prefix, "1.0.0", "a");
     let b = publish(prefix, "2.0.0", "b");
     let layout = layout(prefix);
-    layout
-        .prepare(&a, "1.0.0")
-        .unwrap()
-        .activate()
-        .unwrap()
-        .commit()
-        .unwrap();
+    commit_install(&layout, &a, "1.0.0");
     let activation = layout.prepare(&b, "2.0.0").unwrap().activate().unwrap();
     let aside = activation.aside().to_path_buf();
     std::mem::forget(activation);
@@ -477,13 +415,7 @@ fn trash_under_previous_is_swept_for_this_label() {
         .join(".si.goat.goat2.host.abcd1234.trash.live");
     fs::create_dir_all(mine.join("x")).unwrap();
     fs::create_dir_all(&other).unwrap();
-    layout
-        .prepare(&a, "1.0.0")
-        .unwrap()
-        .activate()
-        .unwrap()
-        .commit()
-        .unwrap();
+    commit_install(&layout, &a, "1.0.0");
     assert!(!mine.exists());
     assert!(other.exists());
 }

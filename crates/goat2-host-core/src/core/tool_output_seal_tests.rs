@@ -5,7 +5,7 @@ use crate::store::LaneAStore;
 use goat2_contracts::limits::{TOOL_OUTPUT_BLOB_MAX_BYTES, TOOL_OUTPUT_EARLIER_MARKER};
 use goat2_contracts::{ItemCompleted, ItemId, TurnItemBody};
 
-fn test_host(dir: &std::path::Path) -> Host {
+pub(super) fn test_host(dir: &std::path::Path) -> Host {
     let store: Arc<dyn crate::store::ThreadStore> = Arc::new(LaneAStore::open(dir).unwrap().0);
     let opts = HostOptions::new(
         dir.to_path_buf(),

@@ -14,8 +14,11 @@ mod wake_lifecycle {
 
     impl WakeHarness {
         async fn open() -> Self {
-            let (dir, _, codex, host) =
-                open_desk_host(false, Some(("r-prov-wake", "refresh-prov-wake"))).await;
+            let (dir, _, codex, host) = open_desk_host(
+                false,
+                Some(("r-prov-wake", "refresh-prov-wake", "2026-12-10T00:00:00Z")),
+            )
+            .await;
             WakeHarness {
                 host,
                 codex,
@@ -83,21 +86,6 @@ mod wake_lifecycle {
                 })
         }
 
-        async fn until(&self, what: &str, mut ok: impl FnMut(&Host) -> bool) {
-            let host = self.host.clone();
-            tokio::time::timeout(std::time::Duration::from_secs(10), async {
-                loop {
-                    if ok(&host) {
-                        return;
-                    }
-                    // discipline-allow: test-fixed-sleep polling host state in test
-                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-                }
-            })
-            .await
-            .unwrap_or_else(|_| panic!("timed out waiting for {what}"));
-        }
-
         async fn foreground(&self, caller: &crate::api::Caller) -> crate::api::SurfaceResult {
             handle_host(
                 &self.host,
@@ -136,7 +124,7 @@ mod wake_lifecycle {
 
         async fn finish_turn(&self, thread: &ThreadId, answer: &str) {
             assert!(self.codex.finish_turn(thread, answer));
-            self.until("idle", |host| {
+            until(&self.host, "idle", |host| {
                 host.runtime_of(thread)
                     .is_some_and(|rt| rt.active_run.is_none())
             })
@@ -232,7 +220,7 @@ mod wake_lifecycle {
         )
         .await;
         let run = caller.run_id.clone();
-        h.until("both wakes steered into the person's run", |host| {
+        until(&h.host, "both wakes steered into the person's run", |host| {
         let lines = host.store().read_after(&thread, 0).unwrap();
         let wakes: Vec<_> = lines
             .iter()
@@ -385,7 +373,7 @@ mod wake_lifecycle {
             "the answer did not start a run while another one runs"
         );
         h.stop(&thread, "stop-carry").await;
-        h.until("stopped", |host| {
+        until(&h.host, "stopped", |host| {
             host.runtime_of(&thread)
                 .is_some_and(|rt| rt.active_run.is_none())
         })
@@ -537,7 +525,7 @@ mod wake_lifecycle {
         let h = WakeHarness::open().await;
         let (thread, _, card) = h.foreground_card("aa-stop", None).await;
         h.stop(&thread, "stop-1").await;
-        h.until("card closed by Stop", |host| {
+        until(&h.host, "card closed by Stop", |host| {
             !host
                 .store()
                 .fold(&thread)

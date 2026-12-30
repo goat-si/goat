@@ -8,27 +8,6 @@ internal object DirectThreadReadsUniFfi : ThreadReadsFfi {
     override fun readQueue(saved: String?): RustReadQueue = ReadQueueStandIn(saved)
     override fun showUnread(threads: List<RustThreadNews>): List<Boolean> =
         threads.map { it.cardUnread && (it.readHere == null || it.appliedSeq > it.readHere) }
-
-    override fun placePriorityRows(rows: List<RustPriorityRow>): List<RustPriorityPlace> = rows.withIndex()
-        .mapNotNull { (index, row) -> rank(row)?.let { RustPriorityPlace(index, it) } }
-        .sortedWith(compareBy<RustPriorityPlace> { it.rank }.thenByDescending { rows[it.row].promptedAtMs }.thenBy { rows[it.row].key })
-
-    private fun rank(row: RustPriorityRow): Int? {
-        val own = when {
-            row.needsPerson -> 0
-            row.isRemoteTask -> null
-            row.isRunning -> 1
-            row.isUnread -> 2
-            else -> null
-        }
-        val lifted = when (row.launchLift) {
-            null -> null
-            RustPriorityLift.APPROVAL, RustPriorityLift.INPUT -> 0
-            RustPriorityLift.WORKING -> 1
-            RustPriorityLift.UNSEEN -> 2
-        }
-        return listOfNotNull(own, lifted).minOrNull() ?: 2.takeIf { row.heldSettled == row.isSettled }
-    }
 }
 
 /** domains/thread_reads/queue.rs. */

@@ -1,10 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import type { MachineRef } from "@goat2/contracts-rs";
 import { threadKey } from "../host/threadIdentity.ts";
-import {
-  deriveThreadComputerUseStatus,
-  hasActiveComputerUseStrip,
-} from "../surfaces.ts";
+import { deriveThreadComputerUseStatus } from "../cua/ThreadComputerUseStrip.tsx";
+import { hasActiveComputerUseStrip } from "../surfaces.ts";
 import {
   executeReturnToBotAction,
   resolveThreadEmergencyStopState,

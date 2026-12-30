@@ -3,6 +3,7 @@
 //! Split out of `extra_dispatch.rs` (PART_HOT W3 slice 5); items keep their `extra_dispatch::` paths.
 
 use super::*;
+use crate::mcp::refusal;
 
 // ------------------------------------------------------------------ SSH Compatibility
 
@@ -132,11 +133,9 @@ pub(super) fn select_ssh_host_match(
         return Ok(exact_id.into_iter().next());
     }
     if exact_id.len() > 1 {
-        return Err(Box::new(SurfaceResult::err(
-            ErrorCode::InvalidRequest,
+        return Err(Box::new(refusal::invalid(
             "ambiguous_host",
             format!("More than one machine matches host id '{target}'."),
-            false,
         )));
     }
     let name_matches: Vec<Value> = machines
@@ -151,13 +150,11 @@ pub(super) fn select_ssh_host_match(
     match name_matches.len() {
         0 => Ok(None),
         1 => Ok(name_matches.into_iter().next()),
-        _ => Err(Box::new(SurfaceResult::err(
-            ErrorCode::InvalidRequest,
+        _ => Err(Box::new(refusal::invalid(
             "ambiguous_host",
             format!(
                 "More than one machine matches host name '{target}'; pass the exact device/node id."
             ),
-            false,
         ))),
     }
 }
@@ -322,11 +319,9 @@ pub(super) async fn handle_ssh_host_prepare(
     let result = crate::ssh::host_prepare::prepare_host(transport.as_ref(), &req).await;
     match serde_json::to_value(&result) {
         Ok(val) => SurfaceResult::ok(val),
-        Err(err) => SurfaceResult::err(
-            ErrorCode::Internal,
+        Err(err) => refusal::internal(
             "serialize_failed",
             format!("failed to serialize ssh.host_prepare result: {err}"),
-            false,
         ),
     }
 }
@@ -349,14 +344,12 @@ pub(crate) fn authorize_ssh_host_write(host: &Host, caller: &Caller) -> Result<(
     if is_user_thread && !is_child_or_worker {
         Ok(())
     } else {
-        Err(SurfaceResult::err(
-            ErrorCode::PermissionDenied,
+        Err(refusal::denied(
             "not_allowed",
             format!(
                 "unauthorized SSH caller 'mcp:{}': only a top-level owner thread may invoke ssh.host_prepare, ssh.host_add, or ssh.host_forget",
                 caller.thread_id
             ),
-            false,
         ))
     }
 }

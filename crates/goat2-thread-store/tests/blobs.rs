@@ -5,14 +5,19 @@ use goat2_thread_store::StoreError;
 use goat2_thread_store::contract::*;
 use serde_json::json;
 
+fn open_thread(dir: &std::path::Path) -> (goat2_thread_store::Store, ThreadId) {
+    let (store, _) = open(dir);
+    let id = tid("t");
+    store
+        .create_thread(Some(id.clone()), created("b", "/w"))
+        .unwrap();
+    (store, id)
+}
+
 #[test]
 fn a_picture_is_stored_under_its_own_extension() {
     let dir = tempfile::tempdir().unwrap();
-    let (store, _) = open(dir.path());
-    let t = tid("t");
-    store
-        .create_thread(Some(t.clone()), created("b", "/w"))
-        .unwrap();
+    let (store, t) = open_thread(dir.path());
     for (bytes, extension) in [
         (&b"\x89PNG\r\n\x1a\nrest"[..], "png"),
         (&b"\xff\xd8\xff\xe0rest"[..], "jpg"),
@@ -35,11 +40,7 @@ fn a_picture_is_stored_under_its_own_extension() {
 #[test]
 fn bounded_blob_reads_validate_actual_and_recorded_lengths() {
     let dir = tempfile::tempdir().unwrap();
-    let (store, _) = open(dir.path());
-    let t = tid("t");
-    store
-        .create_thread(Some(t.clone()), created("b", "/w"))
-        .unwrap();
+    let (store, t) = open_thread(dir.path());
     let blob = store.put_blob(&t, "bounded", b"hello").unwrap();
     assert_eq!(store.read_blob_bounded(&t, &blob, 5).unwrap(), b"hello");
     assert!(matches!(
@@ -72,11 +73,7 @@ fn bounded_blob_reads_validate_actual_and_recorded_lengths() {
 #[test]
 fn a_large_answer_moves_to_a_blob_and_reconstructs_exactly() {
     let dir = tempfile::tempdir().unwrap();
-    let (store, _) = open(dir.path());
-    let t = tid("t");
-    store
-        .create_thread(Some(t.clone()), created("b", "/w"))
-        .unwrap();
+    let (store, t) = open_thread(dir.path());
     let full: String = (0..70_000)
         .map(|i| char::from(b'a' + (i % 26) as u8))
         .collect::<String>()
@@ -133,11 +130,7 @@ fn blob_text(dir: &std::path::Path, c: &ItemCompleted) -> String {
 #[test]
 fn tool_output_is_kept_redacted_in_a_blob() {
     let dir = tempfile::tempdir().unwrap();
-    let (store, _) = open(dir.path());
-    let t = tid("t");
-    store
-        .create_thread(Some(t.clone()), created("b", "/w"))
-        .unwrap();
+    let (store, t) = open_thread(dir.path());
     let command = format!("Authorization: Bearer abc.def.ghi\n{}", "x".repeat(200_000));
     let out = store
         .append(
@@ -192,11 +185,7 @@ fn tool_output_is_kept_redacted_in_a_blob() {
 #[test]
 fn over_cap_tool_output_is_cut_with_the_marker_and_still_parses() {
     let dir = tempfile::tempdir().unwrap();
-    let (store, _) = open(dir.path());
-    let t = tid("t");
-    store
-        .create_thread(Some(t.clone()), created("b", "/w"))
-        .unwrap();
+    let (store, t) = open_thread(dir.path());
     let big: String = "line \"quoted\" 🐐\n".repeat(80_000);
     let out = store
         .append(
@@ -234,11 +223,7 @@ fn over_cap_tool_output_is_cut_with_the_marker_and_still_parses() {
 #[test]
 fn empty_or_absent_tool_output_writes_no_blob() {
     let dir = tempfile::tempdir().unwrap();
-    let (store, _) = open(dir.path());
-    let t = tid("t");
-    store
-        .create_thread(Some(t.clone()), created("b", "/w"))
-        .unwrap();
+    let (store, t) = open_thread(dir.path());
     let out = store
         .append(
             &t,
@@ -297,11 +282,7 @@ fn empty_or_absent_tool_output_writes_no_blob() {
 #[test]
 fn an_item_that_cannot_be_cut_is_refused_before_anything_is_written() {
     let dir = tempfile::tempdir().unwrap();
-    let (store, _) = open(dir.path());
-    let t = tid("t");
-    store
-        .create_thread(Some(t.clone()), created("b", "/w"))
-        .unwrap();
+    let (store, t) = open_thread(dir.path());
     store
         .append(&t, vec![input("i1", "q"), started("r1", &["i1"])])
         .unwrap();
@@ -317,11 +298,7 @@ fn an_item_that_cannot_be_cut_is_refused_before_anything_is_written() {
 #[test]
 fn screen_tool_payload_is_removed_before_size_checks_and_storage() {
     let dir = tempfile::tempdir().unwrap();
-    let (store, _) = open(dir.path());
-    let t = tid("t");
-    store
-        .create_thread(Some(t.clone()), created("b", "/w"))
-        .unwrap();
+    let (store, t) = open_thread(dir.path());
     store
         .append(&t, vec![input("i1", "q"), started("r1", &["i1"])])
         .unwrap();
@@ -387,11 +364,7 @@ fn screen_tool_payload_is_removed_before_size_checks_and_storage() {
 #[test]
 fn blob_paths_cannot_escape_or_follow_links() {
     let dir = tempfile::tempdir().unwrap();
-    let (store, _) = open(dir.path());
-    let t = tid("t");
-    store
-        .create_thread(Some(t.clone()), created("b", "/w"))
-        .unwrap();
+    let (store, t) = open_thread(dir.path());
     let blob = store.put_blob(&t, "upload.png", b"bytes").unwrap();
     assert_eq!(store.read_blob(&t, &blob).unwrap(), b"bytes");
     for bad in [
@@ -447,11 +420,7 @@ fn blob_paths_cannot_escape_or_follow_links() {
 #[test]
 fn file_change_patch_is_kept_in_blob_redacted_and_legacy_diff_str_still_externalizes() {
     let dir = tempfile::tempdir().unwrap();
-    let (store, _) = open(dir.path());
-    let t = tid("t");
-    store
-        .create_thread(Some(t.clone()), created("b", "/w"))
-        .unwrap();
+    let (store, t) = open_thread(dir.path());
     store
         .append(&t, vec![input("i1", "q"), started("r1", &["i1"])])
         .unwrap();

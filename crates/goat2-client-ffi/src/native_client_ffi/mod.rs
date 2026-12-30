@@ -5,8 +5,8 @@
 //! `NativeClientHandle` wires them together directly inside Rust so SwiftUI and Compose never
 //! bounce inbound frames back across FFI.
 //!
-//! Strict non-nested lock hierarchy (no two subsystem mutexes are ever held simultaneously,
-//! and foreign listeners are invoked and dropped with ZERO locks held):
+//! Strict lock hierarchy (subsystem mutexes never nest, except that `lifecycle` covers the flag flips of 5 and of
+//! `ThreadSessionHandle`, and foreign listeners are invoked and dropped with ZERO locks held):
 //! 1. `MegazordInner.lifecycle` (short phase/generation transition only; released before I/O)
 //! 2. `SupervisorHandle` (socket connectivity & activity)
 //! 3. `HostRpcClientHandle` (epoch-fenced RPC & stream subscription routing)

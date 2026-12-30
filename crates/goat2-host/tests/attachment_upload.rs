@@ -2,6 +2,9 @@
 //! uploads.rs): create_attachment_upload_url, PUT/POST /api/attachments/upload/{token}, send_input
 //! resolving the host's own record, the 24 h sweep and the upload bound.
 
+#[path = "support/start_thread.rs"]
+mod start_thread;
+
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
 use goat2_host_testkit as _;
 
@@ -12,7 +15,7 @@ use std::time::{Duration, Instant};
 use goat2_contracts::limits::{ATTACHMENT_UPLOAD_URL_TTL_MS, PENDING_ATTACHMENT_MAX_AGE_MS};
 use goat2_contracts::{
     AttachmentImageMimeType, AttachmentUploadRequest, AttachmentUploadUrl, BlobRef, ChatAttachment,
-    ClientFrame, InputMode, LogEvent, ModelSelection, ThreadId, ThreadKind,
+    ClientFrame, InputMode, LogEvent, ThreadId,
 };
 use goat2_host::api::{CommandReply, WsHost};
 use goat2_host::assets::uploads::{MAX_CONCURRENT_UPLOADS, UploadError};
@@ -120,31 +123,12 @@ impl T {
         attachments: Option<Vec<ChatAttachment>>,
     ) -> CommandReply {
         self.host
-            .command(ClientFrame::StartThread {
-                additional_workspace_roots: None,
-                context_records: None,
-                interaction_mode: None,
-                machine: None,
-                req_id: key.into(),
-                client_request_id: key.into(),
-                kind: ThreadKind::User,
-                title: Some(title.into()),
-                bot_id: None,
-                parent: None,
-                side_chat_of: None,
-                model_selection: Some(ModelSelection {
-                    instance_id: "codex".into(),
-                    model: "test-model".into(),
-                    options: None,
+            .command(start_thread::start_thread(
+                key,
+                serde_json::json!({
+                    "reqId": key, "title": title, "text": text, "attachments": attachments
                 }),
-                runtime_mode: None,
-                cwd: Some("/tmp".into()),
-                text: text.map(str::to_owned),
-                mode: None,
-                workspace_strategy: None,
-                project_id: None,
-                attachments,
-            })
+            ))
             .await
     }
 

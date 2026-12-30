@@ -250,7 +250,7 @@ extension LiveGoatCoreClient: GoatSecondarySettingsClientProtocol {
     private static func parseComputerUseApps(from obj: [String: Any], fallbackThreadID: String) -> ComputerUseAppsSnapshot {
         ComputerUseAppsSnapshot(
             threadID: (obj["threadId"] as? String) ?? fallbackThreadID,
-            apps: ((obj["apps"] as? [[String: Any]]) ?? []).compactMap { $0["app"] as? String }
+            apps: ((obj["apps"] as? [[String: Any]]) ?? []).compactMap { $0["app"] as? String }.uniqued()
         )
     }
 

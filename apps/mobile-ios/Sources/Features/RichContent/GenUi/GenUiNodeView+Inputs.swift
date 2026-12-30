@@ -246,7 +246,7 @@ struct GenUiSelectView: View {
             .accessibilityValue(Text(options.first(where: { $0.value == selected })?.label ?? ""))
             if open {
                 VStack(alignment: .leading, spacing: 0) {
-                    ForEach(options, id: \.value) { option in
+                    ForEach(Array(options.enumerated()), id: \.offset) { _, option in
                         Button {
                             onPick(option.value)
                             open = false
@@ -388,7 +388,7 @@ struct GenUiRadioGroupView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(label).font(.system(size: 12, weight: .medium)).foregroundStyle(palette.foregroundMuted.color)
-            ForEach(options, id: \.value) { option in
+            ForEach(Array(options.enumerated()), id: \.offset) { _, option in
                 let checked = option.value == selected
                 Button { onPick(option.value) } label: {
                     HStack(spacing: 12) {

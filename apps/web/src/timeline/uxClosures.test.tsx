@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { createElement, act } from "react";
-import { createRoot } from "react-dom/client";
+import { createTestDom } from "../test/virtualListLayout.ts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { EnvironmentId, ThreadId } from "@goat2/contracts";
 import type { HostClient } from "../host/client.ts";
@@ -19,22 +19,15 @@ import { setGoat2Navigator } from "../npm-shims/tanstack-react-router.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
-let cleanup: (() => void) | null = null;
+const { cleanup, mount } = createTestDom();
 afterEach(() => {
-  cleanup?.();
-  cleanup = null;
+  cleanup();
   document.body.innerHTML = "";
 });
 
 function render(node: ReturnType<typeof createElement>) {
-  const host = document.createElement("div");
-  document.body.appendChild(host);
-  const root = createRoot(host);
+  const { host, root } = mount();
   act(() => root.render(node));
-  cleanup = () => {
-    act(() => root.unmount());
-    host.remove();
-  };
   return Object.assign(host, {
     rerender(next: ReturnType<typeof createElement>) {
       act(() => root.render(next));
@@ -188,7 +181,7 @@ describe("Timeline UX closures", () => {
     act(() => btn!.click());
     expect(onOpenInPanel).toHaveBeenCalledWith("src/App.tsx");
 
-    cleanup?.();
+    cleanup();
     const inertHost = render(createElement(MarkdownFileLink, { label: "README.md" }));
     expect(inertHost.querySelector("button")).toBeNull();
     // Drawn as v1's file link (MarkdownFileLink.tsx:345-393 @ GOAT 1 HEAD): a ContextChip, not an inline code pill.

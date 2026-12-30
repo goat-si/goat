@@ -6,7 +6,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use chrono::{DateTime, SecondsFormat, Utc};
@@ -383,7 +383,7 @@ pub struct MemoryService {
     outside_edit_worker: AtomicBool,
     vector_sync_debounce_ms: std::sync::atomic::AtomicU64,
     sync_triggers: broadcast::Sender<SyncTrigger>,
-    background_started: AtomicBool,
+    background: OnceLock<tokio::task::JoinSet<()>>,
     download_in_flight: Arc<AtomicBool>,
     prewarm_in_flight: Arc<AtomicBool>,
     rebuild_cancel: Arc<AtomicBool>,
@@ -547,7 +547,7 @@ impl MemoryService {
             outside_edit_worker: AtomicBool::new(false),
             vector_sync_debounce_ms: std::sync::atomic::AtomicU64::new(2_000),
             sync_triggers,
-            background_started: AtomicBool::new(false),
+            background: OnceLock::new(),
             download_in_flight: Arc::new(AtomicBool::new(false)),
             prewarm_in_flight: Arc::new(AtomicBool::new(false)),
             rebuild_cancel: Arc::new(AtomicBool::new(false)),

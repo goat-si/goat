@@ -188,7 +188,7 @@ internal object ThreadRowActionResolver {
 
     private fun buildForkEntries(ctx: ThreadRowActionContext): List<ThreadRowMenuEntry> {
         val meta = ctx.metadata ?: return emptyList()
-        if (ThreadListActionCall.FORK !in ctx.availableCalls) return emptyList()
+        if (ThreadListActionCall.FORK !in ctx.availableCalls || ctx.isRemote && !(ctx.canOperate && ctx.remoteSideChatFork)) return emptyList()
         if (!meta.canFork && meta.forkDisabledReason == null) return emptyList()
         val inWorktree = !meta.worktreePath.isNullOrBlank()
         val inPlaceLabel = if (inWorktree) "Fork thread in same worktree" else "Fork thread"

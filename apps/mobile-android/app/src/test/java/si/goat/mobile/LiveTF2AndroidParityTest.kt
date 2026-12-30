@@ -56,6 +56,7 @@ import si.goat.mobile.features.adaptive.SplitBackRouter
 import si.goat.mobile.navigation.WorkspaceHomeBackRouter
 import si.goat.mobile.navigation.WorkspaceTab
 import si.goat.mobile.app.CutoverMigrationState
+import si.goat.mobile.testsupport.InMemorySecretStore
 
 /**
  * Red-first live-host TF2 parity suite for Android live-host defects
@@ -65,17 +66,6 @@ import si.goat.mobile.app.CutoverMigrationState
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class LiveTF2AndroidParityTest {
-
-    private class InMemorySecretStore : SecureSecretStore {
-        private val map = LinkedHashMap<String, String>()
-        override fun contains(key: String) = map.containsKey(key)
-        override fun getString(key: String) = map[key]
-        override fun putString(key: String, value: String): Boolean {
-            map[key] = value
-            return true
-        }
-        override fun remove(key: String) = map.remove(key) != null
-    }
 
     private fun seedHosts(store: SecureSecretStore, vararg envIds: String) {
         CutoverPairedMachineStore(store).savePairedMachines(

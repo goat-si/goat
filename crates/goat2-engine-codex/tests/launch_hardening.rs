@@ -1,5 +1,3 @@
-//! Launch settings, project trust, damaged local databases and MCP progress, driven through the
-//! factory against a small shell script that stands in for the codex CLI and records what it got.
 #![cfg(unix)]
 
 #[path = "../../goat2-engine-acp/tests/support/script.rs"]
@@ -20,10 +18,6 @@ use goat2_engine_api::{
 use goat2_engine_codex::{CodexEngineFactory, CodexEngineOptions};
 use serde_json::{Value, json};
 
-/// Answers every request. `--version` prints the fake version. A `damaged` file in the folder makes a
-/// start print it as stderr and exit 1 while the named database is still in place (always, with
-/// `always-damaged`). `notes` is written after the turn/start answer. Every start makes the files that
-/// `logs` lists, readable by everyone, and every turn the one `turn-log` names.
 const FAKE: &str = r#"#!/bin/sh
 DIR='@DIR@'
 if [ "$1" = "--version" ]; then
@@ -66,7 +60,6 @@ while IFS= read -r line; do
 done
 "#;
 
-/// A scratch folder of one test, removed with it.
 struct Scratch(PathBuf);
 
 impl Scratch {
@@ -118,7 +111,6 @@ impl Fake {
             .collect()
     }
 
-    /// The arguments of each app-server start.
     fn argv(&self) -> Vec<Vec<String>> {
         self.lines("argv")
             .split(|word| word == "--end--")
@@ -140,7 +132,6 @@ impl Fake {
             program: self.path("codex"),
             env_set: vec![("CODEX_HOME".into(), self.home().into_os_string())],
             kill_grace: Duration::from_millis(500),
-            // Longer than progress waits (250 ms), shorter than the tests' event deadline.
             goal_continuation_grace: Duration::from_secs(1),
             ..CodexEngineOptions::default()
         })
@@ -182,7 +173,6 @@ impl Fake {
         self.factory().start(self.spec(args)).await
     }
 
-    /// Makes starts fail on `db` with Codex 0.180.0's words, while the file is in place.
     fn damage(&self, db: &Path) {
         std::fs::write(db, b"garbage!garbage!").unwrap();
         std::fs::write(self.path("damaged-db"), db.to_string_lossy().as_bytes()).unwrap();
@@ -197,7 +187,6 @@ impl Fake {
         .unwrap();
     }
 
-    /// Every file below `goat-db-backups` of the home, by name.
     fn backups(&self) -> Vec<String> {
         let mut names = Vec::new();
         let root = self.home().join("goat-db-backups");
@@ -232,8 +221,6 @@ const FLAGS: [&str; 6] = [
     "--strict-config",
 ];
 
-/// Codex 0.180.0 exits on the dedicated flags, so it gets the same settings as `-c`. A relative
-/// catalog path keeps the flag's meaning: relative to the launch folder.
 #[tokio::test]
 async fn an_older_codex_gets_the_launch_settings_as_config() {
     let fake = Fake::new("0.180.0");
@@ -270,7 +257,6 @@ async fn an_older_codex_gets_the_launch_settings_as_config() {
     handle.session.shutdown().await;
 }
 
-/// Codex 0.181.0 has the flags (each at most once). A person's own `-c` stays as it is.
 #[tokio::test]
 async fn codex_0_181_gets_the_dedicated_flags_once() {
     let fake = Fake::new("0.181.0");
@@ -298,7 +284,6 @@ async fn codex_0_181_gets_the_dedicated_flags_once() {
     handle.session.shutdown().await;
 }
 
-/// Without the settings nothing changes: no version check, no extra argument.
 #[tokio::test]
 async fn a_start_without_the_settings_checks_no_version() {
     let fake = Fake::new("0.181.0");
@@ -311,8 +296,6 @@ async fn a_start_without_the_settings_checks_no_version() {
     handle.session.shutdown().await;
 }
 
-/// A normal thread leaves Codex's own trust rule alone: 0.181 would refuse a writable start in
-/// every new folder.
 #[tokio::test]
 async fn a_normal_thread_does_not_opt_out_of_project_trust() {
     let fake = Fake::new("0.181.0");
@@ -326,8 +309,6 @@ async fn a_normal_thread_does_not_opt_out_of_project_trust() {
     handle.session.shutdown().await;
 }
 
-/// A strict MCP session never makes Codex trust the folder, and stays startable when the person's
-/// own config has a writable sandbox.
 #[tokio::test]
 async fn a_strict_mcp_thread_never_trusts_the_project() {
     let fake = Fake::new("0.181.0");
@@ -339,14 +320,11 @@ async fn a_strict_mcp_thread_never_trusts_the_project() {
     let params = fake.request("thread/start")["params"].clone();
     assert_eq!(params["disableImplicitProjectTrust"], true, "{params}");
     assert_eq!(params["sandbox"], "read-only", "{params}");
-    // It gets no skills from GOAT, so it names none of Codex's either.
     let skills = handle.session.native_skill_snapshot().await.unwrap();
     assert!(skills.is_none());
     handle.session.shutdown().await;
 }
 
-/// Codex could not repair its damaged database and exited: GOAT moves the files to a backup and
-/// starts the same Codex once more.
 #[tokio::test]
 async fn a_damaged_database_is_backed_up_and_codex_starts_again() {
     let fake = Fake::new("0.180.0");
@@ -364,7 +342,6 @@ async fn a_damaged_database_is_backed_up_and_codex_starts_again() {
     handle.session.shutdown().await;
 }
 
-/// Still damaged after the repair: two starts, one backup, then the error.
 #[tokio::test]
 async fn a_repair_that_does_not_help_never_loops() {
     let fake = Fake::new("0.180.0");
@@ -373,13 +350,10 @@ async fn a_repair_that_does_not_help_never_loops() {
     let error = fake.start(&[]).await.map(|_| ()).unwrap_err().to_string();
     assert_eq!(fake.lines("starts").len(), 2, "{error}");
     assert_eq!(fake.backups(), ["state_5.sqlite"]);
-    // The next start finds nothing to move and does not try twice.
     let _ = fake.start(&[]).await.map(|_| ()).unwrap_err();
     assert_eq!(fake.lines("starts").len(), 3);
 }
 
-/// Codex makes its log files readable by everyone. The ones a start makes are for the owner only as soon
-/// as the session is there; files that were there before, and files that are no logs, keep their mode.
 #[tokio::test]
 async fn new_codex_log_files_are_for_the_owner_only() {
     use std::os::unix::fs::PermissionsExt;
@@ -397,8 +371,6 @@ async fn new_codex_log_files_are_for_the_owner_only() {
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644)).unwrap();
     }
     std::os::unix::fs::symlink(&target, fake.home().join("log/linked.log")).unwrap();
-    // File times come from a coarser clock than the start's.
-    // discipline-allow: test-fixed-sleep the earlier files only need a different time, nothing races it
     tokio::time::sleep(Duration::from_millis(300)).await;
 
     let logs = [
@@ -423,7 +395,6 @@ async fn new_codex_log_files_are_for_the_owner_only() {
     handle.session.shutdown().await;
 }
 
-/// A log file that Codex makes during a turn is closed while that turn still runs.
 #[tokio::test]
 async fn a_log_file_made_during_a_turn_is_for_the_owner_only() {
     use std::os::unix::fs::PermissionsExt;
@@ -441,15 +412,12 @@ async fn a_log_file_made_during_a_turn_is_for_the_owner_only() {
         if mode() == Some(0o600) {
             break;
         }
-        // discipline-allow: test-fixed-sleep one step of a bounded wait for the mode to change
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     assert_eq!(mode(), Some(0o600));
     handle.session.shutdown().await;
 }
 
-/// The app-server that reads a bot's skill limits comes first, so it repairs too, but only when
-/// Codex ended before it answered: a later failure says nothing about the database.
 #[tokio::test]
 async fn reading_a_bots_skill_limits_repairs_only_a_codex_that_did_not_start() {
     let narrowed = |fake: &Fake| {
@@ -462,7 +430,6 @@ async fn reading_a_bots_skill_limits_repairs_only_a_codex_that_did_not_start() {
     std::fs::write(fake.path("skills"), r#"{"data":[]}"#).unwrap();
     let handle = (fake.factory().start(narrowed(&fake)).await).expect("start");
     assert_eq!(fake.backups(), ["state_5.sqlite"]);
-    // Damaged, repaired, then the session's own app-server.
     assert_eq!(fake.lines("starts").len(), 3);
     handle.session.shutdown().await;
 
@@ -474,7 +441,6 @@ async fn reading_a_bots_skill_limits_repairs_only_a_codex_that_did_not_start() {
     assert_eq!(fake.lines("starts").len(), 1);
 }
 
-/// Only a database of this launch's own home is ever moved.
 #[tokio::test]
 async fn a_damaged_file_outside_the_codex_home_is_left_alone() {
     let fake = Fake::new("0.180.0");
@@ -485,14 +451,12 @@ async fn a_damaged_file_outside_the_codex_home_is_left_alone() {
     assert!(db.exists());
 }
 
-/// Another process has the database open (SQLite's shared lock): it is left alone.
 #[tokio::test]
 async fn a_database_another_process_has_open_is_left_alone() {
     let fake = Fake::new("0.180.0");
     let db = fake.home().join("state_5.sqlite");
     fake.damage(&db);
     let ready = fake.path("ready");
-    // Holds the lock as SQLite does and says so; ends when its stdin closes.
     let mut holder = std::process::Command::new("python3")
         .arg("-c")
         .arg(
@@ -506,7 +470,6 @@ async fn a_database_another_process_has_open_is_left_alone() {
     let since = std::time::Instant::now();
     while !ready.exists() {
         assert!(since.elapsed() < Duration::from_secs(10), "no lock holder");
-        // discipline-allow: test-fixed-sleep poll tick of a bounded (10 s) wait for the lock holder
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     let refused = fake.start(&[]).await.is_err();
@@ -515,7 +478,6 @@ async fn a_database_another_process_has_open_is_left_alone() {
     assert!(refused);
     assert!(db.exists());
     assert_eq!(fake.lines("starts").len(), 1);
-    // A refusal is not the one repair: with the other process gone the next start repairs.
     let handle = fake.start(&[]).await.expect("repairs once it is free");
     assert_eq!(fake.backups(), ["state_5.sqlite"]);
     handle.session.shutdown().await;
@@ -555,7 +517,6 @@ async fn start_a_turn(handle: &EngineHandle) {
     );
 }
 
-/// The running rows of one turn whose notifications are `notes`, in order.
 async fn running_rows(notes: &[String]) -> Vec<TurnItem> {
     let fake = Fake::new("0.180.0");
     std::fs::write(fake.path("notes"), notes.join("\n") + "\n").unwrap();
@@ -584,7 +545,6 @@ fn summary(item: &TurnItem) -> Option<&str> {
     }
 }
 
-/// `item/mcpToolCall/progress` refreshes the running row in place, secrets replaced before the cut.
 #[tokio::test]
 async fn mcp_progress_updates_the_running_row() {
     let long = format!("{} test-token-0123456789abcdef", "x".repeat(185));
@@ -619,8 +579,6 @@ async fn mcp_progress_updates_the_running_row() {
     assert!(!shown.contains("test-tok"), "{shown}");
 }
 
-/// A turn that ended with a call still open: its waiting progress never shows it running again
-/// while the run waits for the goal's next turn.
 #[tokio::test]
 async fn progress_ends_with_its_turn() {
     let say = |text: &str| {
@@ -647,7 +605,6 @@ async fn progress_ends_with_its_turn() {
     assert_eq!(shown, [None, Some("step 1")]);
 }
 
-/// GOAT's own servers have their progress from the host.
 #[tokio::test]
 async fn goat_server_progress_is_left_to_the_host() {
     let rows = running_rows(&[
@@ -665,9 +622,6 @@ async fn goat_server_progress_is_left_to_the_host() {
     assert_eq!(rows.len(), 1, "{rows:#?}");
 }
 
-/// Live: the real CLI named by `GOAT2_LIVE_CODEX` in an empty home whose database is damaged and
-/// whose own backup folder cannot be made. Codex exits, GOAT repairs, and the thread opens. No
-/// prompt is sent. Run with `-- --ignored live_codex`.
 #[tokio::test]
 #[ignore = "needs a Codex CLI (GOAT2_LIVE_CODEX=<path>)"]
 async fn live_codex_starts_after_goat_repairs_its_database() {
@@ -686,8 +640,6 @@ async fn live_codex_starts_after_goat_repairs_its_database() {
     handle.session.shutdown().await;
 }
 
-/// Live: the log database the real CLI makes in an empty home is the owner's only once the thread opened,
-/// and after the stop. No prompt is sent.
 #[tokio::test]
 #[ignore = "needs a Codex CLI (GOAT2_LIVE_CODEX=<path>)"]
 async fn live_codex_logs_are_for_the_owner_only() {

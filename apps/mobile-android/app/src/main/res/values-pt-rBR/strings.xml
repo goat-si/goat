@@ -357,8 +357,6 @@
     <string name="diagnostics_no_recent_logs">Nenhum registro de diagnóstico recente.</string>
     <string name="adaptive_rail_navigation">Navegação</string>
     <string name="adaptive_rail_close">Fechar</string>
-    <string name="adaptive_sidebar_maximize">Maximizar conteúdo</string>
-    <string name="adaptive_sidebar_show">Mostrar barra lateral</string>
     <string name="adaptive_pending_badge">%1$d pendentes</string>
     <string name="adaptive_connect_hub_title">Conecte seu computador</string>
     <string name="adaptive_connect_hub_detail">Escaneie o QR code exibido pelo seu computador para ver as sessões dele aqui.</string>

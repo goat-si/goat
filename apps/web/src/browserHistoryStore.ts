@@ -41,14 +41,6 @@ export function normalizeHistoryUrl(raw: string): string | null {
   return parsed.href.length > BROWSER_HISTORY_MAX_URL_LENGTH ? null : parsed.href;
 }
 
-function titleLookupKey(normalized: string): string {
-  const parsed = new URL(normalized);
-  if (parsed.pathname !== "/" && parsed.pathname.endsWith("/")) {
-    parsed.pathname = parsed.pathname.slice(0, -1);
-  }
-  return parsed.href;
-}
-
 export function upsertHistoryEntry(
   entries: ReadonlyArray<BrowserHistoryEntry>,
   url: string,
@@ -118,13 +110,11 @@ export function migratePersistedBrowserHistoryState(persistedState: unknown): {
 interface BrowserHistoryStoreState {
   byThreadKey: Record<string, BrowserHistoryEntry[]>;
   recordVisit: (threadKey: string, url: string, at: number) => void;
-  setTitleForUrl: (threadKey: string, url: string, title: string) => void;
-  removeUrl: (threadKey: string, url: string) => void;
 }
 
 export const useBrowserHistoryStore = create<BrowserHistoryStoreState>()(
   persist(
-    (set, get) => ({
+    (set) => ({
       byThreadKey: {},
       recordVisit: (threadKey, url, at) => {
         const normalized = normalizeHistoryUrl(url);
@@ -135,38 +125,6 @@ export const useBrowserHistoryStore = create<BrowserHistoryStoreState>()(
             [threadKey]: upsertHistoryEntry(state.byThreadKey[threadKey] ?? [], normalized, at),
           }),
         }));
-      },
-      setTitleForUrl: (threadKey, url, title) => {
-        const normalized = normalizeHistoryUrl(url);
-        const state = get();
-        const entries = state.byThreadKey[threadKey];
-        const trimmed = title.trim().slice(0, BROWSER_HISTORY_MAX_TITLE_LENGTH);
-        if (!normalized || !entries || trimmed.length === 0) return;
-        const key = titleLookupKey(normalized);
-        const index = entries.findIndex((candidate) => titleLookupKey(candidate.url) === key);
-        if (index === -1 || entries[index]?.title === trimmed) return;
-        set({
-          byThreadKey: {
-            ...state.byThreadKey,
-            [threadKey]: entries.map((candidate, candidateIndex) =>
-              candidateIndex === index ? { ...candidate, title: trimmed } : candidate,
-            ),
-          },
-        });
-      },
-      removeUrl: (threadKey, url) => {
-        const normalized = normalizeHistoryUrl(url);
-        const state = get();
-        const entries = state.byThreadKey[threadKey];
-        if (!normalized || !entries) return;
-        const next = entries.filter((candidate) => candidate.url !== normalized);
-        if (next.length === entries.length) return;
-        if (next.length === 0) {
-          const { [threadKey]: _removed, ...rest } = state.byThreadKey;
-          set({ byThreadKey: rest });
-          return;
-        }
-        set({ byThreadKey: { ...state.byThreadKey, [threadKey]: next } });
       },
     }),
     {
@@ -191,23 +149,7 @@ export function recordVisitForThread(ref: ScopedThreadRef, url: string, at?: num
   useBrowserHistoryStore.getState().recordVisit(scopedThreadKey(ref), url, at ?? Date.now());
 }
 
-export function recordTitleForThread(ref: ScopedThreadRef, url: string, title: string): void {
-  useBrowserHistoryStore.getState().setTitleForUrl(scopedThreadKey(ref), url, title);
-}
-
-export function removeUrlForThread(ref: ScopedThreadRef, url: string): void {
-  useBrowserHistoryStore.getState().removeUrl(scopedThreadKey(ref), url);
-}
-
 const EMPTY_HISTORY: ReadonlyArray<BrowserHistoryEntry> = [];
-
-export function readThreadRecentHistory(
-  ref: ScopedThreadRef,
-  limit = BROWSER_HISTORY_MAX_ENTRIES_PER_THREAD,
-): ReadonlyArray<BrowserHistoryEntry> {
-  const entries = useBrowserHistoryStore.getState().byThreadKey[scopedThreadKey(ref)];
-  return entries && entries.length > 0 ? entries.slice(0, limit) : EMPTY_HISTORY;
-}
 
 export function useThreadRecentHistory(
   ref: ScopedThreadRef,

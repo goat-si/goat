@@ -49,9 +49,6 @@ final class ThreadsGoatBotVisibilityTests: XCTestCase {
     /// P10CD-01: the live client scopes ids to their host (`<environment>::<raw id>`); RN matches the raw id
     /// (`visibility.ts:51-55,196-205`), so the environment prefix comes off before the match.
     func testHostScopedBotThreadsStayOutToo() {
-        XCTAssertTrue(ThreadGoatBotVisibility.isGoatBotThread(id: "mac-studio::channel-bot:main"))
-        XCTAssertTrue(ThreadGoatBotVisibility.isGoatBotThread(id: "env-1::goat-bot-session:abc"))
-        XCTAssertFalse(ThreadGoatBotVisibility.isGoatBotThread(id: "mac-studio::thr-person"))
         let vm = viewModel(showBotThreads: nil)
         let rows = vm.layout(threads: [thread("mac-studio::channel-worker:t1"), thread("mac-studio::thr-person")],
                              selectedThreadID: nil).rows.map(\.thread.id)

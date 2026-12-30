@@ -22,7 +22,6 @@ export type {
   MessagesTimelineRowsProjection,
   StableMessagesTimelineRowsState,
   TimelineDurationMessage,
-  TimelineToolPresentation,
   TurnFoldStatus,
 } from "../../timeline/messages-timeline/types";
 export {

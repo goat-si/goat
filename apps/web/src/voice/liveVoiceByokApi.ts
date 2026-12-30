@@ -185,7 +185,7 @@ export async function fetchLiveVoiceProviderVoices(
     method: "GET",
     headers: voiceHeaders(false),
   });
-  if (!response.ok) return [];
+  if (!response.ok) throw new Error(await readErrorMessage(response, webT("composerView.voiceBadStatus")));
   const json: unknown = await response.json();
   if (!Array.isArray(json)) return [];
   return json.filter(

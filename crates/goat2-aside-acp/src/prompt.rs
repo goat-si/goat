@@ -117,8 +117,10 @@ impl ExtractedPrompt {
         }
     }
 
-    /// The text for Remote Control, which takes the images beside it. Only attaches `goatTurn`
-    /// when the resolved Remote Control host is confirmed to be this local machine.
+    pub(crate) fn has_goat_turn(&self) -> bool {
+        self.goat_turn.is_some()
+    }
+
     pub(crate) fn for_remote(&self, confirmed_local: bool) -> String {
         let mut text = self.text.clone();
         if confirmed_local {

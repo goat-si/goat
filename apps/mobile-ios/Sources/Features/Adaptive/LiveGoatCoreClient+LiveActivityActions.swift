@@ -38,10 +38,14 @@ extension LiveGoatCoreClient: LiveActivityActionServing {
     /// Dials the computer itself. In the background, and for a computer that is not the home one, no other call does that.
     private func connectForLiveActivity(_ environmentID: String) async throws {
         retryMachineHydrationIfNeeded()
+        guard await provesKeptSocket(environmentID: environmentID, budget: .seconds(7)) else {
+            try Task.checkCancellation()
+            throw GoatCoreError.environmentOffline(environmentID: environmentID)
+        }
         guard !isAttached(environmentID: environmentID) else { return }
         let (record, isDialing) = lock.withLock { (pairedMachines[environmentID], pendingSocketIDByEnv[environmentID] != nil) }
         guard let record else { throw LiveActivityActionRefusal() }
-        if !isDialing { try connectMachineSocket(record, demand: .explicitDirect) }
+        if !isDialing { try dialOnce(record) }
         while !isAttached(environmentID: environmentID) { try await Task.sleep(for: Self.pollInterval) }
     }
 

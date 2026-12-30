@@ -179,12 +179,13 @@ class Beta25IntegrationWiringTest {
     fun aWaitingMessageKeepsItsMentionAndItsKeysWhenItIsEdited() {
         val mention = "[Fix login](goat-thread://v1/thr-9)"
         val saved = mutableListOf<String>()
+        var isRefused = true
         val waiting = OutboxMessageItem(id = "q1", threadId = "env::t1", text = "Look at this $mention [secret:API_KEY]", status = OutboxStatus.QUEUED)
         val ui = Beta25TestScreen {
             GoatNativeTheme {
                 ThreadQueueStrip(
                     queuedItems = listOf(waiting), threadKey = "env::t1", initialExpanded = true, onEdit = { _, text -> saved += text },
-                    onMoveUp = {}, onMoveDown = {}, onPromoteToSteer = {}, onCancel = {},
+                    prepareEdit = { text -> text.takeUnless { isRefused } }, onMoveUp = {}, onMoveDown = {}, onPromoteToSteer = {}, onCancel = {},
                 )
             }
         }
@@ -196,6 +197,9 @@ class Beta25IntegrationWiringTest {
             ui.moveCaret("Look at this".length)
             ui.typeAtCaret(" with $key")
             assertTrue("The key is taken out: " + ui.texts(), ui.texts().none { key in it })
+            ui.click(ComposerCopy.saveLabel())
+            assertTrue("A refused edit stays in the field: " + ui.fieldText(), saved.isEmpty() && ui.fieldText().startsWith("Look at this with"))
+            isRefused = false
             ui.click(ComposerCopy.saveLabel())
             val text = saved.single()
             assertFalse(text, key in text)

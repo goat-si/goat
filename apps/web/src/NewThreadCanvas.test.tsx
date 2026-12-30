@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { installSettingsLayout } from "./test/virtualListLayout.ts";
 import { act, createElement, Fragment } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -25,29 +26,7 @@ let cleanup: (() => void) | null = null;
 beforeEach(() => {
   localStorage.clear();
   __resetNewThreadDraftForTests();
-  if (typeof globalThis.ResizeObserver === "undefined") {
-    globalThis.ResizeObserver = class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    };
-  }
-  if (typeof window.matchMedia !== "function") {
-    Object.defineProperty(window, "matchMedia", {
-      configurable: true,
-      writable: true,
-      value: vi.fn(() => ({
-        matches: false,
-        media: "",
-        onchange: null,
-        addEventListener: () => {},
-        removeEventListener: () => {},
-        addListener: () => {},
-        removeListener: () => {},
-        dispatchEvent: () => true,
-      })),
-    });
-  }
+  installSettingsLayout();
 });
 
 afterEach(() => {

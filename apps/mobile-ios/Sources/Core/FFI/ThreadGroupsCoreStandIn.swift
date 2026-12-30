@@ -187,31 +187,6 @@ final class ReadQueueHandle: ReadQueueHandleProtocol, @unchecked Sendable {
     func waiting() -> [FfiWaitingRead] { lock.withLock { held.map { FfiWaitingRead(key: $0.key, seq: $0.value.mark.seq) } } }
 }
 
-enum FfiPriorityLift: Sendable, Equatable, Hashable { case approval, input, working, unseen }
-struct FfiPriorityRow: Sendable, Equatable, Hashable {
-    var key: String
-    var needsPerson, isRemoteTask, isRunning, isUnread: Bool
-    var launchLift: FfiPriorityLift?
-    var isSettled: Bool
-    var heldSettled: Bool?
-    var promptedAtMs: Int64
-}
-struct FfiPriorityPlace: Sendable, Equatable, Hashable { var row: UInt32, rank: UInt8 }
-
-/// ThreadReadVectorTests replays the cases that every client shares.
-func placePriorityRows(rows: [FfiPriorityRow]) -> [FfiPriorityPlace] {
-    func rank(_ row: FfiPriorityRow) -> UInt8? {
-        let own: UInt8? = row.needsPerson ? 0 : row.isRemoteTask ? nil : row.isRunning ? 1 : row.isUnread ? 2 : nil
-        let lifted: UInt8? = row.launchLift.map { $0 == .working ? 1 : $0 == .unseen ? 2 : 0 }
-        return [own, lifted].compactMap(\.self).min() ?? (row.heldSettled == row.isSettled ? 2 : nil)
-    }
-    return rows.enumerated().compactMap { index, row in rank(row).map { (index, $0, row) } }.sorted { left, right in
-        if left.1 != right.1 { return left.1 < right.1 }
-        if left.2.promptedAtMs != right.2.promptedAtMs { return left.2.promptedAtMs > right.2.promptedAtMs }
-        return (left.2.key, left.0) < (right.2.key, right.0)
-    }.map { FfiPriorityPlace(row: UInt32($0.0), rank: $0.1) }
-}
-
 func threadShowsUnread(cardUnread: Bool, appliedSeq: UInt64, readHere: UInt64?) -> Bool {
     cardUnread && readHere.map { appliedSeq > $0 } ?? true
 }

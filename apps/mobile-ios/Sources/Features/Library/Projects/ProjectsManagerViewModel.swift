@@ -22,6 +22,7 @@ public final class ProjectsManagerViewModel {
     public internal(set) var isLookingUpRepository = false
 
     private var generation: UInt64 = 0
+    private static let maxQueuedAlerts = 16
     private var queuedAlerts: [UserVisibleAlert] = []
     /// The in-flight publish started by submitNewProject (RN fires it without awaiting, AddProjectScreen.tsx:782).
     public internal(set) var pendingPublish: Task<Void, Never>?
@@ -95,7 +96,7 @@ public final class ProjectsManagerViewModel {
         if alert == nil {
             alert = next
         } else {
-            queuedAlerts.append(next)
+            queuedAlerts = (queuedAlerts + [next]).suffix(Self.maxQueuedAlerts)
         }
     }
 

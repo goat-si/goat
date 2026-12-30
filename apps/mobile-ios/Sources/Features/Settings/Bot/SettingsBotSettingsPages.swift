@@ -23,7 +23,7 @@ struct SettingsBotHomePage: View {
                 if snapshot.supported {
                     if snapshot.resolutionKnown, let id = snapshot.homeID,
                        snapshot.targets.contains(where: { $0.id == id }), let profile = model.profile {
-                        SettingsBotProfileHost(makeModel: { profile(id) }).id(id)
+                        SettingsBotProfileHost(makeModel: { profile(id) }).id("profile:\(id)")
                     }
                     Section {
                         Text(GoatL10n.sourceText("The computer where GOAT Bot answers and receives work.", locale: effectiveLocale))
@@ -45,15 +45,15 @@ struct SettingsBotHomePage: View {
                     }
                     if snapshot.resolutionKnown, let id = snapshot.homeID,
                        snapshot.targets.contains(where: { $0.id == id }), let models = model.models {
-                        SettingsBotModelsHost(makeModel: { models(id) }).id(id)
+                        SettingsBotModelsHost(makeModel: { models(id) }).id("models:\(id)")
                     }
                     if snapshot.resolutionKnown, let id = snapshot.homeID,
                        snapshot.targets.contains(where: { $0.id == id && $0.connected }), let tools = model.tools {
-                        SettingsBotToolsHost(makeModel: { tools(id) }).id(id)
+                        SettingsBotToolsHost(makeModel: { tools(id) }).id("tools:\(id)")
                     }
                     if snapshot.resolutionKnown, let id = snapshot.homeID,
                        snapshot.targets.contains(where: { $0.id == id && $0.connected }), let api = model.api {
-                        SettingsBotApiHost(makeModel: { api(id) }).id(id)
+                        SettingsBotApiHost(makeModel: { api(id) }).id("api:\(id)")
                     }
                 } else {
                     let alternatives = SettingsBotHomeModel.offlineSwitchTargets(snapshot)
@@ -74,7 +74,7 @@ struct SettingsBotHomePage: View {
                     }
                 }
                 if let id = snapshot.resolvedProactiveTargetID, let proactive = model.proactive {
-                    SettingsBotProactiveHost(makeModel: { proactive(id) }).id(id)
+                    SettingsBotProactiveHost(makeModel: { proactive(id) }).id("proactive:\(id)")
                 }
             } else if model.error == nil { ProgressView() }
             Section(GoatL10n.sourceText("Visibility", locale: effectiveLocale)) {

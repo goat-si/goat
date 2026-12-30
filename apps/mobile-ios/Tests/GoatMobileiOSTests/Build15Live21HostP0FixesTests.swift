@@ -2,14 +2,6 @@ import Foundation
 import XCTest
 @testable import GoatMobileiOSCore
 
-/// Red-first regression suite for Build 15 Live 21-Host Simulator QA P0 Fixes:
-/// - P0-1A: Async timed `card_changed` batch accumulation (eliminates batch-of-1 SQLite FTS5 trap)
-/// - P0-1B: No-op `fleet_delta` / `host_status` / unchanged `card_changed` suppression + throttled workspace rebuilds
-/// - P0-1C: 1-hop `MAX_ACTIVE_MOBILE_SOCKETS = 2` governor across 21 & 100 paired machines
-/// - P0-2: Bot Chat explicit `ScrollViewReader` bottom-anchoring (zero blank viewport on open)
-/// - P0-3: Cross-host `launchedBy` child folding, remote `delegate_task` Priority guard, & ancestor pull-in
-/// - P0-4: `(providerInstanceId, slug)` catalog deduplication & rail phrase lookup (fixes fake Pi `П` logo)
-/// - P0-5: Literal `NO_REPLY` / `[SILENT]` / `NOTHING_TO_DO` suppression on bot roster subtitles
 final class Build15Live21HostP0FixesTests: XCTestCase {
     // MARK: - Helpers
 

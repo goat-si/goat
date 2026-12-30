@@ -30,6 +30,20 @@ pub(super) fn open(dir: &Path) -> ArtifactStore {
     ArtifactStore::open(config(dir)).expect("open").0
 }
 
+fn fixture() -> (tempfile::TempDir, ArtifactStore) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    (dir, store)
+}
+
+fn create_id(store: &ArtifactStore, title: &str, text: &str) -> ArtifactId {
+    store
+        .create(create_req(title, text))
+        .unwrap()
+        .artifact
+        .artifact_id
+}
+
 pub(super) fn create_req(title: &str, text: &str) -> CreateArtifact {
     CreateArtifact {
         request: None,
@@ -103,11 +117,7 @@ fn rename_and_star_preserve_versions_and_star_does_not_reorder() {
     let clock = now.clone();
     cfg.clock = Arc::new(move || clock.load(Ordering::SeqCst));
     let store = ArtifactStore::open(cfg).unwrap().0;
-    let id = store
-        .create(create_req("original", "one"))
-        .unwrap()
-        .artifact
-        .artifact_id;
+    let id = create_id(&store, "original", "one");
     for title in ["", "  ", "bad\u{0}title", &"x".repeat(201)] {
         assert_eq!(
             store.rename(&id, title).unwrap_err().code,
@@ -129,8 +139,7 @@ fn rename_and_star_preserve_versions_and_star_does_not_reorder() {
 
 #[test]
 fn restore_creates_a_version_and_replays_before_checking_the_latest() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = open(dir.path());
+    let (_dir, store) = fixture();
     let first = store.create(create_req("a", "original")).unwrap();
     let id = first.artifact.artifact_id;
     store.update(replace(&id, 1, "changed")).unwrap();
@@ -242,8 +251,7 @@ pub(super) fn exec(store: &ArtifactStore, statement: &str) {
 
 #[test]
 fn create_read_patch_and_replace() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = open(dir.path());
+    let (dir, store) = fixture();
     let mut req = create_req("  Plan  ", "<h1>Hello</h1>");
     req.thread_id = Some(ThreadId::new("thr_1"));
     req.project_id = Some("proj_1".into());
@@ -291,8 +299,7 @@ fn create_read_patch_and_replace() {
 
 #[test]
 fn invalid_input_is_refused_before_anything_is_written() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = open(dir.path());
+    let (_dir, store) = fixture();
     for title in ["", "   ", "a\u{7}b", &"x".repeat(201)] {
         assert_eq!(
             store.create(create_req(title, "t")).unwrap_err().code,
@@ -311,11 +318,7 @@ fn invalid_input_is_refused_before_anything_is_written() {
         store.create(bad_key).unwrap_err().code,
         Code::InvalidRequest
     );
-    let id = store
-        .create(create_req("t", "abc"))
-        .unwrap()
-        .artifact
-        .artifact_id;
+    let id = create_id(&store, "t", "abc");
     assert_eq!(
         store.update(patch(&id, 1, "", "x")).unwrap_err().code,
         Code::InvalidRequest
@@ -326,13 +329,8 @@ fn invalid_input_is_refused_before_anything_is_written() {
 
 #[test]
 fn stale_version_and_failed_patches_write_nothing() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = open(dir.path());
-    let id = store
-        .create(create_req("t", "one two two"))
-        .unwrap()
-        .artifact
-        .artifact_id;
+    let (_dir, store) = fixture();
+    let id = create_id(&store, "t", "one two two");
     store.update(replace(&id, 1, "one two two three")).unwrap();
     let before = (store.usage().unwrap(), blob_files(store.root()));
 
@@ -436,13 +434,8 @@ fn client_request_ids_replay_conflict_and_expire() {
 
 #[test]
 fn concurrent_writers_on_one_version_commit_exactly_once() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = open(dir.path());
-    let id = store
-        .create(create_req("t", "base"))
-        .unwrap()
-        .artifact
-        .artifact_id;
+    let (_dir, store) = fixture();
+    let id = create_id(&store, "t", "base");
     let n = 8;
     let barrier = Arc::new(Barrier::new(n));
     let handles: Vec<_> = (0..n)
@@ -466,8 +459,7 @@ fn concurrent_writers_on_one_version_commit_exactly_once() {
 
 #[test]
 fn identical_text_is_stored_once_and_counted_once() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = open(dir.path());
+    let (_dir, store) = fixture();
     let n = 6;
     let barrier = Arc::new(Barrier::new(n));
     let handles: Vec<_> = (0..n)
@@ -504,11 +496,7 @@ fn caps_fail_closed_and_survive_restart() {
             .code,
         Code::TooLarge
     );
-    let id = store
-        .create(create_req("t", "a"))
-        .unwrap()
-        .artifact
-        .artifact_id;
+    let id = create_id(&store, "t", "a");
     store.create(create_req("t", "b")).unwrap();
     store.create(create_req("t", "c")).unwrap();
     assert_eq!(
@@ -635,13 +623,8 @@ fn the_free_space_floor_refuses_writes() {
 
 #[test]
 fn concurrency_permits_answer_busy() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = open(dir.path());
-    let id = store
-        .create(create_req("t", "x"))
-        .unwrap()
-        .artifact
-        .artifact_id;
+    let (_dir, store) = fixture();
+    let id = create_id(&store, "t", "x");
     let held: Vec<_> = (0..ARTIFACT_MAX_CONCURRENT_WRITES)
         .map(|_| store.inner.writes.try_acquire().unwrap())
         .collect();
@@ -670,11 +653,7 @@ fn retention_keeps_pinned_and_held_versions_and_caps_pins() {
     cfg.limits.max_rolling_versions = 3;
     cfg.limits.max_pinned_versions = 2;
     let store = ArtifactStore::open(cfg).unwrap().0;
-    let id = store
-        .create(create_req("t", "v1"))
-        .unwrap()
-        .artifact
-        .artifact_id;
+    let id = create_id(&store, "t", "v1");
     store.update(replace(&id, 1, "v2")).unwrap();
     store.update(replace(&id, 2, "v3")).unwrap();
     store.pin_version(&id, 1).unwrap();
@@ -723,8 +702,7 @@ fn retention_keeps_pinned_and_held_versions_and_caps_pins() {
 
 #[test]
 fn a_decompression_bomb_is_refused() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = open(dir.path());
+    let (_dir, store) = fixture();
     let created = store.create(create_req("t", "small")).unwrap();
     let id = created.artifact.artifact_id;
     let sha = created.version.content_sha256;
@@ -757,13 +735,8 @@ fn a_decompression_bomb_is_refused() {
 
 #[test]
 fn a_blocked_checkpoint_keeps_writes_working() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = open(dir.path());
-    let id = store
-        .create(create_req("t", "v1"))
-        .unwrap()
-        .artifact
-        .artifact_id;
+    let (_dir, store) = fixture();
+    let id = create_id(&store, "t", "v1");
     let reader = sqlite::open_raw(&store.inner.db_path, false).unwrap();
     reader.execute_batch("BEGIN").unwrap();
     let _: i64 = reader
@@ -788,8 +761,7 @@ fn a_blocked_checkpoint_keeps_writes_working() {
 
 #[test]
 fn a_newer_schema_is_refused_untouched_and_a_second_opener_is_locked() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = open(dir.path());
+    let (dir, store) = fixture();
     // A live owner keeps the lock for the whole wait.
     let mut second = config(dir.path());
     second.lock_wait = std::time::Duration::from_millis(100);
@@ -809,8 +781,7 @@ fn a_newer_schema_is_refused_untouched_and_a_second_opener_is_locked() {
 
 #[test]
 fn detaching_a_thread_keeps_its_artifacts() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = open(dir.path());
+    let (_dir, store) = fixture();
     let mut ids = Vec::new();
     for thread in ["thr_1", "thr_1", "thr_2"] {
         let mut req = create_req("t", thread);
@@ -842,8 +813,7 @@ fn detaching_a_thread_keeps_its_artifacts() {
 #[test]
 fn store_files_are_owner_only() {
     use std::os::unix::fs::PermissionsExt as _;
-    let dir = tempfile::tempdir().unwrap();
-    let store = open(dir.path());
+    let (_dir, store) = fixture();
     let created = store.create(create_req("t", "secret-ish")).unwrap();
     let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode(store.root()), 0o700);
@@ -914,11 +884,7 @@ fn a_retry_racing_its_original_replays() {
         FailAction::Continue
     }));
     let store = ArtifactStore::open(cfg).unwrap().0;
-    let id = store
-        .create(create_req("t", "base"))
-        .unwrap()
-        .artifact
-        .artifact_id;
+    let id = create_id(&store, "t", "base");
     let mut up = replace(&id, 1, "new text");
     up.request = key("retry-1");
     let original = {
@@ -1029,16 +995,8 @@ fn gc_removes_pruned_blobs_and_keeps_shared_ones() {
     let mut cfg = config(dir.path());
     cfg.limits.max_rolling_versions = 1;
     let store = ArtifactStore::open(cfg).unwrap().0;
-    let a = store
-        .create(create_req("a", "shared"))
-        .unwrap()
-        .artifact
-        .artifact_id;
-    let b = store
-        .create(create_req("b", "shared"))
-        .unwrap()
-        .artifact
-        .artifact_id;
+    let a = create_id(&store, "a", "shared");
+    let b = create_id(&store, "b", "shared");
     store.update(replace(&a, 1, "a2")).unwrap();
     // "shared" is still referenced by b.
     assert_eq!(store.read(&b, None).unwrap().text, "shared");
@@ -1066,11 +1024,7 @@ fn a_gc_failure_after_unlink_never_lets_a_row_claim_a_missing_file() {
         }
     }));
     let store = ArtifactStore::open(cfg).unwrap().0;
-    let a = store
-        .create(create_req("a", "old text"))
-        .unwrap()
-        .artifact
-        .artifact_id;
+    let a = create_id(&store, "a", "old text");
     let old_size = blobs::compress(b"old text").unwrap().len() as u64;
     // Prunes "old text"; GC unlinks its file and then fails before dropping the row.
     store.update(replace(&a, 1, "new text")).unwrap();
@@ -1083,11 +1037,7 @@ fn a_gc_failure_after_unlink_never_lets_a_row_claim_a_missing_file() {
         "the row stays, counted and marked deleting"
     );
     // The same text again: no dedup onto the deleting row; a fresh file, the row revived.
-    let b = store
-        .create(create_req("b", "old text"))
-        .unwrap()
-        .artifact
-        .artifact_id;
+    let b = create_id(&store, "b", "old text");
     assert_eq!(store.read(&b, None).unwrap().text, "old text");
     assert_exact(&store);
     // And without a rewrite, the next pass finishes the deletion.
@@ -1111,11 +1061,7 @@ fn a_data_dir_below_a_symlink_opens_and_a_symlinked_store_dir_does_not() {
     let link = dir.path().join("link");
     std::os::unix::fs::symlink(&real, &link).unwrap();
     let store = open(&link);
-    let id = store
-        .create(create_req("t", "through a link"))
-        .unwrap()
-        .artifact
-        .artifact_id;
+    let id = create_id(&store, "t", "through a link");
     drop(store);
     let store = open(&real);
     assert_eq!(store.read(&id, None).unwrap().text, "through a link");
@@ -1133,8 +1079,7 @@ fn a_data_dir_below_a_symlink_opens_and_a_symlinked_store_dir_does_not() {
 
 #[test]
 fn pre_migration_sqlite_safety_backup_captures_v3_snapshot_and_sweeps_stale_temps() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = open(dir.path());
+    let (dir, store) = fixture();
     let created = store
         .create(create_req("keep-me", "pre-migration text"))
         .unwrap();

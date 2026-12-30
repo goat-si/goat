@@ -439,6 +439,35 @@ pub enum GenUiNode {
     },
 }
 
+impl GenUiNode {
+    pub fn id(&self) -> &String {
+        match self {
+            Self::Stack { id, .. }
+            | Self::Grid { id, .. }
+            | Self::Section { id, .. }
+            | Self::Divider { id, .. }
+            | Self::Spacer { id, .. }
+            | Self::Tabs { id, .. }
+            | Self::Heading { id, .. }
+            | Self::Text { id, .. }
+            | Self::Badge { id, .. }
+            | Self::Metric { id, .. }
+            | Self::KeyValue { id, .. }
+            | Self::Table { id, .. }
+            | Self::Code { id, .. }
+            | Self::Progress { id, .. }
+            | Self::Callout { id, .. }
+            | Self::List { id, .. }
+            | Self::Button { id, .. }
+            | Self::TextInput { id, .. }
+            | Self::Select { id, .. }
+            | Self::Toggle { id, .. }
+            | Self::Slider { id, .. }
+            | Self::RadioGroup { id, .. } => id,
+        }
+    }
+}
+
 /// Closed predicate operators for conditional state bindings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(goat2_contract_schema, derive(TS, JsonSchema))]

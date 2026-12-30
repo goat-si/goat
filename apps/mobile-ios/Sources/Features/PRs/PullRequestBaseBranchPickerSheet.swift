@@ -40,7 +40,7 @@ public struct PullRequestBaseBranchPickerSheet: View {
     }
 
     private var filteredBranches: [String] {
-        let all = (result?.branches ?? []).filter { headBranch.isEmpty || $0 != headBranch }
+        let all = (result?.branches ?? []).filter { headBranch.isEmpty || !$0.utf8.elementsEqual(headBranch.utf8) }
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !q.isEmpty else { return all }
         return all.filter { $0.lowercased().contains(q) }
@@ -115,8 +115,8 @@ public struct PullRequestBaseBranchPickerSheet: View {
                             .foregroundStyle(palette.foregroundMuted.color)
                             .padding(GoatTokens.Layout.cardPadding)
                     } else {
-                        ForEach(filteredBranches, id: \.self) { branch in
-                            let isCurrent = branch == currentBaseBranch
+                        ForEach(Array(filteredBranches.enumerated()), id: \.offset) { _, branch in
+                            let isCurrent = branch.utf8.elementsEqual(currentBaseBranch.utf8)
                             Button {
                                 guard !isCurrent else { return }
                                 pendingBranch = branch

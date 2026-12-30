@@ -45,7 +45,6 @@ import si.goat.mobile.features.settings.diagnostics.SettingsDiagnosticsCrashStat
 import si.goat.mobile.features.settings.diagnostics.SettingsDiagnosticsViewModel
 import si.goat.mobile.features.settings.diagnostics.SettingsStartupCrashLogStatus
 import si.goat.mobile.features.threads.LiveThreadCardParser
-import si.goat.mobile.features.threads.list.ThreadsBotVisibility
 import si.goat.mobile.preview.PreviewGoatCoreClient
 import java.io.File
 import java.nio.file.Files

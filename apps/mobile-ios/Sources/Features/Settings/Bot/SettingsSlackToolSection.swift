@@ -56,7 +56,7 @@ struct SettingsSlackToolSection: View {
                             .font(.caption)
                             .foregroundStyle(palette.foregroundMuted.color)
                     }
-                    ForEach(draft.historyChannelIDs, id: \.self) { id in
+                    ForEach(draft.historyChannelIDs.uniqued(), id: \.self) { id in
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(channelOptions.first(where: { $0.id == id })?.name ?? id)

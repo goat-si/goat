@@ -100,8 +100,7 @@ public final class ThreadsViewModel {
     var projectFacts = ProjectSectionFacts()
     var projectFills = MainListGroupFills()
     var projectLimits: [String: Int] = [:]
-    /// Tests on a Mac script it.
-    @ObservationIgnored var projectSectionsRule = ProjectSectionsCore.rule
+    @ObservationIgnored var layoutBuilder = ThreadListLayoutBuilder()
     /// The host page the list is built from (R7-07).
     public let pager = ThreadListPager()
     /// Bumped to ask the host again for the same page (Load failed · Retry, pull to refresh).
@@ -215,6 +214,7 @@ public final class ThreadsViewModel {
         let priorityHolds: [String: Bool]
         let hidesGoatBotThreads: Bool
         let knownBotSessionThreadIDs: Set<String>
+        let heldBotThreadIDs: Set<String>
         let pageLimit: Int
         let launchPages: [String: ThreadLaunchPageTarget]
         let jobRows: JobThreadRows
@@ -248,6 +248,8 @@ public final class ThreadsViewModel {
     }
 
     // MARK: Filters
+
+    var hidesGoatBotThreads: Bool { !appPreferences.document.resolvedShowGoatBotThreads }
 
     /// The shared machine selection (lane S1b). Attached by the tab; when set it is the Threads machine filter
     /// and the list preference only mirrors it for persistence (RN home-list-options.ts:61-71,76-94).
@@ -372,7 +374,7 @@ public final class ThreadsViewModel {
         _ = clockTick
         let query = isSearchPresented ? searchQuery : ""
         let resolvedProject = showsTerminals ? nil : scopedProjectKey(in: projectOptions(from: threads))
-        let hidesBots = !appPreferences.document.resolvedShowGoatBotThreads
+        let heldBotThreadIDs = Set(botsFoldHold.ids)
         let currentNow = now()
         let searchBucket: Int64? = query.isEmpty ? nil : Int64(currentNow.timeIntervalSince1970 / 60)
         let resolvedRollups = effectiveLauncherRollups, jobRows = jobRows(selectedThreadID: selectedThreadID)
@@ -387,8 +389,9 @@ public final class ThreadsViewModel {
             shelves: shelves,
             selectedThreadID: selectedThreadID,
             priorityHolds: priorityHolds,
-            hidesGoatBotThreads: hidesBots,
+            hidesGoatBotThreads: hidesGoatBotThreads,
             knownBotSessionThreadIDs: knownBotSessionThreadIDs,
+            heldBotThreadIDs: heldBotThreadIDs,
             pageLimit: pageLimit,
             launchPages: launchPages,
             jobRows: jobRows,
@@ -415,16 +418,19 @@ public final class ThreadsViewModel {
         input.preferences = shelves
         input.selectedThreadID = selectedThreadID
         input.priorityHolds = priorityHolds
-        input.hidesGoatBotThreads = hidesBots
+        input.hidesGoatBotThreads = hidesGoatBotThreads
         input.knownBotSessionThreadIDs = knownBotSessionThreadIDs
+        input.heldBotThreadIDs = heldBotThreadIDs
         input.pageLimit = pageLimit
         input.launchPages = launchPages
         input.jobRows = jobRows
         input.launcherRollups = resolvedRollups
         input.projectRepositoryCatalog = projectRepositoryCatalog
-        (input.projectView, input.projectSectionsRule) = (cacheKey.projectView, projectSectionsRule)
+        input.projectView = cacheKey.projectView
         input.now = currentNow
-        let built = ThreadListPartition.build(input)
+        let built = layoutBuilder.build(input)
+        // The next draw asks the core again.
+        guard !built.hasFailed else { return built }
 
         // Bound cache validity by adjacent snooze thresholds so snooze expiry always invalidates cleanly.
         var lowerBound: Date?
@@ -503,26 +509,9 @@ public final class ThreadsViewModel {
 
     /// RN `selectPriorityClear` (`threadListPriority.ts:256-291`): a held row with no rank of its own is released; a
     /// Priority row with an unseen completion or a wake (rank 2) is released and marked read where this connection
-    /// may operate it and the read call exists. Requests and work in progress stay, and what they started is read. Only the
-    /// rows this layout's Priority header shows are considered (`thread-list-v2-priority-header.tsx:32-47`).
+    /// may operate it and the read call exists. Requests and work in progress stay, and what they started is read.
     public func priorityClearPlan(threads: [ThreadSummary]) -> ThreadsPriorityClearPlan {
-        let currentLayout = layout(threads: threads, selectedThreadID: nil)
-        let priorityIDs = currentLayout.everyPriorityThreadID
-        let threadsByID = Dictionary(threads.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let shown = priorityIDs.compactMap { threadsByID[$0] }
-        // Their ranks without the holds.
-        let ranks = Dictionary(ThreadListPartition.placeInPriority(shown.map { thread in
-            let life = lifecycle.lifecycle(for: thread.id)
-            return ThreadListPartition.priorityRow(thread, lifecycle: life, settled: life.settled, lift: currentLayout.liftByPriorityID[thread.id])
-        }).map { (shown[$0.row].id, $0.rank) }, uniquingKeysWith: min)
-        var plan = PriorityReadPlanBuilder(layout: currentLayout, lifecycle: lifecycle, threadsByID: threadsByID)
-        plan.release(priorityIDs.filter { id in
-            priorityHolds[id] != nil && threadsByID[id] != nil && ranks[id] == nil
-        })
-        if lifecycle.calls.contains(.markRead) {
-            for thread in shown { plan.add(thread, stays: ranks[thread.id] != 2) }
-        }
-        return plan.plan
+        layout(threads: threads, selectedThreadID: nil).clearReadPlan
     }
 
     func releasePriorityHolds(_ ids: [String]) {

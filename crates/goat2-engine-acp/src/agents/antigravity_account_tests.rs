@@ -1,8 +1,7 @@
 use super::*;
 use serde_json::json;
 
-/// An adopted GOAT 1 sign-in makes an earlier "Sign in" of the profile stale: it is forgotten
-/// so the next probe checks again; other profiles keep theirs.
+/// An adopted sign-in forgets the stale signed-out observation for that profile.
 #[test]
 fn changed_credentials_forget_a_signed_out_observation() {
     let accounts = AntigravityAccounts::default();
@@ -52,8 +51,7 @@ fn model_select(current: &str, choices: &[(&str, &str)]) -> Value {
            "options": choices.iter().map(|(v, n)| json!({"value": v, "name": n})).collect::<Vec<_>>()})
 }
 
-/// v1 AntigravityProvider.models.test.ts: duplicate names are told apart, blank and repeated
-/// ids dropped, the default aliased.
+/// Duplicate names are told apart, blank and repeated ids dropped, and the default aliased.
 #[test]
 fn models_follow_v1_naming_and_default() {
     let options = [model_select(
@@ -77,7 +75,6 @@ fn models_follow_v1_naming_and_default() {
         models[1].aliases.as_deref(),
         Some(&[ANTIGRAVITY_DEFAULT_MODEL.to_owned()][..])
     );
-    // A remembered default the list still offers wins; a live list without one names none.
     let models = build_models(&options, None, &HashMap::new(), Some("c"), false);
     assert_eq!(
         models
@@ -109,8 +106,7 @@ fn models_fall_back_to_the_session_model_list() {
     assert_eq!(models[1].is_default, Some(true));
 }
 
-/// v1 onConfigOptionsUpdated only updates a signed-in account; a sign-in request clears what
-/// the old account showed (markSignedOut).
+/// Live config updates apply to signed-in accounts, while sign-in clears the old observation.
 #[test]
 fn live_lists_need_a_signed_in_account() {
     let accounts = AntigravityAccounts::default();
@@ -141,8 +137,7 @@ fn live_lists_need_a_signed_in_account() {
     assert_eq!(accounts.observed(Path::new("/other")), None);
 }
 
-/// A sign-in's recheck forgets the account and holds the catalog check, so a probe meanwhile
-/// does not claim a second one; it is claimable again only after it ends (and fails).
+/// A sign-in recheck forgets the account and exclusively holds the catalog check.
 #[test]
 fn a_recheck_claims_the_catalog_check() {
     let accounts = AntigravityAccounts::default();
@@ -171,9 +166,7 @@ async fn a_sign_in_request_wakes_the_catalog_check() {
     woken.await;
 }
 
-/// Review of b4bc3af362 (LOW 2): a sign-in's check takes over the running claim; the older
-/// check's end neither marks it done nor takes the refresh queued meanwhile. The sign-in's end
-/// hands that refresh's run a fresh claim, for which the sign-in's claim is stale.
+/// A sign-in check takes over the running claim without losing a queued refresh.
 #[test]
 fn a_stale_check_end_leaves_the_sign_in_check_alone() {
     let accounts = AntigravityAccounts::default();
@@ -221,8 +214,7 @@ async fn abort_holder(hold: CatalogHold) {
     assert!(task.await.unwrap_err().is_cancelled());
 }
 
-/// Review 2 of refresh_models (P2): a sign-in aborted while its recheck ran leaves no check
-/// running under a dead claim; the next refresh starts one, and the host hears the row changed.
+/// An aborted recheck leaves no dead claim and lets the next refresh start.
 #[tokio::test]
 async fn an_aborted_recheck_gives_the_check_up() {
     let accounts = AntigravityAccounts::default();
@@ -522,6 +514,22 @@ fn reasoning_descriptor(model: &ServerProviderModel) -> Option<&ProviderOptionDe
         })
 }
 
+fn assert_reasoning(model: &ServerProviderModel, current: &str, count: usize, label: &str) {
+    match reasoning_descriptor(model) {
+        Some(ProviderOptionDescriptor::Select {
+            id,
+            current_value,
+            options,
+            ..
+        }) => {
+            assert_eq!(id, "thought_level");
+            assert_eq!(current_value.as_deref(), Some(current));
+            assert_eq!(options.len(), count);
+        }
+        other => panic!("{label} reasoning: {other:?}"),
+    }
+}
+
 #[test]
 fn catalog_probe_plan_skips_initial_and_meta_covered_models() {
     let model_opt = json!({
@@ -609,32 +617,8 @@ fn observe_catalog_thinking_preserves_default_and_handles_no_thinking_and_signed
     assert_eq!(models[1].is_default, None);
     assert_eq!(models[2].is_default, None);
 
-    match reasoning_descriptor(&models[0]) {
-        Some(ProviderOptionDescriptor::Select {
-            id,
-            current_value,
-            options,
-            ..
-        }) => {
-            assert_eq!(id, "thought_level");
-            assert_eq!(current_value.as_deref(), Some("high"));
-            assert_eq!(options.len(), 3);
-        }
-        other => panic!("neon reasoning: {other:?}"),
-    }
-    match reasoning_descriptor(&models[1]) {
-        Some(ProviderOptionDescriptor::Select {
-            id,
-            current_value,
-            options,
-            ..
-        }) => {
-            assert_eq!(id, "thought_level");
-            assert_eq!(current_value.as_deref(), Some("medium"));
-            assert_eq!(options.len(), 2);
-        }
-        other => panic!("carbon reasoning: {other:?}"),
-    }
+    assert_reasoning(&models[0], "high", 3, "neon");
+    assert_reasoning(&models[1], "medium", 2, "carbon");
     assert!(reasoning_descriptor(&models[2]).is_none());
 
     // After sign-out, a late observe_catalog_thinking must not revive SignedIn state.
@@ -689,19 +673,11 @@ fn meta_thinking_levels_populate_from_config_options_and_session_models() {
         panic!("expected SignedIn");
     };
     assert_eq!(models.len(), 3);
-    match reasoning_descriptor(&models[1]) {
-        Some(ProviderOptionDescriptor::Select {
-            id,
-            current_value,
-            options,
-            ..
-        }) => {
-            assert_eq!(id, "thought_level");
-            assert_eq!(current_value.as_deref(), Some("low"));
-            let ids: Vec<&str> = options.iter().map(|o| o.id.as_str()).collect();
-            assert_eq!(ids, ["low", "high"]);
-        }
-        other => panic!("carbon meta reasoning: {other:?}"),
+    assert_reasoning(&models[1], "low", 2, "carbon meta");
+    if let Some(ProviderOptionDescriptor::Select { options, .. }) = reasoning_descriptor(&models[1])
+    {
+        let ids: Vec<&str> = options.iter().map(|o| o.id.as_str()).collect();
+        assert_eq!(ids, ["low", "high"]);
     }
     assert!(reasoning_descriptor(&models[2]).is_none());
 
@@ -740,19 +716,7 @@ fn meta_thinking_levels_populate_from_config_options_and_session_models() {
     else {
         panic!("expected SignedIn");
     };
-    match reasoning_descriptor(&models[0]) {
-        Some(ProviderOptionDescriptor::Select {
-            id,
-            current_value,
-            options,
-            ..
-        }) => {
-            assert_eq!(id, "thought_level");
-            assert_eq!(current_value.as_deref(), Some("high"));
-            assert_eq!(options.len(), 2);
-        }
-        other => panic!("current model _meta reasoning must be preserved: {other:?}"),
-    }
+    assert_reasoning(&models[0], "high", 2, "current model _meta");
 
     // Also works via setup.models (unstable availableModels._meta) without a model config option.
     let profile_models = Path::new("/antigravity-session-models");
@@ -780,19 +744,7 @@ fn meta_thinking_levels_populate_from_config_options_and_session_models() {
     let Some(ObservedAccount::SignedIn { models, .. }) = accounts.observed(profile_models) else {
         panic!("expected SignedIn");
     };
-    match reasoning_descriptor(&models[0]) {
-        Some(ProviderOptionDescriptor::Select {
-            id,
-            current_value,
-            options,
-            ..
-        }) => {
-            assert_eq!(id, "thought_level");
-            assert_eq!(current_value.as_deref(), Some("high"));
-            assert_eq!(options.len(), 2);
-        }
-        other => panic!("m1 meta reasoning: {other:?}"),
-    }
+    assert_reasoning(&models[0], "high", 2, "m1 meta");
     assert!(reasoning_descriptor(&models[1]).is_none());
 }
 
@@ -999,21 +951,22 @@ fn build_models_populates_live_antigravity_context_windows_and_prefers_meta() {
             .and_then(|c| c.context_window_tokens)
     };
 
-    assert_eq!(ctx("gemini-4-neon"), Some(1_048_576));
-    assert_eq!(ctx("gemini-4-carbon"), Some(1_048_576));
-    assert_eq!(ctx("gemini-helium"), Some(1_048_576));
-    // Live session_models _meta overrides the static fallback when choice _meta is absent.
-    assert_eq!(ctx("gemini-4-hydrogen"), Some(1_500_000));
-    assert_eq!(ctx("gemini-pro-orchestrator-neon"), Some(1_048_576));
-    assert_eq!(ctx("gemini-pro-orchestrator"), Some(1_048_576));
-    assert_eq!(ctx("claude-opus-5-5"), Some(1_000_000));
-    assert_eq!(ctx("claude-sonnet-5-5"), Some(1_000_000));
-    // Live choice _meta wins for both unknown and known models.
-    assert_eq!(ctx("custom-gateway-model"), Some(2_000_000));
-    assert_eq!(ctx("gemini-4-carbon-override"), Some(2_097_152));
-    // Zero, non-numeric, and >MAX_SAFE_WIRE_INTEGER _meta values fall back to model_limits.
-    assert_eq!(ctx("gemini-4-neon-zero-meta"), Some(1_048_576));
-    assert_eq!(ctx("gemini-4-neon-unsafe-meta"), Some(1_048_576));
+    for (slug, expected) in [
+        ("gemini-4-neon", 1_048_576),
+        ("gemini-4-carbon", 1_048_576),
+        ("gemini-helium", 1_048_576),
+        ("gemini-4-hydrogen", 1_500_000),
+        ("gemini-pro-orchestrator-neon", 1_048_576),
+        ("gemini-pro-orchestrator", 1_048_576),
+        ("claude-opus-5-5", 1_000_000),
+        ("claude-sonnet-5-5", 1_000_000),
+        ("custom-gateway-model", 2_000_000),
+        ("gemini-4-carbon-override", 2_097_152),
+        ("gemini-4-neon-zero-meta", 1_048_576),
+        ("gemini-4-neon-unsafe-meta", 1_048_576),
+    ] {
+        assert_eq!(ctx(slug), Some(expected), "{slug}");
+    }
 
     // When configOptions has no model select, session_models _meta still wins over fallback.
     let fallback_state = ModelState {

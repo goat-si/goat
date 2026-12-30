@@ -325,30 +325,22 @@ impl PeerDialer for OlderMember {
     }
     async fn open_rpc_stream(&self, _: &str) -> Result<OpenedPeerStream, RemoteDialError> {
         use futures_util::{SinkExt, StreamExt};
-        use goat2_contracts::{HostFrame, MeshHello};
+
         use tokio_tungstenite::tungstenite::Message;
         let (client, server) = tokio::io::duplex(1 << 16);
         let ops = self.ops.clone();
         tokio::spawn(async move {
-            let mut ws = tokio_tungstenite::accept_async(server).await.unwrap();
-            let hello = HostFrame::MeshHello {
-                hello: MeshHello {
-                    protocol_version: 1,
-                    min_protocol_version: 1,
-                    capabilities: vec![
-                        goat2_host::ws::peer::MESH_CAP_REMOTE_DISPATCH.into(),
-                        "fleet.update_report/1".into(),
-                    ],
-                    host_version: "test".into(),
-                },
-                machine: serde_json::from_value(
-                    serde_json::json!({"nodeId":"peer-b", "name":"peer-b"}),
-                )
-                .unwrap(),
-            };
-            ws.send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
-                .await
-                .unwrap();
+            let mut ws = accept_peer(
+                server,
+                "peer-b",
+                "peer-b",
+                "test",
+                vec![
+                    goat2_host::ws::peer::MESH_CAP_REMOTE_DISPATCH.into(),
+                    "fleet.update_report/1".into(),
+                ],
+            )
+            .await;
             while let Some(Ok(message)) = ws.next().await {
                 let Message::Text(text) = message else {
                     continue;
@@ -369,12 +361,7 @@ impl PeerDialer for OlderMember {
                 }
             }
         });
-        Ok(OpenedPeerStream {
-            stream: peer_io(Vec::new(), client),
-            peer_node_id: "peer-b".into(),
-            peer_name: "peer-b".into(),
-            expect_device: Some("peer-b".into()),
-        })
+        Ok(scripted_stream(client, "peer-b"))
     }
 }
 

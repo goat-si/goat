@@ -1341,15 +1341,7 @@ async fn clean_recycle_during_search_does_not_immediately_respawn_worker() {
     let data = tempfile::tempdir().expect("tempdir");
     let fake = Fake::new("recycle_after_embed");
     let backend = fake.backend();
-    let mm = manager_with_helper(data.path(), &backend, Duration::from_secs(600));
-    let svc = super::super::service::MemoryService::open_with_model_manager(
-        data.path().to_path_buf(),
-        "home-mac",
-        true,
-        false,
-        Arc::clone(&mm),
-    )
-    .expect("open service");
+    let (mm, svc) = open_helper_svc(data.path(), &backend, Duration::from_secs(600));
 
     svc.write_file(goat2_memory::EditRequest {
         path: "projects/recycle-search.md".to_owned(),

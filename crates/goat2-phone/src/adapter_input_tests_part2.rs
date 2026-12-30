@@ -1,5 +1,11 @@
 use super::*;
 
+fn return_key() -> PhoneCommand {
+    PhoneCommand::PressKey {
+        key: "Return".to_owned(),
+    }
+}
+
 async fn check_live_transport_taint(text: String) {
     let srv = spawn_fake_sidecar(
         FakeCaps {
@@ -103,11 +109,8 @@ async fn live_transport_taints_first_chunk() {
 async fn aborted_live_input_swipe_taints_live_generation_and_serializes_recovery() {
     let mut srv = spawn_fake_sidecar(
         FakeCaps {
-            fg_binding: true,
-            dispatch_security_guard: true,
             atomic_swipe: false,
-            atomic_swipe_secure_screening: true,
-            background_observe: true,
+            ..FakeCaps::ALL
         },
         true,
     );
@@ -125,18 +128,7 @@ async fn aborted_live_input_swipe_taints_live_generation_and_serializes_recovery
     let move_notified = srv.state.touch_move_notify.notified();
     let concurrent_snap: SnapshotId;
     {
-        let swipe_fut = adapter.swipe_with_options(
-            target.clone(),
-            SwipeRequest {
-                start_x: 200.0,
-                start_y: 700.0,
-                end_x: 200.0,
-                end_y: 250.0,
-                duration_ms: 300,
-                motion: SwipeMotion::Place,
-                edge: DigitizerEdge::None,
-            },
-        );
+        let swipe_fut = adapter.swipe_with_options(target.clone(), place_swipe(300));
         tokio::pin!(swipe_fut);
         tokio::select! {
             _ = &mut swipe_fut => panic!("swipe unexpectedly completed while TouchMove was blocked"),
@@ -188,11 +180,8 @@ async fn aborted_live_input_swipe_taints_live_generation_and_serializes_recovery
 async fn unknown_touch_begin_attempts_cancel_and_retains_taint_until_release_confirmed() {
     let mut srv = spawn_fake_sidecar(
         FakeCaps {
-            fg_binding: true,
-            dispatch_security_guard: true,
             atomic_swipe: false,
-            atomic_swipe_secure_screening: true,
-            background_observe: true,
+            ..FakeCaps::ALL
         },
         true,
     );
@@ -206,18 +195,7 @@ async fn unknown_touch_begin_attempts_cancel_and_retains_taint_until_release_con
         CommandVerdict::Confirmed
     );
     let res = adapter
-        .swipe_with_options(
-            target.clone(),
-            SwipeRequest {
-                start_x: 200.0,
-                start_y: 700.0,
-                end_x: 200.0,
-                end_y: 250.0,
-                duration_ms: 200,
-                motion: SwipeMotion::Place,
-                edge: DigitizerEdge::None,
-            },
-        )
+        .swipe_with_options(target.clone(), place_swipe(200))
         .await;
     assert_eq!(res.verdict, CommandVerdict::Unverifiable);
     assert!(adapter.is_tainted(DEVICE).await.unwrap());
@@ -281,16 +259,7 @@ async fn dispatch_security_guard_vs_same_bundle_lock_secure_and_custom_policy() 
         }
     }
 
-    let srv_fast = spawn_fake_sidecar(
-        FakeCaps {
-            fg_binding: true,
-            dispatch_security_guard: true,
-            atomic_swipe: true,
-            atomic_swipe_secure_screening: true,
-            background_observe: true,
-        },
-        true,
-    );
+    let srv_fast = spawn_fake_sidecar(FakeCaps::ALL, true);
     let fast_adapter = Goat2PhoneAdapter::new(Goat2PhoneConfig {
         sidecar: crate::SidecarConfig::attach_socket(&srv_fast.sock),
         policy_guard: Some(Arc::new(DenyPressKeyPolicy)),
@@ -329,14 +298,7 @@ async fn dispatch_security_guard_vs_same_bundle_lock_secure_and_custom_policy() 
     );
 
     // Custom PolicyGuard still blocks pressKey on the same bundle without hitting the wire.
-    let custom_denied = fast_adapter
-        .act(
-            target.clone(),
-            PhoneCommand::PressKey {
-                key: "Return".to_owned(),
-            },
-        )
-        .await;
+    let custom_denied = fast_adapter.act(target.clone(), return_key()).await;
     assert_eq!(custom_denied.verdict, CommandVerdict::Refused);
     assert_eq!(
         custom_denied.error_code.as_deref(),
@@ -365,14 +327,7 @@ async fn dispatch_security_guard_vs_same_bundle_lock_secure_and_custom_policy() 
 
     // Same bundle ("com.example.shop"), but phone locks!
     srv_fg_only.state.locked.store(true, Ordering::SeqCst);
-    let locked_act = fg_only
-        .act(
-            target.clone(),
-            PhoneCommand::PressKey {
-                key: "Return".to_owned(),
-            },
-        )
-        .await;
+    let locked_act = fg_only.act(target.clone(), return_key()).await;
     assert_eq!(locked_act.verdict, CommandVerdict::Refused);
     assert_eq!(locked_act.error_code.as_deref(), Some("device_locked"));
     assert!(locked_act.nothing_sent);
@@ -384,14 +339,7 @@ async fn dispatch_security_guard_vs_same_bundle_lock_secure_and_custom_policy() 
         .state
         .secure_screen
         .store(true, Ordering::SeqCst);
-    let sec_act = fg_only
-        .act(
-            target,
-            PhoneCommand::PressKey {
-                key: "Return".to_owned(),
-            },
-        )
-        .await;
+    let sec_act = fg_only.act(target, return_key()).await;
     assert_eq!(sec_act.verdict, CommandVerdict::Refused);
     assert_eq!(
         sec_act.error_code.as_deref(),
@@ -455,24 +403,10 @@ async fn background_observe_negotiation_and_legacy_desync_fail_closed() {
 
     // Legacy foreground drift refuses AND blind retry without re-observe STILL refuses.
     *srv_bg.state.live_bundle.lock().unwrap() = Some("com.example.other".to_owned());
-    let drifted = adapter_bg
-        .act(
-            target.clone(),
-            PhoneCommand::PressKey {
-                key: "Return".to_owned(),
-            },
-        )
-        .await;
+    let drifted = adapter_bg.act(target.clone(), return_key()).await;
     assert_eq!(drifted.verdict, CommandVerdict::Refused);
     assert_eq!(drifted.error_code.as_deref(), Some("foreground_changed"));
-    let blind_retry = adapter_bg
-        .act(
-            target.clone(),
-            PhoneCommand::PressKey {
-                key: "Return".to_owned(),
-            },
-        )
-        .await;
+    let blind_retry = adapter_bg.act(target.clone(), return_key()).await;
     assert_eq!(blind_retry.verdict, CommandVerdict::Refused);
     assert_eq!(
         blind_retry.error_code.as_deref(),
@@ -491,14 +425,7 @@ async fn background_observe_negotiation_and_legacy_desync_fail_closed() {
     assert_eq!(snap1.as_str(), "snap_0001");
 
     // Pre-key probe advances the legacy daemon ring to snap_0002; the host still holds snap_0001.
-    let key = adapter_legacy
-        .act(
-            target.clone(),
-            PhoneCommand::PressKey {
-                key: "Return".to_owned(),
-            },
-        )
-        .await;
+    let key = adapter_legacy.act(target.clone(), return_key()).await;
     assert_eq!(key.verdict, CommandVerdict::Confirmed);
     assert_eq!(
         adapter_legacy.cached_snapshot_id(DEVICE).as_ref(),
@@ -629,32 +556,14 @@ async fn capability_cache_invalidates_on_sidecar_replacement_downgrade_and_upgra
     let target = CommandTarget::with_epoch(DEVICE, 7);
 
     // 1) Start binding-capable daemon -> strict adapter succeeds.
-    let srv1 = spawn_fake_sidecar_at(
-        sock.clone(),
-        None,
-        FakeCaps {
-            fg_binding: true,
-            dispatch_security_guard: true,
-            atomic_swipe: true,
-            atomic_swipe_secure_screening: true,
-            background_observe: true,
-        },
-        true,
-    );
+    let srv1 = spawn_fake_sidecar_at(sock.clone(), None, FakeCaps::ALL, true);
     let strict =
         Goat2PhoneAdapter::with_sidecar_socket(&sock).with_require_device_foreground_binding(true);
     assert_eq!(
         strict.observe(target.clone()).await.verdict,
         CommandVerdict::Confirmed
     );
-    let ok1 = strict
-        .act(
-            target.clone(),
-            PhoneCommand::PressKey {
-                key: "Return".to_owned(),
-            },
-        )
-        .await;
+    let ok1 = strict.act(target.clone(), return_key()).await;
     assert_eq!(ok1.verdict, CommandVerdict::Confirmed);
     assert_eq!(srv1.state.act_calls.lock().unwrap().len(), 1);
 
@@ -663,14 +572,7 @@ async fn capability_cache_invalidates_on_sidecar_replacement_downgrade_and_upgra
     let _ = std::fs::remove_file(&sock);
     let srv2 = spawn_fake_sidecar_at(sock.clone(), None, FakeCaps::default(), true);
 
-    let downgraded = strict
-        .act(
-            target.clone(),
-            PhoneCommand::PressKey {
-                key: "Return".to_owned(),
-            },
-        )
-        .await;
+    let downgraded = strict.act(target.clone(), return_key()).await;
     assert_eq!(downgraded.verdict, CommandVerdict::Refused);
     assert_eq!(
         downgraded.error_code.as_deref(),
@@ -683,27 +585,9 @@ async fn capability_cache_invalidates_on_sidecar_replacement_downgrade_and_upgra
     // 3) Replace daemon again with a binding-capable daemon (UPGRADE: fg_binding=true).
     drop(srv2);
     let _ = std::fs::remove_file(&sock);
-    let srv3 = spawn_fake_sidecar_at(
-        sock.clone(),
-        None,
-        FakeCaps {
-            fg_binding: true,
-            dispatch_security_guard: true,
-            atomic_swipe: true,
-            atomic_swipe_secure_screening: true,
-            background_observe: true,
-        },
-        true,
-    );
+    let srv3 = spawn_fake_sidecar_at(sock.clone(), None, FakeCaps::ALL, true);
 
-    let upgraded = strict
-        .act(
-            target,
-            PhoneCommand::PressKey {
-                key: "Return".to_owned(),
-            },
-        )
-        .await;
+    let upgraded = strict.act(target, return_key()).await;
     assert_eq!(
         upgraded.verdict,
         CommandVerdict::Confirmed,
@@ -718,16 +602,7 @@ async fn swipe_crossing_secure_box_and_unimplemented_nondefault_swipe_fail_close
 
     // 1) Swipe whose start (20, 70) and end (220, 70) are both OUTSIDE secure box (50..170, 50..90)
     //    but whose segment crosses the secure box MUST be refused on atomic, paced, and flick paths.
-    let srv_atomic = spawn_fake_sidecar(
-        FakeCaps {
-            fg_binding: true,
-            dispatch_security_guard: true,
-            atomic_swipe: true,
-            atomic_swipe_secure_screening: true,
-            background_observe: true,
-        },
-        true,
-    );
+    let srv_atomic = spawn_fake_sidecar(FakeCaps::ALL, true);
     srv_atomic
         .state
         .include_secure_box
@@ -765,11 +640,8 @@ async fn swipe_crossing_secure_box_and_unimplemented_nondefault_swipe_fail_close
     // Paced fallback path also blocks crossing gestures before TouchBegin.
     let srv_paced = spawn_fake_sidecar(
         FakeCaps {
-            fg_binding: true,
-            dispatch_security_guard: true,
             atomic_swipe: false,
-            atomic_swipe_secure_screening: true,
-            background_observe: true,
+            ..FakeCaps::ALL
         },
         true,
     );

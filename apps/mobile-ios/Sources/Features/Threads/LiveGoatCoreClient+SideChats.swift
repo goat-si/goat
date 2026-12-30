@@ -157,7 +157,7 @@ extension LiveGoatCoreClient {
             : HostScopedThreadID.format(environmentID: environmentID, threadID: HostScopedThreadID.rawThreadID(from: threadID))
         return AsyncThrowingStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
             let task = Task { [weak self] in
-                var changes = NotificationCenter.default.notifications(named: .goatLiveWorkspaceDidChange).makeAsyncIterator()
+                let changes = NotificationCenter.default.notifications(named: .goatLiveWorkspaceDidChange).makeAsyncIterator()
                 var last: ThreadSideChats?
                 repeat {
                     guard let self else { break }

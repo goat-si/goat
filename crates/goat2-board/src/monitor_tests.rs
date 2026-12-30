@@ -66,11 +66,8 @@ fn ev(
     }
 }
 
-#[test]
-fn active_working_member_is_never_stalled() {
-    let mut w1 = member("bmb_w1", "thr_w1", false, 1, Some(1));
-    w1.working = true;
-    let snap = StallSnapshot {
+fn done_snapshot(w1: StallMemberInfo) -> StallSnapshot {
+    StallSnapshot {
         board_id: board_id(),
         high_water: 2,
         tombstoned: false,
@@ -79,7 +76,38 @@ fn active_working_member_is_never_stalled() {
         recent_events: vec![ev(2, "bmb_w1", BoardEventKind::Done, &[], false, None)],
         plan_outcome_ids: Vec::new(),
         resolved_by_event: HashMap::new(),
-    };
+    }
+}
+
+fn unanswered_instruction() -> StallSnapshot {
+    StallSnapshot {
+        board_id: board_id(),
+        high_water: 5,
+        tombstoned: false,
+        owner_member_id: Some(BoardMemberId::new("bmb_owner")),
+        members: vec![
+            member("bmb_owner", "thr_owner", true, 5, Some(5)),
+            // Worker read #5 but went idle without posting a reply!
+            member("bmb_w1", "thr_w1", false, 5, Some(2)),
+        ],
+        recent_events: vec![ev(
+            5,
+            "bmb_owner",
+            BoardEventKind::Instruction,
+            &["bmb_w1"],
+            false,
+            None,
+        )],
+        plan_outcome_ids: Vec::new(),
+        resolved_by_event: HashMap::new(),
+    }
+}
+
+#[test]
+fn active_working_member_is_never_stalled() {
+    let mut w1 = member("bmb_w1", "thr_w1", false, 1, Some(1));
+    w1.working = true;
+    let snap = done_snapshot(w1);
     assert!(!diagnose_stall(&snap).stalled);
 }
 
@@ -87,16 +115,7 @@ fn active_working_member_is_never_stalled() {
 fn class_a_unaddressed_result_after_owner_read_seq() {
     let mut w1 = member("bmb_w1", "thr_w1", false, 2, Some(2));
     w1.done = true;
-    let snap = StallSnapshot {
-        board_id: board_id(),
-        high_water: 2,
-        tombstoned: false,
-        owner_member_id: Some(BoardMemberId::new("bmb_owner")),
-        members: vec![member("bmb_owner", "thr_owner", true, 1, Some(1)), w1],
-        recent_events: vec![ev(2, "bmb_w1", BoardEventKind::Done, &[], false, None)],
-        plan_outcome_ids: Vec::new(),
-        resolved_by_event: HashMap::new(),
-    };
+    let snap = done_snapshot(w1);
     let d = diagnose_stall(&snap);
     assert!(d.stalled);
     assert_eq!(d.class, Some(BoardStallClass::UnaddressedResult));
@@ -131,27 +150,7 @@ fn class_b_owner_idle_with_unread_actionable_post() {
 
 #[test]
 fn class_c_unanswered_addressed_instruction_wakes_idle_target_member() {
-    let snap = StallSnapshot {
-        board_id: board_id(),
-        high_water: 5,
-        tombstoned: false,
-        owner_member_id: Some(BoardMemberId::new("bmb_owner")),
-        members: vec![
-            member("bmb_owner", "thr_owner", true, 5, Some(5)),
-            // Worker read #5 but went idle without posting a reply!
-            member("bmb_w1", "thr_w1", false, 5, Some(2)),
-        ],
-        recent_events: vec![ev(
-            5,
-            "bmb_owner",
-            BoardEventKind::Instruction,
-            &["bmb_w1"],
-            false,
-            None,
-        )],
-        plan_outcome_ids: Vec::new(),
-        resolved_by_event: HashMap::new(),
-    };
+    let snap = unanswered_instruction();
     let d = diagnose_stall(&snap);
     assert!(d.stalled);
     assert_eq!(d.class, Some(BoardStallClass::UnansweredAddressed));
@@ -192,16 +191,7 @@ fn class_e_caps_at_three_alerts_becomes_dormant_and_resumes_on_new_post() {
     });
     let mut w1 = member("bmb_w1", "thr_w1", false, 2, Some(2));
     w1.done = true;
-    let mut snap = StallSnapshot {
-        board_id: board_id(),
-        high_water: 2,
-        tombstoned: false,
-        owner_member_id: Some(BoardMemberId::new("bmb_owner")),
-        members: vec![member("bmb_owner", "thr_owner", true, 1, Some(1)), w1],
-        recent_events: vec![ev(2, "bmb_w1", BoardEventKind::Done, &[], false, None)],
-        plan_outcome_ids: Vec::new(),
-        resolved_by_event: HashMap::new(),
-    };
+    let mut snap = done_snapshot(w1);
 
     // Initial detection inside grace window -> Pending.
     assert!(matches!(
@@ -306,26 +296,7 @@ fn working_turn_between_alerts_preserves_cap_and_distinct_request_ids() {
         max_alerts_per_signature: 3,
         dormant_after_ms: 500,
     });
-    let mut snap = StallSnapshot {
-        board_id: board_id(),
-        high_water: 5,
-        tombstoned: false,
-        owner_member_id: Some(BoardMemberId::new("bmb_owner")),
-        members: vec![
-            member("bmb_owner", "thr_owner", true, 5, Some(5)),
-            member("bmb_w1", "thr_w1", false, 5, Some(2)),
-        ],
-        recent_events: vec![ev(
-            5,
-            "bmb_owner",
-            BoardEventKind::Instruction,
-            &["bmb_w1"],
-            false,
-            None,
-        )],
-        plan_outcome_ids: Vec::new(),
-        resolved_by_event: HashMap::new(),
-    };
+    let mut snap = unanswered_instruction();
 
     // Alert 1 fires after grace.
     assert!(matches!(
@@ -492,26 +463,7 @@ fn tracker_persists_alerts_sent_and_dormant_cap_across_restarts() {
         max_alerts_per_signature: 3,
         dormant_after_ms: 10_000,
     };
-    let mut snap = StallSnapshot {
-        board_id: board.clone(),
-        high_water: 5,
-        tombstoned: false,
-        owner_member_id: Some(BoardMemberId::new("bmb_owner")),
-        members: vec![
-            member("bmb_owner", "thr_owner", true, 5, Some(5)),
-            member("bmb_w1", "thr_w1", false, 5, Some(2)),
-        ],
-        recent_events: vec![ev(
-            5,
-            "bmb_owner",
-            BoardEventKind::Instruction,
-            &["bmb_w1"],
-            false,
-            None,
-        )],
-        plan_outcome_ids: Vec::new(),
-        resolved_by_event: HashMap::new(),
-    };
+    let mut snap = unanswered_instruction();
 
     // Process 1: emit alert 1, then simulate restart.
     {

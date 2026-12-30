@@ -1,6 +1,7 @@
 //! The caller side of organize, resend and read for threads on another machine.
 
 use super::*;
+use crate::mcp::refusal;
 
 /// Remote `thread.organize` routed over Pen 2 ([MESH_CAP_REMOTE_ORGANIZE]): organizes a
 /// thread on the machine that owns it. The caller's runtime mode goes along
@@ -18,27 +19,17 @@ pub async fn thread_organize_remote(
     use goat2_contracts::ThreadOrganizeInput as In;
     let input = input.without_host();
     if input.thread_id().is_none() {
-        return SurfaceResult::err(
-            ErrorCode::InvalidRequest,
-            "invalid_params",
+        return refusal::invalid_params(
             "Pass threadId with host: the id of the thread on that machine.",
-            false,
         );
     }
     if input.client_request_id().is_none() {
-        return SurfaceResult::err(
-            ErrorCode::InvalidRequest,
-            "invalid_params",
-            "clientRequestId is required",
-            false,
-        );
+        return refusal::invalid_params("clientRequestId is required");
     }
     if matches!(input, In::MarkUnread { .. }) {
-        return SurfaceResult::err(
-            ErrorCode::FailedPrecondition,
+        return refusal::precondition(
             "not_available",
             "mark_unread is not available in this host build yet",
-            false,
         );
     }
     let outdated_msg = |name: &str| {
@@ -110,12 +101,7 @@ pub async fn thread_resend_remote(
     args: crate::api::ThreadResendArgs,
 ) -> SurfaceResult {
     if !valid_id_token(&args.client_request_id) {
-        return SurfaceResult::err(
-            ErrorCode::InvalidRequest,
-            "invalid_params",
-            "clientRequestId is required",
-            false,
-        );
+        return refusal::invalid_params("clientRequestId is required");
     }
     // A failure after sending is host_unavailable: the caller's key then stays taken and replays
     // outcome_unknown, so the same key never reaches the peer twice.

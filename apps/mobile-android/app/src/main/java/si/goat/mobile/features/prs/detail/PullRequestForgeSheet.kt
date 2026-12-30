@@ -215,7 +215,7 @@ private fun LazyListScope.homeRows(
     pr: PullRequestDetail,
     locale: Locale,
     holder: PullRequestForgeStateHolder,
-) = items(pages, key = { it.name }) { target ->
+) = items(pages, key = { "page:${it.name}" }) { target ->
     PullRequestCardRow(
         title = PullRequestForgeStrings.title(target, locale),
         icon = when (target) {

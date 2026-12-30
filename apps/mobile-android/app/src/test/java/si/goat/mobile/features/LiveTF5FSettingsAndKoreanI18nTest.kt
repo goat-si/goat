@@ -1,5 +1,6 @@
 package si.goat.mobile.features
 
+import si.goat.mobile.testsupport.foregroundApplication
 import si.goat.mobile.testsupport.InMemorySecretStore
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
@@ -89,7 +90,7 @@ class LiveTF5FSettingsAndKoreanI18nTest {
         label: String = "Mac Studio",
         httpHandler: ((method: String, path: String, body: String?) -> Pair<Int, String>)? = null,
     ): Pair<LiveGoatCoreClient, String> {
-        val appContext = RuntimeEnvironment.getApplication()
+        val appContext = foregroundApplication()
         val store = InMemorySecretStore()
         store.putString(
             LiveGoatCoreClientPairing.KEY_PAIRED_HOSTS,
@@ -100,8 +101,7 @@ class LiveTF5FSettingsAndKoreanI18nTest {
                     .put("nodeId", "node-$envId")
                     .put("remoteNoisePubB64", ApprovalCodec.encode(ByteArray(32) { 0x11 }))
                     .put("deviceId", "phone-dev-1")
-                    .put("relays", JSONArray().put("wss://relay.example"))
-                    .put("direct", JSONArray()),
+                    .put("relays", JSONArray().put("wss://relay.example")).put("direct", JSONArray()),
             ).toString(),
         )
         val client = LiveGoatCoreClient(

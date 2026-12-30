@@ -27,6 +27,7 @@ import si.goat.mobile.features.threads.list.ThreadUndoStep
 import si.goat.mobile.features.threads.list.planThreadUndo
 import si.goat.mobile.features.threads.list.resolveCustomSnooze
 import si.goat.mobile.features.threads.list.resolveDefaultSnoozePresets
+import si.goat.mobile.features.threads.list.resolveThreadPrControl
 import si.goat.mobile.features.threads.list.resolveThreadStatusWord
 
 class ThreadsRowActionsTest {
@@ -36,6 +37,14 @@ class ThreadsRowActionsTest {
         ResolvedSnoozePreset("after:60", "In 1 hour", "10:00 AM", 1_800_003_600_000L),
         ResolvedSnoozePreset("at:tomorrow:09:00", "Tomorrow", "9:00 AM", 1_800_086_400_000L),
     )
+
+    @Test
+    fun singlePullRequestRequiresRealProjectAndRepositoryIdentifiers() {
+        val item = ThreadSummary("t1", "Thread t1", "Display name", "Mac Studio", "5m", environmentId = "host-1", pullRequestNumber = 42)
+        assertNull(resolveThreadPrControl(item, null))
+        assertNull(resolveThreadPrControl(item, ThreadListItemMetadata("t1", "host-1", projectId = "project")))
+        assertNull(resolveThreadPrControl(item, ThreadListItemMetadata("t1", "host-1", prRepository = "owner/repo")))
+    }
 
     @Test
     fun swipePrimaryMatchesEveryLocalAndRemoteRowState() {

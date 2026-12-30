@@ -16,9 +16,7 @@ describe("startClientPresence", () => {
     const connListeners = new Set<() => void>();
     const ui = new UiStore({ ...DEFAULT_UI, mode: "threads", threadId: "thr-1" }, null);
     const client = {
-      setClientPresence: (payload: ClientPresencePayload) => {
-        sent.push(payload);
-      },
+      setClientPresence: (payload: ClientPresencePayload) => sent.push(payload),
       subscribeConnection: (listener: () => void) => {
         connListeners.add(listener);
         return () => connListeners.delete(listener);
@@ -40,35 +38,25 @@ describe("startClientPresence", () => {
 
     expect(sent).toHaveLength(1);
     expect(sent[0]).toEqual({
-      deviceKind: "desktop",
-      focused: true,
-      visible: true,
-      mode: "threads",
-      activeThreadIds: ["thr-1"],
-      voiceActive: false,
-      bannersDeliverable: true,
+      deviceKind: "desktop", focused: true, visible: true, mode: "threads",
+      activeThreadIds: ["thr-1"], voiceActive: false, bannersDeliverable: true,
     });
 
-    // Identical UI emit does not re-send.
     ui.set({ threadId: "thr-1" });
     expect(sent).toHaveLength(1);
 
-    // Switching to inbox and selecting a thread updates mode + selectedInboxRequestId.
     ui.set({ mode: "inbox", threadId: null });
     setActiveInboxThreadId("thr-inbox");
     expect(sent.at(-1)).toMatchObject({ mode: "inbox", selectedInboxRequestId: "thr-inbox" });
 
-    // Heartbeat forces re-emit while focused+visible.
     const beforeBeat = sent.length;
     vi.advanceTimersByTime(25_000);
     expect(sent.length).toBe(beforeBeat + 1);
 
-    // Reconnect forces re-emit even with identical payload.
     const beforeReconnect = sent.length;
     for (const listener of connListeners) listener();
     expect(sent.length).toBe(beforeReconnect + 1);
 
-    // Window blur updates focused=false and stops heartbeat emissions.
     vi.spyOn(document, "hasFocus").mockReturnValue(false);
     window.dispatchEvent(new Event("blur"));
     expect(sent.at(-1)?.focused).toBe(false);
@@ -76,9 +64,16 @@ describe("startClientPresence", () => {
     vi.advanceTimersByTime(50_000);
     expect(sent.length).toBe(afterBlur);
 
-    // Stop unsubscribes all listeners.
+    Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(vi.getTimerCount()).toBe(0);
+    expect(sent.at(-1)?.visible).toBe(false);
+    Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(sent.at(-1)?.visible).toBe(true);
+    const afterShow = sent.length;
     stop();
     setActiveInboxThreadId("thr-after-stop");
-    expect(sent.length).toBe(afterBlur);
+    expect(sent.length).toBe(afterShow);
   });
 });

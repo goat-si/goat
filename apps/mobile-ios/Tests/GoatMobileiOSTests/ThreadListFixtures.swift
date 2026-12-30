@@ -5,7 +5,9 @@ import Foundation
 enum ThreadListFixtures {
     /// The rank of one row that nothing holds.
     static func priorityRank(_ thread: ThreadSummary, lifecycle: ThreadListLifecycle = ThreadListLifecycle()) -> Int? {
-        ThreadListPartition.placeInPriority([ThreadListPartition.priorityRow(thread, lifecycle: lifecycle, settled: false, lift: nil)]).first?.rank
+        var input = ThreadListPartitionInput(threads: [thread])
+        input.lifecycle.lifecycles = [thread.id: lifecycle]
+        return ThreadListPartition.build(input).rows.first?.priorityRank
     }
 
     /// An idle thread that the person brought back from the shelf. Without it an idle thread stands in the shelf.

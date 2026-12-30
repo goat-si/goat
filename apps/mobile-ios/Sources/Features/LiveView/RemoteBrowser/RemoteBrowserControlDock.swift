@@ -99,7 +99,7 @@ struct RemoteBrowserControlDock: View {
             viewModel.showsStop ? RemoteBrowserPhoneCopy.stopDisclosure(machineName: viewModel.remoteMachineName, locale: language) : nil,
             viewModel.displayBrowserStoppedNotice == nil ? nil : t(.browserStopped),
             viewModel.showsDockResume ? RemoteBrowserPhoneCopy.resumeOnComputer(surface: viewModel.surface, locale: language) : nil,
-        ].compactMap { $0 }
+        ].compactMap { $0 }.uniqued()
     }
 
     private var activeControlHeader: some View {

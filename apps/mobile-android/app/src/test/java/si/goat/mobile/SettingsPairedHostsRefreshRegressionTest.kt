@@ -1,5 +1,6 @@
 package si.goat.mobile
 
+import si.goat.mobile.testsupport.foregroundApplication
 import si.goat.mobile.testsupport.InMemorySecretStore
 import android.app.Application
 import android.content.Context
@@ -27,7 +28,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
-import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import si.goat.mobile.app.CutoverMigrationState
 import si.goat.mobile.core.auth.ClientCacheSummary
@@ -78,7 +78,7 @@ class SettingsPairedHostsRefreshRegressionTest {
             .put("direct", JSONArray()),
     ).toString()
 
-    private fun app(): Application = RuntimeEnvironment.getApplication()
+    private fun app(): Application = foregroundApplication()
 
     private fun TestScope.newLiveClient(
         bridge: FakeNativeClientBridge,
