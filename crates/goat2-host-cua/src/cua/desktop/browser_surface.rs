@@ -10,6 +10,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 const NEXT: &str =
     "Use screen.tab() or screen.openTab({ url }) to navigate and interact with web pages over CDP.";
 const NEXT_ELEMENT: &str = "Observe the window and pass the element with the call, such as app.type(text, n) with an edit field or app.press(key, n).";
+const NEXT_READ: &str = "Call app.observe() again and use the element from that read. Every input and app.bringToFront() end the read before it.";
 #[derive(Debug, Clone)]
 struct Node {
     role: String,
@@ -528,7 +529,13 @@ pub fn guard(
     };
     let judge = |t: Option<&Target>| reason(t).or_else(|| misses_field(t));
     if let Some(r) = candidates.into_iter().filter_map(judge).max() {
-        return Err(refusal(r));
+        let outdated = read.is_none() && args.get("elementRef").is_some_and(Value::is_object);
+        let error = refusal(r);
+        return Err(if outdated {
+            error.with_next_step(NEXT_READ)
+        } else {
+            error
+        });
     }
     if args.get("elementRef").is_some_and(Value::is_object)
         && (args.get("scrollCenter") == Some(&Value::Bool(true))

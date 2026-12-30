@@ -799,8 +799,7 @@ impl CuaAppEngine {
 
 /// Escalate `background_unavailable` once under a current, authorized foreground lease. Require
 /// supported delivery, no `send: true`, no prior foreground attempt and explicit proof of
-/// non-dispatch (`NotSent`, `nothingSent`, `effectStarted: false`, no possible commit). In front,
-/// Windows takes a chord with its own key itself, so the bound app would never get it.
+/// non-dispatch (`NotSent`, `nothingSent`, `effectStarted: false`, no possible commit).
 pub(crate) fn should_escalate_background_unavailable_to_foreground(
     tool: &str,
     forwarded: &Map<String, Value>,
@@ -816,14 +815,6 @@ pub(crate) fn should_escalate_background_unavailable_to_foreground(
         || !supports_foreground_delivery_mode(tool, set_value_has_it)
         || forwarded.get("delivery_mode").and_then(Value::as_str) == Some("foreground")
         || refused.effect != Effect::NotSent
-    {
-        return false;
-    }
-    if cfg!(windows)
-        && tool == "press_key"
-        && crate::cua::desktop::guards::resolve_key_press(args_map)
-            .1
-            .contains("cmd")
     {
         return false;
     }

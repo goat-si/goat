@@ -24,6 +24,7 @@ pub use input::{
     DragEndpointGuard, GuardBound, GuardInput, GuardInputError, build_guard_input,
     has_visible_click_bounds,
 };
+pub(crate) use keys::names_cmd_key;
 pub use keys::resolve_key_press;
 pub use send::{SendPolicy, chat_app_name, send_policy};
 

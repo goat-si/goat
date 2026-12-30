@@ -261,6 +261,19 @@ impl CuaAppEngine {
     ) -> Result<Value, AppError> {
         // Taken first so a call that stops before the driver leaves nothing for the next one.
         let clipboard_intent = inner.clipboard_intent.take();
+        // Every input of an agent passes here. The steps of a batch stay in the background.
+        if cfg!(windows)
+            && forwarded["delivery_mode"] == "foreground"
+            && forwarded
+                .as_object()
+                .is_some_and(crate::cua::desktop::guards::names_cmd_key)
+        {
+            return Err(not_sent(
+                "unsupported",
+                "Windows itself takes the Windows key (cmd), so the app would not get this input; nothing was sent.",
+                "Use ctrl for the app's shortcuts (ctrl+c, ctrl+a), or its buttons and menus. Open another app with screen.app().",
+            ));
+        }
         let need = need_for(tool, &forwarded, Some(app));
         let now = now_ms();
         self.gate(inner, ctx, &need, now).await?;
@@ -747,8 +760,8 @@ impl CuaAppEngine {
             .send_input_raw(inner, ctx, key, tool, forwarded.clone(), app, window_point)
             .await?;
         let delivery = forwarded.get("delivery_mode").and_then(Value::as_str);
-        let refusal = driver_refusal_code(&envelope);
-        tracing::debug!(tool, delivery, refusal, "the driver answered an input");
+        let refusal = driver_refusal_code(&envelope).map(SafeRefusalCode::parse_or_unknown);
+        tracing::debug!(tool, delivery, ?refusal, "the driver answered an input");
         if let Some(mut error) = driver_error(&envelope, Some(tool), Some(&forwarded)) {
             // Never rebind a mutation. For hidden or missing windows, suggest same-PID
             // candidates. If the window is visible but not key, list others front first to

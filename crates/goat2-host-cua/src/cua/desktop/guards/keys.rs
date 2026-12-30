@@ -208,6 +208,20 @@ fn canonical_key_name(key: &str) -> String {
     .to_owned()
 }
 
+/// Whether an input presses or holds the cmd key, which is the Windows key on Windows. A driver call
+/// names held keys modifiers for a key press and modifier for the pointer.
+pub(crate) fn names_cmd_key(input: &Map<String, Value>) -> bool {
+    let cmd = |name: &str| canonical_modifier(name) == Some("cmd");
+    let held = ["modifiers", "modifier"].map(|list| input.get(list).and_then(Value::as_array));
+    let key = input.get("key").and_then(Value::as_str).unwrap_or("");
+    key.split('+').any(cmd)
+        || held
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|name| name.as_str().is_some_and(cmd))
+}
+
 /// Canonicalize keys and modifiers as the v1 desktop input guard does, after removing hidden
 /// characters and resolving numeric keysyms and every driver modifier spelling.
 pub fn resolve_key_press(args: &Map<String, Value>) -> (String, HashSet<String>) {
