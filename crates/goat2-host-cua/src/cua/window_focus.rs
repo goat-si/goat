@@ -44,7 +44,8 @@ pub(super) async fn way_to_type(window_id: u64, focus: TypingFocus) -> Way {
         now = keyboard_focus(window_id);
     }
     let there = matches!(now, Some(Focus::Frame | Focus::Control));
-    if let Some(given_back) = focus.front_turn {
+    // The driver asks Windows the same before it types in front, so without an answer it would refuse every key there.
+    if let Some(given_back) = focus.front_turn.filter(|_| now.is_some()) {
         if !there || given_back.elapsed() < SETTLES {
             return Way::Foreground;
         }
@@ -56,7 +57,7 @@ pub(super) async fn way_to_type(window_id: u64, focus: TypingFocus) -> Way {
     }
 }
 
-/// None when Windows tells nothing about it. Other systems never do.
+/// None when Windows tells nothing about it, and for a classic console. Other systems never do.
 pub(super) fn keyboard_focus(window_id: u64) -> Option<Focus> {
     #[cfg(windows)]
     return win::keyboard_focus(window_id);
@@ -71,7 +72,8 @@ pub(super) fn keyboard_focus(window_id: u64) -> Option<Focus> {
 mod win {
     use windows_sys::Win32::Foundation::{HWND, LPARAM};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        EnumChildWindows, GUITHREADINFO, GetGUIThreadInfo, GetWindowThreadProcessId, IsChild,
+        EnumChildWindows, GUITHREADINFO, GetClassNameW, GetGUIThreadInfo, GetWindowThreadProcessId,
+        IsChild,
     };
 
     use super::Focus;
@@ -91,6 +93,15 @@ mod win {
     pub(super) fn keyboard_focus(window_id: u64) -> Option<Focus> {
         // Window 0 would list the windows of the whole desktop.
         let window = isize::try_from(window_id).ok().filter(|id| *id != 0)? as HWND;
+        // Windows names the program in a classic console as its owner, which has no focus and is never active, not even
+        // in front. The console takes posted keys all the same.
+        let mut class = [0u16; 32];
+        // SAFETY: the buffer is writable and its length is passed. A stale handle gives 0.
+        let length = unsafe { GetClassNameW(window, class.as_mut_ptr(), class.len() as i32) };
+        let name = class.get(..usize::try_from(length).ok()?)?;
+        if name.iter().copied().eq("ConsoleWindowClass".encode_utf16()) {
+            return None;
+        }
         // A web view can live on another thread than the window around it.
         let mut threads: Vec<u32> = Vec::new();
         let list = &raw mut threads as LPARAM;

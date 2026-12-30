@@ -661,7 +661,10 @@ impl crate::cua::live_control::DesktopLiveControlProvider for EngineDesktopLiveC
                     };
                 });
             }
-            let next = second_try(tool, &forwarded, &reply.envelope);
+            let next = second_try(tool, &forwarded, &reply.envelope).filter(|(tool, _)| {
+                // In front the driver refuses every key to a window that names no focus, after half a second.
+                *tool != "press_key" || window_focus::keyboard_focus(target.window_id).is_some()
+            });
             let Some((next_tool, next)) = next.filter(|_| !person_stopped) else {
                 break (reply, person_stopped);
             };
@@ -789,6 +792,12 @@ impl crate::cua::live_control::DesktopLiveControlProvider for EngineDesktopLiveC
                 "window_geometry_changed" | "window_gone" | "stale_reference" => Err(
                     LiveViewControlError::new("stale_reference", "Desktop window moved or closed."),
                 ),
+                _ if driver_outcome_safety(Some(tool), envelope, None).possible_commit => {
+                    Err(LiveViewControlError::new(
+                        "input_failed",
+                        "It is not certain that this arrived. Look at the window before you do it again.",
+                    ))
+                }
                 _ => Err(LiveViewControlError::new(
                     "input_failed",
                     "Desktop app rejected the input.",

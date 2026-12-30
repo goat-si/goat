@@ -35,8 +35,12 @@ So the host reads the focus of the window right before each typed input (window_
 goes to the app.
 
 - After a foreground turn, plain keys and text go to the front, one turn each and without a try in the background, while no control
-  has the focus, or Windows tells nothing about it, as it may do for a console. With the focus back they go to the background. In
-  the first 100 ms after a turn a found focus does not count, because Windows can still be taking it away.
+  has the focus. With the focus back they go to the background. In the first 100 ms after a turn a found focus does not count,
+  because Windows can still be taking it away.
+- No key goes to the front in a window for which Windows names no focus, which includes every classic console. The driver asks
+  Windows for the active window of the same thread before it types there. For a console that is never the console, so the driver
+  refused each key after about 540 ms, measured on an unlocked desktop. Posted keys arrive there without a focus. So typing stays in
+  the background, also after a wheel turn, and a chord is refused at once and without a flash. The wheel itself does arrive in front.
 - A refusal because someone uses that computer is no turn: the driver refuses before it touches a window.
 - A click ends this state when something in the window has the focus after it, or when Windows tells nothing about it. A click on a
   toolbar button or an empty area gives the box no focus back, so typing goes on in the front.
@@ -47,6 +51,8 @@ goes to the app.
 - A focus on the window itself does not count for that message. A console or a game gets a posted key without the focus too.
 - A repeat of a held key that comes while another input is under way is dropped, as a wheel turn is. Otherwise a held Backspace
   goes on deleting after it is let go.
+- When the driver cannot tell whether an input arrived, the person reads that it is not certain and to look at the window first. This
+  happened once in 30 rows: another window took the front right after a Backspace, which had arrived. Nothing is sent again.
 
 The cure belongs in the driver: give the focus back to the box after a foreground turn. The host then finds a focus and stays in
 the background by itself.
@@ -82,7 +88,10 @@ pointer and the window that was in front back.
   control, or a click on an area that takes none after the focus went away by itself. This is as before. A window that takes its keys
   itself looks the same.
 - A window that never shows a focus keeps coming to the front for each key after a foreground turn, also after clicks. A flash is
-  better than a lost key. A console that Windows tells nothing about goes back to the background with a click.
+  better than a lost key.
+- Chords such as Ctrl+C and Shift+Home do not reach a classic console, as before live view could use the front.
+- Windows Terminal is no classic console. By the code its typing goes to the front after a wheel turn, like in an ordinary window. This
+  is not tested.
 - Waiting characters are not joined into one turn. A paste is one turn, however long it is, and that time is not measured.
 - Alt with a letter opens the menu for only 13 to 18 ms, because giving the front back closes it.
 - A wheel turn can get lost although the driver says it was sent: 2 of 17 checked turns in one run, none of 48 in another. The host
