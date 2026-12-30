@@ -2,7 +2,8 @@
 // without executing page script. Enforces field-value exclusion, closed-shadow fencing, and name sanitization.
 import { maskPasswordBullets } from "@goat2/browser-core";
 import type { FieldAttributes } from "@goat2/secret-redaction";
-import { isSensitiveOopifOrigin, type FieldState, type ObservationDraft, type ObservedElement, type ObservedFrame, type Rect, type ScrollOffset } from "./Observation.ts";
+import { isSensitiveOopifOrigin, isSensitiveOrigin } from "../sensitiveOriginHosts.ts";
+import { type FieldState, type ObservationDraft, type ObservedElement, type ObservedFrame, type Rect, type ScrollOffset } from "./Observation.ts";
 import { isOutsideViewport, collectElementStates, computeOccludedNodes } from "./ObservationElementMeta.ts";
 import { finiteOr0 } from "./snapshotGeometry.ts";
 
@@ -352,9 +353,8 @@ export function buildObservationDraft(input: {
     // Closed shadow DOM is pierced via Raw CDP on non-sensitive origins (with full field-sensitivity & masking);
     // sensitive/fenced/opaque origins stay strictly fenced as `omitted: "closed_shadow"`.
     const fenceClosedShadow =
-      effectiveOrigin === null ||
-      isSensitiveOopifOrigin(effectiveOrigin, sensitiveOpts) ||
-      (!inheritedOrigin && isSensitiveOopifOrigin(url, sensitiveOpts));
+      effectiveOrigin === null || isSensitiveOrigin(effectiveOrigin, sensitiveOpts) ||
+      (!inheritedOrigin && isSensitiveOrigin(url, sensitiveOpts));
 
     // Pass 1 (document order): skipped subtrees, fenced closed shadow content, fields, each node's field, field text.
     const skip = new Uint8Array(count);

@@ -18,24 +18,9 @@ import { PreviewCaptureRedactionError, type CaptureRefusalDiagnostic, type Previ
 import { mayHideFilled, showFrame, textsOf, type CaptureExemption } from "./captureRedactionPolicy.ts";
 import { redactPngBuffer, type RedactCssRect } from "./pngRedaction.ts";
 import { mergeDriftedGeometry } from "./redactionDrift.ts";
-import { isSensitiveOriginHost } from "./sensitiveOriginHosts.ts";
+import { isSensitiveSubframeUrl } from "./sensitiveOriginHosts.ts";
 
-export { decideFrame, matchesFilledSecret };
-
-const SENSITIVE_SUBFRAME_SUBDOMAIN_RE = /^(?:auth|login|signin|sso|oauth|accounts?|id|checkout|pay|billing|vault)\./i;
-
-export const isSensitiveSubframeUrl = (rawUrl: string | undefined): boolean => {
-  if (!rawUrl) return false;
-  try {
-    const parsed = new URL(rawUrl);
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
-    const host = parsed.hostname.toLowerCase();
-    if (SENSITIVE_SUBFRAME_SUBDOMAIN_RE.test(host)) return true;
-    return isSensitiveOriginHost(host);
-  } catch {
-    return false;
-  }
-};
+export { decideFrame, isSensitiveSubframeUrl, matchesFilledSecret };
 
 export const CAPTURE_TEXT_BUDGET_BYTES = 256 * 1024;
 export const CAPTURE_REDACTION_COMMAND_TIMEOUT_MS = 2_000;
@@ -761,7 +746,6 @@ export const prepareCaptureRedaction = async (input: {
     const shouldKeepHidden = (frame: FrameRecord): boolean => {
       if (hasFilledSecrets || keepHiddenFrames.size === 0) return false;
       if (topFrameId !== undefined && navigatedFrames.has(topFrameId)) return false;
-      if (isSensitiveSubframeUrl(frame.url)) return false;
       let cur: FrameRecord | undefined = frame;
       const visited = new Set<string>();
       while (cur && !cur.isTop && !visited.has(cur.frameId)) {

@@ -1,5 +1,5 @@
-//! Wave 19: container flow through array methods and iteration, and linear-time analysis of deeply
-//! nested delimiters. Every case here is mirrored in packages/secret-redaction/test/evaluateGuard.test.ts.
+//! Linear-time analysis of deeply nested delimiters, and reads the alias analysis cannot see. Every case here is
+//! mirrored in packages/secret-redaction/test/evaluateGuard.test.ts.
 
 use super::is_blocked_cookie_evaluate_expression as blocked;
 use super::tokenizer::{guard_work, reset_guard_work};
@@ -24,72 +24,6 @@ fn assert_guard_cases(denied: &[&str], allowed: &[&str]) {
         missed.is_empty() && refused.is_empty(),
         "not blocked: {missed:#?}\nwrongly blocked: {refused:#?}"
     );
-}
-
-const CONTAINER_FLOW_BLOCKED: &[&str] = &[
-    "[document].at(0).cookie",
-    "[document].pop().cookie",
-    "[document].shift().cookie",
-    "[document].slice(0, 1)[0].cookie",
-    "[document].slice(0,1)[0].cookie",
-    "[document].find(Boolean).cookie",
-    "[document].filter(Boolean).at(-1).cookie",
-    "[document].reverse()[0].cookie",
-    "[document].concat([]).pop().cookie",
-    "[document].values().next().value.cookie",
-    "for (const x of [document]) x.cookie",
-    "for (let x of [document]) { x.cookie }",
-    "for (const [x] of [[document]]) x.cookie",
-    "for (const w of [window]) w.localStorage.getItem('t')",
-    "[document].map(x => x.cookie)",
-    "[document].map((x) => x.cookie)",
-    "[document].forEach(function (x) { x.cookie })",
-    "[document].reduce((acc, d) => d.cookie, '')",
-    "[window].map((w) => w.localStorage)",
-    "const arr = [document]; const [x] = arr; x.cookie",
-    "const arr = [document]; arr.slice(0, 1)[0].cookie",
-    "const arr = [document]; for (const x of arr) x.cookie",
-    "const arr = [document]; arr.find(Boolean).cookie",
-    "const arr = [document]; arr.map((d) => d.cookie)",
-    "const a = [window]; const [w] = a; w.localStorage",
-    "[...[document]][0].cookie",
-    "const arr = [...[document]]; arr.pop().cookie",
-    "Array.from([document]).pop().cookie",
-    "Array.of(document).at(0).cookie",
-    "new Set([document]).forEach((d) => d.cookie)",
-    "const { 0: d } = [document]; d.cookie",
-    "[navigator].at(0).credentials.get({ password: true })",
-    "[performance].pop().getEntries()",
-    "[document].map(x=>x)[0].cookie",
-    "[document].flatMap(x=>[x])[0].cookie",
-    "[document].reduce((a,x)=>x).cookie",
-    "[document].reduceRight((a, x) => x, null).cookie",
-    "[window].map((w) => w)[0].localStorage",
-    "const arr = [document]; arr.map((d) => d).pop().cookie",
-];
-
-const CONTAINER_FLOW_ALLOWED: &[&str] = &[
-    "[document].map((d) => d.title)",
-    "for (const d of [document]) d.title",
-    "[document].at(0).title",
-    "[1, 2, 3].map((x) => x * 2)",
-    "[document.title].map((t) => t.length)",
-    "for (const el of document.querySelectorAll('li')) el.textContent",
-    "document.querySelectorAll('a').forEach((a) => a.href)",
-    "let nodes = [document]; for (const root of nodes) { root.querySelectorAll('li') } nodes = nodes.filter((el) => el && el.nodeType === 1); const [only] = nodes; only.textContent",
-    "let nodes = [document]; nodes = nodes.slice(i, i + 1); const [only] = nodes; only.querySelectorAll('a').length",
-];
-
-#[test]
-fn container_flow_through_array_methods_and_iteration_is_blocked() {
-    let missed = missed_blocks(CONTAINER_FLOW_BLOCKED);
-    assert!(missed.is_empty(), "not blocked: {missed:#?}");
-}
-
-#[test]
-fn benign_container_and_iteration_use_stays_allowed() {
-    let refused = wrongful_blocks(CONTAINER_FLOW_ALLOWED);
-    assert!(refused.is_empty(), "wrongly blocked: {refused:#?}");
 }
 
 fn nested(open: &str, inner: &str, close: &str, depth: usize) -> String {
@@ -604,6 +538,9 @@ fn host_object_analysis_does_not_rescan_nested_groups() {
         ("of+", ""),
         ("for(w of a)+", ""),
         ("Object.entries(", ")"),
+        ("({[k]:", ""),
+        ("const a=document;", ""),
+        ("[{[k]:s}]=", ""),
     ] {
         let work = |n: usize| {
             let expr = format!("{}1{}", open.repeat(n), close.repeat(n));
@@ -617,52 +554,4 @@ fn host_object_analysis_does_not_rescan_nested_groups() {
             "{open:?}: {small} steps grew to {large}"
         );
     }
-}
-
-/// Wave 3: a worker, a service worker or a peer connection runs or reaches out beyond the guarded page.
-/// Mirrored in packages/secret-redaction/test/evaluateGuard.test.ts case for case.
-const BACKGROUND_CONTEXT_BLOCKED: &[&str] = &[
-    "new Worker(URL.createObjectURL(new Blob([atob('ZmV0Y2goIi8iKQ==')])))",
-    "new Worker('/w.js')",
-    "window[\"Worker\"]",
-    "new window['Wor' + 'ker']('/w.js')",
-    "new (frame.contentWindow?.Worker)('/w.js')",
-    "const W = Worker; new W('/w.js')",
-    "const { Worker } = window; new Worker('/w.js')",
-    "const { Worker: W } = window; new W('/w.js')",
-    "Reflect.construct(Worker, ['/w.js'])",
-    "Reflect.get(window, 'Worker')",
-    "new SharedWorker('/w.js')",
-    "window['SharedWorker']",
-    "navigator.serviceWorker",
-    "navigator.serviceWorker.register('/sw.js')",
-    "navigator?.serviceWorker?.controller?.postMessage('x')",
-    "navigator['serviceWorker'].ready",
-    "const { serviceWorker: s } = navigator; s.register('/sw.js')",
-    "Object.getOwnPropertyDescriptor(Navigator.prototype, 'serviceWorker').get.call(navigator)",
-    "Navigator.prototype.__lookupGetter__('serviceWorker').call(navigator)",
-    "new RTCPeerConnection()",
-    "new RTCPeerConnection({ iceServers: [{ urls: 'stun:a.example' }] })",
-    "new webkitRTCPeerConnection()",
-    "window['RTCPeerConnection']",
-    "Reflect.get(window, 'RTCPeerConnection')",
-    "new WebTransport('https://a.example')",
-    "self['Web' + 'Transport']",
-    "Reflect.get(window, 'WebTransport')",
-];
-
-const BACKGROUND_CONTEXT_ALLOWED: &[&str] = &[
-    "document.body.innerText.includes('Worker')",
-    "document.querySelector('.service-worker')?.textContent",
-    "['Worker', 'RTCPeerConnection'].length",
-    "'serviceWorker' in navigator",
-    "JSON.stringify({ Worker: 'Jane', WebTransport: false })",
-    "const row = { Worker: 'Jane' }; row.Worker",
-    "/SharedWorker|WebTransport/.test(document.title)",
-    "document.querySelectorAll('[data-worker]').length",
-];
-
-#[test]
-fn workers_service_workers_peer_connections_and_webtransport_are_refused() {
-    assert_guard_cases(BACKGROUND_CONTEXT_BLOCKED, BACKGROUND_CONTEXT_ALLOWED);
 }

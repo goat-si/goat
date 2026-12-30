@@ -14,10 +14,22 @@ const top = (): DomSnapshot =>
     { frameId: "top", url: "https://app.example/", scroll: [0, 0], nodes: [{ tag: "BODY", parent: -1, id: 1, bounds: [0, 0, 1000, 3000] }, { tag: "IFRAME", parent: 0, id: 7, bounds: [400, 450, 350, 300] }] },
   ]) as DomSnapshot;
 const EMBED: FakeOopif = { frameId: "embed", parentFrameId: "top", url: "https://embed.example/", ownerBackendNodeId: 7, box: [400, 450, 350, 300] };
-const embedPage = () => makeSnapshot(SNAPSHOT_STYLES, [{ frameId: "embed", url: "https://embed.example/", nodes: [{ tag: "BUTTON", parent: -1, id: 2, bounds: [10, 10, 80, 20] }] }]);
+const button = (id: number, parent: number) => ({ tag: "BUTTON", parent, id, bounds: [10, 10, 80, 20] as const });
+const inner = (id: number, hosts: number) => ({ tag: "IFRAME", parent: 0, id, bounds: [0, 0, 90, 90] as const, hosts });
+const embedPage = () => makeSnapshot(SNAPSHOT_STYLES, [
+  { frameId: "embed", url: "https://embed.example/", nodes: [{ tag: "BODY", parent: -1, id: 1, bounds: [0, 0, 350, 300] }, button(2, 0), inner(3, 1), inner(4, 3)] },
+  { frameId: "pay", url: "https://embed.example/checkout", nodes: [{ tag: "BODY", parent: -1, id: 20, bounds: [0, 0, 90, 90] }, button(21, 0), inner(22, 2)] },
+  { frameId: "step", url: "https://embed.example/step", nodes: [button(31, -1)] },
+  { frameId: "help", url: "https://embed.example/help", nodes: [button(41, -1)] },
+]);
+const EMBED_TREE = { frame: { id: "embed", url: "https://embed.example/" }, childFrames: [
+  { frame: { id: "pay", parentId: "embed", url: "https://embed.example/checkout" }, childFrames: [{ frame: { id: "step", parentId: "pay", url: "https://embed.example/step" } }] },
+  { frame: { id: "help", parentId: "embed", url: "https://embed.example/help" } },
+] };
 const answers = (command: { method: string; sessionId: string | undefined }) => {
   if (command.method === "DOMSnapshot.captureSnapshot") return embedPage();
   if (command.method === "Accessibility.getFullAXTree") return { nodes: [] };
+  if (command.method === "Page.getFrameTree" && command.sessionId?.startsWith("embed#")) return { frameTree: EMBED_TREE };
   if (command.method === "Page.getFrameTree") return { frameTree: { frame: { id: command.sessionId?.split("#")[0] || "top", url: "https://embed.example/" } } };
   return undefined;
 };
@@ -33,13 +45,22 @@ describe("cross-process sensitive frame detachment", () => {
     await observe(router, cdp);
     const detached = () => cdp.commands.filter((c) => c.method === "Target.detachFromTarget").map((c) => c.params["sessionId"]);
     const info = (targetId: string, url: string) => ({ targetId, type: "iframe", url, parentFrameId: "top" });
-    cdp.emit("Target.attachedToTarget", { sessionId: "pay", targetInfo: info("pay", "https://pay.kcp.co.kr/checkout"), waitingForDebugger: false });
+    cdp.emit("Target.attachedToTarget", { sessionId: "pay", targetInfo: info("pay", "https://shop.example/checkout/pay"), waitingForDebugger: false });
     assert.deepEqual(detached(), [], "must not detach synchronously inside Target.attachedToTarget");
     await new Promise((resolve) => setImmediate(resolve));
     assert.deepEqual(detached(), ["pay"]);
     cdp.emit("Target.targetInfoChanged", { targetInfo: info("embed", "https://accounts.google.com/gsi") });
     await new Promise((resolve) => setImmediate(resolve));
     assert.equal(cdp.attachedFrames().includes("embed"), false);
+    router.clearTab("tab");
+  });
+
+  it("closes a same-origin checkout inside a cross-origin frame, and the frames below it", async () => {
+    const cdp = makeAutoAttachDebugger({ oopifs: [EMBED], answer: answers });
+    const router = createOopifRouter();
+    const draft = await observe(router, cdp);
+    assert.deepEqual(draft.elements.map((el) => [el.frameId, el.backendNodeId]), [["embed", 2], ["help", 41]]);
+    assert.deepEqual(draft.frames.filter((frame) => frame.omitted).map(({ frameId, omitted, url }) => [frameId, omitted, url]), [["pay", "cross_origin", undefined], ["step", "cross_origin", undefined]]);
     router.clearTab("tab");
   });
 
