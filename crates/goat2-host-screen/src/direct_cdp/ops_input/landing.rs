@@ -20,7 +20,7 @@ const OUTER_SCROLL_POLL: Duration = Duration::from_millis(25);
 const FOCUS_SETTLE: Duration = Duration::from_millis(100);
 
 /// Where a click on a text field that something covers still focuses it, in the viewport of this session: on its own
-/// label, or on the code editor whose input catcher it is. Null anywhere else.
+/// label, or on the code editor whose input catcher it is. Null anywhere else, and once scrolled also out of view.
 const FOCUSED_THROUGH_FN: &str = r#"(function(args, node) {
   var ref = node ? null : globalThis.__goat2_isolated_reg__.idToEl.get(args.backendNodeId);
   var el = node || (ref instanceof WeakRef ? ref.deref() : ref);
@@ -37,7 +37,8 @@ const FOCUSED_THROUGH_FN: &str = r#"(function(args, node) {
     var at = frame.getBoundingClientRect(), look = getComputedStyle(frame);
     x = at.left + (frame.clientLeft + (parseFloat(look.paddingLeft) || 0) + x) * (at.width / frame.offsetWidth);
     y = at.top + (frame.clientTop + (parseFloat(look.paddingTop) || 0) + y) * (at.height / frame.offsetHeight);
-    if (frame.getRootNode().elementFromPoint(x, y) !== frame) return null;
+    var away = x < 0 || y < 0 || x >= win.parent.innerWidth || y >= win.parent.innerHeight;
+    if (away ? args.scrolled : frame.getRootNode().elementFromPoint(x, y) !== frame) return null;
   }
   return { x: x, y: y };
 })"#;
@@ -49,8 +50,9 @@ const HOLDS_FOCUS_FN: &str = r#"(function(args, node) {
   var el = node || (ref instanceof WeakRef ? ref.deref() : ref);
   if (el && el.nodeType === 3) el = el.parentElement;
   if (!el || !el.isConnected) return false;
-  var editor = el.tagName === "INPUT" ? null : el.closest(args.editors);
-  if (!editor && el.tagName !== "INPUT" && el.tagName !== "TEXTAREA" && !el.isContentEditable) return true;
+  var field = el.tagName === "INPUT" || el.tagName === "TEXTAREA";
+  var editor = field ? null : el.closest(args.editors);
+  if (!editor && !field && !el.isContentEditable) return true;
   var at = el.getRootNode().activeElement;
   if (!at || !((editor || el).contains(at) || (el.isContentEditable && at.isContentEditable && at.contains(el)))) return false;
   for (var win = el.ownerDocument.defaultView; win && win !== window; win = win.parent) {
@@ -411,19 +413,20 @@ pub(super) async fn resolve_typed(
         landed => return landed,
     };
     let element = Element::admitted(&on, id)?;
-    let focused_through = async || {
-        let args = json!({"editors": RICH_EDITORS});
+    let focused_through = async |scrolled: bool| {
+        let args = json!({"editors": RICH_EDITORS, "scrolled": scrolled});
         let at = element.call(&on, FOCUSED_THROUGH_FN, args).await.ok()?;
         point_of(&at)
     };
-    let Some((x, y)) = focused_through().await else {
+    let Some((x, y)) = focused_through(false).await else {
         return Err(refusal);
     };
-    if matches!(around_frame(&on, x, y).await, Around::Covered { .. }) {
+    let around = around_frame(&on, x, y).await;
+    if matches!(around, Around::Covered { pinned: false }) {
         return Err(refusal);
     }
     let landing = resolve_point(&on, &target, None, effect).await?;
-    let Some((x, y)) = focused_through().await else {
+    let Some((x, y)) = focused_through(true).await else {
         return Err(refused("scrolled_occluded"));
     };
     covered_after_scroll(&on, x, y).await?;

@@ -39,7 +39,7 @@ export async function readNodeCenter<T extends TargetPoint>(
 
 const lands = async (port: AutomationPort, tabRef: AgentTabRef, node: FieldNode, point: Point): Promise<boolean> => {
   const probed = await port.probeClickTarget?.(tabRef, node, { point: { x: point.x, y: point.y } });
-  return probed !== undefined && !isRefusal(probed) && probed.state === "visible";
+  return probed !== undefined && !isRefusal(probed) && (probed.state === "visible" || probed.state === "via_label");
 };
 
 async function controlAtPoint(port: AutomationPort, tabRef: AgentTabRef, target: Extract<ScreenTabTarget, { kind: "point" }>): Promise<FieldNode | undefined> {

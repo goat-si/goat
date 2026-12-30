@@ -983,14 +983,15 @@ async fn a_label_over_its_checkbox_takes_a_left_click_and_refuses_a_right_one() 
 const FRAME_HOLDER: &str = r#"<!doctype html><body style="margin:0">
 <iframe src="__CROSS__/frame" style="position:absolute;left:50px;top:50px;width:400px;height:200px"></iframe>
 <iframe src="/frame?name=same" style="position:absolute;left:500px;top:50px;width:400px;height:200px"></iframe>
-<div id="modal" hidden style="position:absolute;inset:0;background:rgba(0,0,0,.4)"></div></body>"#;
+<div id="modal" hidden style="position:fixed;inset:0;background:rgba(0,0,0,.4)"></div></body>"#;
 const FRAME_BUTTON: &str = r#"<!doctype html><body style="margin:0"><button style="position:absolute;left:20px;top:20px;width:160px;height:40px"
  onclick="this.textContent=who+' clicked'"></button>
 <div class="ace_editor" style="position:absolute;top:80px;width:200px;height:60px"><textarea id="keys" oninput="document.querySelector('button').textContent=who+' typed'" style="position:absolute;z-index:-1"></textarea>
 <div style="height:60px" onmousedown="event.preventDefault(); keys.focus()">code</div></div>
 <script>var who = location.search.includes('same') ? 'Same' : 'Cross'; document.querySelector('button').textContent = who + ' go'; keys.ariaLabel = who + ' code';</script></body>"#;
 
-/// A dialog of the page around a frame covers what is inside the frame, whichever process the frame runs in.
+/// A dialog of the page around a frame covers what is inside the frame, whichever process the frame runs in. Without
+/// the dialog, the input scrolls to a frame below the fold.
 #[tokio::test]
 async fn a_layer_of_the_parent_page_covers_targets_inside_its_frames() {
     let Some(port) = port_or_skip() else { return };
@@ -1004,7 +1005,7 @@ async fn a_layer_of_the_parent_page_covers_targets_inside_its_frames() {
             ("Cross code", "Cross typed"),
         ] {
             let target = ref_to(&port, &tab, label).await;
-            let show = |hidden: bool| json!({"op": "evaluate", "expression": format!("document.getElementById('modal').hidden = {hidden}")});
+            let show = |hidden: bool| json!({"op": "evaluate", "expression": format!("document.getElementById('modal').hidden = {hidden}; scrollTo(0, 0); for (const f of document.querySelectorAll('iframe')) f.style.top = {hidden} ? '1500px' : '50px'")});
             ok_parts(run_op(&port, &tab, show(false)).await);
             let input = if after.ends_with("typed") {
                 json!({"op": "type_text", "target": target, "text": "X"})
@@ -1110,6 +1111,7 @@ const TYPING_PAGE: &str = r#"<!doctype html><body style="margin:0"><input id="co
 <input id="robbed" onfocus="other.focus()"><div id="robbedRich" contenteditable onfocus="other.focus()">rich</div>
 <div style="position:relative"><input id="named" style="width:200px"><label for="named" style="position:absolute;left:0;top:0;width:200px;height:20px">Name</label></div>
 <div class="CodeMirror" style="position:relative;height:60px;background:#eee" onmousedown="event.preventDefault(); requestAnimationFrame(() => clipped.focus())"><div style="overflow:hidden;position:relative;width:3px;height:0"><textarea id="clipped" style="position:absolute;width:30px;height:16px"></textarea></div></div>
+<div class="monaco-editor" style="position:relative;height:60px" onmousedown="event.preventDefault(); find.focus()"><textarea id="behind" style="position:absolute;left:9px;top:9px;z-index:-1"></textarea><input id="find" style="height:50px;width:300px"></div>
 <div class="monaco-editor" style="position:relative;height:60px"><textarea id="catcher" style="position:absolute;left:9px;top:9px;z-index:-1"></textarea>
 <div style="height:60px" onmousedown="event.preventDefault(); catcher.focus()">code</div></div><div id="open"></div><div id="shut"></div>
 <p id="out">log:</p><script>
@@ -1131,6 +1133,7 @@ async fn text_goes_only_where_its_click_lands_and_the_focus_stays() {
         ("set_value", selector("#rich"), Some("occluded")),
         ("type_text", selector("#robbed"), Some("focus_mismatch")),
         ("set_value", selector("#robbedRich"), Some("focus_mismatch")),
+        ("type_text", selector("#behind"), Some("focus_mismatch")),
         ("type_text", selector("#catcher"), None),
         ("type_text", selector("#clipped"), None),
         ("type_text", selector("#named"), None),
