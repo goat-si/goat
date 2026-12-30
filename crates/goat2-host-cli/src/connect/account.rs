@@ -27,35 +27,12 @@ pub fn load_local_account_state(data_dir: &Path) -> AccountState {
 
 /// Persists non-secret local account state atomically with owner-only permissions on Unix.
 pub fn save_local_account_state(data_dir: &Path, state: &AccountState) -> Result<(), String> {
-    use std::io::Write as _;
-
-    let path = account_state_path(data_dir);
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("create account state dir: {e}"))?;
-    }
-    let bytes =
-        serde_json::to_vec_pretty(state).map_err(|e| format!("serialize account state: {e}"))?;
-    let tmp = path.with_extension(format!("json.tmp.{}", uuid::Uuid::new_v4().simple()));
-    let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        opts.mode(0o600);
-    }
-    let mut file = opts
-        .open(&tmp)
-        .map_err(|e| format!("create account state temp file: {e}"))?;
-    if let Err(err) = file.write_all(&bytes).and_then(|()| file.sync_all()) {
-        drop(file);
-        let _ = std::fs::remove_file(&tmp);
-        return Err(format!("write account state: {err}"));
-    }
-    drop(file);
-    std::fs::rename(&tmp, &path).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        format!("commit account state: {e}")
-    })
+    goat2_host_kit::durable_fs::write_json_atomic_private(
+        &account_state_path(data_dir),
+        state,
+        true,
+    )
+    .map_err(|e| format!("save account state: {e}"))
 }
 
 /// Removes persisted local account state if present.

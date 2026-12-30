@@ -191,9 +191,7 @@ pub fn classify(
 }
 
 pub fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as u64)
+    goat2_host_kit::primitives::now_ms()
 }
 
 /// The reply a bot thread's turn runs: `Ok(None)` its own model as it is; `Ok(Some((s, None)))`

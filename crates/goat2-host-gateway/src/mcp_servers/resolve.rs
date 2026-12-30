@@ -33,8 +33,7 @@ pub struct ResolveCallerContext<'a> {
 
 impl Default for ResolveCallerContext<'_> {
     fn default() -> Self {
-        let now_ms = i64::try_from(std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_millis()))
-            .unwrap_or(i64::MAX);
+        let now_ms = goat2_host_kit::primitives::now_ms_i64();
         Self {
             caller: McpSpawnCaller::Unknown,
             run_id: None,

@@ -5,11 +5,14 @@
 //! parser watermarks, and the normalized [`UsageEvent`]s extracted up to that offset.
 
 use std::collections::{BTreeMap, HashMap};
-use std::fmt::Write as _;
 use std::fs::{File, OpenOptions};
-use std::io::{Read, Seek, SeekFrom, Write as _};
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
+use goat2_host_kit::durable_fs::{
+    rename_durable, sync_file_durable, sync_parent_dir, write_json_atomic_private,
+};
+use goat2_host_kit::primitives::hex_encode;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -284,8 +287,7 @@ impl CursorStore {
 
     /// Atomically persist the cursor store to `path` with `0o600` permissions on Unix.
     pub fn save_atomic(&self, path: &Path) -> std::io::Result<()> {
-        let body = serde_json::to_vec(self).map_err(std::io::Error::other)?;
-        write_file_atomic(path, |file| file.write_all(&body))
+        write_json_atomic_private(path, self, false)
     }
 }
 
@@ -327,10 +329,9 @@ pub(crate) fn write_file_atomic(
             file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
         }
         write(&mut file)?;
-        file.sync_all()?;
+        sync_file_durable(&file)?;
         drop(file);
-        std::fs::rename(&tmp_path, path)?;
-        Ok(())
+        rename_durable(&tmp_path, path)
     })();
 
     if let Err(err) = write_result {
@@ -340,9 +341,8 @@ pub(crate) fn write_file_atomic(
 
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
-        && let Ok(dir) = File::open(parent)
     {
-        let _ = dir.sync_all();
+        let _ = sync_parent_dir(parent);
     }
 
     Ok(())
@@ -367,13 +367,5 @@ pub fn compute_head_hash(file: &mut File, len: u64) -> std::io::Result<String> {
         remaining -= to_read as u64;
     }
 
-    Ok(bytes_to_lower_hex(&hasher.finalize()))
-}
-
-fn bytes_to_lower_hex(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        let _ = write!(&mut out, "{byte:02x}");
-    }
-    out
+    Ok(hex_encode(&hasher.finalize()))
 }

@@ -1,7 +1,6 @@
 //! Durable 7-day soft-delete recovery receipts, ledger I/O, and active-operation guards.
 
 use std::collections::{HashMap, HashSet};
-use std::io::Write;
 use std::path::Path;
 use std::sync::{Arc, LazyLock, Mutex};
 
@@ -205,13 +204,7 @@ pub fn write_delete_receipts(
     data_dir: &Path,
     receipts: &[ThreadDeleteReceipt],
 ) -> std::io::Result<()> {
-    std::fs::create_dir_all(data_dir)?;
     let path = data_dir.join(THREAD_DELETE_RECEIPTS_FILE);
-    let tmp = data_dir.join(format!(
-        ".{THREAD_DELETE_RECEIPTS_FILE}.tmp-{}-{}",
-        std::process::id(),
-        uuid::Uuid::new_v4().simple()
-    ));
     let payload = DeleteReceiptsFile {
         version: THREAD_DELETE_RECEIPTS_VERSION,
         receipts: receipts.to_vec(),
@@ -219,23 +212,7 @@ pub fn write_delete_receipts(
     let mut bytes = serde_json::to_vec_pretty(&payload)
         .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
     bytes.push(b'\n');
-    let result = (|| -> std::io::Result<()> {
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp)?;
-        file.write_all(&bytes)?;
-        file.sync_all()?;
-        drop(file);
-        std::fs::rename(&tmp, &path)?;
-        #[cfg(unix)]
-        std::fs::File::open(data_dir)?.sync_all()?;
-        Ok(())
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    result
+    goat2_host_kit::durable_fs::write_file_atomic_create_dirs(&path, &bytes)
 }
 
 pub fn is_receipt_expired(receipt: &ThreadDeleteReceipt, now_ms: i64) -> bool {

@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::future::Future;
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
@@ -69,21 +69,7 @@ fn load<T: DeserializeOwned + Default + Versioned>(path: &Path) -> io::Result<T>
 }
 
 fn save(path: &Path, value: &impl Serialize) -> io::Result<()> {
-    let dir = path
-        .parent()
-        .ok_or_else(|| invalid("board wake file has no folder"))?;
-    std::fs::create_dir_all(dir)?;
-    let bytes = serde_json::to_vec(value).map_err(|_| invalid("cannot encode board wakes"))?;
-    let tmp = path.with_extension("json.tmp");
-    {
-        let mut file = std::fs::File::create(&tmp)?;
-        file.write_all(&bytes)?;
-        file.sync_all()?;
-    }
-    std::fs::rename(&tmp, path)?;
-    #[cfg(unix)]
-    std::fs::File::open(dir)?.sync_all()?;
-    Ok(())
+    goat2_host_kit::durable_fs::write_json_atomic(path, value, false)
 }
 
 trait Versioned {

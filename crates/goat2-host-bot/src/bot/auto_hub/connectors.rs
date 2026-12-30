@@ -431,7 +431,7 @@ pub(super) async fn receive(host: &Host, peer: &str, request: Value) -> Result<V
             let (count, next) = next_reply(&seqs, high, current.notified_seq).ok_or(OFFLINE)?;
             if let Action::Reply { ordinal, text, .. } = req.action {
                 // The replies above are without inline marks. An older machine still sends them.
-                let text = goat2_host_kit::inline_marks::strip_inline_marks(&text).into_owned();
+                let text = goat2_contracts::inline_marks::strip_inline_marks(&text).into_owned();
                 if ordinal < count {
                     return json(count);
                 }

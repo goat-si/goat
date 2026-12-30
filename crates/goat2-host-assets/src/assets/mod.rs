@@ -59,10 +59,11 @@ pub mod uploads;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, UNIX_EPOCH};
 
 use goat2_contracts::mcp_app::{AssetUrl, ImageDimensions};
 use goat2_contracts::{BlobRef, ThreadId};
+use goat2_host_kit::primitives::{now_ms, sha256_hex};
 use goat2_host_kit::streamed_file::StreamedFile;
 use serde::{Deserialize, Serialize};
 
@@ -540,13 +541,6 @@ pub struct AssetService {
     test_body_bytes_read: Arc<std::sync::atomic::AtomicU64>,
 }
 
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
-}
-
 thread_local! {
     /// The threads whose write gate this OS thread holds right now: a write nested in another
     /// write of the same operation (an upload publish adopting its index entry) runs inside the
@@ -571,14 +565,6 @@ impl From<GateRefusal> for AssetError {
             GateRefusal::Refused => AssetError::Storage,
         }
     }
-}
-
-fn sha256_hex(bytes: &[u8]) -> String {
-    use sha2::Digest;
-    sha2::Sha256::digest(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
 }
 
 /// v1 ChatAttachmentId: 1-128 characters; GOAT 2 keeps them to one plain name. On Windows never a

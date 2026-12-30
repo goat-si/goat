@@ -15,12 +15,12 @@
 //!    72-hour minimum retention for timestamp-less `GitHub` webhooks)
 //! 8. Post-HMAC per-endpoint authenticated sliding 60-second rate limit
 
+use goat2_host_kit::primitives::now_ms;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fmt;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::{
@@ -93,13 +93,6 @@ pub const MAX_REPLAY_ENTRIES: usize = 8192;
 pub const MAX_DELIVERY_ID_LEN: usize = 128;
 /// Default per-source-IP unauthenticated failure cap per 60-second window.
 pub const DEFAULT_UNAUTH_IP_RATE_LIMIT_PER_MINUTE: u32 = 120;
-
-fn system_clock_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
-}
 
 /// Shorter secrets are not registered for redaction: every text of the process passes it, and a short word
 /// would be cut out of unrelated text.
@@ -473,7 +466,7 @@ impl Default for WebhookIngressGateway {
 impl WebhookIngressGateway {
     /// Create a webhook ingress gateway using the system wall clock.
     pub fn new() -> Self {
-        Self::with_clock(Arc::new(system_clock_ms))
+        Self::with_clock(Arc::new(now_ms))
     }
 
     /// Create a webhook ingress gateway with a custom deterministic clock.
@@ -493,7 +486,7 @@ impl WebhookIngressGateway {
 
     /// Open a SQLite-backed webhook ingress gateway using the system wall clock.
     pub fn open_sqlite(path: impl AsRef<Path>) -> Result<Self, WebhookGatewayError> {
-        Self::open_sqlite_with_clock(path, Arc::new(system_clock_ms))
+        Self::open_sqlite_with_clock(path, Arc::new(now_ms))
     }
 
     /// Open a SQLite-backed webhook ingress gateway with a custom deterministic clock.

@@ -38,18 +38,7 @@ fn read_fence(path: &Path) -> BotMemoryResetFence {
 }
 
 fn write_fence(path: &Path, fence: &BotMemoryResetFence) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let body = serde_json::to_vec_pretty(fence)
-        .map_err(|err| std::io::Error::other(format!("serialize memory_reset.json: {err}")))?;
-    let tmp = path.with_extension(format!("json.tmp.{}", uuid::Uuid::new_v4()));
-    std::fs::write(&tmp, body)?;
-    if let Err(err) = std::fs::rename(&tmp, path) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(err);
-    }
-    Ok(())
+    goat2_host_kit::durable_fs::write_json_atomic(path, fence, true)
 }
 
 /// Current monotonic reset epoch for `bot_id` (0 if never reset).

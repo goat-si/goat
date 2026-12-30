@@ -198,21 +198,13 @@ pub fn rewrite_events(path: &Path, events: &[ChannelAttentionEvent]) -> std::io:
         out.push_str(&serde_json::to_string(e).map_err(std::io::Error::other)?);
         out.push('\n');
     }
-    let tmp = path.with_extension(format!("{}.tmp", crate::util::new_id("w")));
-    std::fs::write(&tmp, out)?;
-    std::fs::rename(&tmp, path)
+    goat2_host_kit::durable_fs::write_file_atomic(path, out.as_bytes())
 }
 
 /// Written to a temp file, synced, then renamed: a crash leaves the old or the new record.
 pub fn write_seq(path: &Path, seq: &SeqFile) -> std::io::Result<()> {
-    let tmp = path.with_extension(format!("{}.tmp", crate::util::new_id("w")));
-    let mut f = std::fs::File::create(&tmp)?;
-    f.write_all(&serde_json::to_vec(seq).map_err(std::io::Error::other)?)?;
-    f.sync_all()?;
-    drop(f);
-    std::fs::rename(&tmp, path).inspect_err(|_| {
-        let _ = std::fs::remove_file(&tmp);
-    })
+    let bytes = serde_json::to_vec(seq).map_err(std::io::Error::other)?;
+    goat2_host_kit::durable_fs::write_file_atomic(path, &bytes)
 }
 
 /// What the two files hold: the events (a torn last line, from a crash mid-append, is left out

@@ -512,9 +512,7 @@ async fn blocking<T: Send + 'static>(
         .unwrap_or(Err(SlackManagerError::SecretStore("slack task failed")))
 }
 
-fn now_ms() -> u64 {
-    u64::try_from(crate::thread_actions::now_ms()).unwrap_or(0)
-}
+use goat2_host_kit::primitives::now_ms;
 
 mod agent;
 mod bridge;

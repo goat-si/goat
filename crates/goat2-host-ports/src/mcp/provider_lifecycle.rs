@@ -158,9 +158,7 @@ pub fn trusted_oauth_hosts(driver: &str) -> &'static [&'static str] {
     }
 }
 
-fn is_loopback_host(host: &str) -> bool {
-    matches!(host, "127.0.0.1" | "localhost" | "[::1]" | "::1")
-}
+use goat2_host_kit::primitives::is_loopback_host_literal as is_loopback_host;
 
 /// Validate an OAuth authorization URL before opening any browser or returning its origin.
 ///

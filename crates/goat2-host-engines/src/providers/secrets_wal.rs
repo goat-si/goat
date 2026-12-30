@@ -22,21 +22,12 @@ pub(super) struct SecretsWal {
     pub(super) previous_secrets_existed: bool,
 }
 
-pub(super) fn sha256_hex(bytes: &[u8]) -> String {
-    use sha2::Digest;
-    let digest = sha2::Sha256::digest(bytes);
-    format!("{digest:x}")
-}
+pub(super) use goat2_host_kit::primitives::sha256_hex;
 
 fn sync_parent_dir(path: &Path) {
-    #[cfg(unix)]
-    if let Some(dir) = path.parent()
-        && let Ok(file) = std::fs::File::open(dir)
-    {
-        let _ = file.sync_all();
+    if let Some(dir) = path.parent() {
+        let _ = goat2_host_kit::durable_fs::sync_parent_dir(dir);
     }
-    #[cfg(not(unix))]
-    let _ = path;
 }
 
 /// Reconcile any leftover two-phase WAL between `provider-secrets.json` and `provider-instances.json`.

@@ -8,6 +8,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use goat2_contracts::{ProviderProbeResult, ServerProviderModel};
+use goat2_host_kit::durable_fs::write_json_atomic_private;
+use goat2_host_kit::primitives::{hex_encode, now_ms};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -62,8 +64,6 @@ pub struct ProviderCatalogCache {
 
 /// Maximum size read from `<dataDir>/provider-catalog-cache.json` (8 MiB).
 const MAX_CACHE_FILE_BYTES: u64 = 8 * 1024 * 1024;
-
-static TMP_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 impl ProviderCatalogCache {
     /// Load from `<dataDir>/provider-catalog-cache.json`, ignoring missing, oversized, or corrupt files.
@@ -139,48 +139,8 @@ pub struct DiskCatalogPayload {
 
 impl DiskCatalogPayload {
     pub fn write(&self) -> std::io::Result<()> {
-        let bytes = serde_json::to_vec_pretty(&self.disk).map_err(std::io::Error::other)?;
-        write_atomic(&self.path, &bytes)
+        write_json_atomic_private(&self.path, &self.disk, true)
     }
-}
-
-/// Replaces `path` with a private (0600) file holding `bytes`, never leaving a partial one.
-pub(super) fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
-        return Err(std::io::Error::other("cache path has no parent"));
-    };
-    std::fs::create_dir_all(parent)?;
-    let seq = TMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let name = name.to_string_lossy();
-    let tmp = parent.join(format!(".{name}.{}.{seq}.tmp", std::process::id()));
-    if let Err(err) = write_private_file(&tmp, bytes) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(err);
-    }
-    if let Err(err) = std::fs::rename(&tmp, path) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(err);
-    }
-    #[cfg(unix)]
-    if let Ok(dir) = std::fs::File::open(parent) {
-        let _ = dir.sync_all();
-    }
-    Ok(())
-}
-
-fn write_private_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-    let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    let mut file = opts.open(path)?;
-    file.write_all(bytes)?;
-    file.sync_all()?;
-    Ok(())
 }
 
 /// Non-secret SHA-256 fingerprint of a probed binary identity (version + canonical path metadata).
@@ -211,7 +171,7 @@ pub fn binary_fingerprint_for_path(
         }
         any = true;
     }
-    any.then(|| hex(&hasher.finalize()))
+    any.then(|| hex_encode(&hasher.finalize()))
 }
 
 /// Non-secret SHA-256 fingerprint of the probed binary identity (version + canonical path metadata).
@@ -237,17 +197,11 @@ pub fn account_digest(probe: &ProviderProbeResult) -> Option<String> {
         hasher.update(field.unwrap_or_default().trim().as_bytes());
         hasher.update([0]);
     }
-    Some(hex(&hasher.finalize()))
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+    Some(hex_encode(&hasher.finalize()))
 }
 
 pub fn now_unix_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis().min(u128::from(u64::MAX)) as u64)
+    now_ms()
 }
 
 #[cfg(test)]

@@ -17,8 +17,7 @@ use goat2_contracts::{
     SkillApprovalReply, SkillApprovalResolutionStatus, SkillApprovalScope, SkillApprovalTombstone,
     SkillModificationProposal, SkillMutationOperation,
 };
-use rand::RngCore;
-use sha2::{Digest, Sha256};
+use goat2_host_kit::primitives::sha256_bytes;
 
 use self::fs_ops::FsError;
 
@@ -382,7 +381,7 @@ impl SkillApprovalGate {
         state.pending.insert(
             proposal_id,
             Pending {
-                token_hash: sha256(decision_token.as_bytes()),
+                token_hash: sha256_bytes(decision_token.as_bytes()),
                 scope: request.scope,
                 operation: op,
                 target,
@@ -403,7 +402,7 @@ impl SkillApprovalGate {
         reply
             .validate()
             .map_err(SkillApprovalError::InvalidRequest)?;
-        let token_hash = sha256(reply.decision_token.as_bytes());
+        let token_hash = sha256_bytes(reply.decision_token.as_bytes());
         // Serialize validation, application and recording under one lock, even across proposals.
         let mut state = self.lock();
         if let Some(resolved) = state.resolved.get(&reply.proposal_id) {
@@ -598,28 +597,13 @@ fn fs_error(err: FsError, path: &str) -> SkillApprovalError {
     }
 }
 
-fn sha256(bytes: &[u8]) -> [u8; 32] {
-    Sha256::digest(bytes).into()
-}
-
 /// Full 64-character lowercase SHA-256 of `bytes`.
 pub fn sha256_hex(bytes: &[u8]) -> String {
-    to_hex(&sha256(bytes))
-}
-
-fn to_hex(bytes: &[u8]) -> String {
-    use std::fmt::Write;
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for b in bytes {
-        let _ = write!(out, "{b:02x}");
-    }
-    out
+    goat2_host_kit::primitives::sha256_hex(bytes)
 }
 
 pub(super) fn random_hex<const N: usize>() -> String {
-    let mut bytes = [0u8; N];
-    rand::rng().fill_bytes(&mut bytes);
-    to_hex(&bytes)
+    goat2_host_kit::primitives::random_hex(N)
 }
 
 fn constant_time_eq(a: &[u8; 32], b: &[u8; 32]) -> bool {

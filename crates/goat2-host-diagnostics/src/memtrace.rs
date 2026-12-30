@@ -83,18 +83,12 @@ pub fn step(state: &mut TraceState, rss: u64, now: SystemTime) -> TraceStep {
 /// Redacts and bounds event labels and details before persistence.
 pub fn redact_field(input: &str) -> String {
     let redacted = goat2_secret_redaction::redact_text(input);
-    let cleaned: String = redacted
+    let mut cleaned: String = redacted
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect();
-    if cleaned.len() <= MAX_DETAIL_BYTES {
-        return cleaned;
-    }
-    let mut end = MAX_DETAIL_BYTES;
-    while end > 0 && !cleaned.is_char_boundary(end) {
-        end -= 1;
-    }
-    cleaned[..end].to_owned()
+    goat2_host_kit::primitives::truncate_utf8_in_place(&mut cleaned, MAX_DETAIL_BYTES);
+    cleaned
 }
 
 /// Append RSS and rotate past 1 MiB. Unix requires a regular file and sets mode `0600`.

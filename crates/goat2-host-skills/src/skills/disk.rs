@@ -6,7 +6,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use goat2_contracts::{GOAT_SKILL_NAME_PREFIX, GlobalSkillEntry, SkillSource};
-use sha2::{Digest, Sha256};
+use goat2_host_kit::primitives::sha256_hex;
 
 use super::MAX_HEAD_SCAN;
 use super::safe_fs::read_bounded_regular_file;
@@ -141,11 +141,7 @@ pub(super) struct SkillFileMeta {
 }
 
 fn sha256_prefix16(bytes: &[u8]) -> String {
-    let digest = Sha256::digest(bytes);
-    format!(
-        "{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
-        digest[0], digest[1], digest[2], digest[3], digest[4], digest[5], digest[6], digest[7]
-    )
+    sha256_hex(bytes)[..16].to_owned()
 }
 
 fn read_skill_bytes_nofollow(

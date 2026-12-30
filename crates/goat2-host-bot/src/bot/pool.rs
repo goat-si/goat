@@ -47,9 +47,9 @@
 //! on a retry. A run cut off at any point therefore finishes the same way on the next start, with
 //! no conversation lost, no second main bot and no duplicate member entry.
 
+use goat2_host_kit::durable_fs::write_json_atomic;
 use std::collections::BTreeMap;
 use std::future::Future;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -186,27 +186,9 @@ pub fn read_journal(data_dir: &Path) -> std::io::Result<JoinJournal> {
 /// Writes the journal durably: a synced temporary file renamed over the old one, then the folder
 /// synced, so a crash leaves either the old or the new journal.
 pub fn write_journal(data_dir: &Path, journal: &JoinJournal) -> std::io::Result<()> {
-    let path = journal_path(data_dir);
-    let dir = data_dir.join("pool");
-    std::fs::create_dir_all(&dir)?;
     let mut journal = journal.clone();
     journal.v = JOURNAL_VERSION;
-    let bytes = serde_json::to_vec_pretty(&journal).map_err(std::io::Error::other)?;
-    let tmp = dir.join(format!("join.{}.json.tmp", crate::util::new_id("w")));
-    let written = (|| {
-        let mut file = std::fs::File::create(&tmp)?;
-        file.write_all(&bytes)?;
-        file.sync_all()?;
-        std::fs::rename(&tmp, &path)
-    })();
-    if written.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    written?;
-    if let Ok(folder) = std::fs::File::open(dir) {
-        let _ = folder.sync_all();
-    }
-    Ok(())
+    write_json_atomic(&journal_path(data_dir), &journal, true)
 }
 
 /// `GOAT2_POOL_ROLE`: `worker` / `headless` or `desktop`; anything else is not a role.

@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
+use goat2_host_kit::primitives::hex_encode;
 use sha2::{Digest, Sha256};
 
 use super::pass::Pass;
@@ -56,7 +57,7 @@ impl Reclaimer {
                 }
             }
         }
-        offer.token = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
+        offer.token = hex_encode(&hash.finalize());
         Some(offer)
     }
 

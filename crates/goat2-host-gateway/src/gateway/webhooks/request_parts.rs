@@ -82,34 +82,13 @@ pub(super) fn decode_signature_32(
     encoding: WebhookSignatureEncoding,
 ) -> Option<[u8; HMAC_SHA256_TAG_LEN]> {
     match encoding {
-        WebhookSignatureEncoding::Hex => decode_hex_32(encoded),
+        WebhookSignatureEncoding::Hex => {
+            goat2_host_kit::primitives::hex_decode_fixed::<HMAC_SHA256_TAG_LEN>(encoded)
+        }
         WebhookSignatureEncoding::Base64 => {
             let decoded = BASE64_STANDARD.decode(encoded).ok()?;
             decoded.try_into().ok()
         }
-    }
-}
-
-pub(super) fn decode_hex_32(raw: &str) -> Option<[u8; HMAC_SHA256_TAG_LEN]> {
-    let bytes = raw.as_bytes();
-    if bytes.len() != HMAC_SHA256_TAG_LEN * 2 {
-        return None;
-    }
-    let mut out = [0u8; HMAC_SHA256_TAG_LEN];
-    for (i, slot) in out.iter_mut().enumerate() {
-        let hi = hex_nibble(bytes[i * 2])?;
-        let lo = hex_nibble(bytes[i * 2 + 1])?;
-        *slot = (hi << 4) | lo;
-    }
-    Some(out)
-}
-
-fn hex_nibble(b: u8) -> Option<u8> {
-    match b {
-        b'0'..=b'9' => Some(b - b'0'),
-        b'a'..=b'f' => Some(b - b'a' + 10),
-        b'A'..=b'F' => Some(b - b'A' + 10),
-        _ => None,
     }
 }
 

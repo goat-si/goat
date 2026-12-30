@@ -9,14 +9,13 @@
 
 use std::collections::HashMap;
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::SystemTime;
 
 use base64::Engine as _;
-use sha2::{Digest, Sha256};
+use goat2_host_kit::durable_fs::write_file_atomic;
+use goat2_host_kit::primitives::sha256_hex;
 
 use super::app_icons;
 
@@ -31,8 +30,6 @@ pub const MAX_SURFACE_ICON_DIM: u32 = 256;
 pub const MAX_SURFACE_ICON_DATA_URL_LEN: usize = 96_000;
 const MAX_CACHE_ENTRIES: usize = 512;
 const MAX_CACHE_TOTAL_BYTES: u64 = 8 * 1024 * 1024;
-
-static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 pub struct SurfaceIconStore {
     cache_dir: PathBuf,
@@ -102,8 +99,7 @@ impl SurfaceIconStore {
         if width > MAX_SURFACE_ICON_DIM || height > MAX_SURFACE_ICON_DIM {
             return None;
         }
-        let digest = Sha256::digest(png_bytes);
-        let hash: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+        let hash = sha256_hex(png_bytes);
         let filename = format!("{hash}.png");
         let dest = self.cache_dir.join(&filename);
 
@@ -124,27 +120,7 @@ impl SurfaceIconStore {
         {
             return None;
         }
-        let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let tmp = self
-            .cache_dir
-            .join(format!(".{hash}.tmp.{}.{seq}", std::process::id()));
-        let write_res = (|| -> std::io::Result<()> {
-            let mut f = fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&tmp)?;
-            f.write_all(png_bytes)?;
-            f.flush()?;
-            Ok(())
-        })();
-        if write_res.is_err() {
-            let _ = fs::remove_file(&tmp);
-            return None;
-        }
-        if fs::rename(&tmp, &dest).is_err() {
-            let _ = fs::remove_file(&tmp);
-            return None;
-        }
+        write_file_atomic(&dest, png_bytes).ok()?;
         evict_if_over_budget(&self.cache_dir);
         Some(hash)
     }

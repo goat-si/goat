@@ -19,6 +19,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, SecondsFormat};
+use goat2_host_kit::primitives::now_ms_i64;
 use serde::{Deserialize, Serialize};
 
 use procs::LaunchDigest;
@@ -345,7 +346,7 @@ impl McpTelemetry {
         item_id: &str,
         tool_name: &str,
     ) -> bool {
-        self.record_tool_call_at(thread_id, pgen, item_id, tool_name, now_ms())
+        self.record_tool_call_at(thread_id, pgen, item_id, tool_name, now_ms_i64())
     }
 
     /// [Self::record_tool_call] at a given time (milliseconds since the epoch).
@@ -759,10 +760,6 @@ pub fn names_server(tool_name: &str, server: &str) -> bool {
     rest_after(&format!("{server}."))
         || rest_after(&format!("mcp__{server}__"))
         || rest_after(&format!("mcp_{server}_"))
-}
-
-fn now_ms() -> i64 {
-    chrono::Utc::now().timestamp_millis()
 }
 
 fn rfc3339(ms: i64) -> String {

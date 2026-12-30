@@ -254,23 +254,13 @@ impl AndroidKeepAwake {
                     probe();
                 }
             }
-            if let Some(dir) = path.parent() {
-                std::fs::create_dir_all(dir)?;
-            }
             if snapshot.is_empty() {
                 return match std::fs::remove_file(path) {
                     Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(err),
                     _ => Ok(()),
                 };
             }
-            let tmp = path.with_extension("json.tmp");
-            {
-                use std::io::Write;
-                let mut file = std::fs::File::create(&tmp)?;
-                file.write_all(&serde_json::to_vec(snapshot).map_err(std::io::Error::other)?)?;
-                file.sync_all()?;
-            }
-            std::fs::rename(&tmp, path)
+            goat2_host_kit::durable_fs::write_json_atomic(path, snapshot, false)
         };
         let result = commit(&records);
         if let Err(err) = &result {

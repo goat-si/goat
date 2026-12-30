@@ -17,10 +17,10 @@ pub use goat2_host_core::artifacts;
 pub use goat2_host_core::assets;
 pub mod auth;
 pub use goat2_host_bot::bot;
+pub use goat2_host_cli::cli;
+pub use goat2_host_cloud::cloud;
 pub use goat2_host_core::channels;
 pub use goat2_host_core::checkpoint;
-pub mod cli;
-pub use goat2_host_cloud::cloud;
 pub use goat2_host_core::config;
 pub mod connect;
 pub use goat2_host_control_runtime::control;
@@ -58,7 +58,10 @@ pub use goat2_host_core::remote_links;
 pub use goat2_host_core::sandbox;
 pub use goat2_host_core::scheduled_tasks;
 pub use goat2_host_core::screen;
-pub mod search;
+pub mod search {
+    pub use goat2_host_core::search::*;
+    pub use goat2_host_ws::search::ws;
+}
 pub use goat2_host_core::secrets;
 pub mod server;
 pub use goat2_host_core::service;
@@ -75,4 +78,7 @@ pub use goat2_host_core::util;
 pub use goat2_host_core::vcs_refs;
 pub use goat2_host_worktree_runtime::worktree;
 mod version;
-pub mod ws;
+pub mod ws {
+    pub use goat2_host_core::ws::remote_panel;
+    pub use goat2_host_ws::ws::*;
+}

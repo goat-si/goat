@@ -37,9 +37,9 @@ use goat2_contracts::{
     validate_mcp_server_name,
 };
 use goat2_engine_api::ResolvedExternalMcpServer;
+use goat2_host_kit::primitives::{now_ms_i64, sha256_hex};
 use goat2_host_secrets::mcp_env_ref::McpEnvSecretResolver;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use url::Url;
 
 use crate::secrets::approval_values::ApprovalValueRegistration;
@@ -258,16 +258,6 @@ pub fn patch_input(
             headers: keep(headers),
         },
     }
-}
-
-fn sha256_hex(bytes: &[u8]) -> String {
-    let digest = Sha256::digest(bytes);
-    let mut out = String::with_capacity(digest.len() * 2);
-    for b in digest {
-        use std::fmt::Write as _;
-        let _ = write!(&mut out, "{b:02x}");
-    }
-    out
 }
 
 /// Cross-platform safe `FileSecretStore` key name (strictly `[A-Za-z0-9_-]+`, no `:`, `/`, `\`).
@@ -849,8 +839,7 @@ impl McpServerStore {
         let Some(resolver) = self.bound_resolver.get() else {
             return;
         };
-        let now_ms = i64::try_from(std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_millis()))
-            .unwrap_or(i64::MAX);
+        let now_ms = now_ms_i64();
         for secret_ref in removed_secret_refs {
             resolver.on_secret_ref_removed(&secret_ref, now_ms);
         }

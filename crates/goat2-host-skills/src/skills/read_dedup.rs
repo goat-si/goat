@@ -6,8 +6,6 @@
 use std::collections::{HashMap, VecDeque};
 use std::path::Path;
 
-use sha2::{Digest, Sha256};
-
 use super::escape_xml_attr;
 use super::instructions::resolve_confined_workspace_path;
 
@@ -20,13 +18,7 @@ pub const DEFAULT_MAX_TRACKED_THREADS: usize = 256;
 
 /// Deterministic SHA-256 hex digest (64 lowercase hex characters) of `bytes`.
 pub fn content_sha256_hex(bytes: &[u8]) -> String {
-    let digest = Sha256::digest(bytes);
-    let mut out = String::with_capacity(64);
-    for b in digest {
-        use std::fmt::Write;
-        let _ = write!(out, "{b:02x}");
-    }
-    out
+    goat2_host_kit::primitives::sha256_hex(bytes)
 }
 
 /// Formats an XML-attribute-escaped `<already_read_file path="..." sha256="..." />` marker.

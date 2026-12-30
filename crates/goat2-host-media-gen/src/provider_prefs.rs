@@ -126,29 +126,6 @@ pub fn update_prefs(
 
 fn save_prefs_unlocked(data_dir: &Path, prefs: &MediaProviderPrefs) -> Result<(), MediaGenError> {
     let path = prefs_path(data_dir);
-    let parent = path
-        .parent()
-        .ok_or_else(|| MediaGenError::Storage("Invalid media-gen preferences path.".into()))?;
-    fs::create_dir_all(parent).map_err(|e| {
-        MediaGenError::Storage(format!("Failed to create media-gen directory: {e}"))
-    })?;
-    let bytes = serde_json::to_vec_pretty(prefs).map_err(|e| {
-        MediaGenError::Storage(format!("Failed to serialize provider preferences: {e}"))
-    })?;
-    let tmp = parent.join(format!(".provider-prefs.{}.tmp", uuid::Uuid::new_v4()));
-    fs::write(&tmp, &bytes).map_err(|e| {
-        MediaGenError::Storage(format!("Failed to write provider preferences: {e}"))
-    })?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
-    }
-    if let Err(e) = fs::rename(&tmp, &path) {
-        let _ = fs::remove_file(&tmp);
-        return Err(MediaGenError::Storage(format!(
-            "Failed to save provider preferences: {e}"
-        )));
-    }
-    Ok(())
+    goat2_host_kit::durable_fs::write_json_atomic_private(&path, prefs, true)
+        .map_err(|e| MediaGenError::Storage(format!("Failed to save provider preferences: {e}")))
 }

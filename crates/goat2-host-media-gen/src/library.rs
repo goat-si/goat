@@ -4,6 +4,7 @@ use goat2_contracts::{
     MEDIA_GENERATED_IMAGE_MAX_BYTES, MediaInputUploadResult, MediaKind, MediaLibraryItem,
     MediaLibraryOrigin, MediaLibraryPage,
 };
+use goat2_host_kit::primitives::{is_lower_hex, now_ms};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
@@ -11,7 +12,6 @@ use std::{
     io::Cursor,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, OnceLock},
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 static LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
@@ -20,14 +20,6 @@ const MAX_INPUTS: usize = 200;
 
 fn storage(e: impl std::fmt::Display) -> MediaGenError {
     MediaGenError::Storage(format!("Media library storage: {e}"))
-}
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis()
-        .try_into()
-        .unwrap_or(u64::MAX)
 }
 fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), MediaGenError> {
     let parent = path.parent().ok_or_else(|| storage("missing parent"))?;
@@ -521,11 +513,7 @@ impl MediaLibrary {
     }
 }
 pub fn valid_id(id: &str) -> bool {
-    id.strip_prefix("ml_").is_some_and(|s| {
-        s.len() == 32
-            && s.bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-    })
+    id.strip_prefix("ml_").is_some_and(|s| is_lower_hex(s, 32))
 }
 pub fn extension(mime: &str) -> Option<&'static str> {
     match mime {

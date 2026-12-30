@@ -435,7 +435,7 @@ impl GatewayStore {
                 None => {
                     sql(tx.execute(
                         "INSERT INTO webhook_transfer_fences (webhook_id, transfer_id, role, created_at_ms) VALUES (?1, ?2, 'target', ?3)",
-                        params![webhook_id, transfer_id, ms_i64(wall_ms())?],
+                        params![webhook_id, transfer_id, ms_i64(goat2_host_kit::primitives::now_ms())?],
                     ))?;
                 }
             }
@@ -623,7 +623,7 @@ impl GatewayStore {
             Some((_, role)) if role == "retired" => {
                 sql(tx.execute(
                     "UPDATE webhook_transfer_fences SET transfer_id = ?2, role = 'target', created_at_ms = ?3                      WHERE webhook_id = ?1",
-                    params![webhook_id, transfer_id, ms_i64(wall_ms())?],
+                    params![webhook_id, transfer_id, ms_i64(goat2_host_kit::primitives::now_ms())?],
                 ))?;
             }
             Some(_) => return Err(GatewayStoreError::TransferFenced),
@@ -640,7 +640,7 @@ impl GatewayStore {
                 }
                 sql(tx.execute(
                     "INSERT INTO webhook_transfer_fences (webhook_id, transfer_id, role, created_at_ms) VALUES (?1, ?2, 'target', ?3)",
-                    params![webhook_id, transfer_id, ms_i64(wall_ms())?],
+                    params![webhook_id, transfer_id, ms_i64(goat2_host_kit::primitives::now_ms())?],
                 ))?;
             }
         }
@@ -682,7 +682,7 @@ impl GatewayStore {
             None => {
                 sql(tx.execute(
                     "INSERT INTO webhook_transfer_fences (webhook_id, transfer_id, role, created_at_ms) VALUES (?1, ?2, 'source', ?3)",
-                    params![webhook_id, transfer_id, ms_i64(wall_ms())?],
+                    params![webhook_id, transfer_id, ms_i64(goat2_host_kit::primitives::now_ms())?],
                 ))?;
             }
         }
@@ -844,12 +844,6 @@ fn fence_of(
             |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
         )
         .optional())
-}
-
-fn wall_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as u64)
 }
 
 fn clear_staged(

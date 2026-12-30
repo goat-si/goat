@@ -8,9 +8,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use goat2_contracts::StandingGrantRecord;
+use goat2_host_kit::durable_fs::write_json_atomic_private;
+use goat2_host_kit::primitives::sha256_hex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 
 mod credit_spend;
 mod request_bound;
@@ -79,8 +80,7 @@ impl EffectiveEmailPayload {
             "policyVersion": self.policy_version,
         });
         let bytes = serde_json::to_vec(&canonical).unwrap_or_default();
-        let digest = Sha256::digest(&bytes);
-        digest.iter().map(|b| format!("{b:02x}")).collect()
+        sha256_hex(&bytes)
     }
 }
 
@@ -733,24 +733,8 @@ impl StandingGrantStore {
     }
 
     fn persist_locked(&self, state: &PersistedStandingGrants) -> Result<(), PolicyStoreError> {
-        if let Some(parent) = self.path.parent() {
-            fs::create_dir_all(parent).map_err(|e| PolicyStoreError::Io(e.to_string()))?;
-        }
-        let tmp = self
-            .path
-            .with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
-        let bytes =
-            serde_json::to_vec_pretty(state).map_err(|e| PolicyStoreError::Io(e.to_string()))?;
-        fs::write(&tmp, &bytes).map_err(|e| PolicyStoreError::Io(e.to_string()))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
-        }
-        fs::rename(&tmp, &self.path).map_err(|e| {
-            let _ = fs::remove_file(&tmp);
-            PolicyStoreError::Io(e.to_string())
-        })
+        write_json_atomic_private(&self.path, state, true)
+            .map_err(|e| PolicyStoreError::Io(e.to_string()))
     }
 }
 
@@ -758,8 +742,7 @@ impl StandingGrantStore {
 pub fn canonical_args_hash(args: &Value, policy_version: u64) -> String {
     let payload = json!({ "args": canonicalize_json(args), "policyVersion": policy_version });
     let bytes = serde_json::to_vec(&payload).unwrap_or_default();
-    let digest = Sha256::digest(&bytes);
-    digest.iter().map(|b| format!("{b:02x}")).collect()
+    sha256_hex(&bytes)
 }
 
 pub(crate) fn arguments_preview(args: &Value) -> String {

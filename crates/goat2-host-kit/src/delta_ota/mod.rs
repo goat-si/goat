@@ -26,8 +26,6 @@ pub use manifest::{
     select_delta_for_installed_base, verify_ed25519_any, verify_ed25519_bytes,
 };
 
-use sha2::{Digest, Sha256};
-
 /// Hard resource caps enforced before and during delta generation and streaming patch application.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DeltaLimits {
@@ -173,20 +171,12 @@ impl DeltaError {
 
 /// Computes the SHA-256 digest of an in-memory byte slice.
 pub fn sha256_bytes(data: &[u8]) -> [u8; 32] {
-    let mut hasher = Sha256::new();
-    hasher.update(data);
-    hasher.finalize().into()
+    crate::primitives::sha256_bytes(data)
 }
 
 /// Encodes a 32-byte SHA-256 digest as 64 lowercase ASCII hexadecimal characters.
 pub fn encode_sha256_hex(digest: &[u8; 32]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(64);
-    for &byte in digest {
-        out.push(HEX[(byte >> 4) as usize] as char);
-        out.push(HEX[(byte & 0x0f) as usize] as char);
-    }
-    out
+    crate::primitives::hex_encode(digest)
 }
 
 /// Decodes a strictly canonical 64-character lowercase ASCII hexadecimal SHA-256 digest.
@@ -196,22 +186,9 @@ pub fn decode_sha256_hex(raw: &str) -> Result<[u8; 32], DeltaError> {
             "SHA-256 digest must be 64 lowercase hex characters".into(),
         ));
     }
-    let bytes = raw.as_bytes();
-    let mut out = [0u8; 32];
-    for (idx, pair) in bytes.chunks_exact(2).enumerate() {
-        let hi = decode_lower_hex_nibble(pair[0])?;
-        let lo = decode_lower_hex_nibble(pair[1])?;
-        out[idx] = (hi << 4) | lo;
-    }
-    Ok(out)
-}
-
-fn decode_lower_hex_nibble(b: u8) -> Result<u8, DeltaError> {
-    match b {
-        b'0'..=b'9' => Ok(b - b'0'),
-        b'a'..=b'f' => Ok(b - b'a' + 10),
-        _ => Err(DeltaError::InvalidDescriptor(
+    crate::primitives::hex_decode_lower_fixed::<32>(raw).ok_or_else(|| {
+        DeltaError::InvalidDescriptor(
             "SHA-256 digest must use lowercase hexadecimal characters only".into(),
-        )),
-    }
+        )
+    })
 }

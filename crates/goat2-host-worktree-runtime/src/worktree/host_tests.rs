@@ -1487,7 +1487,7 @@ pub(super) mod removal_tests {
 
     #[tokio::test]
     async fn host_remove_worktree_reaps_active_terminals_in_worktree_and_preserves_siblings() {
-        use goat2_host_ports::brain_deadline::{BrainDeadline, CALL_BRAIN_DEADLINE, wall_now_ms};
+        use goat2_engine_api::brain_deadline::{BrainDeadline, CALL_BRAIN_DEADLINE, wall_now_ms};
 
         let f = fixture().await;
         let wt = worktree(&f, "r/term-target").await;

@@ -5,8 +5,8 @@
 //! factual recap from a single tail page of the worker's thread log. Raw command argv, file paths,
 //! and live/static secrets never leave this module.
 
+use goat2_contracts::inline_marks::strip_inline_marks;
 use goat2_contracts::{LogEvent, LogLine, RunOutcome, ThreadId, TurnItemBody};
-use goat2_host_kit::inline_marks::strip_inline_marks;
 use goat2_host_kit::push::silence::{is_no_reply_placeholder, strip_leaked_turn_echo};
 use goat2_host_ports::bot::watchdog::{Notice, WatchdogAlert};
 use goat2_host_ports::core::workspace_data::WorkspaceData as _;
