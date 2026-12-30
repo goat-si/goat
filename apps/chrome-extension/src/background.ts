@@ -403,6 +403,7 @@ export class BridgeController {
         req.params,
         req.sessionId,
         effectiveBudgetMs,
+        req.effect,
       );
     } finally {
       this.maybeApplyDeferredUpdateReload();

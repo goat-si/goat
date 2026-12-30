@@ -18,10 +18,12 @@ import {
 } from "./debuggerSessions.ts";
 import {
   checkCdpExtensionOriginBarrier,
+  historyEntryUrl,
   classifyWithheldTabUrl,
 } from "./extensionOriginBarrier.ts";
-import { expectedInputEchoes, type HumanYieldManager } from "./humanYield.ts";
-import { BridgeOperationError, toErrorMessage } from "./protocol.ts";
+import { passHitTestThroughOverlay } from "./controlBar.ts";
+import type { HumanYieldManager } from "./humanYield.ts";
+import { BridgeOperationError, toErrorMessage, type CommandEffect } from "./protocol.ts";
 import { assertSensitiveSurfaceAllowed } from "./sensitiveSurface.ts";
 import type { UrlGuard } from "./urlGuard.ts";
 import {
@@ -208,6 +210,7 @@ export async function executeSendCommandLocked(
   params?: Record<string, unknown>,
   sessionId?: string,
   effectiveBudgetMs?: number,
+  effect: CommandEffect = "act",
 ): Promise<Record<string, unknown>> {
   if (isForbiddenCdpMethod(method, params)) {
     throw new BridgeOperationError({
@@ -234,7 +237,7 @@ export async function executeSendCommandLocked(
     });
   }
 
-  ctx.humanYield.assertCommandAllowed(tabId, method, params);
+  ctx.humanYield.assertCommandAllowed(tabId, method, params, effect);
 
   const waiter = ctx.reattachWaiters.get(tabId);
   if (waiter !== undefined) {
@@ -268,7 +271,7 @@ export async function executeSendCommandLocked(
         nothingSent: true,
       });
     }
-    ctx.humanYield.assertCommandAllowed(tabId, method, params);
+    ctx.humanYield.assertCommandAllowed(tabId, method, params, effect);
   }
 
   const state = ctx.getTabState(tabId);
@@ -342,7 +345,7 @@ export async function executeSendCommandLocked(
       nothingSent: true,
     });
   }
-  ctx.humanYield.assertCommandAllowed(tabId, method, params);
+  ctx.humanYield.assertCommandAllowed(tabId, method, params, effect);
   if (!tab) {
     ctx.setTabState(tabId, "closed");
     throw new BridgeOperationError({
@@ -392,6 +395,19 @@ export async function executeSendCommandLocked(
         });
       }
     }
+  }
+
+  if (method === "Page.navigateToHistoryEntry") {
+    const history = await ctx.api.sendCommand({ tabId }, "Page.getNavigationHistory").catch(() => undefined);
+    const url = sessionId ? null : historyEntryUrl(history, params?.["entryId"]);
+    if (url === null || !ctx.urlGuard.checkUrl(url, { allowFileScheme, allowAboutBlank: true }).allowed) {
+      throw new BridgeOperationError({
+        code: "restricted_url",
+        message: "This history entry is not a page GOAT may open in this tab.",
+        nothingSent: true,
+      });
+    }
+    runtime.wentThroughHistory = true;
   }
 
   if (isCredentialForwardingCdpCommand(method, params)) {
@@ -447,11 +463,12 @@ export async function executeSendCommandLocked(
     target.sessionId === undefined
       ? runtime.mainFrameId
       : (runtime.childSessions.get(target.sessionId)?.targetId ?? null),
+    effect,
   );
 
   const isInputMethod = method.startsWith("Input.");
   if (isInputMethod) {
-    await ctx.humanYield.setAgentInputWindow(tabId, true, expectedInputEchoes(method, params));
+    await ctx.humanYield.openAgentInputWindow(tabId, method, params);
   }
 
   try {
@@ -459,11 +476,18 @@ export async function executeSendCommandLocked(
       runtime.hostEnabledNetwork = false;
       return {};
     }
-    const result = await ctx.api.sendCommand(target, method, params);
+    const source = params?.["functionDeclaration"];
+    const sent =
+      effect === "hit_test" && typeof source === "string"
+        ? { ...params, functionDeclaration: passHitTestThroughOverlay(source) }
+        : params;
+    const result = await ctx.api.sendCommand(target, method, sent);
     if (method === "Network.enable") {
       runtime.hostEnabledNetwork = true;
     }
-    ctx.humanYield.recordObservationCompleted(tabId, method);
+    if (!sessionId && result?.["exceptionDetails"] === undefined) {
+      ctx.humanYield.recordObservationCompleted(tabId, method, effect);
+    }
     return method.startsWith("Accessibility.") ? redactAxTreePasswords(result ?? {}) : (result ?? {});
   } catch (err) {
     if (
@@ -479,7 +503,7 @@ export async function executeSendCommandLocked(
     throw mapCdpCommandError(method, err);
   } finally {
     if (isInputMethod) {
-      await ctx.humanYield.setAgentInputWindow(tabId, false);
+      await ctx.humanYield.closeAgentInputWindow(tabId);
     }
   }
 }

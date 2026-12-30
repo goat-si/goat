@@ -214,6 +214,7 @@ impl ChromeBridgeBrokerHandle {
     ) -> Result<Value, ChromeBridgeError> {
         let checked_origin = self.precheck_cdp_call_grants(profile_key, tab_id, method, &params)?;
         let is_read = is_cdp_read_method(method);
+        let effect = crate::direct_cdp::script_effect::effect_of(method, &params);
         let req_id = self.next_req_id();
         let budget_ms = remaining_budget_ms(deadline);
         let deadline_ms = now_unix_ms().saturating_add(budget_ms);
@@ -227,10 +228,11 @@ impl ChromeBridgeBrokerHandle {
             "method": method,
             "params": params,
         });
-        if let Some(sid) = session_id
-            && let Some(obj) = frame.as_object_mut()
-        {
-            obj.insert("sessionId".to_owned(), Value::String(sid.to_owned()));
+        if let Some(sid) = session_id {
+            frame["sessionId"] = json!(sid);
+        }
+        if let Some(effect) = effect.wire() {
+            frame["effect"] = json!(effect);
         }
         self.send_rpc(
             profile_key,

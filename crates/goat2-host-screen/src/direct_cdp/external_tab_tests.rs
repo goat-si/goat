@@ -86,6 +86,9 @@ impl CdpTransport for ScriptedTransport {
             "Page.getLayoutMetrics" => {
                 json!({"cssLayoutViewport": {"clientWidth": 1280, "clientHeight": 720}})
             }
+            "Page.getNavigationHistory" => json!({"currentIndex": 1, "entries": [
+                {"id": 1, "url": "https://bank.test/"}, {"id": 2, "url": "https://shop.test/"}
+            ]}),
             _ => json!({}),
         })
     }
@@ -132,7 +135,10 @@ async fn external_tab() -> (Arc<ScriptedTransport>, Arc<Browser>, DirectCdpTabPo
         transport.clone(),
         Arc::new(HeadlessChromiumLifecycle::new(transport.clone())),
         rx,
-        Arc::new(AgentPolicy::default),
+        Arc::new(|| AgentPolicy {
+            agent_access: true,
+            ..AgentPolicy::default()
+        }),
         false,
         "chrome".to_owned(),
         (8, 32),
@@ -872,6 +878,49 @@ async fn a_screenshot_point_is_stale_after_the_tab_moved_on() {
         "stale_reference"
     );
     assert_eq!(transport.sent("Input.dispatchMouseEvent"), sent);
+}
+
+/// Only the host's own reading scripts, unchanged, are declared as anything but an act.
+#[tokio::test]
+async fn a_script_effect_is_declared_for_the_hosts_own_scripts_only() {
+    use super::script_effect::{Effect, effect_of, looking};
+    use super::scripts;
+    let call = |function: &str| {
+        let params = json!({"functionDeclaration": function});
+        effect_of("Runtime.callFunctionOn", &params)
+    };
+    assert_eq!(call(scripts::OBSERVE_FN), Effect::Read);
+    assert_eq!(
+        looking(async { call(scripts::OBSERVE_FN) }).await,
+        Effect::Observe
+    );
+    assert_eq!(call(scripts::CENTER_BY_ID_FN), Effect::HitTest);
+    assert_eq!(call(scripts::PAGE_WITNESS_FN), Effect::Read);
+    for function in [
+        scripts::SET_VALUE_BY_ID_FN,
+        scripts::SELECT_OPTION_BY_ID_FN,
+        scripts::SELECT_TEXT_BY_ID_FN,
+        &format!("{} ", scripts::OBSERVE_FN),
+        "(function () { return document.title; })",
+    ] {
+        assert_eq!(call(function), Effect::Act, "{:.60}", function);
+    }
+    let read = json!({"functionDeclaration": scripts::PAGE_WITNESS_FN});
+    assert_eq!(effect_of("Runtime.evaluate", &read), Effect::Act);
+}
+
+/// Back to an origin the person took away is refused like a navigation there.
+#[tokio::test]
+async fn history_never_leads_to_a_revoked_origin() {
+    let (transport, browser, port) = external_tab().await;
+    let session = browser.grant_session_for(THREAD).to_owned();
+    browser
+        .origin_grants
+        .revoke_origin(&session, "https://bank.test/")
+        .expect("revoked");
+    let back = run(&port, "history", json!({"direction": "back"})).await;
+    assert_eq!(back["reason"], "origin_grant_revoked", "{back}");
+    assert_eq!(transport.sent("Page.navigateToHistoryEntry"), 0);
 }
 
 /// Frames of another origin that share the page's process log on the page's own session.

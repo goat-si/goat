@@ -324,6 +324,22 @@ export async function startFixtureServers(): Promise<FixtureServers> {
       return;
     }
 
+    if (pathname === "/attached") {
+      // A field that moves until it is stilled, a control under the control bar, and one in the page.
+      sendHtml(
+        res,
+        `<!doctype html><meta charset="utf-8"><title>Sign in</title>
+<style>@keyframes slide { to { transform: translateX(300px); } } body { margin: 0; background: #00ff00; } body > * { position: absolute; width: 200px; height: 40px; }</style>
+<h1 style="top:0;left:20px">Sign in</h1>
+<input id="email" name="email" aria-label="Email" style="top:100px;left:20px">
+<input id="secret" type="password" aria-label="Password" value="S3cr3tPass!" style="top:160px;left:20px;background:#ff0000;border:0;animation:slide 1s linear infinite alternate">
+<input id="code" type="number" aria-label="Security code" value="482913" style="top:220px;left:20px">
+<button id="next" style="top:280px;left:20px" onclick="document.title = 'next ' + (window.pressed = (window.pressed || 0) + 1)">Continue</button>
+<button id="corner" style="position:fixed;top:14px;right:20px" onclick="document.title = 'corner'">Corner</button>`,
+      );
+      return;
+    }
+
     if (pathname === "/yield-test") {
       sendHtml(
         res,

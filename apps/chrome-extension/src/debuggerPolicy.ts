@@ -104,6 +104,22 @@ export interface AttachedTabRuntime {
   pinned: boolean;
   mainFrameId: string | null;
   hostEnabledNetwork: boolean;
+  /** The agent went through this tab's history, so a page back from the cache is the one it asked for. */
+  wentThroughHistory: boolean;
+}
+
+export function newAttachedTabRuntime(tabId: number): AttachedTabRuntime {
+  return {
+    tabId,
+    childSessions: new Map(),
+    isolatedWorlds: new Map(),
+    pendingDialogs: [],
+    idleTimer: null,
+    pinned: false,
+    mainFrameId: null,
+    hostEnabledNetwork: false,
+    wentThroughHistory: false,
+  };
 }
 
 // Debugger.* can pause the page and rewrite its scripts; the host never uses it.

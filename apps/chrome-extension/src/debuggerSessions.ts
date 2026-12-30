@@ -2,7 +2,8 @@
 // onDetach state transitions, and bounded screenshot capture helpers for DebuggerManager.
 
 import { capConsoleEvent } from "./consoleEventCaps.ts";
-import { ISOLATED_WORLD_NAME, type HumanYieldManager } from "./humanYield.ts";
+import { ISOLATED_WORLD_NAME } from "./controlBar.ts";
+import type { HumanYieldManager } from "./humanYield.ts";
 import type { ClockAdapter } from "./nativePort.ts";
 import { BridgeOperationError, PROTOCOL_VERSION, isRecord, type DetachReason } from "./protocol.ts";
 import type { UrlGuard } from "./urlGuard.ts";
@@ -482,7 +483,8 @@ export function handleDebuggerEventHelper(
         runtime.isolatedWorlds.clear();
         const frameUrl = typeof frame?.["url"] === "string" ? frame["url"] : undefined;
         ctx.revokeVaultForTabExceptUrl?.(tabId, frameUrl);
-        ctx.bumpSurfaceGeneration(tabId, { markMustLookAgain: isBfCacheRestore });
+        ctx.bumpSurfaceGeneration(tabId, { markMustLookAgain: isBfCacheRestore && !runtime.wentThroughHistory });
+        runtime.wentThroughHistory = false;
         ctx.humanYield.resetOverlayForNavigation(tabId);
         void ctx.humanYield.mountOverlayAndWatch(tabId);
       } else if (isBfCacheRestore) {

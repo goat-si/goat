@@ -26,11 +26,14 @@ function watchedPage() {
     performance: { now: () => now },
   });
   const reasons: string[] = [];
-  void (vm.runInContext(buildTrustedInputWatcherScript(), context) as Promise<{ reason: string }>).then((result) => reasons.push(result.reason));
+  const watch = () => void (vm.runInContext(buildTrustedInputWatcherScript(), context) as Promise<{ reason: string | null }>).then(({ reason }) => reason !== null && reasons.push(reason));
+  watch();
   const input = (active: boolean, method?: string, params?: Record<string, unknown>) =>
     vm.runInContext(buildAgentInputWindowScript(active, method === undefined ? undefined : expectedInputEchoes(method, params)), context);
   return {
     pass: (ms: number) => (now += ms),
+    /** The debugger left and came back: the page and its listeners are still there. */
+    reattach: watch,
     /** One agent command, from its window to its release. */
     agent: (method: string, params?: Record<string, unknown>, during: () => void = () => {}) => {
       input(true, method, params);
@@ -65,6 +68,16 @@ describe("the person taking over", () => {
     page.fire("pointerdown", { clientX: 5, clientY: 5 });
     expect(await page.yielded()).toEqual(["trusted_click"]);
     expect(page.watched()).toEqual([]);
+  });
+
+  it("is not the agent's press after the debugger came back to the same page", async () => {
+    const page = watchedPage();
+    page.reattach();
+    page.agent("Input.dispatchMouseEvent", press(40, 40), () => page.fire("pointerdown", { clientX: 40, clientY: 40 }));
+    expect(await page.yielded()).toEqual([]);
+    page.pass(AGENT_INPUT_ECHO_MS);
+    page.fire("pointerdown", { clientX: 40, clientY: 40 });
+    expect(await page.yielded()).toEqual(["trusted_click"]);
   });
 
   it("yields to a key press as well", async () => {
