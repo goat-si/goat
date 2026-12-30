@@ -101,20 +101,6 @@ final class PairingAndHostsParityTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(state.botHomeProbes, 2)
     }
 
-    func testTailscaleRouteInferenceCoversMagicDnsAndIpv6() {
-        let magic = ParsedPenQrPayload(
-            version: 1, nodeID: "n1", serverNoisePubB64: "k", secretB64: "s",
-            expiresAtUnixSeconds: 0, relays: [], direct: ["studio.tail0b1c.ts.net:47022"]
-        )
-        XCTAssertEqual(magic.inferredRouteKind, .tailscaleDirect)
-
-        let ipv6 = ParsedPenQrPayload(
-            version: 1, nodeID: "n2", serverNoisePubB64: "k", secretB64: "s",
-            expiresAtUnixSeconds: 0, relays: [], direct: ["[fd7a:115c:a1e0::1]:47022"]
-        )
-        XCTAssertEqual(ipv6.inferredRouteKind, .tailscaleDirect)
-    }
-
     func testRemovalPromptIncludesDependentFleetPeersAndSetAsHubWarnsForLaptop() async {
         let laptop = SettingsMachineRecord(
             id: "env-laptop", label: "MacBook Pro", hostAddress: "192.168.1.20", status: .online,

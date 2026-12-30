@@ -38,7 +38,7 @@ final class M3IntiOSE2EFixesTests: XCTestCase {
         bytes.append(contentsOf: [100, 64, 1, 9])
         bytes.append(UInt8((47021 >> 8) & 0xFF))
         bytes.append(UInt8(47021 & 0xFF))
-        return PairingLinkParser.encodeBase64URL(Data(bytes))
+        return QrApprovalCrypto.encodeBase64URL(Data(bytes))
     }
 
     func testPairOpenUsesGoat2ServiceAndCachesIdentityAcrossKeychainWriteFailure() async throws {

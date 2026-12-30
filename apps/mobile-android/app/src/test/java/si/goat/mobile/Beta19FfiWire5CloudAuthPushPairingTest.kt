@@ -370,7 +370,6 @@ class Beta19FfiWire5CloudAuthPushPairingTest {
     @Test
     fun pairingLinkParserDelegatesToRustJsonAndFailsClosedWhenRustRejects() {
         var capturedOptionsJson: String? = null
-        PairingLinkParser.directRustAvailableProbe = { true }
 
         // 2a. pen_qr JSON parity
         PairingLinkParser.directParsePairingLinkJson = { _, opts ->

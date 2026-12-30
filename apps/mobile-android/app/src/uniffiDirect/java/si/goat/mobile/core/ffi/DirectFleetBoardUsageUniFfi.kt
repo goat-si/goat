@@ -1,37 +1,15 @@
 package si.goat.mobile.core.ffi
 
-import expo.modules.goatpenrs.core.BoardProjectorHandle
 import expo.modules.goatpenrs.core.CacheReadClass
 import expo.modules.goatpenrs.core.CacheShellHandle
 import expo.modules.goatpenrs.core.CacheWriteClass
 import expo.modules.goatpenrs.core.ConversationCache
-import expo.modules.goatpenrs.core.FfiBoardAuthor
-import expo.modules.goatpenrs.core.FfiBoardDeliveryState
-import expo.modules.goatpenrs.core.FfiBoardEventKind
-import expo.modules.goatpenrs.core.FfiBoardMembershipOrigin
-import expo.modules.goatpenrs.core.FfiBoardPatch
-import expo.modules.goatpenrs.core.FfiBoardScope
 import expo.modules.goatpenrs.core.FfiKvDurability
 import expo.modules.goatpenrs.core.FfiKvWrite
 import expo.modules.goatpenrs.core.FleetProjectorHandle
 import expo.modules.goatpenrs.core.NativeClientHandle
 import expo.modules.goatpenrs.core.usageAggregateFleetJson as nativeUsageAggregateFleetJson
 import expo.modules.goatpenrs.core.usageProjectLedgerJson as nativeUsageProjectLedgerJson
-import java.util.Locale
-import si.goat.mobile.core.rpc.LiveGoatCoreClientProjections
-import si.goat.mobile.features.threads.board.BoardAuthor
-import si.goat.mobile.features.threads.board.BoardChannel
-import si.goat.mobile.features.threads.board.BoardEvent
-import si.goat.mobile.features.threads.board.BoardEventKind
-import si.goat.mobile.features.threads.board.BoardGoal
-import si.goat.mobile.features.threads.board.BoardMemberOrigin
-import si.goat.mobile.features.threads.board.BoardMemberStatus
-import si.goat.mobile.features.threads.board.BoardMembership
-import si.goat.mobile.features.threads.board.BoardOutcome
-import si.goat.mobile.features.threads.board.BoardOutcomeStatus
-import si.goat.mobile.features.threads.board.BoardPlanView
-import si.goat.mobile.features.threads.board.BoardReceiptState
-import si.goat.mobile.features.threads.board.advanceBoardReceipt
 import si.goat.mobile.features.usage.RustUsageQueueEnvelope
 
 internal data class RustFleetApplyOutcome(
@@ -53,46 +31,6 @@ internal interface RustFleetProjectorHandle : AutoCloseable {
     fun applyFrameJson(frameJson: String): RustFleetApplyOutcome
     fun reset()
     fun stats(): RustFleetProjectorStats
-    override fun close() = Unit
-}
-
-internal data class RustBoardScope(
-    val accountGeneration: Long,
-    val environmentId: String,
-    val machineId: String,
-    val boardId: String,
-    val epoch: String,
-)
-
-internal data class RustBoardApplyResult(
-    val revision: Long,
-    val applied: Boolean,
-    val ignoredReason: String? = null,
-)
-
-internal data class RustBoardPatch(
-    val boardId: String,
-    val epoch: String,
-    val revision: Long,
-    val highWaterSeq: Long,
-    val activeMemberCount: Int,
-    val readOnly: Boolean,
-    val tombstoned: Boolean,
-    val events: List<BoardEvent>,
-    val receipts: Map<String, BoardReceiptState>,
-    val members: List<BoardMembership>,
-    val channels: List<BoardChannel>,
-    val plan: BoardPlanView,
-)
-
-internal interface RustBoardProjectorHandle : AutoCloseable {
-    fun resetSnapshotJson(scope: RustBoardScope, snapshotJson: String): RustBoardPatch?
-    fun applyUpdateJson(scope: RustBoardScope, updateJson: String): RustBoardApplyResult?
-    fun drainPatch(scope: RustBoardScope, fromRevision: Long): RustBoardPatch?
-    fun markRead(scope: RustBoardScope, seq: Long): Boolean
-    fun removeScope(scope: RustBoardScope): Boolean
-    fun revision(scope: RustBoardScope): Long?
-    fun scopeCount(): Int
     override fun close() = Unit
 }
 
@@ -119,7 +57,6 @@ internal interface RustThreadBaselineStore {
 /**
  * Direct compile-time UniFFI adapters (zero reflection, 100% R8-safe) for Beta 13 Wave A4 & B3:
  * - `FleetProjectorHandle` (`fleet_ffi.rs`)
- * - `BoardProjectorHandle` (`board_ffi.rs`)
  * - `usage_project_ledger_json` & `usage_aggregate_fleet_json` (`usage_queue.rs`)
  * - `CacheShellHandle` KV (`shell-store.sqlite`, 7-day TTL)
  * - `ConversationCache` thread baselines (`conversations.sqlite`)
@@ -128,7 +65,6 @@ internal object DirectFleetBoardUsageUniFfi {
     const val IS_DIRECT_COMPILED: Boolean = true
 
     @Volatile internal var fleetProjectorFactoryOverride: (() -> RustFleetProjectorHandle)? = null
-    @Volatile internal var boardProjectorFactoryOverride: (() -> RustBoardProjectorHandle)? = null
     @Volatile internal var shellKvStoreFactoryOverride: ((NativeClientBridge) -> RustShellKvStore?)? = null
     @Volatile internal var threadBaselineStoreFactoryOverride: ((NativeClientBridge) -> RustThreadBaselineStore?)? = null
     @Volatile internal var usageProjectLedgerOverride: ((String, String, String, String, String, Long, String?) -> RustUsageQueueEnvelope?)? = null
@@ -136,7 +72,6 @@ internal object DirectFleetBoardUsageUniFfi {
 
     internal fun resetForTests() {
         fleetProjectorFactoryOverride = null
-        boardProjectorFactoryOverride = null
         shellKvStoreFactoryOverride = null
         threadBaselineStoreFactoryOverride = null
         usageProjectLedgerOverride = null
@@ -147,15 +82,6 @@ internal object DirectFleetBoardUsageUniFfi {
         fleetProjectorFactoryOverride?.let { return it() }
         return try {
             DirectFleetProjectorAdapter(FleetProjectorHandle())
-        } catch (_: LinkageError) {
-            null
-        }
-    }
-
-    fun createBoardProjector(): RustBoardProjectorHandle? {
-        boardProjectorFactoryOverride?.let { return it() }
-        return try {
-            DirectBoardProjectorAdapter(BoardProjectorHandle())
         } catch (_: LinkageError) {
             null
         }
@@ -246,160 +172,6 @@ private class DirectFleetProjectorAdapter(
 
     override fun close() {
         runCatching { handle.close() }
-    }
-}
-
-private class DirectBoardProjectorAdapter(
-    private val handle: BoardProjectorHandle,
-) : RustBoardProjectorHandle {
-    private fun RustBoardScope.toFfi() = FfiBoardScope(
-        accountGeneration = accountGeneration.coerceAtLeast(0L).toULong(),
-        environmentId = environmentId,
-        machineId = machineId,
-        boardId = boardId,
-        epoch = epoch,
-    )
-
-    override fun resetSnapshotJson(scope: RustBoardScope, snapshotJson: String): RustBoardPatch? =
-        runCatching { handle.resetSnapshotJson(scope.toFfi(), snapshotJson).toDomain() }.getOrNull()
-
-    override fun applyUpdateJson(scope: RustBoardScope, updateJson: String): RustBoardApplyResult? =
-        runCatching {
-            val r = handle.applyUpdateJson(scope.toFfi(), updateJson)
-            RustBoardApplyResult(r.revision.toLong(), r.applied, r.ignored?.name?.lowercase(Locale.US))
-        }.getOrNull()
-
-    override fun drainPatch(scope: RustBoardScope, fromRevision: Long): RustBoardPatch? =
-        runCatching {
-            handle.drainPatch(scope.toFfi(), fromRevision.coerceAtLeast(0L).toULong())?.toDomain()
-        }.getOrNull()
-
-    override fun markRead(scope: RustBoardScope, seq: Long): Boolean =
-        runCatching { handle.markRead(scope.toFfi(), seq.coerceAtLeast(0L).toULong()) }.getOrDefault(false)
-
-    override fun removeScope(scope: RustBoardScope): Boolean =
-        runCatching { handle.removeScope(scope.toFfi()) }.getOrDefault(false)
-
-    override fun revision(scope: RustBoardScope): Long? =
-        runCatching { handle.revision(scope.toFfi())?.toLong() }.getOrNull()
-
-    override fun scopeCount(): Int =
-        runCatching { handle.scopeCount().toInt() }.getOrDefault(0)
-
-    override fun close() {
-        runCatching { handle.close() }
-    }
-
-    private fun FfiBoardPatch.toDomain(): RustBoardPatch {
-        val mappedReceipts = LinkedHashMap<String, BoardReceiptState>()
-        for (r in receipts) {
-            val state = when (r.state) {
-                FfiBoardDeliveryState.POSTED -> BoardReceiptState.POSTED
-                FfiBoardDeliveryState.QUEUED -> BoardReceiptState.QUEUED
-                FfiBoardDeliveryState.ACCEPTED -> BoardReceiptState.ACCEPTED
-                FfiBoardDeliveryState.READ -> BoardReceiptState.READ
-                FfiBoardDeliveryState.RESOLVED -> BoardReceiptState.RESOLVED
-            }
-            mappedReceipts[r.eventId] = advanceBoardReceipt(mappedReceipts[r.eventId], state)
-        }
-        val mappedEvents = events.map { ev ->
-            BoardEvent(
-                seq = ev.seq.toLong(),
-                eventId = ev.eventId,
-                author = when (val a = ev.author) {
-                    is FfiBoardAuthor.Person -> BoardAuthor.Person
-                    is FfiBoardAuthor.Member -> BoardAuthor.Member(a.memberId)
-                    is FfiBoardAuthor.System -> BoardAuthor.System
-                },
-                kind = when (ev.kind) {
-                    is FfiBoardEventKind.Instruction -> BoardEventKind.INSTRUCTION
-                    is FfiBoardEventKind.Ask -> BoardEventKind.ASK
-                    is FfiBoardEventKind.Answer -> BoardEventKind.ANSWER
-                    is FfiBoardEventKind.Progress -> BoardEventKind.PROGRESS
-                    is FfiBoardEventKind.Done -> BoardEventKind.DONE
-                    is FfiBoardEventKind.Blocked -> BoardEventKind.BLOCKED
-                    is FfiBoardEventKind.Emergency -> BoardEventKind.EMERGENCY
-                    is FfiBoardEventKind.DecisionRef -> BoardEventKind.DECISION_REF
-                    is FfiBoardEventKind.System -> BoardEventKind.SYSTEM
-                    is FfiBoardEventKind.Other -> BoardEventKind.OTHER
-                },
-                text = ev.text,
-                urgent = ev.urgent,
-                rootEventId = ev.rootEventId,
-                replyTo = ev.replyTo,
-                channel = ev.channel,
-                createdAtMs = LiveGoatCoreClientProjections.parseRfc3339Ms(ev.createdAt) ?: 0L,
-            )
-        }.sortedBy { it.seq }
-        val mappedMembers = members.map { m ->
-            BoardMembership(
-                memberId = m.memberId,
-                active = m.active,
-                threadKey = m.threadKey,
-                origin = when (m.origin) {
-                    FfiBoardMembershipOrigin.OWNER -> BoardMemberOrigin.OWNER
-                    FfiBoardMembershipOrigin.IMPLICIT_CHILD -> BoardMemberOrigin.IMPLICIT_CHILD
-                    FfiBoardMembershipOrigin.EXPLICIT_JOIN -> BoardMemberOrigin.EXPLICIT_JOIN
-                },
-                alias = m.alias,
-                hostName = m.hostName,
-                channels = m.channels,
-                status = when (m.status?.lowercase(Locale.US)) {
-                    "working" -> BoardMemberStatus.WORKING
-                    "waiting" -> BoardMemberStatus.WAITING
-                    "done" -> BoardMemberStatus.DONE
-                    "muted" -> BoardMemberStatus.MUTED
-                    else -> null
-                },
-                muted = m.muted,
-                lastReadSeq = m.lastReadSeq.toLong(),
-            )
-        }
-        val mappedChannels = channels.filterNot { it.archived }.map { c ->
-            BoardChannel(
-                name = c.name,
-                createdAtMs = LiveGoatCoreClientProjections.parseRfc3339Ms(c.createdAt) ?: 0L,
-            )
-        }
-        val mappedOutcomes = outcomes.map { o ->
-            BoardOutcome(
-                id = o.id,
-                text = o.text,
-                index = o.index.toInt(),
-                status = when (o.status.lowercase(Locale.US)) {
-                    "needs_you" -> BoardOutcomeStatus.NEEDS_YOU
-                    "working" -> BoardOutcomeStatus.WORKING
-                    "done" -> BoardOutcomeStatus.DONE
-                    "waiting" -> BoardOutcomeStatus.WAITING
-                    else -> null
-                },
-                latestSeq = o.latestSeq?.toLong(),
-                channel = o.channel,
-                members = o.members,
-                hostNames = o.hostNames,
-            )
-        }
-        val planView = BoardPlanView(
-            goal = summary.goal?.let { BoardGoal(it.title, it.line) },
-            revision = summary.planRevision?.toLong() ?: 0L,
-            readOnly = summary.readOnly,
-            tombstoned = summary.tombstoned,
-            outcomes = mappedOutcomes,
-        )
-        return RustBoardPatch(
-            boardId = summary.boardId,
-            epoch = summary.epoch,
-            revision = revision.toLong(),
-            highWaterSeq = summary.highWaterSeq.toLong(),
-            activeMemberCount = summary.activeCount.toInt(),
-            readOnly = summary.readOnly,
-            tombstoned = summary.tombstoned,
-            events = mappedEvents,
-            receipts = mappedReceipts,
-            members = mappedMembers,
-            channels = mappedChannels,
-            plan = planView,
-        )
     }
 }
 

@@ -1044,8 +1044,8 @@ final class LiveTF2UnwiredSweepTests: XCTestCase {
                         "boardAction": [
                             "action": "read",
                             "result": [
-                                "highWater": 1,
-                                "events": [["eventId": "ev-1", "seq": 1, "kind": "progress", "text": "Initial post", "authorMemberId": "m1"]],
+                                "boardId": "brd_real_1", "epoch": "ep-1", "highWater": 1,
+                                "events": [["eventId": "ev-1", "seq": 1, "kind": "progress", "text": "Initial post", "author": ["kind": "member", "memberId": "m1"]]],
                             ],
                         ],
                     ]), nil)
@@ -1054,7 +1054,7 @@ final class LiveTF2UnwiredSweepTests: XCTestCase {
                         "boardAction": [
                             "action": "members",
                             "result": [
-                                "members": [["memberId": "m1", "alias": "owner", "status": "working"]],
+                                "members": [["memberId": "m1", "alias": "owner", "status": "working", "active": true]],
                                 "channels": [["name": "main"]],
                             ],
                         ],
@@ -1064,7 +1064,7 @@ final class LiveTF2UnwiredSweepTests: XCTestCase {
                         "boardAction": [
                             "action": "post",
                             "result": [
-                                "event": ["eventId": "ev-9", "seq": 9, "kind": "done", "text": "Ready for merge", "authorMemberId": "m1"],
+                                "event": ["eventId": "ev-9", "seq": 9, "kind": "done", "text": "Ready for merge", "author": ["kind": "member", "memberId": "m1"]],
                             ],
                         ],
                     ]), nil)

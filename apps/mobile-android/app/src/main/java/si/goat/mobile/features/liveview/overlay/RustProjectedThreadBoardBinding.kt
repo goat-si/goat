@@ -237,7 +237,7 @@ internal class RustProjectedThreadBoardBinding(
                                 val nextEvents = upsertEventInSnapshotLocked(posted)
                                 snapshot = snapshot.copy(events = nextEvents, highWater = maxOf(snapshot.highWater, posted.seq))
                             }
-                            pushIncrementalEventToViewModels(posted, isResolved = false)
+                            pushIncrementalEventToViewModels(posted)
                         }
                     BoardWriteResult.Ok
                 }
@@ -383,14 +383,8 @@ internal class RustProjectedThreadBoardBinding(
             when (update) {
                 is ProjectedBoardUpdate.Event -> {
                     val nextEvents = upsertEventInSnapshotLocked(update.event)
-                    val nextReceipts = if (update.isResolved) {
-                        snapshot.receipts + (update.event.eventId to advanceBoardReceipt(snapshot.receipts[update.event.eventId], BoardReceiptState.RESOLVED))
-                    } else {
-                        snapshot.receipts
-                    }
                     snapshot = snapshot.copy(
                         events = nextEvents,
-                        receipts = nextReceipts,
                         highWater = maxOf(snapshot.highWater, update.event.seq),
                     )
                     incrementalEvent = update
@@ -445,8 +439,7 @@ internal class RustProjectedThreadBoardBinding(
         if (needsReload) {
             activeScopes.firstOrNull()?.launch { loadAndSubscribe(connectedViewModels.copyWhileShared()) }
         } else if (incrementalEvent != null) {
-            val ev = incrementalEvent!!
-            pushIncrementalEventToViewModels(ev.event, ev.isResolved)
+            pushIncrementalEventToViewModels(incrementalEvent!!.event)
         } else {
             pushSnapshotToViewModels()
         }
@@ -613,12 +606,12 @@ internal class RustProjectedThreadBoardBinding(
         if (ok) runCatching { subscribeBoardOnHost() }
     }
 
-    private fun pushIncrementalEventToViewModels(event: BoardEvent, isResolved: Boolean) {
+    private fun pushIncrementalEventToViewModels(event: BoardEvent) {
         val snap = synchronized(lock) { snapshot }
         _summary.value = snap.summary()
         for (vm in connectedViewModels) {
             if (vm.uiState.value.isReady) {
-                vm.upsertEvent(event, isResolved = isResolved)
+                vm.upsertEvent(event)
             }
         }
     }

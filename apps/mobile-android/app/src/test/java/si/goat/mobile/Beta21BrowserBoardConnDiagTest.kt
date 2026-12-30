@@ -29,15 +29,9 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import si.goat.mobile.core.auth.ConnectionRouteKind
 import si.goat.mobile.core.auth.CoreActionResult
-import si.goat.mobile.core.ffi.DirectFleetBoardUsageUniFfi
 import si.goat.mobile.core.ffi.NativeChangeKind
 import si.goat.mobile.core.ffi.NativeClientChange
-import si.goat.mobile.core.ffi.RustBoardApplyResult
-import si.goat.mobile.core.ffi.RustBoardPatch
-import si.goat.mobile.core.ffi.RustBoardProjectorHandle
-import si.goat.mobile.core.ffi.RustBoardScope
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
-import si.goat.mobile.core.rpc.MobileWireFfi
 import si.goat.mobile.core.storage.CutoverPairedMachineStore
 import si.goat.mobile.core.storage.SecureSecretStore
 import si.goat.mobile.core.transport.LiveGoatCoreClientPairing
@@ -392,59 +386,6 @@ class Beta21BrowserBoardConnDiagTest {
         val update = MobileWireBoardProjector.projectBoardUpdate(frame.toString())
         assertEquals("mail", (update as ProjectedBoardUpdate.Event).event.untrustedSource)
 
-        fun projected(source: String?) = MobileWireBoardProjector.decodeEvent(
-            JSONObject().put("eventId", "ev-5").put("seq", 5).put("text", "t").put("untrustedSource", source ?: JSONObject.NULL),
-        )!!
-        assertEquals("the Rust projection names the source directly", "web", projected("web").untrustedSource)
-        assertFalse(projected(null).isExternalContent)
-    }
-
-    /** The shipped app reads boards through Rust bindings whose Kotlin events carry no source. */
-    @Test
-    fun aRustProjectionWithoutTheSourceKeepsTheMarkOfTheRawFrame() {
-        val raw = JSONObject().put("boardId", "brd_1").put("epoch", "e1").put("highWater", 2).put(
-            "events",
-            org.json.JSONArray().put(rawEvent("ev-1", 1, JSONObject().put("kind", "trusted"))).put(rawEvent("ev-2", 2, untrusted("web"))),
-        )
-        val bare = listOf(1L, 2L).map { BoardEvent(it, "ev-$it", BoardAuthor.Member("m1"), BoardEventKind.PROGRESS, "post $it") }
-        try {
-            DirectFleetBoardUsageUniFfi.boardProjectorFactoryOverride = { BareRustProjector(bare) }
-            val native = requireNotNull(MobileWireBoardProjector.projectBoardReadResult(raw.toString()))
-            assertEquals(listOf(null, "web"), native.events.map { it.untrustedSource })
-
-            DirectFleetBoardUsageUniFfi.boardProjectorFactoryOverride = null
-            MobileWireFfi.setTestAdapter(object : MobileWireFfi.Adapter {
-                override fun projectBoardReadResultJson(rawJson: String): String = withoutProvenance(rawJson)
-                override fun projectBoardUpdateJson(rawJson: String): String = withoutProvenance(rawJson)
-            })
-            val read = requireNotNull(MobileWireBoardProjector.projectBoardReadResult(raw.toString()))
-            assertEquals(listOf(null, "web"), read.events.map { it.untrustedSource })
-            val frame = JSONObject().put("type", "board_update").put("boardId", "brd_1")
-                .put("update", JSONObject().put("type", "event").put("event", rawEvent("ev-4", 4, untrusted("mail"))))
-            val update = MobileWireBoardProjector.projectBoardUpdate(frame.toString()) as ProjectedBoardUpdate.Event
-            assertEquals("mail", update.event.untrustedSource)
-        } finally {
-            DirectFleetBoardUsageUniFfi.boardProjectorFactoryOverride = null
-            MobileWireFfi.resetTestAdapter()
-        }
-    }
-
-    private fun withoutProvenance(rawJson: String): String = JSONObject(rawJson).apply {
-        optJSONArray("events")?.let { events -> for (i in 0 until events.length()) events.getJSONObject(i).remove("provenance") }
-        optJSONObject("update")?.optJSONObject("event")?.remove("provenance")
-    }.toString()
-
-    private class BareRustProjector(private val events: List<BoardEvent>) : RustBoardProjectorHandle {
-        override fun resetSnapshotJson(scope: RustBoardScope, snapshotJson: String) = RustBoardPatch(
-            boardId = "brd_1", epoch = "e1", revision = 1L, highWaterSeq = 2L, activeMemberCount = 0, readOnly = false, tombstoned = false,
-            events = events, receipts = emptyMap(), members = emptyList(), channels = emptyList(), plan = BoardPlanView(),
-        )
-        override fun applyUpdateJson(scope: RustBoardScope, updateJson: String): RustBoardApplyResult? = null
-        override fun drainPatch(scope: RustBoardScope, fromRevision: Long): RustBoardPatch? = null
-        override fun markRead(scope: RustBoardScope, seq: Long) = false
-        override fun removeScope(scope: RustBoardScope) = true
-        override fun revision(scope: RustBoardScope): Long? = null
-        override fun scopeCount() = 0
     }
 
     @Test

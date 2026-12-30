@@ -410,17 +410,14 @@ final class LiveWaveWireIOS5Tests: XCTestCase {
         XCTAssertEqual(foldCaughtUp.nativeAgents.first?.title, "Inspect board")
         XCTAssertEqual(foldCaughtUp.nativeAgents.first?.task, "50%")
 
-        // P0-2: MobileWireBoardProjector decodes Rust snake_case ProjectedBoardUpdateKind fields
-        // (`requires_full_reload: false`, `high_water`, `board_id`) and preserves untrusted provenance.
-        let snakeResyncJSON = #"{"update":{"updateType":"resync","board_id":"brd_rs9","code":"lag","requires_full_reload":false}}"#
-        let parsedResync = try XCTUnwrap(MobileWireBoardProjector.projectBoardUpdate(rawJSON: snakeResyncJSON))
-        XCTAssertEqual(parsedResync.boardID, "brd_rs9")
-        XCTAssertEqual(parsedResync.update, .resync(boardID: "brd_rs9", requiresFullReload: false))
+        let resyncJSON = #"{"type":"board_update","update":{"type":"resync","boardId":"brd_rs9","error":{"code":"cursor_compacted"}}}"#
+        let parsedResync = try XCTUnwrap(MobileWireBoardProjector.projectBoardUpdate(rawJSON: resyncJSON))
+        XCTAssertEqual(parsedResync.update, .resync(boardID: "brd_rs9", requiresFullReload: true))
 
-        let snakeSummaryJSON = #"{"update":{"updateType":"summary","board_id":"brd_rs9","high_water":42}}"#
-        let parsedSummary = try XCTUnwrap(MobileWireBoardProjector.projectBoardUpdate(rawJSON: snakeSummaryJSON))
+        let summaryJSON = #"{"type":"board_update","update":{"type":"summary","summary":{"boardId":"brd_rs9","ownerThreadId":"thr-9","highWater":42}}}"#
+        let parsedSummary = try XCTUnwrap(MobileWireBoardProjector.projectBoardUpdate(rawJSON: summaryJSON))
         XCTAssertEqual(parsedSummary.boardID, "brd_rs9")
-        XCTAssertEqual(parsedSummary.update, .summary(ownerThreadID: nil, title: nil, highWater: 42))
+        XCTAssertEqual(parsedSummary.update, .summary(ownerThreadID: "thr-9", highWater: 42))
 
         let untrustedReadJSON = #"""
         {

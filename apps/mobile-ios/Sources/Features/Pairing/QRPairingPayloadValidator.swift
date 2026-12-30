@@ -50,7 +50,7 @@ public enum QRPairingValidationResult: Sendable, Equatable {
 
 /// Fail-closed QR pairing payload validator and secret-free diagnostic summarizer.
 ///
-/// Delegates binary Pen v1/v2 envelope decoding to `PairingLinkParser.decodePenQrBytes`,
+/// Delegates Pen v1/v2 invite decoding to `PairingLinkParser.parse`,
 /// resolves compiled relay origins via Rust `pen_compiled_relays` (`pen_transport_ffi`),
 /// and scrubs diagnostic summaries via `DiagnosticsRedactor` (`wire_redact_diagnostics_text`).
 /// NEVER echoes raw scanned payloads, untrusted relay hosts, IPs, query names, values, or fragments.
@@ -264,8 +264,7 @@ public enum QRPairingPayloadValidator {
     ) -> Result<PairingRoutePreview, PenValidationError> {
         guard !base64URL.isEmpty,
               base64URL.count % 4 != 1,
-              base64URL.unicodeScalars.allSatisfy({ base64URLCharacters.contains($0) }),
-              let data = PairingLinkParser.decodeBase64URL(base64URL) else {
+              base64URL.unicodeScalars.allSatisfy({ base64URLCharacters.contains($0) }) else {
             return .failure(PenValidationError(reason: GoatL10n.sourceText("Pairing QR payload is not valid base64url.")))
         }
         let timestamp = now.timeIntervalSince1970
@@ -273,12 +272,13 @@ public enum QRPairingPayloadValidator {
             return .failure(PenValidationError(reason: GoatL10n.sourceText("Pairing QR code has expired.")))
         }
         let nowSeconds = timestamp <= 0 ? Int64(0) : Int64(ceil(timestamp))
-        let decoded: ParsedPenQrPayload
+        let parsed: ParsedPairingInput
         do {
-            decoded = try PairingLinkParser.decodePenQrBytes(
-                data,
+            parsed = try PairingLinkParser.parse(
+                base64URL,
                 compiledRelays: allowedPenRelays,
-                nowUnixSeconds: nowSeconds
+                nowUnixSeconds: nowSeconds,
+                allowRawQrBase64: true
             )
         } catch {
             // Fixed constant error text only — NEVER forward untrusted relays or direct IPs from parser errors.
@@ -288,16 +288,19 @@ public enum QRPairingPayloadValidator {
             }
             return .failure(PenValidationError(reason: GoatL10n.sourceText("Pairing QR payload contains an invalid or disallowed Pen invite.")))
         }
-        guard !decoded.relays.isEmpty || !decoded.direct.isEmpty else {
+        // Text that is too short for an invite comes back as a manual code.
+        guard case .penQR(let invite) = parsed else {
+            return .failure(PenValidationError(reason: GoatL10n.sourceText("Pairing QR payload contains an invalid or disallowed Pen invite.")))
+        }
+        guard !invite.relays.isEmpty || !invite.direct.isEmpty else {
             return .failure(PenValidationError(reason: GoatL10n.sourceText("Pairing QR names neither relays nor direct addresses.")))
         }
-        if decoded.direct.contains(where: { $0.hasPrefix("100.") || $0.lowercased().hasPrefix("[fd7a:115c:a1e0:") }) {
-            return .success(PairingRoutePreview(routeKind: .tailscaleDirect, detailText: "Direct encrypted peer route over Tailscale"))
+        let detailText = switch invite.routeKind {
+        case .tailscaleDirect: "Direct encrypted peer route over Tailscale"
+        case .directLAN: "Low-latency local network route"
+        case .penRelay: "End-to-end encrypted Pen 2 relay fallback"
         }
-        if !decoded.direct.isEmpty {
-            return .success(PairingRoutePreview(routeKind: .directLAN, detailText: "Low-latency local network route"))
-        }
-        return .success(PairingRoutePreview(routeKind: .penRelay, detailText: "End-to-end encrypted Pen 2 relay fallback"))
+        return .success(PairingRoutePreview(routeKind: invite.routeKind, detailText: detailText))
     }
 
     private static func hasNonEmptyCredentialParam(_ queryItems: [URLQueryItem]) -> Bool {

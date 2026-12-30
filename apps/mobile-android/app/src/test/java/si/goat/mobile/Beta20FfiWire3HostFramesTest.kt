@@ -1,7 +1,6 @@
 package si.goat.mobile
 
 import kotlinx.coroutines.flow.MutableStateFlow
-import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -53,8 +52,6 @@ import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.ThreadMessageKind
 import si.goat.mobile.features.threads.ToolCallPayload
 import si.goat.mobile.features.threads.ToolCallStatus
-import si.goat.mobile.features.threads.board.MobileWireBoardProjector
-import si.goat.mobile.features.threads.board.ProjectedBoardUpdate
 import si.goat.mobile.features.threads.detail.ThreadInternalDeliveryClassifier
 import si.goat.mobile.features.threads.detail.ThreadInternalDeliveryKind
 import si.goat.mobile.features.threads.detail.ThreadMessageParseCache
@@ -82,7 +79,6 @@ class Beta20FfiWire3HostFramesTest {
         ThreadInternalDeliveryClassifier.resetTestOverrides()
         ThreadRemoteReportsParser.parseRemoteReportsOverride = null
         LiveGoatCoreClientFeedParser.projectThreadPageOverride = null
-        MobileWireBoardProjector.routeBoardFrameOverride = null
     }
 
     @After
@@ -95,7 +91,6 @@ class Beta20FfiWire3HostFramesTest {
         ThreadInternalDeliveryClassifier.resetTestOverrides()
         ThreadRemoteReportsParser.parseRemoteReportsOverride = null
         LiveGoatCoreClientFeedParser.projectThreadPageOverride = null
-        MobileWireBoardProjector.routeBoardFrameOverride = null
     }
 
     private fun newFrames(): Triple<
@@ -427,23 +422,7 @@ class Beta20FfiWire3HostFramesTest {
         frames.handleInboundFrame("env-mac", "sock-1", """{"type":"thread_reset","subId":"s1","threadId":"thr-bf","epoch":"ep-2"}""")
         assertEquals(1, clearGapCalls)
 
-        // 3. Board projector integrates R-19C `routeHostFrameJson` for machine scoping & resync
-        MobileWireBoardProjector.routeBoardFrameOverride = { raw ->
-            RustNormalizedHostFrame(
-                kindName = "BOARD_UPDATE", domainName = "BOARD", wireType = "board_update",
-                subId = null, reqId = null, machineNodeId = "peer-node-9", machineName = "Peer",
-                threadId = null, itemId = null, botId = null, boardId = "brd-rust-9", terminalId = null,
-                cwd = null, sequence = null, epoch = null, ok = null, count = null, errorCode = "epoch_mismatch",
-                errorMessage = "resync", hasReplayGap = false, requiresResync = true, rawJson = raw,
-            )
-        }
-        assertNull(MobileWireBoardProjector.projectBoardUpdate("""{"type":"board_update","update":{}}""", expectedMachineNodeId = "other-node"))
-        val resync = MobileWireBoardProjector.projectBoardUpdate("""{"type":"board_update","update":{"error":{"currentEpoch":"ep-9"}}}""", expectedMachineNodeId = "peer-node-9")
-        assertTrue(resync is ProjectedBoardUpdate.Resync)
-        assertEquals("brd-rust-9", resync?.boardId)
-        assertEquals("ep-9", (resync as ProjectedBoardUpdate.Resync).currentEpoch)
-
-        // 4. Markdown Rust seam preserves headless `uniffiStub` parity
+        // 3. Markdown Rust seam preserves headless `uniffiStub` parity
         if (!DirectRichMarkdownUniFfi.IS_DIRECT_COMPILED) {
             assertNull(parseRichMarkdownViaRustOrNull("# Hello"))
             assertNull(openRustStreamingMarkdownSessionOrNull())

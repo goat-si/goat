@@ -6,7 +6,6 @@ import si.goat.mobile.core.auth.ConnectionRouteKind
 import si.goat.mobile.core.auth.b64UrlDecode
 import si.goat.mobile.core.auth.b64UrlEncode
 import si.goat.mobile.core.ffi.DirectCloudAuthUniFfi
-import si.goat.mobile.core.ffi.MobileCoreStandInSeam
 import si.goat.mobile.core.rpc.LiveGoatCoreClientProjections
 import si.goat.mobile.core.rpc.optNullableString
 
@@ -42,29 +41,16 @@ sealed interface PairingParseResult {
 class PenBridgeException(val code: String, val detail: String) :
     IllegalStateException(if (detail.startsWith(code)) detail else "$code: $detail")
 
-/**
- * Pairing link & Pen QR v1/v2 parser delegating to canonical Rust `parse_pairing_link_json`
- * (`R-17C` via [DirectCloudAuthUniFfi]). Fails closed whenever Rust rejects an input; the compact
- * JVM fallback runs ONLY on headless JVM tests when native `.so` is absent (`uniffiStub`).
- */
+/** Pairing links, invites and codes, read only by Rust (`link_parser.rs`). Without the library every input is refused. */
 object PairingLinkParser {
     private val HOST_REGEX = Regex("^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$")
     private val RELAY_REGEX = Regex("^(https|wss)://([^/?#@:]+)(?::([0-9]{1,5}))?/?$", RegexOption.IGNORE_CASE)
 
-    val ACCEPTED_APP_SCHEMES: Set<String> = setOf(
-        "goat2", "goat2-dev", "goat2-preview", "goat2-native", "goat2-native-dev",
-        "goat", "goat-dev", "goat-preview", "t3code", "t3code-dev", "t3code-preview",
-    )
-
     @Volatile
     internal var directParsePairingLinkJson: (String, String?) -> String? = DirectCloudAuthUniFfi::parsePairingLinkJson
 
-    @Volatile
-    internal var directRustAvailableProbe: () -> Boolean = { DirectCloudAuthUniFfi.defaultCloudAuthConfig() != null }
-
     internal fun resetForTests() {
         directParsePairingLinkJson = DirectCloudAuthUniFfi::parsePairingLinkJson
-        directRustAvailableProbe = { DirectCloudAuthUniFfi.defaultCloudAuthConfig() != null }
     }
 
     fun parse(
@@ -77,15 +63,11 @@ object PairingLinkParser {
             .put("nowUnixSeconds", nowEpochSeconds)
             .toString()
         val parsedJson = try {
-            directParsePairingLinkJson(rawInput, optionsJson)
+            directParsePairingLinkJson(rawInput.trim(), optionsJson)
         } catch (rejected: PenBridgeException) {
             return PairingParseResult.Invalid("Invalid or unsupported pairing link.", rejected.code)
         }
-        parsedJson?.let { return decodeRustParsedJson(it) }
-        if (directRustAvailableProbe()) {
-            return PairingParseResult.Invalid("Invalid or unsupported pairing link.")
-        }
-        return MobileCoreStandInSeam.parsePairingLink(rawInput, compiledRelays, nowEpochSeconds)
+        return parsedJson?.let(::decodeRustParsedJson) ?: PairingParseResult.Invalid("Invalid or unsupported pairing link.")
     }
 
     internal fun decodeRustParsedJson(rawJson: String): PairingParseResult {
