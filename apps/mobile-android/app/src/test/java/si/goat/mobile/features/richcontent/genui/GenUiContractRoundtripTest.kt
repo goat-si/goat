@@ -109,7 +109,7 @@ class GenUiContractRoundtripTest {
     }
 
     private fun sampleAllFeaturesCard(): GenUiCardSpec = GenUiCardSpec(
-        version = GENUI_PROTOCOL_VERSION,
+        version = 1,
         cardId = "card-full-22",
         title = "Release Readiness",
         subtitle = "Interactive declarative card",

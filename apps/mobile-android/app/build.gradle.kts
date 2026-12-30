@@ -1138,6 +1138,7 @@ val rustListTestPatterns = listOf(
     "si.goat.mobile.features.richcontent.genui.GenUiTrustBoundaryTest.rejectsMalformedJsonTrailingContentNulBytesDuplicateStructFieldsNonFiniteAndLoneSurrogates",
     "si.goat.mobile.features.richcontent.genui.card.GenUiCardInteractionsRobolectricTest",
     "si.goat.mobile.features.richcontent.genui.card.GenUiCardSurfaceRobolectricTest",
+    "si.goat.mobile.features.richcontent.markdown.RichMarkdownGenUiBudgetRobolectricTest.richFeedFenceRespectsBudgetedGenUiFlag",
     "si.goat.mobile.features.threads.launched.JobSheetTest",
     "si.goat.mobile.features.threads.launched.JobThreadsAndPastJobsTest",
     "si.goat.mobile.features.threads.list.SharedProjectSectionsTest",
