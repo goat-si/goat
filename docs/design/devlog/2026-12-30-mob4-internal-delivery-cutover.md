@@ -48,10 +48,12 @@ Made by the lane.
 - Review of `ad530f021f` by the same model at high effort: PASS, no P0 or P1.
 
 ## Verification
-On `4bf8da01e42`, which contains `goat2` `5e5dd622f5`. Later commits only change this file. The Android counts are in the pull request.
+The iOS runs are on `27b85c6ac3`, which contains `goat2` `d37359dcb8`. The other runs are on `4bf8da01e42` or later, and no Rust file changed after it.
+The Android counts are in the pull request.
 
-- iOS without the core, whole package without `rust-list-tests.txt`: 4,184 passed, 14 skipped, 3 failed. The three failed on `106ddf112a8` too.
-- iOS with the core, only `rust-list-tests.txt`: 528 passed, 0 failed. On `d96e0df8d8` the whole package with the core had the 58 failures of
+- iOS without the core, whole package without `rust-list-tests.txt`: 4,184 passed, 13 skipped, 0 failed.
+  Three tests that also failed on `106ddf112a8` pass since #7948, which names them in `rust-list-tests.txt`.
+- iOS with the core, only `rust-list-tests.txt`: 531 passed, 0 failed. On `d96e0df8d8` the whole package with the core had the 58 failures of
   the base and one more test, which also fails on the base without the core and passes on this head.
 - `swift build --build-tests -Xswiftc -warnings-as-errors` with and without the core, and the iOS Simulator build of `native-ios.yml`: pass.
 - `cargo test -p goat2-client-core -p goat2-client-ffi`: 1,772 passed, 0 failed.
