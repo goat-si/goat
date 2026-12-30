@@ -12,13 +12,14 @@ Observed on `e4cdcaf8e0`, preview flavor, without the Rust library (as in CI): 5
 | Cause | Failures | Kind |
 |---|---|---|
 | Saved computers are dialed only while the app is in front (`LiveGoatCoreClientHostConnector.canAutoDialInForeground`, since `09b7e17717`). Test clients ran on a background app, so no socket opened | 252, of them 120 in files of #7944 | test harness |
-| Fork was offered on remote threads without reading `host_status.remoteSideChatFork` | 1 | product bug |
+| The thread list offered Fork on remote threads without reading `host_status.remoteSideChatFork` | 1 | product bug |
 | #7824 dropped `dismissKeyboardOnTouch()` from bot chat, so a tap no longer released the field or ended a selection | 1 | product bug |
 | 31 `secondary_ux` strings missing in seven languages, two Android-only strings in the file shared with iOS | 2 | product gap |
 | Tests that expected older wording, limits or upload transport | 11 | outdated test |
 | A reconnect helper connected a dial that had already been given up | 1 | test harness |
 
-With the Rust library the same base fails 413 of 5,230 tests in the main task and 30 of 595 in the Compose task.
+With the Rust library, `43961994af` (same Android and client core sources) fails 413 of 5,230 tests in the main task and 30 of 595
+in the Compose task. The Compose number leaves out the 40 tests of `Beta22BotsAndNotesTest`, which never ends in that mode.
 
 ## Decisions
 
@@ -53,3 +54,5 @@ Results on the final head are in the pull request. Before the last merge of `goa
    Retry row. What the reader should see instead is a product decision.
 4. After repeated failures a phone in front can wait up to 5 minutes for its next dial (`governor.rs`, and `bbc8bb6a7f` for the
    Android side). Beta .33 promised 8 s.
+5. Inside an open remote thread, Fork on a message is still offered without `host_status.remoteSideChatFork`
+   (`ThreadDetailScreen.kt`, `ThreadMessageActionSheet.kt`). This is older than the list entry fixed here.

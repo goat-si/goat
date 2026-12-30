@@ -37,7 +37,6 @@ import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.core.storage.SecureSecretStore
 import si.goat.mobile.core.transport.LiveGoatCoreClientPairing
-import si.goat.mobile.core.transport.LiveGoatCoreClientReconnect
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.core.transport.PersistedPairedHost
 import si.goat.mobile.features.bots.chat.GoatBotEntry
@@ -165,7 +164,7 @@ class Beta33FastRecoveryTest {
     @Test
     fun pausesBetweenDialsEndWithTheBackoffOrTheCircuitBreaker() = phone { p ->
         // The Rust governor grows the cooldown to four times its length and adds up to a quarter. The stand-in keeps it flat.
-        val longestCooldown = LiveGoatCoreClientReconnect.DEFAULT_CIRCUIT_COOLDOWN_MS * if (DirectSupervisorUniFfi.IS_DIRECT_COMPILED) 5 else 1
+        val longestCooldown = if (DirectSupervisorUniFfi.IS_DIRECT_COMPILED) 300_000L else 60_000L
         val pauses = mutableListOf<Long>()
         repeat(14) {
             val before = p.dials()
@@ -173,11 +172,11 @@ class Beta33FastRecoveryTest {
             val failedAt = testScheduler.currentTime
             while (p.dials() == before) {
                 advanceTimeBy(100)
-                assertTrue("Dial ${it + 1} waits since ${testScheduler.currentTime - failedAt} ms", testScheduler.currentTime - failedAt <= (if (it < 4) LiveGoatCoreClientReconnect.FOREGROUND_RETRY_CAP_MS else longestCooldown) + 300)
+                assertTrue("Dial ${it + 1} waits since ${testScheduler.currentTime - failedAt} ms", testScheduler.currentTime - failedAt <= (if (it < 4) 30_000L else longestCooldown) + 300)
             }
             pauses += testScheduler.currentTime - failedAt
         }
-        assertTrue("The breaker holds after five refusals: $pauses", pauses.drop(4).all { it >= LiveGoatCoreClientReconnect.DEFAULT_CIRCUIT_COOLDOWN_MS })
+        assertTrue("The breaker holds after five refusals: $pauses", pauses.drop(4).all { it >= 60_000L })
     }
 
     /** A page that needs nine seconds must not be cut off at seven each time. */

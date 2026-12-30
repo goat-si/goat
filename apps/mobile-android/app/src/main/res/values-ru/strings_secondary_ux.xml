@@ -14,7 +14,7 @@
     <string name="secondary_ux_copied_url">URL скопирован</string>
     <string name="secondary_ux_copy_page_url">Скопировать адрес страницы %1$s</string>
     <string name="secondary_ux_open_in_browser">Открыть в браузере</string>
-    <string name="secondary_ux_reset_zoom">Сбросить масштаб до 100%%</string>
+    <string name="secondary_ux_reset_zoom">Сбросить масштаб до %1$d%%</string>
     <string name="secondary_ux_controlling_short">Управление</string>
     <string name="secondary_ux_release_short">Отпустить</string>
     <string name="secondary_ux_side_chat_done">Готово</string>

@@ -14,7 +14,7 @@
     <string name="secondary_ux_copied_url">URL kopiert</string>
     <string name="secondary_ux_copy_page_url">Seitenadresse %1$s kopieren</string>
     <string name="secondary_ux_open_in_browser">Im Browser öffnen</string>
-    <string name="secondary_ux_reset_zoom">Zoom auf 100%% zurücksetzen</string>
+    <string name="secondary_ux_reset_zoom">Zoom auf %1$d%% zurücksetzen</string>
     <string name="secondary_ux_controlling_short">Steuerung aktiv</string>
     <string name="secondary_ux_release_short">Freigeben</string>
     <string name="secondary_ux_side_chat_done">Fertig</string>
