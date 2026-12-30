@@ -637,6 +637,9 @@ test('android-lazy-unprefixed-dynamic-key flags keys without fixed text beside f
   assert.deepEqual(found(list('  item(key = FOOTER_KEY) { }', '  item(key = env) { }')), [[6, 'env']]);
   assert.deepEqual(found('LazyRow { items(rows, key = { it.id }) { } }'), [], 'no fixed key to meet');
   assert.deepEqual(found('private fun LazyListScope.rows() {\n  items(rows, key = { it.id }) { }\n}'), [[2, 'it.id']]);
+  assert.deepEqual(found('fun LazyListScope.rows(all: List<Row>) =\n  items(all, key = { it.name }) { }\n\nval other = items(all, key = { it.id })'), [[2, 'it.name']]);
+  assert.deepEqual(found('fun LazyListScope.rows(): Unit {\n  stickyHeader(name) { }\n}'), [[2, 'name']]);
+  assert.deepEqual(found('LazyColumn {\n  item("top") { }\n  items(rows, { it.id }) { }\n  item(contentType = "a") { }\n}'), [[3, 'it.id']]);
   assert.deepEqual(found('LazyColumn {\n  item(key = "a") {\n    LazyRow { item(key = "b") { }; items(x, key = { it.id }) { } }\n  }\n}'), [[3, 'it.id']]);
 });
 

@@ -469,7 +469,7 @@ internal object LiveGoatCoreClientDevParsers {
             revision = listing.optLong("revision", root.optLong("revision", 1L)),
             cachedDirectoryCount = 1,
             cachedPreviewCount = 0,
-            visibleEntries = entries,
+            visibleEntries = entries.distinctBy { it.path },
         )
     }
 

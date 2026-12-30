@@ -320,7 +320,7 @@ function pushPatternFindings(
 
 const LAZY_CONTAINER_RE =
   /\bLazy(?:Column|Row|(?:Vertical|Horizontal)(?:Staggered)?Grid)\b|\bLazy(?:List|Grid|StaggeredGrid)Scope\s*\.\s*\w+/gu;
-const LAZY_ITEM_CALL_RE = /\b(?:item|items|itemsIndexed|stickyHeader)\s*\(/gu;
+const LAZY_ITEM_CALL_RE = /(?<![.\w])(?:item|items|itemsIndexed|stickyHeader)\s*\(/gu;
 const FIXED_KEY_RE = /^(?:"[^"$]*"|[A-Z][A-Z0-9_]*)$/u;
 const PREFIXED_KEY_RE = /^"[^"$]/u;
 // The value was made as a key elsewhere: row.key, row.stableKey, keys[index], keyOf(row), or the first of a (key, row) pair.
@@ -336,45 +336,60 @@ function closingBracket(masked: string, open: number): number {
   return masked.length;
 }
 
-/** The source of the `key` argument of the call whose bracket opens at `open`, without the lambda around it. */
-function lazyKeyExpression(text: string, masked: string, open: number): string | null {
+/** The top-level arguments of the call whose bracket opens at `open`: where each starts and ends. */
+function callArguments(masked: string, open: number): [number, number][] {
   const close = closingBracket(masked, open);
-  let start = -1;
-  for (let index = open + 1; index < close; index++) {
+  const parts: [number, number][] = [];
+  let start = open + 1;
+  for (let index = start; index < close; index++) {
     if ("({[".includes(masked[index] ?? "")) index = closingBracket(masked, index);
-    else if (masked[index] === "," && start >= 0) return unwrapKeyLambda(text.slice(start, index));
-    else if (start < 0 && /^key\s*=(?!=)/u.test(masked.slice(index, index + 40)) && !/\w/u.test(masked[index - 1] ?? "")) {
-      start = masked.indexOf("=", index) + 1;
-      index = start - 1;
+    else if (masked[index] === ",") {
+      parts.push([start, index]);
+      start = index + 1;
     }
   }
-  return start < 0 ? null : unwrapKeyLambda(text.slice(start, close));
+  return [...parts, [start, close]];
 }
 
-function unwrapKeyLambda(source: string): string {
-  const key = source.trim();
+/** The key of a lazy list call, named or in its place (first for an item, second for items), without the lambda around it. */
+function lazyKeyExpression(text: string, masked: string, open: number, callee: string): string | null {
+  const parts = callArguments(masked, open);
+  const named = parts.find(([start, end]) => /^\s*key\s*=(?!=)/u.test(masked.slice(start, end)));
+  const part = named ?? parts[callee.startsWith("items") ? 1 : 0];
+  if (!part || (!named && /^\s*\w+\s*=(?!=)/u.test(masked.slice(part[0], part[1])))) return null;
+  const start = named ? masked.indexOf("=", part[0]) + 1 : part[0];
+  const key = text.slice(start, part[1]).replace(/^(?:\s|\/\/[^\n]*\n|\/\*[\s\S]*?\*\/)+/u, "").trim();
+  if (key === "" || key === "null") return null;
   return key.startsWith("{") ? key.slice(1, -1).replace(/^\s*[\w\s,():]+->/u, "").trim() : key;
+}
+
+/** Where the rows of a lazy list, or of an extension that adds rows, stand. */
+function lazyRowsRange(masked: string, afterName: number, isExtension: boolean): [number, number] | null {
+  const skipSpace = (from: number): number => from + (/^\s*/u.exec(masked.slice(from, from + 400))?.[0].length ?? 0);
+  let open = skipSpace(afterName);
+  if (masked[open] === "(") open = skipSpace(closingBracket(masked, open) + 1);
+  if (isExtension) open = skipSpace(open + (/^:\s*[\w.]+/u.exec(masked.slice(open, open + 80))?.[0].length ?? 0));
+  if (masked[open] === "{") return [open, closingBracket(masked, open)];
+  if (!isExtension || masked[open] !== "=") return null;
+  let end = skipSpace(open + 1);
+  while (end < masked.length && masked[end] !== "\n") end = "({[".includes(masked[end] ?? "") ? closingBracket(masked, end) + 1 : end + 1;
+  return [open, end];
 }
 
 /** Keys that start with a value of the host although fixed keys stand in the same lazy list. */
 function pushUnprefixedLazyKeyFindings(findings: RatchetFinding[], file: string, text: string, masked: string): void {
   const reported = new Set<number>();
   for (const container of masked.matchAll(LAZY_CONTAINER_RE)) {
-    let open = container.index + container[0].length;
-    while (/\s/u.test(masked[open] ?? "")) open++;
-    if (masked[open] === "(") {
-      open = closingBracket(masked, open) + 1;
-      while (/\s/u.test(masked[open] ?? "")) open++;
-    }
-    if (masked[open] !== "{") continue;
-    const body = masked.slice(open, closingBracket(masked, open));
-    const keys = [...body.matchAll(LAZY_ITEM_CALL_RE)].flatMap(call => {
-      const at = open + call.index;
-      const key = lazyKeyExpression(text, masked, at + call[0].length - 1);
+    const isExtension = container[0].includes("Scope");
+    const rows = lazyRowsRange(masked, container.index + container[0].length, isExtension);
+    if (!rows) continue;
+    const keys = [...masked.slice(rows[0], rows[1]).matchAll(LAZY_ITEM_CALL_RE)].flatMap(call => {
+      const at = rows[0] + call.index;
+      const key = lazyKeyExpression(text, masked, at + call[0].length - 1, call[0]);
       return key === null ? [] : [{ at, key }];
     });
     // An extension adds rows to a list it does not see, so its keys always need the prefix.
-    if (!container[0].includes("Scope") && !keys.some(({ key }) => FIXED_KEY_RE.test(key))) continue;
+    if (!isExtension && !keys.some(({ key }) => FIXED_KEY_RE.test(key))) continue;
     for (const { at, key } of keys) {
       if (FIXED_KEY_RE.test(key) || PREFIXED_KEY_RE.test(key) || PREPARED_KEY_RE.test(key) || reported.has(at)) continue;
       reported.add(at);

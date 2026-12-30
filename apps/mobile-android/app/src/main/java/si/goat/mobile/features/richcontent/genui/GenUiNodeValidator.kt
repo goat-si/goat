@@ -144,6 +144,7 @@ internal fun parseGenUiNode(
                 failValidation("invalid_table_columns", "table.columns must contain 1..=$MAX_TABLE_COLUMNS entries")
             }
             if (rowsArr == null || rowsArr.size > MAX_COLLECTION_ITEMS) failValidation("collection_too_large", "table.rows exceeds limit")
+            val caption = optionalSafeText("table.caption", obj.field("caption"))
             val columns = colsArr.mapIndexed { idx, col ->
                 val colObj = (col as? GenUiJsonValue.Obj) ?: failValidation("invalid_table_columns", "table.columns[$idx] must be an object")
                 GenUiTableColumn(
@@ -158,7 +159,7 @@ internal fun parseGenUiNode(
                 if (rowItems == null || rowItems.size > columns.size) failValidation("invalid_table_row", "table.rows[$rIdx] invalid length")
                 rowItems.mapIndexed { cIdx, cell -> assertSafeText("table.rows[$rIdx][$cIdx]", cell) }
             }
-            GenUiNode.Table(id, columns, rows, optionalSafeText("table.caption", obj.field("caption")))
+            GenUiNode.Table(id, columns, rows, caption)
         }
         "code" -> GenUiNode.Code(
             id = id,

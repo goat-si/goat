@@ -107,4 +107,17 @@ class GenUiContractTextVectorsTest {
             assertTrue("U+" + scalar.toString(16), cardWithTitle("note" + ws + "// comment") is GenUiParseResult.Ok)
         }
     }
+
+    /** Read from the contract itself, so a new vector of the Rust and TypeScript suites also runs here. */
+    @Test
+    fun repeatedIdentifiersMatchTheContract() {
+        val path = "crates/goat2-contracts/src/genui/unique_vectors.json"
+        val file = generateSequence(File("").absoluteFile) { it.parentFile }.map { File(it, path) }.first { it.isFile }
+        val vectors = (parseStrictGenUiJson(file.readText(Charsets.UTF_8), maxBytes = Int.MAX_VALUE) as GenUiJsonValue.Arr).items.map { (it as GenUiJsonValue.Obj).entries }
+        assertTrue(vectors.isNotEmpty())
+        for (vector in vectors) {
+            val refused = runCatching { parseGenUiNode(vector.getValue("root"), 1, NodeCounter(), emptyMap()) }.exceptionOrNull()
+            assertEquals(vector["name"].toString(), (vector["code"] as? GenUiJsonValue.Str)?.value, refused?.let { (it as GenUiValidationException).code })
+        }
+    }
 }
