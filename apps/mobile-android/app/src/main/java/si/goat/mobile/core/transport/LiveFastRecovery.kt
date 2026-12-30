@@ -53,7 +53,6 @@ internal class LiveFastRecovery(
     private val questions = ConcurrentHashMap<String, Question>()
     /** Subscriptions that only ask, each with the socket it was opened on. They end there and nowhere else. */
     private val openSubscriptions = ConcurrentHashMap<String, LiveGoatCoreClientRuntime.AttachedSocket>()
-    /** The last whole frame of each computer, whatever it was. */
     private val lastFrames = ConcurrentHashMap<String, Long>()
     private val lastPongs = ConcurrentHashMap<String, Long>()
     /** The last question over each computer's connection, until it has its answer. Only that answer is news for the supervisor. */
@@ -82,7 +81,6 @@ internal class LiveFastRecovery(
     fun setForeground(active: Boolean) {
         _isForeground.value = active
         if (active) return
-        // Coming back asks again, over the connection of then.
         val abandoned = synchronized(probes) { probes.values.toList().also { probes.clear() } }
         for (probe in abandoned) {
             probe.isAbandoned = true
@@ -94,7 +92,6 @@ internal class LiveFastRecovery(
     fun noteFrame(environmentId: String) { lastFrames[environmentId] = rt.clockMs() }
     fun lastFrameMs(environmentId: String): Long = lastFrames[environmentId] ?: 0L
 
-    /** What was learned about the ways to the computers says nothing for the next dial. */
     fun forgetOldPaths() { runCatching(forgetPaths) }
 
     /**
@@ -180,7 +177,6 @@ internal class LiveFastRecovery(
 
     fun isAnswered(name: String): Boolean = !questions.containsKey(name)
 
-    /** A subscription of a socket that is gone went with it. */
     fun endQuestion(name: String) {
         val (id, socketId) = openSubscriptions.remove(name) ?: return
         if (rt.attachedSockets[id]?.socketId == socketId) rt.unsubscribeOnHost(id, name)

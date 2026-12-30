@@ -42,7 +42,6 @@ internal data class LinkProgress(
     /** A frame has arrived in part. The value is when the last whole one did, which names it. */
     val partialAfterMs: Long? = null,
 ) {
-    /** What is under way now and makes an answer late, or null. Two values are equal while it is the same transfer. */
     val transfer: Any? get() = if (uplinkBusy) "upload" else partialAfterMs
 }
 

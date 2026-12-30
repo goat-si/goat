@@ -258,7 +258,6 @@ internal object PhoneNetworkProbe {
         runCatching { ctx.getSystemService(ConnectivityManager::class.java)?.let { it.activeNetwork != null } }.getOrNull()
     }
 
-    /** Whether the phone has a network, each time Android reports another one or none. */
     fun changes(context: Context?): Flow<Boolean> = callbackFlow {
         val manager = runCatching { context?.getSystemService(ConnectivityManager::class.java) }.getOrNull()
         val callback = object : ConnectivityManager.NetworkCallback() {

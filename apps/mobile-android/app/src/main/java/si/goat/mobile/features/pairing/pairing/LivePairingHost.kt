@@ -80,7 +80,6 @@ internal class LivePairingHost(
     phoneOnlineChanges: Flow<Boolean> = PhoneNetworkProbe.changes(LiveSettingsSuiteRuntimeBindings.appContext),
 ) : PairingHost {
 
-    /** What Android reported last. A computer that is away says nothing about the network of this phone. */
     @Volatile
     private var isPhoneOnline: Boolean? = null
 

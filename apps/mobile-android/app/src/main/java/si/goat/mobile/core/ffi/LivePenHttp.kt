@@ -486,7 +486,6 @@ internal class LivePenHttp private constructor(
             }
         }
 
-        /** After a change of the network: no idle connection of the old one is used again. Transfers that run keep theirs until they end. */
         internal fun evictPools() = synchronized(activeInstancesLock) { activeInstances.mapNotNull { it.get() } }.forEach { it.evictPool() }
 
         internal fun resolveMediaProxyClient(environmentId: String): PenMediaProxyClient? {

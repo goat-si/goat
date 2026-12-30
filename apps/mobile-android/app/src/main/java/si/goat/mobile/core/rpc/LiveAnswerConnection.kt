@@ -8,9 +8,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 import si.goat.mobile.core.models.GoatCoreLog
 
 /**
- * The connection for an answer that the person gives from a notification. A socket that stayed open in the background can be dead
- * without anybody knowing, so the computer first has to answer a question that changes nothing. If it does not, that one socket is
- * replaced once. The answer itself is sent once: nobody knows what became of one that got no reply.
+ * A socket that stayed open in the background can be dead, so it has to answer a harmless question before an answer from a notification
+ * goes over it. The answer itself is sent once: nobody knows what became of one that got no reply.
  */
 internal class LiveAnswerConnection(
     private val rt: LiveGoatCoreClientRuntime,
@@ -19,7 +18,6 @@ internal class LiveAnswerConnection(
     private val checks = ConcurrentHashMap<String, Mutex>()
     private val running = ConcurrentHashMap<String, Int>()
 
-    /** Connects first, for [timeoutMs] at most. Then [answer] itself says what is wrong. */
     suspend fun <T> whileConnected(environmentId: String, timeoutMs: Long, answer: suspend () -> T): T {
         var isCounted = false
         fun count() {
@@ -30,7 +28,7 @@ internal class LiveAnswerConnection(
             withTimeoutOrNull(timeoutMs) {
                 checks.computeIfAbsent(environmentId) { Mutex() }.withLock {
                     connect(environmentId)
-                    count() // Before the next check begins, which must not close the socket under this answer.
+                    count() // Inside the lock, or the next check could close this socket.
                 }
             }
             if (!isCounted) count()
@@ -64,7 +62,6 @@ internal class LiveAnswerConnection(
     }
 
     internal companion object {
-        /** The part of the time to connect that an open socket gets to prove itself. */
         const val CHECK_MS: Long = 3_000L
     }
 }

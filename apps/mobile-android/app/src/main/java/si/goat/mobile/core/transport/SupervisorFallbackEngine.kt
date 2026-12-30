@@ -94,7 +94,6 @@ internal interface SupervisorFleetBinding : AutoCloseable {
     /** The id of the dial the supervisor waits for, or of the socket that came of it. Null once it gave that dial up. */
     fun trackedSocketId(environmentId: String): String? = null
 
-    // Wave 17-D: Cross-host Hub failover & one-hop machine interest folding (strictly additive)
     fun configureHubFailover(config: si.goat.mobile.core.ffi.RustHubFailoverConfig): Boolean = false
     fun setPreferredHub(preferredHubId: String?, nowMs: Long): si.goat.mobile.core.ffi.RustHubFailoverState? = null
     fun setHubFailoverCandidates(

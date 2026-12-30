@@ -615,11 +615,7 @@ class GoatNativeApplication : Application() {
     }
 }
 
-/**
- * Debounced roaming recovery coordinator invoking Rust `pen_forget_paths()` and
- * [retireOldPenTunnels] off the main thread on real network topology transitions and foreground
- * resume without storming relays during rapid Wi-Fi/Cellular/VPN handover bursts.
- */
+/** Forgets paths, tunnels and idle connections once per real change of the network, however many callbacks a handover brings. */
 internal class PenRoamingRecoveryCoordinator(
     private val scope: CoroutineScope,
     private val dispatcher: CoroutineDispatcher = Dispatchers.IO,

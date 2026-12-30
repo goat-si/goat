@@ -51,11 +51,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import si.goat.mobile.features.threads.detail.ThreadDraftHandOver
 
-/**
- * Internal Megazord runtime engine for [LiveGoatCoreClient], wiring Wave 18-A SQLite v3 ShellStore
- * + unbounded `card_sync_cursor` KV and Wave 17-D `SupervisorHandle` Hub failover + foreground
- * recovery watchdog through [LiveGoatCoreClientReconnect] and [LiveGoatCoreClientRuntimeSocketLifecycle].
- */
+/** The state and the wiring behind [LiveGoatCoreClient]. */
 internal class LiveGoatCoreClientRuntime(
     internal val penChannel: PenChannel,
     internal val onAlertFrame: ((String, String) -> Unit)? = null,

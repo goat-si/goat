@@ -24,15 +24,7 @@ import si.goat.mobile.core.transport.SupervisorFleetConfig
 import si.goat.mobile.core.transport.SupervisorHostSpec
 import si.goat.mobile.core.transport.SupervisorHostState
 
-/**
- * Direct compile-time UniFFI adapter (zero reflection, 100% R8-safe) for Rust
- * `crates/goat2-client-ffi/src/supervisor_ffi/handle.rs` (`SupervisorHandle`).
- *
- * Delegates AWS Full Jitter backoff (`300ms..30s`), 30s healthy-uptime reset gate, `4430` 60s
- * over-cap floor, 5-failure 60s circuit breaker, 45s quiet keepalive + 10s pong timeout, and
- * 1-hop `MAX_ACTIVE_MOBILE_SOCKETS = 2` slot eviction directly to Rust.
- * Falls back ONLY on [LinkageError] (JVM hosts without native `.so`).
- */
+/** Falls back only on [LinkageError], on a JVM without the native library. */
 internal object DirectSupervisorUniFfi {
     const val IS_DIRECT_COMPILED: Boolean = true
 
@@ -183,7 +175,6 @@ private class DirectNativeSupervisorFleetBinding(
         return earlier + takeCommandsLocked()
     }
 
-    /** For a call whose caller looks at [environmentId] alone. */
     private fun drainCommandsOfLocked(environmentId: String): List<SupervisorAction> {
         val (own, others) = drainCommandsLocked().partition { it.environmentId == environmentId }
         undelivered += others
@@ -384,7 +375,7 @@ private class DirectNativeSupervisorFleetBinding(
         if (spec != null) {
             ensureHostLocked(spec)
         }
-        // Restore Home role if removeHost cleared home_host_id for this environment (P1-4d).
+        // Restore Home role if removeHost cleared home_host_id for this environment.
         if (trackedHomeHostId == envId) {
             guardFfi("setHomeHost($envId)", Unit) { handle.setHomeHost(envId) }
         }
@@ -430,8 +421,6 @@ private class DirectNativeSupervisorFleetBinding(
     }
 
     override fun trackedSocketId(environmentId: String): String? = synchronized(lock) { trackedSocketByEnv[clampUtf8Bytes(environmentId)] }
-
-    // ---- Wave 17-D: Cross-host Hub failover & one-hop machine interest folding ----
 
     override fun configureHubFailover(config: RustHubFailoverConfig): Boolean = synchronized(lock) {
         guardFfi("configureHubFailover", false) {

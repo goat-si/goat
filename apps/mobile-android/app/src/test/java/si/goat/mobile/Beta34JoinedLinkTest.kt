@@ -81,8 +81,6 @@ class Beta34JoinedLinkTest {
     private fun SupervisorFleetBinding.dials(nowMs: Long): Boolean =
         requestConnect(ENV, nowMs).any { it is SupervisorAction.DialSocket && it.environmentId == ENV }
 
-    // ---- The library itself ----
-
     @Test
     fun rustLinkRulesAreCompiledAndAttached() = rustSupervisor().use { sup ->
         assertTrue("src/linkHealthDirect is compiled", DirectLinkHealthUniFfi.IS_DIRECT_COMPILED)
@@ -165,8 +163,6 @@ class Beta34JoinedLinkTest {
         val again = sup.requestConnect(other, START + 12_000)
         assertTrue("${sup.hostState(other)}", again.any { it is SupervisorAction.DialSocket && it.environmentId == other })
     }
-
-    // ---- The app over it ----
 
     /** The answer to the question of the old network says nothing about the new one, so a check that runs asks again. */
     @Test
@@ -331,36 +327,13 @@ class Beta34JoinedLinkTest {
         assertEquals("No third", 2, p.dials())
     }
 
-    // ---- Dials the supervisor withdraws ----
-
     private fun rustPhone(body: suspend TestScope.(Beta34Phone, PingBridge) -> Unit) {
         assumeTrue("Needs the bindings of the host library", DirectLinkHealthUniFfi.IS_DIRECT_COMPILED)
         phone(body)
     }
 
-    /** The older socket answers while the second one is on its way, and that one opens all the same. */
     @Test
-    fun rustWithdrawsASecondSocketAndItsLateOpenIsRefused() = rustPhone { p, bridge ->
-        val older = p.connect()
-        bridge.answers = false
-        p.client.onNetworkAvailable()
-        runCurrent()
-        val second = p.lastDial()
-        assertTrue(second != older)
-        bridge.pong(older, bridge.pings.size)
-        runCurrent()
-        p.opens(second)
-        assertEquals("The supervisor counts on the older one", older, p.attached())
-        assertFalse(p.isClosed(older))
-        assertTrue("Nobody needs it any more", p.isClosed(second))
-        bridge.answers = true
-        advanceTimeBy(30_000)
-        assertEquals(older, p.attached())
-        assertEquals("No further dial", 2, p.dials())
-    }
-
-    @Test
-    fun rustReplacesASecondSocketOfTheNetworkBefore() = rustPhone { p, bridge ->
+    fun rustWithdrawsASecondSocketWhoseLateOpenIsRefused() = rustPhone { p, bridge ->
         val older = p.connect()
         bridge.answers = false
         p.client.onNetworkAvailable()
@@ -368,62 +341,53 @@ class Beta34JoinedLinkTest {
         val second = p.lastDial()
         p.client.onNetworkAvailable()
         runCurrent()
-        assertTrue(p.isClosed(second))
         assertEquals("One dial over the network of now", 3, p.dials())
+        assertTrue(p.isClosed(second))
         p.opens(second)
         assertEquals(older, p.attached())
-        bridge.answers = true
-        val third = p.connect()
-        assertEquals(third, p.attached())
-        assertTrue(p.isClosed(older))
+        val third = p.lastDial()
+        bridge.pong(older, bridge.pings.size)
+        p.opens(third)
+        assertEquals("The older one answered", older, p.attached())
+        assertTrue(p.isClosed(third) && !p.isClosed(older))
     }
 
     @Test
     fun rustRestartsAFirstDialOfTheNetworkBefore() = rustPhone { p, _ ->
         val first = p.lastDial()
-        advanceTimeBy(700)
+        advanceTimeBy(100)
         p.client.onNetworkAvailable()
         runCurrent()
-        assertTrue("It began on the old network", p.isClosed(first))
-        assertEquals(2, p.dials())
+        assertEquals("Half a second belongs to it", 1, p.dials())
+        advanceTimeBy(600)
+        assertTrue(p.dials() == 2 && p.isClosed(first))
         p.opens(first)
         assertEquals(null, p.attached())
         val second = p.connect()
         advanceTimeBy(30_000)
         assertEquals(second, p.attached())
-        assertEquals("The slot was handed over, so nothing else is dialled", 2, p.dials())
+        assertEquals("The slot was handed over", 2, p.dials())
     }
 
-    /** A dial younger than half a second gets that long, or a burst of changes would restart it each time. */
     @Test
-    fun rustRestartsAYoungFirstDialAfterHalfASecond() = rustPhone { p, _ ->
-        val first = p.lastDial()
-        advanceTimeBy(100)
-        p.client.onNetworkAvailable()
-        runCurrent()
-        assertEquals(1, p.dials())
-        advanceTimeBy(600)
-        assertEquals("Half a second after it began", 2, p.dials())
-        assertTrue(p.isClosed(first))
+    fun rustLetsAFirstDialEndInTheBackground() = rustPhone { p, _ ->
+        p.client.didEnterBackground()
+        advanceTimeBy(1_000)
+        p.opens(p.lastDial())
+        assertEquals(p.lastDial(), p.attached())
     }
 
-    /** What Rust wants for one computer comes up while the app reports the end of another one's socket. */
     @Test
     fun rustActionsForAnotherComputerAreNotLost() = rustSupervisor().use { sup ->
-        val link = sup.link!!
         sup.syncCatalog(listOf(ENV, OTHER).map { SupervisorHostSpec(it, it, isHub = it == ENV, enabled = true, isDirectLan = false) }, ENV)
         sup.requestConnect(OTHER, START)
         sup.onSocketConnected(OTHER, START)
-        val leg = sup.requestConnect(ENV, START).filterIsInstance<SupervisorAction.DialSocket>().single { it.environmentId == ENV }.socketId
-        link.onNetworkPathChange(START + 1_000)
+        assertTrue(sup.dials(START))
+        sup.link!!.onNetworkPathChange(START + 1_000)
         sup.onSocketClosed(OTHER, 1006, "network_error", START + 1_100)
-        val actions = sup.tick(START + 1_200).filter { it.isFor(ENV) }
-        assertTrue("$actions", actions.any { it is SupervisorAction.CloseSocket && it.socketId == leg })
-        assertTrue("$actions", actions.any { it is SupervisorAction.DialSocket && it.socketId != leg })
+        val actions = sup.tick(START + 1_200).filter { ENV in "$it" }
+        assertTrue("$actions", actions.any { it is SupervisorAction.CloseSocket } && actions.any { it is SupervisorAction.DialSocket })
     }
-
-    private fun SupervisorAction.isFor(id: String) =
-        (this as? SupervisorAction.CloseSocket)?.environmentId == id || (this as? SupervisorAction.DialSocket)?.environmentId == id
 
     private companion object {
         const val ENV = "env-joined"

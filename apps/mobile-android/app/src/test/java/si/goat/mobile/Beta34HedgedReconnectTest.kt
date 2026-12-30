@@ -69,8 +69,6 @@ class Beta34HedgedReconnectTest {
             .forEach { p.frame("""{"type":"host_status","subId":"${it.getString("subId")}"}""") }
     }
 
-    // ---- The older socket stays until the second one is open ----
-
     @Test
     fun aNewNetworkDialsASecondSocketAndKeepsTheOpenOne() = phone { p ->
         val older = p.connect()
@@ -187,8 +185,6 @@ class Beta34HedgedReconnectTest {
         assertTrue(p.client.workspace.value.connectionState is CoreConnectionState.Connected)
     }
 
-    // ---- Coming back ----
-
     @Test
     fun comingBackDialsASecondSocketAfterASecondWithoutAnAnswer() = phone { p ->
         val older = p.connect()
@@ -229,8 +225,6 @@ class Beta34HedgedReconnectTest {
         assertEquals(2, p.dials())
         assertEquals(frames, p.bridge.sentRawTextFrames.size)
     }
-
-    // ---- What must not be dialled ----
 
     @Test
     fun theRelaysLimitStopsEveryDialForAMinute() = phone { p ->
@@ -298,8 +292,6 @@ class Beta34HedgedReconnectTest {
         advanceTimeBy(30_000)
         assertEquals(sent, p.bridge.sentRpcs.count { it.clientRequestId == "secret-1" })
     }
-
-    // ---- What ends a question ----
 
     /** Frames from before the connection died can still arrive. They say nothing about the way to the computer. */
     @Test

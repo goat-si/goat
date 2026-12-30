@@ -85,7 +85,6 @@ internal object DirectNativeClientListenersUniFfi {
         return true
     }
 
-    /** Ends the pause after an empty answer about direct addresses, and the requests for them that are on their way. */
     fun noteNetworkChanged(penTransport: Any) {
         (penTransport as? PenTransportManager)?.directHintCache()?.use { it.noteNetworkChanged() }
     }

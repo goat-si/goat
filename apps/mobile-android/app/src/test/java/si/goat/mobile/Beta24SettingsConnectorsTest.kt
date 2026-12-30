@@ -45,7 +45,6 @@ import org.robolectric.annotation.Config
 import si.goat.mobile.core.ffi.NativeChangeKind
 import si.goat.mobile.core.ffi.NativeClientChange
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
-import si.goat.mobile.core.storage.SecureSecretStore
 import si.goat.mobile.core.transport.LiveGoatCoreClientPairing
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
@@ -67,6 +66,7 @@ import si.goat.mobile.features.settings.bot.parseConnectorOAuthReturn
 import si.goat.mobile.features.settings.machines.SettingsEnvironmentDetailScreen
 import si.goat.mobile.features.settings.pages.SettingsMutation
 import si.goat.mobile.features.settings.pages.SettingsSubScreen
+import si.goat.mobile.testsupport.InMemorySecretStore
 
 /** Beta .24 lane A7: bot settings, connectors and machine permissions, driven through the real pages against a fake computer. */
 @OptIn(ExperimentalCoroutinesApi::class, ExperimentalComposeUiApi::class)
@@ -595,17 +595,6 @@ class Beta24SettingsConnectorsTest {
         .put("accountId", "work").put("toolName", "create_issue").put("actionClass", "external_send").put("recipientOrTarget", "ENG-42")
         .put("argumentsPreview", "{\"title\":\"Fix bug\"}").put("reason", "external_send").put("allowedScopes", JSONArray(scopes.toList()))
         .put("expiresAtMs", 4_000_000_000_000L)
-
-    private class InMemorySecretStore : SecureSecretStore {
-        private val data = LinkedHashMap<String, String>()
-        override fun contains(key: String) = key in data
-        override fun getString(key: String) = data[key]
-        override fun putString(key: String, value: String): Boolean {
-            data[key] = value
-            return true
-        }
-        override fun remove(key: String) = data.remove(key) != null
-    }
 
     /** The phone's client, its Settings view model and the computer it is paired with. */
     private class Live(val bridge: FakeNativeClientBridge) {

@@ -37,7 +37,6 @@ import si.goat.mobile.core.ffi.NativeClientChange
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.rpc.CutoverGatedGoatCoreClient
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
-import si.goat.mobile.core.storage.SecureSecretStore
 import si.goat.mobile.core.transport.LiveGoatCoreClientPairing
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
@@ -89,6 +88,7 @@ import si.goat.mobile.features.settings.settingsPartialSource
 import si.goat.mobile.features.settings.snapshotFor
 import si.goat.mobile.features.threads.detail.ThreadDraftStore
 import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.testsupport.InMemorySecretStore
 
 /** Beta .23 lane A3: pull request actions, the decision_list burst, Settings loading, contrast and translations. */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -457,14 +457,6 @@ class Beta23PrPerfSettingsTest {
         )
         runCurrent()
         return client
-    }
-
-    private class InMemorySecretStore : SecureSecretStore {
-        private val data = LinkedHashMap<String, String>()
-        override fun contains(key: String) = key in data
-        override fun getString(key: String) = data[key]
-        override fun putString(key: String, value: String): Boolean = true.also { data[key] = value }
-        override fun remove(key: String) = data.remove(key) != null
     }
 
     private companion object {

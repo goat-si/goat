@@ -3,11 +3,7 @@ package si.goat.mobile.app
 import android.net.LinkProperties
 import android.net.NetworkCapabilities
 
-/**
- * Extracts topology-only fingerprints from Android [NetworkCapabilities] and [LinkProperties]
- * so roaming recovery reacts to Wi-Fi/Cellular/Ethernet/VPN/Tailscale/IP/DNS transitions while
- * ignoring noisy signal-strength (RSSI) or bandwidth estimate ticks.
- */
+/** Names a network by what makes it another one. Signal strength and bandwidth estimates do not. */
 internal object RoamingNetworkFingerprint {
     fun fromCapabilities(capabilities: NetworkCapabilities): String {
         val parts = ArrayList<String>(9)

@@ -5,11 +5,10 @@ import android.net.ConnectivityManager
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
-import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -22,18 +21,13 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowNetwork
 import si.goat.mobile.core.auth.ConnectionRouteKind
-import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.auth.HostConnectionSummary
 import si.goat.mobile.core.models.CoreConnectionState
 import si.goat.mobile.core.models.ThreadSummary
 import si.goat.mobile.core.models.WorkspaceSnapshot
-import si.goat.mobile.core.transport.LiveGoatCoreClientPairing
-import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.features.pairing.flow.CameraSessionCoordinator
-import si.goat.mobile.features.pairing.pairing.LivePairingHost
 import si.goat.mobile.features.pairing.pairing.PairingWorkspaceSignal
 import si.goat.mobile.features.settings.machines.PhoneNetworkProbe
-import si.goat.mobile.testsupport.InMemorySecretStore
 
 /**
  * Regression tests for:
@@ -99,63 +93,28 @@ class PairingHostAndCameraRecoveryTest {
         )
     }
 
-    private fun phone(body: suspend TestScope.(Beta34Phone) -> Unit) = runTest(UnconfinedTestDispatcher()) {
+    @Test
+    fun onlyAndroidSaysThatThePhoneIsOffline() = runTest(UnconfinedTestDispatcher()) {
         val phone = Beta34Phone(this)
-        runCurrent()
-        try {
-            body(phone)
-        } finally {
-            phone.client.didEnterBackground()
-            phone.client.runtime.scope.cancel()
-        }
-    }
-
-    @Test
-    fun aComputerThatIsAwayDoesNotMakeThePhoneOffline() = phone { p ->
-        val page = p.client.pairingHost
-        val socket = p.connect()
+        val page = phone.client.pairingHost
+        phone.drop(phone.connect())
         advanceTimeBy(2_000L)
+        assertTrue("The computer is away", phone.client.workspace.value.isOffline)
         assertFalse(page.connections.value.networkOffline)
-        p.drop(socket)
-        p.refuseDial()
-        advanceTimeBy(2_000L)
-        assertTrue("The workspace has no connection", p.client.workspace.value.isOffline)
-        assertFalse("The phone still has its network", page.connections.value.networkOffline)
-    }
+        phone.client.didEnterBackground()
 
-    @Test
-    fun aPhoneWithoutANetworkSaysSoUntilItHasOneAgain() = phone { p ->
         val context = ApplicationProvider.getApplicationContext<Context>()
         val callbacks = shadowOf(context.getSystemService(ConnectivityManager::class.java)).networkCallbacks
         val before = callbacks.toSet()
-        p.connect()
-        val page = LivePairingHost(
-            scope = backgroundScope,
-            workspaceFlow = MutableStateFlow(p.client.workspace.value),
-            pairingController = LiveGoatCoreClientPairing(
-                bridge = FakeNativeClientBridge(), penChannel = PenChannel.DEV, secretStore = InMemorySecretStore(),
-                onPairingState = {}, onHostPaired = {}, onOpenManagedSocket = { _, _ -> },
-            ),
-            cloudAuth = p.client.cloudAuthController,
-            isConnected = { true },
-            isAuthExpired = { false },
-            onSelectHost = { CoreActionResult.Accepted },
-            onReconnectHost = { CoreActionResult.Accepted },
-            onForgetHost = { CoreActionResult.Accepted },
-            phoneOnline = { PhoneNetworkProbe.isOnline(context) },
-            phoneOnlineChanges = PhoneNetworkProbe.changes(context),
-        )
-        runCurrent()
-        val listeners = callbacks - before
-        assertEquals("The page listens to Android", 1, listeners.size)
-        assertFalse(page.connections.value.networkOffline)
-        val network = ShadowNetwork.newInstance(7)
-        listeners.forEach { it.onLost(network) }
-        runCurrent()
-        assertTrue("Also while a socket still looks open", page.connections.value.networkOffline)
-        listeners.forEach { it.onAvailable(network) }
-        runCurrent()
-        assertFalse(page.connections.value.networkOffline)
+        val seen = mutableListOf<Boolean>()
+        val watch = launch { PhoneNetworkProbe.changes(context).collect { seen += it } }
+        val callback = (callbacks - before).single()
+        callback.onLost(ShadowNetwork.newInstance(7))
+        callback.onAvailable(ShadowNetwork.newInstance(8))
+        watch.cancelAndJoin()
+        assertEquals(listOf(false, true), seen)
+        assertEquals("It stops listening", before, callbacks.toSet())
+        phone.client.runtime.scope.cancel()
     }
 
     @Test

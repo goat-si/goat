@@ -13,7 +13,6 @@ internal class TrackedMonitor(
     @Volatile var activeProbeSubId: String? = null
     @Volatile var awaitingPongDeadlineMs: Long? = null
     @Volatile var askedAtMs: Long = 0L
-    /** From the first question without an answer. Asking again does not start it anew. */
     @Volatile var deadline: AnswerDeadline? = null
 }
 
@@ -32,7 +31,6 @@ internal class KeepaliveMonitors(
     fun forget(environmentId: String): TrackedMonitor? = sockets.remove(environmentId)?.also(::endQuestion)
     fun watch(tracked: TrackedMonitor) { sockets.put(tracked.monitor.environmentId, tracked)?.let(::endQuestion) }
 
-    /** Also ends the subscription a question may be. Nobody else knows its id. */
     private fun endQuestion(tracked: TrackedMonitor) {
         tracked.awaitingPongDeadlineMs = null
         tracked.deadline = null
@@ -101,7 +99,6 @@ internal class KeepaliveMonitors(
         }
     }
 
-    /** When to look at an open question again: at the end of its silence, or once it took too long whatever else arrives. */
     fun nextCheckMs(tracked: TrackedMonitor, nowMs: Long): Long? {
         val silentAt = tracked.awaitingPongDeadlineMs ?: return null
         val limitAt = tracked.deadline?.limitAtMs(pongTimeoutFor(tracked.monitor.environmentId)) ?: return silentAt
@@ -137,7 +134,6 @@ internal class KeepaliveMonitors(
     }
 
     private companion object {
-        /** How often to look while a transfer holds the end of a question back. */
         const val HELD_CHECK_MS = 1_000L
     }
 }

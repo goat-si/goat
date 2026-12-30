@@ -128,11 +128,17 @@ internal class LiveLinkHealth(private val rt: LiveGoatCoreClientRuntime) {
         legs[environmentId]?.let { it.isSecond && it.id == rt.reconnect.trackedSocketId(environmentId) } == true
 
     /** Whether the supervisor withdrew the dial that [socketId] came of. Asked under the dial lock, before that socket is used. */
-    fun isWithdrawn(environmentId: String, socketId: String): Boolean {
-        val leg = legs[environmentId]?.takeIf { it.socketId == socketId } ?: return false
-        if (leg.isSecond && !leg.isOwnDial) rt.reconnect.tickSupervisor(rt.clockMs())
+    fun refuses(environmentId: String, socketId: String): Boolean {
+        val leg = legs[environmentId]?.takeIf { it.socketId == socketId && !it.isOwnDial } ?: return false
+        if (link.ownsKeepaliveDeadline) rt.reconnect.tickSupervisor(rt.clockMs())
         val now = legs[environmentId]
-        return now?.id != leg.id || now.isWithdrawn
+        if (now?.id == leg.id && !now.isWithdrawn) {
+            // Another thread can have read the close before this dial was known here.
+            if (!leg.isSecond || !link.ownsKeepaliveDeadline || leg.id == rt.reconnect.trackedSocketId(environmentId)) return false
+            closeSecond(environmentId, WITHDRAWN_REASON)
+        }
+        legs.refuse(environmentId)
+        return true
     }
 
     private fun hasSecond(environmentId: String) = rt.attachedSockets.containsKey(environmentId) && rt.hasPendingSocket(environmentId)
@@ -142,7 +148,7 @@ internal class LiveLinkHealth(private val rt: LiveGoatCoreClientRuntime) {
      * never while the relay refuses more (4430). [leg] is the supervisor's id of the socket when it asked for one.
      */
     fun dialSecond(environmentId: String, leg: String?) = synchronized(rt.dialLock(environmentId)) {
-        if (leg != null && !legs.claim(environmentId, leg)) return@synchronized // Withdrawn before its turn came.
+        if (leg != null && !legs.claim(environmentId, leg)) return@synchronized
         val host = rt.hostLookup(environmentId)
         val isWelcome = host != null && rt.attachedSockets.containsKey(environmentId) && !rt.hasPendingSocket(environmentId) &&
             rt.reconnect.mayDialSecond(environmentId, rt.clockMs()) && progress(environmentId)?.uplinkBusy != true
@@ -158,12 +164,10 @@ internal class LiveLinkHealth(private val rt: LiveGoatCoreClientRuntime) {
         if (!rt.hasPendingSocket(environmentId) && legs[environmentId] != null) onSecondFailed(environmentId, null, "not_dialled")
     }
 
-    /**
-     * The supervisor withdrew [leg]: the older socket answered, or the network is another one. Only the Pen socket of that dial ends.
-     * [next] takes its place under the same lock, so that no other dial comes in between.
-     */
+    /** Ends only the Pen socket of [leg]. [next] takes its place under the same lock, so that no other dial comes in between. */
     fun onWithdrawn(environmentId: String, leg: String, next: String?) = synchronized(rt.dialLock(environmentId)) {
-        val socketId = legs.finish(environmentId, leg)
+        val ended = legs.finish(environmentId, leg)
+        val socketId = ended?.socketId
         val isEnded = socketId != null && rt.pendingSockets.remove(environmentId, socketId)
         if (socketId != null && isEnded) {
             rt.pendingSocketOpenedAtMs.remove(environmentId)
@@ -175,12 +179,11 @@ internal class LiveLinkHealth(private val rt: LiveGoatCoreClientRuntime) {
             if (!rt.hasPendingSocket(environmentId)) goOnWithOlder(environmentId, WITHDRAWN_REASON)
         } else {
             if (next != null && legs.claim(environmentId, next) && !rt.hasPendingSocket(environmentId)) dialReserved(environmentId, next)
-            if (isEnded && !rt.hasPendingSocket(environmentId)) onOnlyDialGone(environmentId)
+            if (isEnded && !rt.hasPendingSocket(environmentId)) onOnlyDialGone(environmentId, ended?.withdrawnFor)
         }
         changed()
     }
 
-    /** Dials for the slot that the supervisor gave to [leg] already. */
     private fun dialReserved(environmentId: String, leg: String) {
         val host = rt.hostLookup(environmentId)
         if (host?.isEnabled == true && rt.reconnect.mayDialSecond(environmentId, rt.clockMs())) {
@@ -195,10 +198,12 @@ internal class LiveLinkHealth(private val rt: LiveGoatCoreClientRuntime) {
         }
         if (rt.hasPendingSocket(environmentId)) return
         legs.release(environmentId)
-        rt.reconnect.scheduleBackoffIfEligible(environmentId, reason = "not_dialled") // Frees the slot and tries again later.
+        rt.reconnect.scheduleBackoffIfEligible(environmentId, reason = "not_dialled")
     }
 
-    private fun onOnlyDialGone(environmentId: String) {
+    private fun onOnlyDialGone(environmentId: String, reason: SupervisorEvictionKind?) {
+        // A replaced one gave its slot to another computer.
+        if (reason == SupervisorEvictionKind.RACE_LOST) rt.reconnect.scheduleBackoffIfEligible(environmentId)
         if (rt.activeEnvironmentId == environmentId) {
             rt.workspaceFlow.update { it.copy(connectionState = CoreConnectionState.Disconnected, isOffline = true) }
         }
@@ -206,7 +211,6 @@ internal class LiveLinkHealth(private val rt: LiveGoatCoreClientRuntime) {
         rt.reconnect.armOfflineWatchdog()
     }
 
-    /** When the older socket already failed its own question, nothing is left to wait for. The question that failed ended its watch. */
     private fun goOnWithOlder(environmentId: String, reason: String) {
         val attached = rt.attachedSockets[environmentId] ?: return
         val isWatched = rt.reconnect.keepalive.sockets[environmentId]?.monitor?.isSameSocketConnected?.invoke() == true
@@ -284,7 +288,6 @@ internal class LiveLinkHealth(private val rt: LiveGoatCoreClientRuntime) {
     private companion object {
         const val RECHECK_MS = 1_000L
         const val MIN_RECHECK_MS = 100L
-        /** A frame whose bytes stopped for this long is not on its way any more. */
         const val PARTIAL_STALL_MS = 3_000L
         const val WITHDRAWN_REASON = "withdrawn"
     }

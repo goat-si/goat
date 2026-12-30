@@ -269,7 +269,6 @@ interface NativeClientBridge {
     /** Sends a `client_ping` and returns the number its `client_pong` carries, or null when it was not sent. */
     fun sendClientPing(socketId: String): Long? = null
 
-    /** The phone is on another network: what was learned about the direct addresses of the computers no longer holds. */
     fun noteNetworkChanged() = Unit
 
     /** What the transport sees of [socketId] below the frames, or null when the library does not say. */

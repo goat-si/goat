@@ -20,11 +20,7 @@ import si.goat.mobile.core.transport.LiveGoatCoreClientReconnect
 import si.goat.mobile.core.transport.PersistedPairedHost
 import java.util.WeakHashMap
 
-/**
- * Cohesive Pen socket open, attachment, terminal-close cleanup, revocation / `4430` over-cap /
- * circuit-breaker / quiet-keepalive / 1-hop `MAX_ACTIVE_MOBILE_SOCKETS = 2` slot eviction,
- * Wave 17-D Hub failover handoff, and post-connect subscription replay backing [LiveGoatCoreClientRuntime].
- */
+/** Opens, attaches and closes the Pen sockets of [LiveGoatCoreClientRuntime], and subscribes again after a connect. */
 internal object LiveGoatCoreClientRuntimeSocketLifecycle {
     /** Pen's "not admitted": this phone was removed ("unlisted"), or GOAT on the host is not running right now. */
     private const val WS_CLOSE_NOT_ADMITTED: Int = 4401
@@ -182,7 +178,7 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
     fun attachCurrent(rt: LiveGoatCoreClientRuntime, envId: String, socketId: String, incomingEpoch: Long) {
         if (envId.isBlank() || socketId.isBlank()) return
         if (rt.managedHosts.contains(envId) && rt.pendingSockets[envId] != socketId && rt.attachedSockets[envId]?.socketId != socketId) return
-        if (rt.linkHealth.isWithdrawn(envId, socketId)) return // Its close is on the way, and the older socket goes on.
+        if (rt.linkHealth.refuses(envId, socketId)) return
         rt.reconnect.bindClock(rt.clockMs)
         val nowMs = rt.clockMs()
         val existing = rt.attachedSockets[envId]
