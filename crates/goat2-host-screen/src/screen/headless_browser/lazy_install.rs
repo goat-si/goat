@@ -1,8 +1,8 @@
-//! One-time `chrome-headless-shell` install on first use of the headless browser.
+//! One-time install of full Chrome for Testing on first use of the headless browser.
 //!
 //! When a tab is opened and the host finds no explicit, system or cached browser, the client asks the host's
 //! installer (goat2-host wires `html_render::browser_install::ensure_headless_shell`, the SHA-256-checked
-//! download into `<data_dir>/tools/chrome-headless-shell`) once, waits for it while the call's deadline allows,
+//! download into the cache root `<data_dir>/tools/chrome-headless-shell`) once, waits for it while the call's deadline allows,
 //! then lets the direct backend start the browser it finds in that cache root. Concurrent calls share one
 //! install, the install outlives a call that stops waiting, and a failure is reported with its reason and not
 //! retried for [FAILURE_BACKOFF].

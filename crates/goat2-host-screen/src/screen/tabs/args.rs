@@ -70,7 +70,7 @@ fn unavailable_with(
         Some(TabUnavailableReason::BrowserNotInstalled) => match note {
             Some(BrowserInstallNote::Installing) => refused_retryable(
                 "browser_not_installed",
-                "GOAT is downloading its verified headless browser (chrome-headless-shell, about 130 MB, once per host) because this host has no Chrome or Chromium; nothing was sent.",
+                "GOAT is downloading its verified headless browser (Chrome for Testing, about 200 MB, once per host) because this host has no Chrome or Chromium; nothing was sent.",
                 "Run the cell again in a minute; the download keeps going in the background.",
                 30_000,
             ),

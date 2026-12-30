@@ -1,0 +1,28 @@
+# Managed browser: full Chrome for Testing
+
+New installs of GOAT's own browser use full Chrome for Testing 157.0.8103.78 instead of `chrome-headless-shell`.
+Base: `d72d3a7f713c6236bf3d16dfb49a0f3b35aece1a`.
+
+## Decisions
+
+- Chrome goes to `<root>/chrome-<platform>/<version>/`. The old `<root>/<platform>/<version>/chrome-headless-shell`
+  stays in use at the same version, because the AppArmor profile that people installed on Ubuntu names only that binary.
+  A newer pinned version still wins over an old shell.
+- `GOAT2_MANAGED_CHROME=0` neither downloads nor uses GOAT's own browser. `GOAT2_BROWSER_AUTO_INSTALL=0` still means no
+  download and uses a cached one.
+- One host at a time installs into a cache root (`.install-lock`). A running browser shares `.use-<version>`, and
+  pruning removes only versions older than the pin that nobody shares. It leaves every `chrome-headless-shell` alone,
+  because a host from before this change takes no use lock.
+- The macOS archives hold five framework links. Links that the archive declares and that lead to something inside it are
+  kept. Every other link is refused.
+
+## Evidence
+
+- All six archives were downloaded, hashed and unpacked with the shipped code. The largest unpacks to 442 MiB, below the
+  500 MiB limit.
+- On Linux x64 a real download installed and rendered a page. The `goat2-host-screen` suite passed with that browser and
+  the sandbox off (1,394 passed). With its sandbox on, the browser rendered a page from a path that an AppArmor profile covers.
+- Thirteen safeguards were disabled one at a time, and a test failed each time.
+
+NOT RUN: installs and launches on macOS, Windows and Linux arm64.
+NOT RUN: the Edge sign-in feature switch in a real Edge. Microsoft documents it for WebView2.

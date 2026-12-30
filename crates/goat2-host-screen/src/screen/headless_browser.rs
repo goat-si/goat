@@ -6,12 +6,13 @@
 //! desktop is attached (a headless Linux server or a standalone host), [FallbackTabPort] routes
 //! `screen_run` browser tab calls to the [HeadlessBrowser], which drives Chromium over the
 //! DevTools protocol from Rust. A host with no browser installs GOAT's verified
-//! `chrome-headless-shell` once on first use (lazy_install.rs).
+//! Chrome for Testing once on first use (lazy_install.rs).
 //!
 //! The settings it reads (the env names keep the retired Node helper's prefix):
 //! - `GOAT2_BROWSER_HELPER=0` switches the headless browser off.
 //! - `GOAT2_BROWSER_HELPER_EXECUTABLE` names the browser to run; it is never replaced by a download.
-//! - `GOAT2_CHROME_HEADLESS_SHELL_DIR` moves GOAT's `chrome-headless-shell` cache root.
+//! - `GOAT2_CHROME_HEADLESS_SHELL_DIR` moves GOAT's browser cache root.
+//! - `GOAT2_MANAGED_CHROME=0` keeps GOAT from downloading or running a browser of its own.
 //! - `GOAT2_BROWSER_HELPER_SANDBOX=0` turns the renderer sandbox off
 //!   ([crate::direct_cdp::process::sandbox_disabled]).
 
@@ -39,12 +40,12 @@ use super::relay::{TabPort, TabRelay, TabSend};
 pub const ENV_HEADLESS_BROWSER: &str = "GOAT2_BROWSER_HELPER";
 /// Optional explicit path to the Chrome/Chromium executable the headless browser runs.
 pub const ENV_BROWSER_EXECUTABLE: &str = goat2_host_kit::chromium::ENV_EXECUTABLE;
-/// Optional path to GOAT's `chrome-headless-shell` cache root
+/// Optional path to GOAT's browser cache root
 /// (`<data_dir>/tools/chrome-headless-shell`).
 pub const ENV_CHROME_HEADLESS_SHELL_DIR: &str = goat2_host_kit::chromium::ENV_CACHE_DIR;
 
 /// User-facing hint returned when no Chromium/Chrome binary is installed on the host.
-pub const INSTALL_HINT: &str = "Install Google Chrome or Chromium, let GOAT download its verified chrome-headless-shell cache, or set GOAT2_BROWSER_HELPER_EXECUTABLE.";
+pub const INSTALL_HINT: &str = "Install Google Chrome or Chromium, let GOAT download its verified Chrome for Testing, or set GOAT2_BROWSER_HELPER_EXECUTABLE.";
 
 /// Maximum tracked tab-to-backend ownership entries before FIFO eviction.
 const TABS_KEPT: usize = 4096;

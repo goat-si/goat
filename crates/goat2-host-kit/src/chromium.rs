@@ -1,6 +1,9 @@
 //! One Chromium lookup shared by html.preview (goat2-host-assets `html_render`) and the headless
 //! Rust DirectCDP backend (goat2-host-screen), so both read the same overrides, candidate list and
-//! `chrome-headless-shell` cache (R2 057, `docs/design/devlog/2026-12-08-r2-057-chromium-cache-unify.md`).
+//! browser cache (R2 057, `docs/design/devlog/2026-12-08-r2-057-chromium-cache-unify.md`).
+//!
+//! GOAT installs full Chrome for Testing into `<root>/chrome-<platform>/<version>`. A `chrome-headless-shell` that an
+//! earlier host put into `<root>/<platform>/<version>` is still used.
 //!
 //! The download and unzip stay in goat2-host-assets; this module only names paths and inspects the disk. The
 //! DirectCDP uses these same candidate lists for system browser discovery.
@@ -11,16 +14,19 @@ use std::path::{Path, PathBuf};
 
 /// Explicit Chrome/Chromium executable for the browser helper and html.preview.
 pub const ENV_EXECUTABLE: &str = "GOAT2_BROWSER_HELPER_EXECUTABLE";
-/// Root of GOAT's `chrome-headless-shell` cache (`<root>/<platform>/<version>/<binary>`).
+/// Root of GOAT's browser cache (`<root>/<platform>/<version>/<binary>`).
 pub const ENV_CACHE_DIR: &str = "GOAT2_CHROME_HEADLESS_SHELL_DIR";
-/// `0` (or `false`, `off`, `no`) turns off the one-time `chrome-headless-shell` download for hermetic tests and
+/// `0` (or `false`, `off`, `no`) turns off the one-time browser download for hermetic tests and
 /// offline hosts; the browser helper and html.preview then only use a browser that is already there.
 pub const ENV_AUTO_INSTALL: &str = "GOAT2_BROWSER_AUTO_INSTALL";
-/// The Chrome for Testing release html.preview installs.
+/// `0` (or `false`, `off`, `no`) keeps GOAT from downloading or running a browser of its own; an explicit, Playwright or
+/// system browser is still used.
+pub const ENV_MANAGED_CHROME: &str = "GOAT2_MANAGED_CHROME";
+/// The Chrome for Testing release GOAT installs.
 pub const PINNED_VERSION: &str = "157.0.8103.78";
 
-/// Whether GOAT may download its pinned `chrome-headless-shell`, given the `GOAT2_BROWSER_AUTO_INSTALL` value.
-pub fn auto_install_allowed(value: Option<&OsStr>) -> bool {
+/// Whether a switch that is on by default is on, given its value.
+pub fn switch_is_on(value: Option<&OsStr>) -> bool {
     let Some(value) = value.and_then(OsStr::to_str) else {
         return true;
     };
@@ -30,12 +36,12 @@ pub fn auto_install_allowed(value: Option<&OsStr>) -> bool {
     )
 }
 
-/// [auto_install_allowed] for this process's environment.
-pub fn auto_install_enabled() -> bool {
-    auto_install_allowed(std::env::var_os(ENV_AUTO_INSTALL).as_deref())
+/// Whether GOAT may use a browser of its own ([ENV_MANAGED_CHROME]).
+pub fn managed_chrome_enabled() -> bool {
+    switch_is_on(std::env::var_os(ENV_MANAGED_CHROME).as_deref())
 }
 
-/// A Chrome for Testing platform folder and the shell binary inside each version folder.
+/// A platform folder, named like the release archive, and the browser binary inside each version folder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ShellPlatform {
     pub key: &'static str,
@@ -44,16 +50,29 @@ pub struct ShellPlatform {
 
 /// Platform folder for `std::env::consts` style `os` and `arch` values.
 pub fn shell_platform(os: &str, arch: &str) -> Option<ShellPlatform> {
+    const MAC: &str = "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing";
     let (key, binary) = match (os, arch) {
-        ("linux", "x86_64") => ("linux64", "chrome-headless-shell"),
-        ("linux", "aarch64") => ("linux-arm64", "chrome-headless-shell"),
-        ("macos", "aarch64") => ("mac-arm64", "chrome-headless-shell"),
-        ("macos", "x86_64") => ("mac-x64", "chrome-headless-shell"),
-        ("windows", "x86") => ("win32", "chrome-headless-shell.exe"),
-        ("windows", "x86_64" | "aarch64") => ("win64", "chrome-headless-shell.exe"),
+        ("linux", "x86_64") => ("chrome-linux64", "chrome"),
+        ("linux", "aarch64") => ("chrome-linux-arm64", "chrome"),
+        ("macos", "aarch64") => ("chrome-mac-arm64", MAC),
+        ("macos", "x86_64") => ("chrome-mac-x64", MAC),
+        ("windows", "x86") => ("chrome-win32", "chrome.exe"),
+        ("windows", "x86_64" | "aarch64") => ("chrome-win64", "chrome.exe"),
         _ => return None,
     };
     Some(ShellPlatform { key, binary })
+}
+
+/// The `chrome-headless-shell` folder and binary that earlier hosts installed for `platform`.
+pub fn legacy_shell(platform: ShellPlatform) -> ShellPlatform {
+    ShellPlatform {
+        key: platform.key.trim_start_matches("chrome-"),
+        binary: if platform.binary.ends_with(".exe") {
+            "chrome-headless-shell.exe"
+        } else {
+            "chrome-headless-shell"
+        },
+    }
 }
 
 /// Platform folder of this build.
@@ -152,37 +171,136 @@ fn compare_versions_desc(a: &str, b: &str) -> Ordering {
     }
 }
 
-/// The newest cached shell under `root` (the pinned version first), refusing symlinked folders or binaries
-/// and anything whose real path leaves `root`. A cached shell is one GOAT unpacked after its size and SHA-256
-/// check; this lookup does not hash it again.
+/// A release version: four numbers.
+fn is_version(name: &str) -> bool {
+    let is_number = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    name.split('.').count() == 4 && name.split('.').all(is_number)
+}
+
+/// The binary of one installed version, when it and every folder below `root` are no links.
+pub fn installed(root: &Path, platform: ShellPlatform, version: &str) -> Option<PathBuf> {
+    let binary = Path::new(platform.binary);
+    let path = root.join(platform.key).join(version).join(binary);
+    let folders = binary.components().count() + 1;
+    let plain = path.ancestors().skip(1).take(folders).all(is_plain_dir);
+    (plain && is_plain_executable(&path)).then_some(path)
+}
+
+/// The version folders of one platform folder, in no order.
+fn versions(root: &Path, platform: ShellPlatform) -> Vec<String> {
+    std::fs::read_dir(root.join(platform.key))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|name| is_version(name))
+        .collect()
+}
+
+/// The installed versions of `platform` that are older than the pinned one.
+pub fn older_versions(root: &Path, platform: ShellPlatform) -> Vec<String> {
+    let mut older = versions(root, platform);
+    older.retain(|version| compare_versions_desc(PINNED_VERSION, version) == Ordering::Less);
+    older
+}
+
+/// The newest cached browser under `root` (the pinned version first), refusing links. At the same version an
+/// earlier host's shell wins, because the AppArmor profile of its machine may name only that binary. GOAT checked the
+/// size and SHA-256 of what it unpacked; this lookup does not hash it again.
 pub fn cached_shell(root: &Path, platform: ShellPlatform) -> Option<PathBuf> {
     if !is_plain_dir(root) {
         return None;
     }
-    let real_root = std::fs::canonicalize(root).ok()?;
-    let platform_dir = root.join(platform.key);
-    if !is_plain_dir(&platform_dir) {
-        return None;
+    let mut found: Vec<(String, ShellPlatform)> = Vec::new();
+    for kind in [legacy_shell(platform), platform] {
+        found.extend(
+            versions(root, kind)
+                .into_iter()
+                .map(|version| (version, kind)),
+        );
     }
-    let mut versions: Vec<String> = std::fs::read_dir(&platform_dir)
-        .ok()?
-        .flatten()
-        .filter_map(|entry| entry.file_name().into_string().ok())
-        .filter(|name| !name.is_empty() && !name.starts_with('.'))
-        .collect();
-    versions.sort_by(|a, b| {
+    found.sort_by(|(a, _), (b, _)| {
         (b == PINNED_VERSION)
             .cmp(&(a == PINNED_VERSION))
             .then_with(|| compare_versions_desc(a, b))
     });
-    versions.into_iter().find_map(|version| {
-        let version_dir = platform_dir.join(&version);
-        let candidate = version_dir.join(platform.binary);
-        (is_plain_dir(&version_dir)
-            && is_plain_executable(&candidate)
-            && std::fs::canonicalize(&candidate).is_ok_and(|real| real.starts_with(&real_root)))
-        .then_some(candidate)
-    })
+    found
+        .into_iter()
+        .find_map(|(version, kind)| installed(root, kind, &version))
+}
+
+/// [cached_shell] for the pinned version only. `root` itself may be a link.
+pub fn pinned_cached_shell(root: &Path, platform: ShellPlatform) -> Option<PathBuf> {
+    [legacy_shell(platform), platform]
+        .into_iter()
+        .find_map(|kind| installed(root, kind, PINNED_VERSION))
+}
+
+/// A lock between the hosts that share a cache root. It ends with its holder, also when that process dies. Its file is
+/// never deleted, or two holders could lock two files of the same name.
+#[derive(Debug)]
+pub struct BrowserLock(std::fs::File);
+
+impl Drop for BrowserLock {
+    /// A child forked at this moment holds a copy of the open file until it execs, which would keep the lock.
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
+impl BrowserLock {
+    /// Takes the lock at `path`, or None while a holder rules it out. A link is refused.
+    pub fn try_take(path: &Path, shared: bool) -> std::io::Result<Option<Self>> {
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true).write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+        }
+        let file = options.open(path)?;
+        if !std::fs::symlink_metadata(path)?.is_file() {
+            return Err(std::io::Error::other("the lock is not a regular file"));
+        }
+        let taken = if shared {
+            file.try_lock_shared()
+        } else {
+            file.try_lock()
+        };
+        match taken {
+            Ok(()) => Ok(Some(Self(file))),
+            Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+            Err(std::fs::TryLockError::Error(error)) => Err(error),
+        }
+    }
+}
+
+/// The lock that a running browser of `version` shares, and that whoever deletes this version takes alone.
+pub fn use_lock_path(platform_dir: &Path, version: &str) -> PathBuf {
+    platform_dir.join(format!(".use-{version}"))
+}
+
+/// Keeps the files of a browser that GOAT installed while it runs. None for any other browser, and in a cache that
+/// takes no lock file, where no host can delete a version either. An error when this version is being deleted.
+pub fn use_lock(executable: &Path) -> std::io::Result<Option<BrowserLock>> {
+    let Some(platform) = current_shell_platform() else {
+        return Ok(None);
+    };
+    let keys = [platform.key, legacy_shell(platform).key];
+    let place = executable.ancestors().skip(1).find_map(|dir| {
+        let version = dir.file_name()?.to_str().filter(|name| is_version(name))?;
+        let platform_dir = dir.parent()?;
+        let key = platform_dir.file_name()?.to_str()?;
+        keys.contains(&key)
+            .then(|| use_lock_path(platform_dir, version))
+    });
+    let Some(Ok(lock)) = place.map(|path| BrowserLock::try_take(&path, true)) else {
+        return Ok(None);
+    };
+    if lock.is_none() || !is_runnable(executable) {
+        return Err(std::io::ErrorKind::NotFound.into());
+    }
+    Ok(lock)
 }
 
 const LINUX_BROWSERS: &[&str] = &[
@@ -279,8 +397,8 @@ mod tests {
     use std::collections::HashMap;
 
     const LINUX: ShellPlatform = ShellPlatform {
-        key: "linux64",
-        binary: "chrome-headless-shell",
+        key: "chrome-linux64",
+        binary: "chrome",
     };
 
     fn env_of(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<OsString> {
@@ -293,21 +411,22 @@ mod tests {
 
     #[test]
     fn platform_keys_cover_the_pinned_release_targets() {
-        assert!(auto_install_allowed(None));
-        assert!(auto_install_allowed(Some(OsStr::new("1"))));
-        assert!(auto_install_allowed(Some(OsStr::new(""))));
-        for off in ["0", "false", " OFF ", "No"] {
-            assert!(!auto_install_allowed(Some(OsStr::new(off))), "{off}");
+        for on in [None, Some("1"), Some("")] {
+            assert!(switch_is_on(on.map(OsStr::new)), "{on:?}");
         }
-        assert_eq!(shell_platform("linux", "x86_64").unwrap(), LINUX);
-        assert_eq!(shell_platform("macos", "aarch64").unwrap().key, "mac-arm64");
-        assert_eq!(shell_platform("windows", "aarch64").unwrap().key, "win64");
-        assert_eq!(
-            shell_platform("windows", "x86").unwrap().binary,
-            "chrome-headless-shell.exe"
-        );
-        assert!(shell_platform("linux", "x86").is_none());
-        assert!(shell_platform("freebsd", "x86_64").is_none());
+        for off in ["0", "false", " OFF ", "No"] {
+            assert!(!switch_is_on(Some(OsStr::new(off))), "{off}");
+        }
+        assert_eq!(shell_platform("linux", "x86_64"), Some(LINUX));
+        let mac = shell_platform("macos", "aarch64").unwrap();
+        assert_eq!(mac.key, "chrome-mac-arm64");
+        let (key, binary) = ("chrome-win64", "chrome.exe");
+        let windows = ShellPlatform { key, binary };
+        assert_eq!(shell_platform("windows", "aarch64"), Some(windows));
+        let (key, binary) = ("win64", "chrome-headless-shell.exe");
+        assert_eq!(legacy_shell(windows), ShellPlatform { key, binary });
+        assert_eq!(shell_platform("linux", "x86"), None);
+        assert_eq!(shell_platform("freebsd", "x86_64"), None);
     }
 
     #[test]
@@ -318,26 +437,25 @@ mod tests {
         let data = data.as_path();
         let default = data.join("tools/chrome-headless-shell");
         let shared = root.join("shared/shell");
-        assert_eq!(cache_roots(data, None), vec![default.clone()]);
-        assert_eq!(
-            cache_roots(data, Some(OsStr::new(""))),
-            vec![default.clone()]
-        );
-        assert_eq!(
-            cache_roots(data, Some(shared.as_os_str())),
-            vec![shared, default.clone()]
-        );
-        assert_eq!(cache_roots(data, Some(default.as_os_str())), vec![default]);
+        for only_default in [None, Some(OsStr::new("")), Some(default.as_os_str())] {
+            assert_eq!(cache_roots(data, only_default), vec![default.clone()]);
+        }
+        let both = cache_roots(data, Some(shared.as_os_str()));
+        assert_eq!(both, [shared, default]);
         let relative = cache_roots(data, Some(OsStr::new("rel/shell")));
         assert!(relative[0].is_absolute() && relative[0].ends_with("rel/shell"));
     }
 
     #[cfg(unix)]
     fn shell(root: &Path, version: &str, mode: u32) -> PathBuf {
+        browser(root, LINUX, version, mode)
+    }
+
+    #[cfg(unix)]
+    fn browser(root: &Path, platform: ShellPlatform, version: &str, mode: u32) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
-        let dir = root.join(LINUX.key).join(version);
-        std::fs::create_dir_all(&dir).unwrap();
-        let bin = dir.join(LINUX.binary);
+        let bin = root.join(platform.key).join(version).join(platform.binary);
+        std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
         std::fs::write(&bin, b"#!/bin/sh\n").unwrap();
         std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(mode)).unwrap();
         bin
@@ -356,28 +474,52 @@ mod tests {
         let pinned = shell(&root, PINNED_VERSION, 0o755);
         assert_eq!(cached_shell(&root, LINUX), Some(pinned.clone()));
         assert_eq!(pinned, pinned_shell(&root, LINUX));
+        assert_eq!(older_versions(&root, LINUX), ["100.0.0.1"]);
+
+        // An earlier host's shell of the same version stays in use, an outdated one does not.
+        let old_shell = legacy_shell(LINUX);
+        browser(&root, old_shell, "156.0.0.0", 0o755);
+        assert_eq!(cached_shell(&root, LINUX), Some(pinned));
+        let same = browser(&root, old_shell, PINNED_VERSION, 0o755);
+        assert_eq!(cached_shell(&root, LINUX), Some(same.clone()));
+        assert_eq!(pinned_cached_shell(&root, LINUX), Some(same));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_running_browser_keeps_its_version_until_it_ends() {
+        let tmp = tempfile::tempdir().unwrap();
+        let platform = current_shell_platform().unwrap();
+        for kind in [platform, legacy_shell(platform)] {
+            let bin = browser(tmp.path(), kind, "100.0.0.1", 0o755);
+            let path = use_lock_path(&tmp.path().join(kind.key), "100.0.0.1");
+            let running = [use_lock(&bin).unwrap(), use_lock(&bin).unwrap()];
+            assert!(running.iter().all(Option::is_some), "browsers share it");
+            assert!(BrowserLock::try_take(&path, false).unwrap().is_none());
+            drop(running);
+            let deleting = BrowserLock::try_take(&path, false).unwrap();
+            assert!(deleting.is_some() && use_lock(&bin).is_err());
+        }
+        assert!(use_lock(Path::new("/usr/bin/chromium")).unwrap().is_none());
     }
 
     #[cfg(unix)]
     #[test]
     fn cached_shell_refuses_links_dot_folders_and_non_executables() {
+        use std::os::unix::fs::symlink;
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("cache");
         shell(&root, "200.0.0.0", 0o644);
         shell(&root, ".install-1", 0o755);
         let outside = shell(&tmp.path().join("outside"), "1.0.0.0", 0o755);
-        let linked_bin_dir = root.join(LINUX.key).join("300.0.0.0");
-        std::fs::create_dir_all(&linked_bin_dir).unwrap();
-        std::os::unix::fs::symlink(&outside, linked_bin_dir.join(LINUX.binary)).unwrap();
-        std::os::unix::fs::symlink(
-            outside.parent().unwrap(),
-            root.join(LINUX.key).join("400.0.0.0"),
-        )
-        .unwrap();
+        let versions = root.join(LINUX.key);
+        std::fs::create_dir(versions.join("300.0.0.0")).unwrap();
+        symlink(&outside, versions.join("300.0.0.0/chrome")).unwrap();
+        symlink(outside.parent().unwrap(), versions.join("400.0.0.0")).unwrap();
         assert_eq!(cached_shell(&root, LINUX), None);
 
         let linked_root = tmp.path().join("linked-root");
-        std::os::unix::fs::symlink(tmp.path().join("outside"), &linked_root).unwrap();
+        symlink(tmp.path().join("outside"), &linked_root).unwrap();
         assert_eq!(cached_shell(&linked_root, LINUX), None);
 
         let good = shell(&root, "150.0.0.0", 0o755);
@@ -427,54 +569,29 @@ mod tests {
                 .map(|n| Path::new("/opt/b").join(n))
                 .collect::<Vec<_>>()[..]
         );
-        let mac = system_candidates("macos", &env_of(&[]));
-        assert_eq!(
-            mac,
-            MACOS_BROWSERS.iter().map(PathBuf::from).collect::<Vec<_>>()
-        );
+        let mac: Vec<_> = MACOS_BROWSERS.iter().map(PathBuf::from).collect();
+        assert_eq!(system_candidates("macos", &env_of(&[])), mac);
         assert!(system_candidates("freebsd", &env_of(&[])).is_empty());
     }
 
     #[test]
-    fn browser_candidate_lists_are_unique_and_cover_supported_systems() {
-        use std::collections::HashSet;
-
-        for paths in [
-            LINUX_BROWSERS,
-            MACOS_BROWSERS,
-            UNIX_PATH_NAMES,
-            WINDOWS_PATH_NAMES,
+    fn candidates_start_with_chrome_and_name_each_browser_once() {
+        let folder = std::env::current_dir().unwrap();
+        let path = folder.to_str().unwrap();
+        let pairs = [("PROGRAMFILES", "/programs"), ("PATH", path)];
+        let env = env_of(&pairs);
+        for (os, first) in [
+            ("linux", LINUX_BROWSERS[0]),
+            ("macos", MACOS_BROWSERS[0]),
+            ("windows", "/programs/Google/Chrome/Application/chrome.exe"),
         ] {
-            assert!(!paths.is_empty());
-            assert_eq!(paths.iter().collect::<HashSet<_>>().len(), paths.len());
-        }
-        assert_eq!(
-            WINDOWS_BROWSERS.iter().collect::<HashSet<_>>().len(),
-            WINDOWS_BROWSERS.len()
-        );
-        assert_eq!(
-            WINDOWS_ROOTS.iter().collect::<HashSet<_>>().len(),
-            WINDOWS_ROOTS.len()
-        );
-        assert_eq!(LINUX_BROWSERS[0], "/usr/bin/google-chrome-stable");
-        assert_eq!(
-            MACOS_BROWSERS[0],
-            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
-        );
-        assert_eq!(
-            WINDOWS_BROWSERS[0],
-            &["Google", "Chrome", "Application", "chrome.exe"]
-        );
-        assert_eq!(UNIX_PATH_NAMES[0], "google-chrome");
-        assert_eq!(WINDOWS_PATH_NAMES[0], "chrome.exe");
-        for os in ["linux", "macos", "windows"] {
-            let candidates = system_candidates(os, &env_of(&[("PROGRAMFILES", "/programs")]));
-            assert!(!candidates.is_empty(), "{os}");
-            assert_eq!(
-                candidates.iter().collect::<HashSet<_>>().len(),
-                candidates.len(),
-                "{os}"
-            );
+            let mut candidates = system_candidates(os, &env);
+            assert_eq!(candidates[0], Path::new(first), "{os}");
+            assert!(first.to_lowercase().contains("chrome"), "{os}");
+            let all = candidates.len();
+            candidates.sort();
+            candidates.dedup();
+            assert_eq!(candidates.len(), all, "{os}");
         }
     }
 }

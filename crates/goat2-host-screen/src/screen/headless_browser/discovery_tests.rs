@@ -114,7 +114,7 @@ fn verified_chrome_headless_shell_cache_is_detected_and_resolved_for_the_direct_
     let dir = TempDir::new().expect("tempdir");
     let cache_root = dir.path().join("tools").join("chrome-headless-shell");
     let version_dir = cache_root.join(platform_key).join("157.0.8103.78");
-    fs::create_dir_all(&version_dir).expect("create cache version dir");
+    fs::create_dir_all(version_dir.join(binary_name).parent().unwrap()).unwrap();
 
     // Empty cache is not ready.
     assert!(cached(&cache_root).explicit_or_cached_browser().is_none());

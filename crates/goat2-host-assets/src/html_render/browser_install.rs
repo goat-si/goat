@@ -1,10 +1,11 @@
 //! Browser discovery and pinned Chrome for Testing installation for HTML preview.
 //!
 //! Paths, overrides and the system candidate list come from `goat2_host_kit::chromium`, which the
-//! Rust DirectCDP backend reads too, so both use one `chrome-headless-shell` cache.
+//! Rust DirectCDP backend reads too, so both use one browser cache.
 //!
 //! The download is untrusted until both its length and digest match the pinned release. Extract
-//! into a private staging directory, reject escaping paths and links, then publish by rename.
+//! into a private staging directory, reject escaping paths and links, then publish by rename. One host at a time
+//! installs into a cache root (`.install-lock`).
 
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
@@ -13,18 +14,50 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 
-use goat2_host_kit::chromium;
+use goat2_host_kit::chromium::{self, BrowserLock};
 use sha2::{Digest, Sha256};
 
 const VERSION: &str = chromium::PINNED_VERSION;
 const INSTALLING: &str = "GOAT is installing its headless browser. Try again in a minute.";
+const MANAGED_OFF: &str =
+    "GOAT's own browser is turned off (GOAT2_MANAGED_CHROME=0) and no other browser was found.";
 const AUTO_INSTALL_OFF: &str = "GOAT's headless browser is not installed and its automatic download is turned off (GOAT2_BROWSER_AUTO_INSTALL=0).";
-const MAX_UNPACKED: u64 = 1024 * 1024 * 1024;
+/// The most a browser may take, both as an archive and unpacked.
+const MAX_BYTES: u64 = 500 * 1024 * 1024;
+const INSTALL_LOCK: &str = ".install-lock";
+const STAGING: &str = ".download-";
+/// Longer than another host's whole download may take.
+const LOCK_WAIT: Duration = Duration::from_secs(20 * 60);
+
+/// What GOAT may do about a browser of its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Managed {
+    Off,
+    CachedOnly,
+    Install,
+}
+
+impl Managed {
+    fn from_env() -> Self {
+        Self::from_values(|key| std::env::var_os(key))
+    }
+
+    fn from_values(value: impl Fn(&str) -> Option<std::ffi::OsString>) -> Self {
+        let is_on = |key| chromium::switch_is_on(value(key).as_deref());
+        match (
+            is_on(chromium::ENV_MANAGED_CHROME),
+            is_on(chromium::ENV_AUTO_INSTALL),
+        ) {
+            (false, _) => Self::Off,
+            (true, false) => Self::CachedOnly,
+            (true, true) => Self::Install,
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 struct Release {
-    platform: &'static str,
-    binary: &'static str,
+    platform: chromium::ShellPlatform,
     bytes: u64,
     sha256: &'static str,
 }
@@ -32,35 +65,34 @@ struct Release {
 fn release(os: &str, arch: &str) -> Option<Release> {
     let shell = chromium::shell_platform(os, arch)?;
     let (bytes, sha256) = match shell.key {
-        "linux64" => (
-            127_965_683,
-            "f90329720fb61e5a76da9b6b509b6ad12a484c9c5df0359403e935177c6d153a",
+        "chrome-linux64" => (
+            203_266_906,
+            "9223832977a13db3646201b1341c1f9cf08afa3ceae92540116d7b0c062364fb",
         ),
-        "linux-arm64" => (
-            128_047_138,
-            "912fbf877e53de34d7b3cca5104f3b95607d41bd35412ccc6cd2a599ff0c0dbf",
+        "chrome-linux-arm64" => (
+            203_144_198,
+            "f354d666822a11d8fe99e923c44be77dd226fab2750c5b5947e6318818bf10f1",
         ),
-        "mac-arm64" => (
-            104_822_985,
-            "17bf66d53c1b1104dcb641c5b331cd4ac5d200c778f5feed0934a0b92deaf8d6",
+        "chrome-mac-arm64" => (
+            196_634_479,
+            "bf3b49d0fe62a62397e98641aa736ef813c46014f03ec13d4913442e6966c7fc",
         ),
-        "mac-x64" => (
-            110_132_547,
-            "f1a6a9561eaf1f409849538de663695d36d72fbf1ebca4d42e47c7b5f2a157f3",
+        "chrome-mac-x64" => (
+            207_246_731,
+            "8f9590a4e011ba4ea135f50c711f8bf2c7f32b1fac20de68d1b85f010f095ab3",
         ),
-        "win32" => (
-            120_403_126,
-            "d9829c59dcc79d9e6e920f8ab841f2a9a055dcf54229d756ac0b42dfec303910",
+        "chrome-win32" => (
+            190_974_375,
+            "313261468c4b205198778b112c9ac6e44dff0ff501085b0f9336d7feae2b3715",
         ),
-        "win64" => (
-            126_047_001,
-            "2138c1583d25d6f3abec5269943b2f430207d87a539895aa9e90cc4697ec0e1f",
+        "chrome-win64" => (
+            209_854_321,
+            "5f6ec40206407112702e163bf694d07f9fdc8ccbd346c70ce61fa62f716493f9",
         ),
         _ => return None,
     };
     Some(Release {
-        platform: shell.key,
-        binary: shell.binary,
+        platform: shell,
         bytes,
         sha256,
     })
@@ -68,20 +100,15 @@ fn release(os: &str, arch: &str) -> Option<Release> {
 
 impl Release {
     fn url(self) -> String {
+        let archive = self.platform.key;
+        let platform = archive.trim_start_matches("chrome-");
         format!(
-            "https://storage.googleapis.com/chrome-for-testing-public/{VERSION}/{0}/chrome-headless-shell-{0}.zip",
-            self.platform
+            "https://storage.googleapis.com/chrome-for-testing-public/{VERSION}/{platform}/{archive}.zip"
         )
     }
     /// `<cache root>/<platform>/<VERSION>/<binary>`.
     fn executable(self, cache_root: &Path) -> PathBuf {
-        chromium::pinned_shell(
-            cache_root,
-            chromium::ShellPlatform {
-                key: self.platform,
-                binary: self.binary,
-            },
-        )
+        chromium::pinned_shell(cache_root, self.platform)
     }
 }
 
@@ -89,12 +116,12 @@ fn runnable(path: &Path) -> bool {
     chromium::is_runnable(path)
 }
 
-/// The installed pinned shell in the first cache root that has one. Only the pinned version counts, so
+/// The installed pinned browser in the first cache root that has one. Only the pinned version counts, so
 /// a pin bump still brings a fresh browser for untrusted HTML.
 fn cached_executable(roots: &[PathBuf], release: Release) -> Option<PathBuf> {
     roots
         .iter()
-        .map(|root| release.executable(root))
+        .filter_map(|root| chromium::pinned_cached_shell(root, release.platform))
         .find(|path| chromium::is_trusted(path))
 }
 
@@ -177,22 +204,16 @@ fn install_root(roots: Vec<PathBuf>, release: Release) -> Result<PathBuf, String
     Ok(cache_root)
 }
 
-/// Installs the pinned `chrome-headless-shell` into the first cache root once and waits for it: the headless
+/// Installs the pinned Chrome for Testing into the first cache root once and waits for it: the headless
 /// Rust DirectCDP backend calls this on first use when it found no explicit, system or cached browser. A cached pinned
-/// shell is returned without any download; concurrent callers (and a running html.preview install) share one
-/// download. Refuses without touching the network when `GOAT2_BROWSER_AUTO_INSTALL=0`.
+/// browser is returned without any download; concurrent callers (and a running html.preview install) share one
+/// download. Refuses without touching the network when `GOAT2_BROWSER_AUTO_INSTALL=0` or `GOAT2_MANAGED_CHROME=0`.
 pub async fn ensure_headless_shell(data_dir: &Path) -> Result<PathBuf, String> {
     let (release, roots) = pinned_release_and_roots(data_dir)?;
     // Only the first root counts: it is the one root the helper is told about (GOAT2_CHROME_HEADLESS_SHELL_DIR), so a
     // shell in the data directory's root behind an override would be invisible to it.
     let roots = helper_roots(roots);
-    ensure_in(
-        roots,
-        release,
-        release.url(),
-        chromium::auto_install_enabled(),
-    )
-    .await
+    ensure_in(roots, release, release.url(), Managed::from_env()).await
 }
 
 fn helper_roots(mut roots: Vec<PathBuf>) -> Vec<PathBuf> {
@@ -219,12 +240,15 @@ async fn ensure_in(
     roots: Vec<PathBuf>,
     release: Release,
     url: String,
-    auto_install: bool,
+    managed: Managed,
 ) -> Result<PathBuf, String> {
+    if managed == Managed::Off {
+        return Err(MANAGED_OFF.to_owned());
+    }
     if let Some(path) = cached_executable(&roots, release) {
         return Ok(path);
     }
-    if !auto_install {
+    if managed == Managed::CachedOnly {
         return Err(AUTO_INSTALL_OFF.to_owned());
     }
     let cache_root = install_root(roots, release)?;
@@ -248,11 +272,11 @@ const FENCED_FOLDER: &str = "Agents can change the folder that GOAT2_CHROME_HEAD
 const FENCED_BROWSER: &str = "Agents can change the browser that GOAT2_BROWSER_HELPER_EXECUTABLE names, so GOAT does not use it while the Vault fence is on.";
 
 /// Uses `GOAT2_BROWSER_HELPER_EXECUTABLE` when set (a missing path is an error, as in the DirectCDP
-/// backend), else a system browser, else the pinned shell in the `GOAT2_CHROME_HEADLESS_SHELL_DIR` root
+/// backend), else a system browser, else the pinned browser in the `GOAT2_CHROME_HEADLESS_SHELL_DIR` root
 /// or the data directory's root. Otherwise starts one background install per cache root (into the
 /// first root, the one DirectCDP uses; shared with [ensure_headless_shell]) and
 /// immediately returns a retryable message; failures remain visible. `GOAT2_BROWSER_AUTO_INSTALL=0`
-/// refuses instead of downloading.
+/// refuses instead of downloading, and `GOAT2_MANAGED_CHROME=0` stops after the system browser.
 pub async fn executable(data_dir: &Path) -> Result<PathBuf, String> {
     #[cfg(any(test, feature = "test-support"))]
     if let Some(path) = std::env::var_os("GOAT2_TEST_CHROME").map(PathBuf::from) {
@@ -279,11 +303,15 @@ pub async fn executable(data_dir: &Path) -> Result<PathBuf, String> {
     if let Some(path) = chromium::system_browser() {
         return Ok(path);
     }
+    let managed = Managed::from_env();
+    if managed == Managed::Off {
+        return Err(MANAGED_OFF.to_owned());
+    }
     let (release, roots) = pinned_release_and_roots(data_dir)?;
     if let Some(path) = cached_executable(&roots, release) {
         return Ok(path);
     }
-    if !chromium::auto_install_enabled() {
+    if managed == Managed::CachedOnly {
         return Err(AUTO_INSTALL_OFF.to_owned());
     }
     let cache_root = install_root(roots, release)?;
@@ -409,8 +437,13 @@ pub async fn remove_stale_dirs(root: &Path, prefix: &str) -> std::io::Result<()>
         if !entry.file_type().await?.is_dir() {
             continue;
         }
-        let age = if prefix == ".install-" { 3600 } else { 900 };
-        if metadata.modified()?.elapsed().unwrap_or_default() > Duration::from_secs(age) {
+        let age = match prefix {
+            // Whoever cleans this up holds the install lock, so nobody is using it.
+            STAGING => 0,
+            ".install-" => 3600,
+            _ => 900,
+        };
+        if metadata.modified()?.elapsed().unwrap_or_default() >= Duration::from_secs(age) {
             // Deleting an old browser or profile takes long: not on an async worker (#7116).
             let path = entry.path();
             tokio::task::spawn_blocking(move || remove_unless_in_use(&path))
@@ -424,19 +457,36 @@ pub async fn remove_stale_dirs(root: &Path, prefix: &str) -> std::io::Result<()>
 /// Downloads, verifies and publishes the release, then removes its staging folder (download and partial unpack)
 /// before returning, whether the install worked or not.
 async fn install(cache_root: &Path, release: Release, url: &str) -> Result<PathBuf, String> {
-    let mut staging = None;
-    let result = install_staged(cache_root, release, url, &mut staging).await;
+    let (mut staging, mut lock) = (None, None);
+    // The lock outlives the staging folder, or the next host would find it half deleted.
+    let result = install_staged(cache_root, release, url, &mut staging, &mut lock).await;
     if let Some(staging) = staging.take() {
         let removed = staging.0.clone();
         // Disarm the drop fallback: this removal is awaited.
         std::mem::forget(staging);
         let cleanup = tokio::task::spawn_blocking(move || std::fs::remove_dir_all(removed)).await;
         if !matches!(cleanup, Ok(Ok(()))) {
-            // The next install removes staging folders older than an hour (remove_stale_dirs).
+            // The next install removes what is left (remove_stale_dirs).
             tracing::warn!("browser install: could not remove its staging folder");
         }
     }
     result
+}
+
+/// Takes the lock that keeps two hosts from installing into one platform folder at once.
+async fn lock_installs(platform_dir: &Path, wait: Duration) -> Result<BrowserLock, String> {
+    let path = platform_dir.join(INSTALL_LOCK);
+    let until = tokio::time::Instant::now() + wait;
+    loop {
+        match BrowserLock::try_take(&path, false) {
+            Ok(Some(lock)) => return Ok(lock),
+            Ok(None) if tokio::time::Instant::now() < until => {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+            Ok(None) => return Err("Another GOAT host is still installing the browser.".into()),
+            Err(e) => return Err(format!("Cannot lock the browser folder: {e}")),
+        }
+    }
 }
 
 async fn install_staged(
@@ -444,20 +494,25 @@ async fn install_staged(
     release: Release,
     url: &str,
     staging_slot: &mut Option<Staging>,
+    lock_slot: &mut Option<BrowserLock>,
 ) -> Result<PathBuf, String> {
-    let executable = release.executable(cache_root);
-    let destination = executable
-        .parent()
-        .ok_or("Invalid browser install path")?
-        .to_path_buf();
-    let root = destination.parent().ok_or("Invalid browser install root")?;
-    tokio::fs::create_dir_all(root)
+    let platform = release.platform;
+    let root = cache_root.join(platform.key);
+    tokio::fs::create_dir_all(cache_root)
         .await
+        .and_then(|()| create_plain_dirs(cache_root, Path::new(platform.key)))
         .map_err(|e| format!("Cannot create install directory: {e}"))?;
-    remove_stale_dirs(root, ".install-")
-        .await
-        .map_err(|e| format!("Cannot clean browser staging directories: {e}"))?;
-    let staging_path = root.join(format!(".install-{:032x}", rand::random::<u128>()));
+    *lock_slot = Some(lock_installs(&root, LOCK_WAIT).await?);
+    if let Some(path) = chromium::installed(cache_root, platform, VERSION) {
+        return Ok(path);
+    }
+    let old_root = cache_root.join(chromium::legacy_shell(platform).key);
+    for (folder, prefix) in [(&root, STAGING), (&old_root, ".install-")] {
+        remove_stale_dirs(folder, prefix)
+            .await
+            .map_err(|e| format!("Cannot clean browser staging directories: {e}"))?;
+    }
+    let staging_path = root.join(format!("{STAGING}{}", uuid::Uuid::new_v4()));
     #[cfg_attr(not(unix), allow(unused_mut))]
     let mut staging_dir = std::fs::DirBuilder::new();
     #[cfg(unix)]
@@ -503,7 +558,7 @@ async fn install_staged(
         total = total
             .checked_add(chunk.len() as u64)
             .ok_or("Browser download is too large")?;
-        if total > release.bytes {
+        if total > release.bytes.min(MAX_BYTES) {
             return Err("Browser download exceeded the pinned size.".into());
         }
         hash.update(&chunk);
@@ -520,28 +575,102 @@ async fn install_staged(
         .await
         .map_err(|e| format!("Cannot save browser download: {e}"))?;
     drop(file);
-    let unpacked = staging.0.join("browser");
-    let expected = executable
-        .file_name()
-        .ok_or("Invalid executable name")?
-        .to_string_lossy()
-        .into_owned();
-    let extract_root = format!("chrome-headless-shell-{}/", release.platform);
-    let extract_path = unpacked.clone();
+    let staging = staging.0.clone();
+    let cache_root = cache_root.to_path_buf();
     tokio::task::spawn_blocking(move || {
-        extract(&archive_path, &extract_path, &extract_root, &expected)
+        let unpacked = staging.join("browser");
+        let archive_root = format!("{}/", platform.key);
+        extract(
+            &archive_path,
+            &unpacked,
+            &archive_root,
+            platform.binary,
+            MAX_BYTES,
+        )?;
+        let destination = root.join(VERSION);
+        // A folder without a browser in it is what an interrupted deletion left.
+        if std::fs::symlink_metadata(&destination).is_ok() {
+            rename(&destination, &staging.join("broken"))
+                .map_err(|e| format!("Cannot replace a broken browser installation: {e}"))?;
+        }
+        rename(&unpacked, &destination)
+            .map_err(|e| format!("Cannot publish browser installation: {e}"))?;
+        prune_old_versions(&cache_root, platform, &staging);
+        chromium::installed(&cache_root, platform, VERSION)
+            .ok_or_else(|| "Installed browser is missing or not executable.".to_owned())
     })
     .await
-    .map_err(|e| format!("Browser extraction stopped: {e}"))??;
-    match std::fs::rename(&unpacked, &destination) {
-        Ok(()) => {}
-        Err(_) if runnable(&executable) => return Ok(executable),
-        Err(e) => return Err(format!("Cannot publish browser installation: {e}")),
+    .map_err(|e| format!("Browser extraction stopped: {e}"))?
+}
+
+/// Renames a folder. Windows refuses that for as long as a virus scanner reads a file in it.
+fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
+    let mut retries = if cfg!(windows) { 20 } else { 0 };
+    loop {
+        match std::fs::rename(from, to) {
+            Err(_) if retries > 0 => {
+                retries -= 1;
+                std::thread::sleep(Duration::from_millis(250));
+            }
+            result => return result,
+        }
     }
-    if !runnable(&executable) {
-        return Err("Installed browser is missing or not executable.".into());
+}
+
+/// Moves the versions older than the pinned one into `staging`, which is deleted next. One that a browser still runs
+/// from stays. A failure costs only disk space.
+fn prune_old_versions(cache_root: &Path, platform: chromium::ShellPlatform, staging: &Path) {
+    let platform_dir = cache_root.join(platform.key);
+    for version in chromium::older_versions(cache_root, platform) {
+        let lock = chromium::use_lock_path(&platform_dir, &version);
+        let Ok(Some(_unused)) = BrowserLock::try_take(&lock, false) else {
+            continue;
+        };
+        if std::fs::rename(platform_dir.join(&version), staging.join(&version)).is_err() {
+            tracing::warn!("browser install: could not remove an old browser version");
+        }
     }
-    Ok(executable)
+}
+
+/// Creates the folders of `relative` below `base`, never through a link.
+fn create_plain_dirs(base: &Path, relative: &Path) -> std::io::Result<()> {
+    let mut folder = base.to_path_buf();
+    for part in relative.components() {
+        folder.push(part);
+        // Another host may create the same folder at this moment.
+        if let Err(error) = std::fs::create_dir(&folder)
+            && !std::fs::symlink_metadata(&folder).is_ok_and(|found| found.is_dir())
+        {
+            return Err(error);
+        }
+    }
+    Ok(())
+}
+
+/// Whether an unpacked tree holds only plain files and folders, and links of the archive that lead to something in it.
+fn is_plain_tree(root: &Path, links: &HashMap<PathBuf, PathBuf>) -> std::io::Result<bool> {
+    let real_root = std::fs::canonicalize(root)?;
+    let mut folders = vec![root.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder)? {
+            let path = entry?.path();
+            let kind = std::fs::symlink_metadata(&path)?.file_type();
+            let plain = if kind.is_symlink() {
+                path.strip_prefix(root)
+                    .is_ok_and(|rel| links.contains_key(rel))
+                    && std::fs::canonicalize(&path).is_ok_and(|real| real.starts_with(&real_root))
+            } else {
+                kind.is_dir() || kind.is_file()
+            };
+            if !plain {
+                return Ok(false);
+            }
+            if kind.is_dir() {
+                folders.push(path);
+            }
+        }
+    }
+    Ok(true)
 }
 
 fn checked_relative(name: &str) -> Option<PathBuf> {
@@ -604,7 +733,13 @@ fn resolve_link(start: &Path, links: &HashMap<PathBuf, PathBuf>) -> bool {
     false
 }
 
-fn extract(archive: &Path, destination: &Path, root: &str, expected: &str) -> Result<(), String> {
+fn extract(
+    archive: &Path,
+    destination: &Path,
+    root: &str,
+    expected: &str,
+    limit: u64,
+) -> Result<(), String> {
     let unsafe_entry = || "Browser archive contains an unexpected or unsafe entry.".to_string();
     let file = std::fs::File::open(archive).map_err(|e| e.to_string())?;
     let mut zip =
@@ -645,39 +780,40 @@ fn extract(archive: &Path, destination: &Path, root: &str, expected: &str) -> Re
         {
             return Err(unsafe_entry());
         }
-        total = total.checked_add(entry.size()).ok_or_else(unsafe_entry)?;
-        if total > MAX_UNPACKED {
-            return Err(unsafe_entry());
-        }
         let target = destination.join(&rel);
         if symlink {
-            if entry.size() == 0 || entry.size() > 4096 {
-                return Err(unsafe_entry());
-            }
             let mut link = String::new();
-            entry
+            (&mut entry)
+                .take(4097)
                 .read_to_string(&mut link)
                 .map_err(|_| unsafe_entry())?;
+            if link.is_empty() || link.len() > 4096 {
+                return Err(unsafe_entry());
+            }
             if link.contains(['\\', '\0', ':']) || Path::new(&link).is_absolute() {
                 return Err(unsafe_entry());
             }
             links.insert(rel, PathBuf::from(link));
         } else if entry.is_dir() {
-            std::fs::create_dir_all(&target).map_err(|e| e.to_string())?;
+            create_plain_dirs(destination, &rel).map_err(|e| e.to_string())?;
         } else {
-            std::fs::create_dir_all(target.parent().ok_or_else(unsafe_entry)?)
+            create_plain_dirs(destination, rel.parent().ok_or_else(unsafe_entry)?)
                 .map_err(|e| e.to_string())?;
             let mut output = std::fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
                 .open(&target)
                 .map_err(|e| e.to_string())?;
-            std::io::copy(&mut entry, &mut output)
+            // Counts what comes out, whatever size the archive declares.
+            total += std::io::copy(&mut (&mut entry).take(limit - total + 1), &mut output)
                 .map_err(|e| format!("Cannot unpack browser: {e}"))?;
+            if total > limit {
+                return Err("The unpacked browser is too large.".into());
+            }
             #[cfg(unix)]
             if mode & 0o777 != 0 {
                 use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(&target, std::fs::Permissions::from_mode(mode & 0o777))
+                std::fs::set_permissions(&target, std::fs::Permissions::from_mode(mode & 0o755))
                     .map_err(|e| e.to_string())?;
             }
             if rel == Path::new(expected) {
@@ -703,13 +839,16 @@ fn extract(archive: &Path, destination: &Path, root: &str, expected: &str) -> Re
         return Err("Browser archive contains unsupported symbolic links.".into());
     }
     #[cfg(unix)]
-    for (rel, link) in links {
-        let target = destination.join(rel);
-        std::fs::create_dir_all(target.parent().ok_or_else(unsafe_entry)?)
+    for (rel, link) in &links {
+        create_plain_dirs(destination, rel.parent().ok_or_else(unsafe_entry)?)
+            .and_then(|()| std::os::unix::fs::symlink(link, destination.join(rel)))
             .map_err(|e| e.to_string())?;
-        std::os::unix::fs::symlink(link, target).map_err(|e| e.to_string())?;
     }
-    Ok(())
+    match is_plain_tree(destination, &links) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(unsafe_entry()),
+        Err(e) => Err(format!("Cannot check the unpacked browser: {e}")),
+    }
 }
 
 #[cfg(test)]
