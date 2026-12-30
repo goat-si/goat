@@ -83,7 +83,12 @@ impl GroupFeed {
     /// exits as soon as no newer snapshot is pending).
     pub fn engines(self: &Arc<Self>, groups: Vec<i32>) {
         let should_spawn = {
-            let mut state = self.state.lock().expect("group feed");
+            let Ok(mut state) = self.state.lock() else {
+                tracing::warn!(
+                    "group feed state mutex is poisoned; skipping engine group snapshot"
+                );
+                return;
+            };
             state.seq += 1;
             state.engines = groups.clone();
             state.pending = Some((state.seq, groups));
@@ -103,8 +108,9 @@ impl GroupFeed {
             .spawn(move || feed.drain_engine_writes());
         if let Err(err) = spawned {
             tracing::warn!(%err, "group feed writer thread did not start");
-            let mut state = self.state.lock().expect("group feed");
-            state.worker_running = false;
+            if let Ok(mut state) = self.state.lock() {
+                state.worker_running = false;
+            }
         }
     }
 
@@ -148,6 +154,41 @@ impl GroupFeed {
         let owned = goat2_engine_api::owned_groups::snapshot();
         self.snapshots
             .write(state.seq, records(state.engines.clone(), owned))
+    }
+}
+
+#[cfg(test)]
+mod poison_tests {
+    use super::*;
+    use crate::host_process::HostJson;
+
+    #[test]
+    fn poisoned_feed_skips_engine_group_publication_without_panicking() {
+        let dir = tempfile::tempdir().unwrap();
+        let snapshots = Arc::new(HostJsonSnapshots::new(
+            dir.path().join("host.json"),
+            HostJson::default(),
+        ));
+        let feed = Arc::new(GroupFeed {
+            snapshots,
+            state: Mutex::new(EngineWriterState {
+                seq: 0,
+                engines: Vec::new(),
+                pending: None,
+                worker_running: false,
+            }),
+        });
+        let _ = std::thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    let _guard = feed.state.lock().unwrap();
+                    panic!("poison group feed");
+                })
+                .join()
+        });
+        feed.engines(vec![1234]);
+        assert!(!feed.publish());
+        assert!(!dir.path().join("host.json").exists());
     }
 }
 

@@ -12,10 +12,10 @@ use std::time::{Duration, Instant, SystemTime};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::{DateTime, Utc};
-use hmac::{Hmac, Mac};
 use rand::RngCore;
+use ring::hmac;
 use serde::{Deserialize, Serialize};
-use sha2::Sha256;
+use zeroize::Zeroizing;
 
 use super::{
     CLIENT_TOKEN_ENTROPY_BYTES, CLIENT_TOKEN_HMAC_DOMAIN, CLIENT_TOKEN_PREFIX,
@@ -25,8 +25,6 @@ use super::{
     DEFAULT_CLIENT_TOKEN_TTL_SECS, MARK_USED_INTERVAL_MS, MAX_CLIENT_TOKEN_TTL_SECS,
     MAX_CLIENT_TOKENS, MAX_RAW_TOKEN_LEN, resolve_mode_and_scopes, validate_label,
 };
-
-type HmacSha256 = Hmac<Sha256>;
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -509,12 +507,12 @@ fn is_record_active(record: &StoredClientToken, now: DateTime<Utc>) -> bool {
 }
 
 fn hash_token(salt_bytes: &[u8], raw_token: &str) -> String {
-    let mut mac =
-        HmacSha256::new_from_slice(salt_bytes).expect("HMAC-SHA256 accepts keys of any length");
-    mac.update(CLIENT_TOKEN_HMAC_DOMAIN);
-    mac.update(raw_token.as_bytes());
-    let digest = mac.finalize().into_bytes();
-    encode_hex(&digest)
+    let key = hmac::Key::new(hmac::HMAC_SHA256, salt_bytes);
+    let mut ctx = hmac::Context::with_key(&key);
+    ctx.update(CLIENT_TOKEN_HMAC_DOMAIN);
+    ctx.update(raw_token.as_bytes());
+    let digest = ctx.sign();
+    encode_hex(digest.as_ref())
 }
 
 fn verify_token_hash(salt_bytes: &[u8], raw_token: &str, stored_hex: &str) -> bool {
@@ -522,11 +520,13 @@ fn verify_token_hash(salt_bytes: &[u8], raw_token: &str, stored_hex: &str) -> bo
         Some(bytes) => (true, bytes),
         None => (false, [0u8; 32]),
     };
-    let mut mac =
-        HmacSha256::new_from_slice(salt_bytes).expect("HMAC-SHA256 accepts keys of any length");
-    mac.update(CLIENT_TOKEN_HMAC_DOMAIN);
-    mac.update(raw_token.as_bytes());
-    let mac_ok = mac.verify_slice(&stored_digest).is_ok();
+    let key = hmac::Key::new(hmac::HMAC_SHA256, salt_bytes);
+    let mut msg = Zeroizing::new(Vec::with_capacity(
+        CLIENT_TOKEN_HMAC_DOMAIN.len() + raw_token.len(),
+    ));
+    msg.extend_from_slice(CLIENT_TOKEN_HMAC_DOMAIN);
+    msg.extend_from_slice(raw_token.as_bytes());
+    let mac_ok = hmac::verify(&key, &msg, &stored_digest).is_ok();
     hex_ok && mac_ok
 }
 
@@ -731,4 +731,20 @@ pub(super) fn write_tokens_file_atomic(
     let meta = fs::symlink_metadata(path)?;
     validate_file_metadata(&meta, path)?;
     Ok(file_stamp(&meta))
+}
+
+#[cfg(test)]
+mod hmac_vector_tests {
+    use super::{hash_token, verify_token_hash};
+
+    #[test]
+    fn hash_and_verify_match_rfc2104_hmac_sha256_vector() {
+        let salt = b"0123456789abcdef";
+        let token = "goat_mcp_known_answer_token_0123456789abcdef";
+        let expected = "0e9fee70932ea702e072af370b39b2a2aa9ec9db663ab1c1c177a5e2910bc514";
+        assert_eq!(hash_token(salt, token), expected);
+        assert!(verify_token_hash(salt, token, expected));
+        assert!(!verify_token_hash(salt, token, &expected.replace('0', "1")));
+        assert!(!verify_token_hash(salt, "wrong", expected));
+    }
 }

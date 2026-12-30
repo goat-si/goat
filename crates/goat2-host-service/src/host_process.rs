@@ -154,7 +154,10 @@ impl HostJsonSnapshots {
     /// snapshot thread that finishes late cannot bring `host.json` back. A record another host
     /// wrote (other instance) is left alone.
     pub fn close(&self) {
-        let mut guard = self.state.lock().expect("host.json");
+        let mut guard = self.state.lock().unwrap_or_else(|poison| {
+            tracing::warn!("host.json state mutex poisoned during close; recovering to clean up");
+            poison.into_inner()
+        });
         let (json, _, closed) = &mut *guard;
         *closed = true;
         if read_host_json(&self.path).is_some_and(|h| h.instance == json.instance) {
@@ -920,3 +923,36 @@ pub fn service_host(data_dir: &Path, timeout: std::time::Duration) -> serde_json
 #[cfg(all(test, unix))]
 #[path = "host_process_tests.rs"]
 mod snapshot_poison_tests;
+
+#[cfg(test)]
+mod close_poison_tests {
+    use super::*;
+
+    #[test]
+    fn close_recovers_poisoned_state_and_removes_own_host_json() {
+        let dir = tempfile::tempdir().unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let path = dir.path().join("host.json");
+        let record = HostJson {
+            instance: "inst-poison-close".to_owned(),
+            ..HostJson::default()
+        };
+        write_host_json(&path, &record).unwrap();
+        let snapshots = HostJsonSnapshots::new(path.clone(), record);
+        let _ = std::thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    let _guard = snapshots.state.lock().unwrap();
+                    panic!("poison host.json state");
+                })
+                .join()
+        });
+        snapshots.close();
+        assert!(!path.exists());
+        assert!(!snapshots.matches_instance("inst-poison-close"));
+    }
+}

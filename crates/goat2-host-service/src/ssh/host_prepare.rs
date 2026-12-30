@@ -14,7 +14,6 @@ use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::LazyLock;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -24,7 +23,6 @@ use goat2_contracts::{
 };
 use goat2_engine_api::vault_fence::HostFolder;
 use goat2_secret_redaction::{redact_exact_needles, redact_text};
-use regex::Regex;
 use sha2::{Digest, Sha256};
 use tokio::process::Command;
 use tokio::time::{Instant, sleep, timeout};
@@ -52,28 +50,10 @@ const REDACTED_MARKER: &str = "[REDACTED]";
 pub(crate) const MAX_COMMAND_OUTPUT_DETAIL_BYTES: usize = 2048;
 /// Most bytes of a failed result's error: a label and one [MAX_COMMAND_OUTPUT_DETAIL_BYTES] detail.
 const MAX_ERROR_BYTES: usize = MAX_COMMAND_OUTPUT_DETAIL_BYTES + 256;
-const JOIN_REDACT_REPLACEMENT: &str = "$1[REDACTED]";
 const SERVICE_RUNNING_CONFIRMATION: &str = "Service status confirms a running service-owned host.";
 /// What install-goat2-server.sh prints once the host its keepalive started answers status, on a Linux host without a
 /// systemd user manager (a container): the host runs, so no service install follows (#5900).
 const KEEPALIVE_RUNNING_CONFIRMATION: &str = "Keepalive status confirms a running host.";
-
-static PEM_PRIVATE_KEY_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r"(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)",
-    )
-    .expect("PEM private key regex is valid")
-});
-
-/// A long base64 run, such as a PowerShell -EncodedCommand payload that holds a join code in reversible UTF-16LE:
-/// removed from any output whenever a join code is in play (review of the Windows slice, P1).
-static LONG_BASE64_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"[A-Za-z0-9+/]{80,}={0,2}").expect("long base64 regex is valid"));
-
-static JOIN_ARG_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?i)(--join(?:=|[ \t]+))(?:'[^']*'|"[^"]*"|[^\s]+)"#)
-        .expect("--join redaction regex is valid")
-});
 
 /// Input parameters for preparing a remote host over SSH.
 #[derive(Clone, Default)]

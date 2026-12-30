@@ -2,9 +2,9 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use goat2_contracts::sealed_push::{
     SEALED_PUSH_TTL_SEC, SealedPushEnvelope, sealed_notify_message,
 };
+use rand::RngCore;
 use ring::{
     digest,
-    rand::{SecureRandom, SystemRandom},
     signature::{Ed25519KeyPair, KeyPair},
 };
 use serde::Serialize;
@@ -117,7 +117,11 @@ pub struct SeedSigner(Ed25519KeyPair);
 
 impl SeedSigner {
     pub fn new(seed: &[u8; 32]) -> Self {
-        Self(Ed25519KeyPair::from_seed_unchecked(seed).expect("32-byte seed"))
+        Self::try_new(seed).expect("32-byte seed")
+    }
+
+    pub fn try_new(seed: &[u8; 32]) -> Result<Self, ring::error::KeyRejected> {
+        Ed25519KeyPair::from_seed_unchecked(seed).map(Self)
     }
 }
 
@@ -323,10 +327,8 @@ pub fn build_sealed_notify(
 }
 
 pub fn random_event_id() -> String {
-    let mut bytes = [0; 16];
-    SystemRandom::new()
-        .fill(&mut bytes)
-        .expect("system randomness unavailable");
+    let mut bytes = [0u8; 16];
+    rand::rng().fill_bytes(&mut bytes);
     URL_SAFE_NO_PAD.encode(bytes)
 }
 

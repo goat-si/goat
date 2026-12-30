@@ -172,32 +172,78 @@ pub mod test_support {
     }
 
     /// Writes `<prefix>/keepalive.sh` exactly as start_keepalive in the installer does, with its own loop text.
-    pub fn write_script(prefix: &Path, data: &Path, host: &Path, interval: u32) -> PathBuf {
+    pub fn try_write_script(
+        prefix: &Path,
+        data: &Path,
+        host: &Path,
+        interval: u32,
+    ) -> Result<PathBuf, String> {
         let body = INSTALLER
             .split_once("cat <<'KEEP'\n")
             .and_then(|(_, rest)| rest.split_once("\nKEEP\n"))
-            .expect("the installer's keepalive text")
+            .ok_or_else(|| "missing keepalive text in install-goat2-server.sh".to_owned())?
             .0;
-        assert!(
-            INSTALLER.contains(super::HEADER),
-            "the installer writes the header this module checks"
-        );
-        let [p, d, h] = [prefix, data, host].map(|p| squote(p.to_str().unwrap()));
+        if !INSTALLER.contains(super::HEADER) {
+            return Err("install-goat2-server.sh missing expected keepalive header".to_owned());
+        }
+        let quote_path = |label: &str, path: &Path| {
+            path.to_str()
+                .map(squote)
+                .ok_or_else(|| format!("non-UTF-8 {label} path: {}", path.display()))
+        };
+        let p = quote_path("prefix", prefix)?;
+        let d = quote_path("data", data)?;
+        let h = quote_path("host", host)?;
         let text = format!(
             "#!/bin/sh\n{}\nset -u\nprefix={p}\ndata={d}\nhost={h}\ninterval={interval}\n{body}\n",
             super::HEADER
         );
         let path = prefix.join(super::SCRIPT);
-        std::fs::write(&path, text).unwrap();
+        std::fs::write(&path, text)
+            .map_err(|e| format!("failed to write {}: {e}", path.display()))?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+                .map_err(|e| format!("failed to chmod {}: {e}", path.display()))?;
         }
-        path
+        Ok(path)
+    }
+
+    pub fn write_script(prefix: &Path, data: &Path, host: &Path, interval: u32) -> PathBuf {
+        try_write_script(prefix, data, host, interval).expect("write keepalive script")
     }
 }
 
 #[cfg(test)]
 #[path = "keepalive_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod try_write_tests {
+    use super::test_support::try_write_script;
+
+    #[test]
+    fn try_write_script_writes_valid_prefix_and_errors_on_missing_prefix() {
+        let dir = tempfile::tempdir().unwrap();
+        let written = try_write_script(
+            dir.path(),
+            &dir.path().join("data"),
+            &dir.path().join("goat2-host"),
+            30,
+        )
+        .expect("writes keepalive script into existing directory");
+        assert!(written.is_file());
+
+        let missing = dir.path().join("does-not-exist");
+        assert!(
+            try_write_script(
+                &missing,
+                &dir.path().join("data"),
+                &dir.path().join("goat2-host"),
+                30,
+            )
+            .is_err()
+        );
+    }
+}
