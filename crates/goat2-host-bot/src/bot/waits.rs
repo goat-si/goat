@@ -155,7 +155,7 @@ pub(crate) fn wake_fence_valid(host: &Host, thread: &ThreadId) -> bool {
     }
     super::output_still_valid(host, thread).is_ok()
 }
-#[allow(clippy::needless_update)] // reason: test-only state fields need the default update.
+
 fn lock_waits(host: &Host) -> std::sync::MutexGuard<'_, WaitsState> {
     host.bot_services()
         .waits
@@ -163,6 +163,7 @@ fn lock_waits(host: &Host) -> std::sync::MutexGuard<'_, WaitsState> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+#[allow(clippy::needless_update)] // reason: test-only state fields need the default update.
 fn load(path: &Path) -> std::io::Result<WaitsState> {
     let (entries, pending) = read_file(path)?;
     Ok(WaitsState {
