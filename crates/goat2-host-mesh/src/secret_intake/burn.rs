@@ -17,8 +17,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension as _, TransactionBehavio
 use super::IntakeError;
 use super::plain::PlainSender;
 
-/// Longer than the host keeps any stored answer: 24 hours (goat2-host-secrets SECRET_REF_TTL_MS), and for a sign-in
-/// code some minutes more.
+/// Longer than the host keeps any answer (goat2-host-secrets SECRET_REF_TTL_MS).
 const VALUE_LIFE_MS: i64 = 25 * 60 * 60 * 1000;
 
 const SCHEMA: &str = "

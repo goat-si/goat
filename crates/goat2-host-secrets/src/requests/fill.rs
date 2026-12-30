@@ -1,5 +1,6 @@
 //! Using a stored ref: consume, fill callbacks, file delivery and the expiry sweep.
 
+use super::answer::json_text;
 use super::*;
 
 impl SecretRequests {
@@ -123,9 +124,9 @@ impl SecretRequests {
         for_code: bool,
     ) -> Result<StoredSecret, SecretRequestError> {
         let name = secret_ref.store_name().ok_or(Reason::InvalidRef)?;
-        let bytes = self.store.get(&name).map_err(|_| Reason::ReadFailed)?;
-        let stored = bytes
-            .and_then(|bytes| serde_json::from_slice::<StoredSecret>(&bytes).ok())
+        let mut stored = self
+            .stored(&name)
+            .map_err(|_| Reason::ReadFailed)?
             .filter(|stored| stored.scope == scope && stored.unconfirmed.is_none())
             .ok_or(Reason::RefUnavailable)?;
         if !for_code && stored.login_consumed == Some(true) {
@@ -137,8 +138,9 @@ impl SecretRequests {
             return Err(Reason::RefUnavailable.into());
         }
         let now = (self.now)();
-        let expired = now - stored.saved_at > SECRET_REF_TTL_MS
-            || stored.password_expires_at.is_some_and(|until| now >= until);
+        stored.drop_old_security_code(now);
+        let expired =
+            now > stored.ends_at() || stored.password_expires_at.is_some_and(|until| now >= until);
         if !for_code && expired {
             self.remove_logged(&name);
             return Err(Reason::RefExpired.into());
@@ -153,7 +155,7 @@ impl SecretRequests {
         scope: &str,
         origin: Option<&str>,
     ) -> Result<SecretValue, SecretRequestError> {
-        let stored = self.read_ref(secret_ref, scope, false)?;
+        let mut stored = self.read_ref(secret_ref, scope, false)?;
         if stored.card_thread_id.is_some() {
             return Err(Reason::CardRef.into());
         }
@@ -172,7 +174,7 @@ impl SecretRequests {
         // One use: if the stored copy cannot be deleted, the value is not handed out.
         let name = secret_ref.store_name().ok_or(Reason::InvalidRef)?;
         self.remove_used(&name)?;
-        Ok(SecretValue::new(stored.value))
+        Ok(SecretValue::new(std::mem::take(&mut stored.value)))
     }
 
     pub(super) fn write_ref(
@@ -180,7 +182,7 @@ impl SecretRequests {
         name: &str,
         stored: &StoredSecret,
     ) -> Result<(), SecretRequestError> {
-        let encoded = serde_json::to_vec(stored).map_err(|_| Reason::StoreFailed)?;
+        let encoded = to_wiped_json(stored).map_err(|_| Reason::StoreFailed)?;
         self.store.set(name, &encoded).map_err(|error| {
             tracing::warn!(
                 target: "goat2_host_secrets::requests",
@@ -343,7 +345,8 @@ impl SecretRequests {
                         number: std::mem::take(&mut card.number),
                         expiry_month: std::mem::take(&mut card.expiry_month),
                         expiry_year: std::mem::take(&mut card.expiry_year),
-                        cvc: std::mem::take(&mut card.cvc),
+                        // Empty once its minute is over. A fill refuses that before it types anything.
+                        cvc: stored.security_code.clone().unwrap_or_default(),
                         name: std::mem::take(&mut card.name),
                     })
             },
@@ -470,7 +473,8 @@ impl SecretRequests {
                 && (self.now)()
                     >= stored
                         .code_expires_at
-                        .unwrap_or(stored.saved_at + SECRET_REF_TTL_MS)
+                        .unwrap_or(i64::MAX)
+                        .min(stored.ends_at())
             {
                 if stored.login_consumed == Some(true) {
                     self.remove_logged(&name);
@@ -491,10 +495,7 @@ impl SecretRequests {
             live_reservations()
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .insert(
-                    name.clone(),
-                    stored.request_key_of(&name).unwrap_or_default().to_owned(),
-                );
+                .insert(name.clone(), stored.request_key.clone());
             (stored, item)
         };
         let mut reservation = Reservation {
@@ -521,7 +522,8 @@ impl SecretRequests {
                 reservation.armed = false;
                 return Ok(delivery);
             }
-            Ok(Some(bytes)) => match serde_json::from_slice::<StoredSecret>(&bytes) {
+            Ok(Some(bytes)) => match serde_json::from_slice::<StoredSecret>(&Zeroizing::new(bytes))
+            {
                 Ok(current) if current.login_in_flight == Some(true) => {}
                 Ok(_) => {
                     reservation.armed = false;
@@ -545,7 +547,7 @@ impl SecretRequests {
             }
         }
         let settled = self.settle_fill(&name, kind, &stored, delivery);
-        // The fill used the value; a failed update must not leave it on disk in flight, so the
+        // The fill used the value; a failed update must not leave it in flight, so the
         // ref is removed then (still under the lock, so the guard below has nothing to do).
         if settled.is_err() {
             self.remove_logged(&name);
@@ -575,14 +577,15 @@ impl SecretRequests {
         {
             zeroize::Zeroize::zeroize(&mut login.username);
             let mut kept = stored.clone();
-            kept.value = serde_json::to_string(&login).map_err(|_| Reason::StoreFailed)?;
+            kept.value.zeroize();
+            kept.value = json_text(&login)?;
             kept.password_expires_at = Some((self.now)() + PASSWORD_AFTER_USERNAME_MS);
             self.write_back(name, &kept)?;
             return Ok(delivery);
         }
         if matches!(kind, Reserved::Login | Reserved::AppLogin) && stored.code_setup.is_some() {
             let mut spent = stored.clone();
-            spent.value = String::new();
+            spent.value.zeroize();
             spent.login_consumed = Some(true);
             spent.password_expires_at = None;
             spent.code_expires_at = Some((self.now)() + CODE_AFTER_LOGIN_MS);
@@ -606,17 +609,30 @@ impl SecretRequests {
             self.write_back(name, &login)?;
             return Ok(delivery);
         }
-        self.remove_used(name)?;
+        // Its time can end at any moment; what was delivered stays delivered.
+        self.remove_used(name).or_else(|error| match error.reason {
+            Reason::RefUnavailable => Ok(()),
+            _ => Err(error),
+        })?;
         Ok(delivery)
     }
 
-    /// Writes a ref back after a fill, unless it was discarded meanwhile
-    /// ([Self::discard_answer]): a discarded value never returns. Call under the lock.
+    /// Writes a ref back after a fill, unless it was discarded or its time ended meanwhile: such a value never returns, and a
+    /// security code only within its minute. Call under the lock.
     fn write_back(&self, name: &str, stored: &StoredSecret) -> Result<(), SecretRequestError> {
-        if matches!(self.store.get(name), Ok(None)) {
+        let mut stored = stored.clone();
+        stored.drop_old_security_code((self.now)());
+        let gone = || matches!(self.store.get(name), Ok(None));
+        if gone() {
             return Ok(());
         }
-        self.write_ref(name, stored)
+        // Wiped while the fill ran: the timer counts time that the wall clock can lose.
+        if matches!(self.stored(name), Ok(Some(current)) if current.security_code.is_none()) {
+            stored.security_code.zeroize();
+            stored.security_code = None;
+        }
+        self.write_ref(name, &stored)
+            .or_else(|error| if gone() { Ok(()) } else { Err(error) })
     }
 
     /// Removes a stored answer and its delivered file, for a person who takes back what a device
@@ -647,6 +663,14 @@ impl SecretRequests {
                 Ok(removed) => stored |= removed,
                 Err(_) => failed = true,
             }
+        }
+        let ids = (
+            thread_id.as_str().to_owned(),
+            request_id.as_str().to_owned(),
+        );
+        let handles = self.request_otp_handles.lock();
+        if let Some(handle) = handles.unwrap_or_else(|p| p.into_inner()).remove(&ids) {
+            self.otp_handles.discard(&handle);
         }
         let file = self.discard_file(thread_id, &request_key);
         if answering || filling {
@@ -759,9 +783,8 @@ impl SecretRequests {
                     let _guard = self.lock();
                     // A read that fails is not proof the value expired: it stays for the next
                     // sweep (stage 1 P2s, final review 6).
-                    let stored = match self.store.get(&name) {
-                        Ok(bytes) => bytes
-                            .and_then(|bytes| serde_json::from_slice::<StoredSecret>(&bytes).ok()),
+                    let stored = match self.stored(&name) {
+                        Ok(stored) => stored,
                         Err(error) => {
                             tracing::warn!(
                                 target: "goat2_host_secrets::requests",
@@ -783,9 +806,11 @@ impl SecretRequests {
                     let live = !abandoned
                         && stored.is_some_and(|stored| {
                             match (stored.login_consumed, stored.code_expires_at) {
-                                (Some(true), Some(expires_at)) => now < expires_at,
+                                (Some(true), Some(expires_at)) => {
+                                    now < expires_at.min(stored.ends_at())
+                                }
                                 _ => {
-                                    now - stored.saved_at <= SECRET_REF_TTL_MS
+                                    now <= stored.ends_at()
                                         && stored
                                             .password_expires_at
                                             .is_none_or(|until| now < until)

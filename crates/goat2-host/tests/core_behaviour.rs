@@ -175,7 +175,7 @@ async fn standalone_p3v_value_is_an_explicit_approval_scrubbing_residual() {
         device: None,
     };
     let secret_dir = t._dir.as_ref().unwrap().path().join("p3v-secret-fixture");
-    let store = Arc::new(goat2_host::secrets::FileSecretStore::open(secret_dir).unwrap());
+    let store = Arc::new(goat2_host::secrets::HeldStore::open(secret_dir).unwrap());
     let service = goat2_host::secrets::SecretRequests::new(
         store,
         Arc::new(TestSecretLedger(std::sync::Mutex::new(request))),

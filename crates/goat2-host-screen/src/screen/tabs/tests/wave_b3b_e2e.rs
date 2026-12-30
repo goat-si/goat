@@ -6,8 +6,8 @@
 
 use super::*;
 use crate::secrets::{
-    FileSecretStore, LedgerError, LedgerRequest, OtpSnapshotPin, SecretRequestLedger,
-    SecretRequests, SecretValue, system_clock,
+    HeldStore, LedgerError, LedgerRequest, OtpSnapshotPin, SecretRequestLedger, SecretRequests,
+    SecretValue, system_clock,
 };
 use goat2_contracts::screen_relay::ScreenTabRefusalReason;
 use goat2_contracts::{
@@ -57,7 +57,7 @@ async fn make_secret_service(
     crate::secrets::SecretRef,
 ) {
     let dir = tempfile::tempdir().unwrap();
-    let store = Arc::new(FileSecretStore::open(dir.path()).unwrap());
+    let store = Arc::new(HeldStore::open(dir.path()).unwrap());
     let (thread, id) = (ThreadId::new("t"), RequestId::from("req-b3b"));
     let ledger = Arc::new(SingleReqLedger(Mutex::new(SecretRequest {
         request_id: id.clone(),

@@ -6,7 +6,7 @@ async fn app_fill_secret_and_fill_login_never_leak_canary_and_refund_on_pre_type
         SecretRequestStatus,
     };
     use goat2_host_screen::secrets::{
-        FileSecretStore, LedgerError, LedgerRequest, SecretRequestLedger, SecretRequests,
+        HeldStore, LedgerError, LedgerRequest, SecretRequestLedger, SecretRequests,
         system_clock,
     };
 
@@ -161,7 +161,7 @@ async fn app_fill_secret_and_fill_login_never_leak_canary_and_refund_on_pre_type
     *desk.answer.lock().unwrap() = Some(AppAnswer::AlwaysAllow);
     let engine = CuaAppEngine::new(Some(launch.clone()), Some(launch), desk);
 
-    let store = Arc::new(FileSecretStore::open(dir.path().join("secrets")).unwrap());
+    let store = Arc::new(HeldStore::open(dir.path().join("secrets")).unwrap());
     let ledger = Arc::new(TestSecretLedger::default());
     let secrets = Arc::new(SecretRequests::new(store, ledger.clone(), None, system_clock()).unwrap());
 

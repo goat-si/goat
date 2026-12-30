@@ -3,8 +3,6 @@
 //! A ref is a random 128-bit id and names the stored value. The value carries its request's key, the keyed hash of thread
 //! and request, so the request finds its answer again. Another answer to the same request gets another ref, and a ref that
 //! was used or taken back never points at a later value.
-//!
-//! Before refs were random, the key itself was the ref. Such a value has no key inside and is found by its name.
 
 use rand::RngCore as _;
 
@@ -22,10 +20,8 @@ pub(super) struct StoredAnswer {
 #[derive(Default)]
 pub(super) struct StoredAnswers {
     pub found: Vec<StoredAnswer>,
-    /// A value could not be read now.
+    /// A value could not be read now, so it may be this request's.
     pub unread: bool,
-    /// What could not be read is this request's own, or the list of all values.
-    pub own_unread: bool,
     /// A value is damaged, so nobody can tell whose it is. The sweep removes it.
     pub damaged: bool,
 }
@@ -44,7 +40,7 @@ impl SecretRef {
         Self(format!("{SECRET_REF_PREFIX}{}", hex(&id)))
     }
 
-    fn of_store_name(name: &str) -> Option<Self> {
+    pub(super) fn of_store_name(name: &str) -> Option<Self> {
         let id = name.strip_prefix(STORE_NAME_PREFIX)?;
         let secret_ref = Self(format!("{SECRET_REF_PREFIX}{id}"));
         secret_ref.is_well_formed().then_some(secret_ref)
@@ -53,16 +49,6 @@ impl SecretRef {
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-impl StoredSecret {
-    /// The key of the request this value under `name` answers.
-    pub(super) fn request_key_of<'a>(&'a self, name: &'a str) -> Option<&'a str> {
-        match &self.request_key {
-            Some(key) => Some(key),
-            None => name.strip_prefix(STORE_NAME_PREFIX),
-        }
-    }
 }
 
 impl SecretRequests {
@@ -81,40 +67,32 @@ impl SecretRequests {
     /// Everything stored for this request. Call under the lock to act on it.
     pub(super) fn answers_to(&self, request_key: &str) -> StoredAnswers {
         let mut answers = StoredAnswers::default();
-        let by_name = format!("{STORE_NAME_PREFIX}{request_key}");
-        // Asked for by name too, so that a damaged value from before random refs is still known to be this request's.
-        let mut names = vec![by_name.clone()];
-        match self.store.names() {
-            Ok(stored) => names.extend(
-                stored
-                    .into_iter()
-                    .filter(|name| *name != by_name && SecretRef::of_store_name(name).is_some()),
-            ),
-            Err(_) => (answers.unread, answers.own_unread) = (true, true),
-        }
+        let names = self.store.names().unwrap_or_else(|_| {
+            answers.unread = true;
+            Vec::new()
+        });
         for name in names {
+            if SecretRef::of_store_name(&name).is_none() {
+                continue;
+            }
             let bytes = match self.store.get(&name) {
-                Ok(Some(bytes)) => bytes,
+                Ok(Some(bytes)) => Zeroizing::new(bytes),
                 Ok(None) => continue,
                 Err(_) => {
                     answers.unread = true;
-                    answers.own_unread |= name == by_name;
                     continue;
                 }
             };
-            let stored = serde_json::from_slice::<StoredSecret>(&bytes).ok();
-            let ours = match &stored {
-                Some(stored) => stored.request_key_of(&name) == Some(request_key),
-                None => name == by_name,
-            };
-            if ours {
-                answers.found.push(StoredAnswer {
-                    confirmed: stored.as_ref().is_some_and(|s| s.unconfirmed.is_none()),
-                    in_flight: stored.is_none_or(|s| s.login_in_flight == Some(true)),
-                    name,
-                });
-            } else if stored.is_none() {
-                answers.damaged = true;
+            match serde_json::from_slice::<StoredSecret>(&bytes) {
+                Ok(stored) if stored.request_key == request_key => {
+                    answers.found.push(StoredAnswer {
+                        confirmed: stored.unconfirmed.is_none(),
+                        in_flight: stored.login_in_flight == Some(true),
+                        name,
+                    });
+                }
+                Ok(_) => {}
+                Err(_) => answers.damaged = true,
             }
         }
         answers

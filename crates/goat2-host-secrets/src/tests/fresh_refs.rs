@@ -86,41 +86,6 @@ async fn an_older_ref_does_not_reach_the_value_of_a_later_answer() {
         .unwrap();
 }
 
-/// What a version before random refs stored: the name is the keyed hash of thread and request.
-fn store_like_an_older_version(h: &Harness, value: &str) -> SecretRef {
-    let key = h.request_key();
-    let envelope = serde_json::json!({"scope": SCOPE, "value": value, "savedAt": START});
-    h.store
-        .set(
-            &format!("secret-request-{key}"),
-            envelope.to_string().as_bytes(),
-        )
-        .unwrap();
-    SecretRef::new(format!("secret-ref:{key}"))
-}
-
-#[tokio::test]
-async fn a_ref_from_an_older_version_works_until_it_expires() {
-    let h = Harness::new(Options::default());
-    let older = store_like_an_older_version(&h, "older-value");
-    assert_eq!(h.saved_ref(), Some(older.clone()));
-    assert_eq!(
-        h.service.consume(&older, SCOPE).unwrap().expose(),
-        "older-value"
-    );
-
-    let older = store_like_an_older_version(&h, "older-value");
-    assert_eq!(h.service.discard_answer(&thread(), &request_id()), Ok(true));
-    assert_eq!(
-        reason(h.service.consume(&older, SCOPE)),
-        Reason::RefUnavailable
-    );
-
-    let older = store_like_an_older_version(&h, "older-value");
-    h.advance(SECRET_REF_TTL_MS + 1);
-    assert_eq!(reason(h.service.consume(&older, SCOPE)), Reason::RefExpired);
-}
-
 #[tokio::test]
 async fn an_answer_that_cannot_be_looked_up_is_never_reported_gone() {
     let h = Harness::new(Options::default());
@@ -153,15 +118,6 @@ async fn a_damaged_value_of_another_request_stops_nothing() {
         h.service.discard_answer(&thread(), &request_id()),
         Ok(false)
     );
-}
-
-#[tokio::test]
-async fn a_damaged_value_from_an_older_version_is_still_taken_back() {
-    let h = Harness::new(Options::default());
-    let name = format!("secret-request-{}", h.request_key());
-    h.store.set(&name, b"not an envelope").unwrap();
-    assert_eq!(h.service.discard_answer(&thread(), &request_id()), Ok(true));
-    assert!(h.store.values().is_empty());
 }
 
 #[tokio::test]
@@ -226,26 +182,4 @@ async fn a_delivered_file_does_not_hide_a_value_that_cannot_be_read() {
     h.store.gets_fail.store(false, Ordering::SeqCst);
     assert_eq!(h.service.discard_answer(&thread(), &request_id()), Ok(true));
     assert!(h.saved_ref().is_none());
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn an_unreadable_value_of_another_request_does_not_stop_a_decline() {
-    let directory = temp_dir();
-    let root = directory.path().join("secrets");
-    let store = Arc::new(FileSecretStore::open(&root).unwrap());
-    // A folder under a value's name cannot be read as a value.
-    let unreadable = root.join(format!("secret-request-{}.bin", "e".repeat(32)));
-    std::fs::create_dir(&unreadable).unwrap();
-    let service = SecretRequests::new(
-        store,
-        Arc::new(FakeLedgerHandle::new()),
-        None,
-        Arc::new(|| START),
-    )
-    .unwrap();
-    let decline = answer_input(SecretRequestAnswer::Decline);
-    service.answer(decline).await.unwrap();
-    // Whether that one was this request's cannot be known.
-    assert!(service.discard_answer(&thread(), &request_id()).is_err());
 }

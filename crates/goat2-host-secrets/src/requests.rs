@@ -2,7 +2,7 @@
 //!
 //! Port of GOAT v1 `apps/server/src/secrets/SecretRequests.ts` @ 916b5ccc1b2. A person's answer is
 //! stored on this machine under a ref the asking tool reads; the thread records only the request's
-//! status. A ref is used once, expires after 24 hours (:40), works only in the scope it was entered
+//! status. A ref is used once, expires after 15 minutes at most, works only in the scope it was entered
 //! for (v1 project, :371), and a ref saved for a sign-in page fills only that page's origin
 //! (:397-406). Login and card items are bound to the asking thread too (:462-470) and are handed
 //! only to a fill callback, never returned. A `file` request moves its value to an owner-only file
@@ -28,12 +28,13 @@ use goat2_contracts::{
 use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
 use tracing::Instrument;
+use zeroize::{Zeroize, Zeroizing};
 
 use super::authenticator::{AuthenticatorSetup, parse_setup_key};
-use super::store::{SecretStore, StoreError};
+use super::store::{SecretStore, StoreError, to_wiped_json};
 pub(crate) use files::TURN_FILES_FOLDER;
 use files::{TurnFiles, write_value_file};
-use held::HeldStore;
+pub use held::HeldStore;
 
 mod answer;
 #[cfg(test)]
@@ -52,14 +53,22 @@ mod refs;
 const SECRET_REF_PREFIX: &str = "secret-ref:";
 /// Before the id of a ref: the name its value is stored under.
 const STORE_NAME_PREFIX: &str = "secret-request-";
-/// v1 `SECRET_REF_TTL_MS` (:40).
-pub const SECRET_REF_TTL_MS: i64 = 24 * 60 * 60 * 1000;
+/// How long an answered login or secret can be used. Nothing done with it makes it last longer.
+pub const SECRET_REF_TTL_MS: i64 = 15 * 60 * 1000;
+/// The same for a card or a code.
+const SHORT_ANSWER_TTL_MS: i64 = 5 * 60 * 1000;
+/// The same for a value that another machine sent from its Vault: as long as an offer for one may be open.
+const OTHER_VAULT_TTL_MS: i64 = 10 * 60 * 1000;
+/// Before the thread in the scope of such a value.
+const OTHER_VAULT_SCOPE: &str = "other-vault:";
+/// How long a card keeps its security code.
+const SECURITY_CODE_TTL_MS: i64 = 60 * 1000;
 /// How long a value delivered as a file may stay on disk (v1 kept it as long as a ref).
 pub const SECRET_FILE_TTL_MS: i64 = 60 * 60 * 1000;
 /// v1 `SIGN_IN_SECRET_MIN_LENGTH` (`secretRequest.ts:110-111`), in UTF-16 units like v1.
 pub const SIGN_IN_SECRET_MIN_LENGTH: usize = 4;
-/// A login with an authenticator keeps its code for ten minutes after the login fill (:497-504).
-const CODE_AFTER_LOGIN_MS: i64 = 10 * 60 * 1000;
+/// A login with an authenticator keeps its code for five minutes after the login fill.
+const CODE_AFTER_LOGIN_MS: i64 = SHORT_ANSWER_TTL_MS;
 /// Complete code fills before the code item is spent: three (:506).
 const CODE_EXTRA_FILLS: u32 = 2;
 /// How long a login's password stays usable after a fill that typed only the username.
@@ -113,7 +122,7 @@ impl std::fmt::Display for SecretRef {
 }
 
 /// A UTF-8 string whose backing bytes are explicitly zeroized on `Drop`. `Debug` is redacted.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct ZeroizingString(Vec<u8>);
 
 impl ZeroizingString {
@@ -203,14 +212,13 @@ impl std::fmt::Debug for LoginItem {
     }
 }
 
-/// v1 `CardItem` (:79-89), the stored form of [CardDetails].
+/// The stored form of [CardDetails]. The security code is apart, because it goes first.
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct CardItem {
     number: String,
     expiry_month: String,
     expiry_year: String,
-    cvc: String,
     name: String,
 }
 
@@ -227,7 +235,6 @@ impl Drop for CardItem {
         zeroize::Zeroize::zeroize(&mut self.number);
         zeroize::Zeroize::zeroize(&mut self.expiry_month);
         zeroize::Zeroize::zeroize(&mut self.expiry_year);
-        zeroize::Zeroize::zeroize(&mut self.cvc);
         zeroize::Zeroize::zeroize(&mut self.name);
     }
 }
@@ -389,7 +396,7 @@ pub trait SecretRequestLedger: Send + Sync {
 
 /// See [SecretRequestLedger::other_vault_scope]. The intake records a sealed answer under the same text.
 pub fn other_vault_scope(thread_id: &ThreadId) -> String {
-    format!("other-vault:{}", thread_id.as_str())
+    format!("{OTHER_VAULT_SCOPE}{}", thread_id.as_str())
 }
 
 /// Stage 2: reads a password manager reference (v1 `resolveSecret`, `secretResolver.ts:50-60`).
@@ -508,12 +515,9 @@ impl Drop for UnconfirmedValue<'_> {
         // Under the consume lock, and only while the value is still unconfirmed: a value another
         // answer confirmed is never removed here (final review 7).
         let _guard = self.service.lock();
-        let still_unconfirmed = match self.service.store.get(self.name) {
-            Ok(Some(bytes)) => serde_json::from_slice::<StoredSecret>(&bytes)
-                .map_or(true, |stored| stored.unconfirmed == Some(true)),
-            Ok(None) => false,
-            Err(_) => true,
-        };
+        let still_unconfirmed = self.service.stored(self.name).map_or(true, |stored| {
+            stored.is_none_or(|s| s.unconfirmed == Some(true))
+        });
         if still_unconfirmed {
             self.service.remove_logged(self.name);
         }
@@ -582,6 +586,9 @@ struct StoredSecret {
     login_thread_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     card_thread_id: Option<String>,
+    /// A card's, for its first minute ([StoredSecret::drop_old_security_code]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    security_code: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     login_in_flight: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -603,10 +610,18 @@ struct StoredSecret {
     /// use, no fill, no file (final review 7).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     unconfirmed: Option<bool>,
-    /// The request this value answers ([SecretRequests::request_key]). None in a value from before refs were random.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    request_key: Option<String>,
+    /// The request this value answers ([SecretRequests::request_key]).
+    request_key: String,
 }
+
+impl Drop for StoredSecret {
+    fn drop(&mut self) {
+        self.value.zeroize();
+        self.security_code.zeroize();
+    }
+}
+
+impl zeroize::ZeroizeOnDrop for StoredSecret {}
 
 impl std::fmt::Debug for StoredSecret {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -636,8 +651,7 @@ pub struct FillTarget<'a> {
 /// The `secrets` host module's request service (v1 `SecretRequests` service, :95-142).
 pub struct SecretRequests {
     store: Arc<dyn SecretStore>,
-    /// The same store, for the values it keeps in memory.
-    held: Arc<HeldStore>,
+    ended_runs: Mutex<HashMap<ThreadId, u64>>,
     ledger: Arc<dyn SecretRequestLedger>,
     reader: Option<Arc<dyn ReferenceReader>>,
     /// The Vault items a person may pick ([SecretRequestAnswer::picks_saved_item]).
@@ -727,10 +741,9 @@ impl SecretRequests {
         let salt = salt.iter().map(|b| format!("{b:02x}")).collect::<String>();
         let turn_files = store.directory().map(TurnFiles::for_store);
         let consume_lock = store.consume_lock();
-        let held = HeldStore::new(store);
         let service = Self {
-            store: held.clone(),
-            held,
+            store,
+            ended_runs: Mutex::default(),
             ledger,
             reader,
             saved_items: None,
@@ -914,8 +927,7 @@ impl Drop for Reservation<'_> {
 }
 
 /// The names of reservations a fill in this process holds right now, each with its request's key (one
-/// GOAT server per data dir, docs/DECISIONS.md). An in-flight envelope not in it was left by a process that ended
-/// mid-fill; the sweep removes it (stage 1 P2s, final review 6).
+/// GOAT server per data dir, docs/DECISIONS.md). An in-flight envelope not in it belongs to no fill; the sweep removes it.
 fn live_reservations() -> &'static Mutex<HashMap<String, String>> {
     static LIVE: std::sync::OnceLock<Mutex<HashMap<String, String>>> = std::sync::OnceLock::new();
     LIVE.get_or_init(Default::default)

@@ -719,10 +719,10 @@ async fn refusals_expiry_run_end_and_drop_cleanup_work_deterministically() {
     assert!(secrets.saved_ref(&thread_id, &exp_id).is_none());
     thread.assert_resolved(&exp_id, RequestOutcome::Expired);
 
-    // 4. 24h TTL expiry on saved secretRef (zero sleeps).
+    // 4. TTL expiry on saved secretRef (zero sleeps).
     let ttl_id = open_secret(&h.host, &caller, "TTL token", "ttl-req-1", 30_000).await;
     thread
-        .answer("ttl-ans", "ttl-ans-key", &ttl_id, save("TTL_CANARY_24H"))
+        .answer("ttl-ans", "ttl-ans-key", &ttl_id, save("TTL_CANARY"))
         .await
         .unwrap();
     let ttl_ref = secrets.saved_ref(&thread_id, &ttl_id).unwrap();

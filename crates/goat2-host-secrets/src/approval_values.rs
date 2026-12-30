@@ -3,10 +3,12 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock, RwLockReadGuard, Weak};
 
+use crate::requests::ZeroizingString;
+
 #[derive(Default)]
 pub struct ApprovalValues {
     publication: RwLock<()>,
-    values: Mutex<HashMap<String, usize>>,
+    values: Mutex<HashMap<ZeroizingString, usize>>,
     /// Counts registrations, so work redacted before the publication guard can tell whether a
     /// value became live since.
     generation: AtomicU64,
@@ -55,18 +57,18 @@ fn off_async_workers<R>(work: impl FnOnce() -> R) -> R {
 /// Dropping the registration removes one reference to the value. Debug never prints the value.
 pub struct ApprovalValueRegistration {
     owner: Weak<ApprovalValues>,
-    value: String,
+    value: ZeroizingString,
 }
 
 /// A future issuer must return this type, so it cannot hand out a token before registration.
 pub struct RegisteredScreenToken {
-    value: String,
+    value: ZeroizingString,
     _registration: ApprovalValueRegistration,
 }
 
 impl RegisteredScreenToken {
     pub fn expose(&self) -> &str {
-        &self.value
+        self.value.as_str()
     }
 }
 
@@ -86,7 +88,7 @@ impl ApprovalValues {
     pub fn register_screen_token(self: &Arc<Self>, value: String) -> Option<RegisteredScreenToken> {
         let registration = self.register(&value)?;
         Some(RegisteredScreenToken {
-            value,
+            value: ZeroizingString::new(value),
             _registration: registration,
         })
     }
@@ -98,7 +100,7 @@ impl ApprovalValues {
         let live = {
             let _registration = self.publication.write().unwrap_or_else(|p| p.into_inner());
             let mut values = self.values.lock().unwrap_or_else(|p| p.into_inner());
-            *values.entry(value.to_owned()).or_default() += 1;
+            *values.entry(ZeroizingString::new(value)).or_default() += 1;
             self.generation.fetch_add(1, Ordering::SeqCst) + 1
         };
         // Publications that started before the value was live may carry it unredacted: they end
@@ -114,7 +116,7 @@ impl ApprovalValues {
         });
         Some(ApprovalValueRegistration {
             owner: Arc::downgrade(self),
-            value: value.to_owned(),
+            value: ZeroizingString::new(value),
         })
     }
 
@@ -179,7 +181,7 @@ impl ApprovalValues {
                 }
             }
             // Markers or newly adjacent fragments can themselves contain a registered value.
-            if !values.keys().any(|value| output.contains(value)) {
+            if !values.keys().any(|value| output.contains(value.as_str())) {
                 return output;
             }
         }

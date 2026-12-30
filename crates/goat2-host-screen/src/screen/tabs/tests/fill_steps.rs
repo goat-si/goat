@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::secrets::{
-    FileSecretStore, LedgerError, LedgerRequest, SecretRef, SecretRequestLedger, SecretRequests,
+    HeldStore, LedgerError, LedgerRequest, SecretRef, SecretRequestLedger, SecretRequests,
     system_clock,
 };
 use goat2_contracts::{
@@ -52,7 +52,7 @@ async fn saved_login_of(
     username: &str,
 ) -> (tempfile::TempDir, Arc<SecretRequests>, SecretRef) {
     let dir = tempfile::tempdir().unwrap();
-    let store = Arc::new(FileSecretStore::open(dir.path()).unwrap());
+    let store = Arc::new(HeldStore::open(dir.path()).unwrap());
     let (thread, id) = (ThreadId::new("t"), RequestId::from("req-login"));
     let ledger = Arc::new(OneRequest(Mutex::new(SecretRequest {
         request_id: id.clone(),

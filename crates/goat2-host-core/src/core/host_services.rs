@@ -289,7 +289,7 @@ impl Host {
                     Arc::downgrade(&self.inner),
                     self.inner.secrets.secret_clock().clone(),
                 ));
-                crate::secrets::FileSecretStore::open(secrets_dir)
+                crate::secrets::HeldStore::open(secrets_dir)
                     .and_then(|store| {
                         crate::secrets::SecretRequests::new(
                             Arc::new(store),

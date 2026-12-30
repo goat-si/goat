@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use goat2_contracts::{RequestId, SecretRequest, ThreadId};
 use goat2_host::secrets::{
-    FileSecretStore, LedgerError, LedgerRequest, SecretRequestLedger, SecretRequests, system_clock,
+    HeldStore, LedgerError, LedgerRequest, SecretRequestLedger, SecretRequests, system_clock,
 };
 use goat2_host_service::keepalive;
 use serde_json::{Value, json};
@@ -341,7 +341,7 @@ fn use_what_makes_folders(data: &Path) {
         .update_client(|s| s.theme_mode = "dark".into())
         .unwrap();
     // A secret delivered as a file (secret-files/).
-    let store = FileSecretStore::open(data.join("secrets")).unwrap();
+    let store = HeldStore::open(data.join("secrets")).unwrap();
     SecretRequests::new(Arc::new(store), Arc::new(NoRequests), None, system_clock())
         .unwrap()
         .ensure_turn_files_dir(&ThreadId::from("thr_a"))

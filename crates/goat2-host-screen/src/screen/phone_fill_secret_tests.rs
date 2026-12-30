@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use super::*;
 use crate::screen::supervisor::Supervisor;
 use crate::secrets::{
-    FileSecretStore, LedgerError, LedgerRequest, SecretRef, SecretRequestLedger, SecretRequests,
+    HeldStore, LedgerError, LedgerRequest, SecretRef, SecretRequestLedger, SecretRequests,
     system_clock,
 };
 
@@ -69,7 +69,7 @@ impl Vault {
             .join(".cache/goat2/scratch/r3-phone-fill-secret");
         std::fs::create_dir_all(&scratch).unwrap();
         let dir = tempfile::tempdir_in(&scratch).unwrap();
-        let store = Arc::new(FileSecretStore::open(dir.path()).unwrap());
+        let store = Arc::new(HeldStore::open(dir.path()).unwrap());
         let ledger = Arc::new(MemLedger(std::sync::Mutex::new(
             std::collections::HashMap::new(),
         )));

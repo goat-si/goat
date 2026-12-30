@@ -8,7 +8,7 @@ use crate::screen::relay::fake::{EPOCH, FakeDesktop, tab};
 use crate::screen::relay::{TabPort, TabRelay};
 use crate::screen::supervisor::{CellResult, Supervisor};
 use crate::secrets::{
-    FileSecretStore, LedgerError, LedgerRequest, SecretRequestLedger, SecretRequests, system_clock,
+    HeldStore, LedgerError, LedgerRequest, SecretRequestLedger, SecretRequests, system_clock,
 };
 use base64::Engine as _;
 use goat2_contracts::screen_relay::{
@@ -2121,7 +2121,7 @@ impl SecretFixture {
             .join(".cache/goat2/scratch/w2c");
         std::fs::create_dir_all(&scratch).unwrap();
         let dir = tempfile::tempdir_in(&scratch).unwrap();
-        let store = Arc::new(FileSecretStore::open(dir.path()).unwrap());
+        let store = Arc::new(HeldStore::open(dir.path()).unwrap());
         let ledger = Arc::new(MemLedger(std::sync::Mutex::new(
             std::collections::HashMap::new(),
         )));

@@ -17,8 +17,8 @@ use goat2_contracts::{
     SecretRequestAnswerInput, SecretRequestKind, SecretRequestStatus, ThreadId,
 };
 use goat2_host::secrets::{
-    FileSecretStore, FillTarget, LedgerError, LedgerRequest, LoginDelivery, ReferenceReader,
-    SecretRef, SecretRequestLedger, SecretRequests, SecretValue,
+    FillTarget, HeldStore, LedgerError, LedgerRequest, LoginDelivery, ReferenceReader, SecretRef,
+    SecretRequestLedger, SecretRequests, SecretValue,
 };
 
 const SCOPE: &str = "project-1";
@@ -265,12 +265,12 @@ async fn canary_values_never_reach_the_thread_logs_errors_or_disk() {
     let mut recorded: Vec<SecretRequest> = Vec::new();
     let me = thread();
 
-    // One harness per request kind, each on a real file store.
+    // One harness per request kind, each on the store a host uses.
     let run = |kind: SecretRequestKind,
                site: Option<&'static str>,
                delivery: Option<SecretDelivery>,
                reader: Option<Arc<dyn ReferenceReader>>| {
-        let store = Arc::new(FileSecretStore::open(&data).unwrap());
+        let store = Arc::new(HeldStore::open(&data).unwrap());
         let ledger = Arc::new(FakeLedger {
             request: Mutex::new(SecretRequest {
                 request_id: request_id(),

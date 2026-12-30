@@ -135,9 +135,9 @@ pub use read_options::{
     read_reference_with,
 };
 pub use requests::{
-    AppLoginSecret, Clock, FillTarget, LedgerError, LedgerRequest, LoginDelivery, LoginItem,
-    PASSWORD_AFTER_USERNAME_MS, ReferenceReader, SECRET_FILE_TTL_MS, SECRET_REF_TTL_MS, SecretRef,
-    SecretRequestError, SecretRequestLedger, SecretRequests, SecretValue, UseError,
+    AppLoginSecret, Clock, FillTarget, HeldStore, LedgerError, LedgerRequest, LoginDelivery,
+    LoginItem, PASSWORD_AFTER_USERNAME_MS, ReferenceReader, SECRET_FILE_TTL_MS, SECRET_REF_TTL_MS,
+    SecretRef, SecretRequestError, SecretRequestLedger, SecretRequests, SecretValue, UseError,
     ZeroizingString, normalize_secret_origin, other_vault_scope, read_reference, system_clock,
 };
 pub use saved_items::{Offer, SavedItems, ThreadMayUseVault};

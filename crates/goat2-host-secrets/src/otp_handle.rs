@@ -9,13 +9,14 @@
 
 use std::collections::HashMap;
 use std::future::Future;
-use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use goat2_contracts::ThreadId;
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+use tokio::time::Instant;
 
 use crate::requests::{LoginDelivery, SecretValue, ZeroizingString, normalize_secret_origin};
 
@@ -187,7 +188,7 @@ impl StoredOtpEntry {
 /// Never writes plaintext verification codes to disk, logs, or transcripts.
 #[derive(Default)]
 pub struct OtpHandleStore {
-    entries: Mutex<HashMap<String, StoredOtpEntry>>,
+    entries: Arc<Mutex<HashMap<String, StoredOtpEntry>>>,
 }
 
 impl std::fmt::Debug for OtpHandleStore {
@@ -278,6 +279,14 @@ impl OtpHandleStore {
             }
         }
         entries.insert(handle.as_str().to_owned(), entry);
+        // Wipes the code also when nobody asks for it any more.
+        let store = Arc::downgrade(&self.entries);
+        crate::store::later(ttl, move || {
+            if let Some(store) = store.upgrade() {
+                let mut entries = store.lock().unwrap_or_else(|p| p.into_inner());
+                Self::sweep_locked(&mut entries, Instant::now());
+            }
+        });
         Ok(handle)
     }
 
@@ -455,6 +464,12 @@ impl OtpHandleStore {
                 Err(OtpUseError::Fill(err))
             }
         }
+    }
+
+    /// Wipes the code behind `handle`.
+    pub(crate) fn discard(&self, handle: &OtpHandle) {
+        let mut entries = self.entries.lock().unwrap_or_else(|p| p.into_inner());
+        entries.remove(handle.as_str());
     }
 
     /// Discards all OTP handles issued for `thread_id`.

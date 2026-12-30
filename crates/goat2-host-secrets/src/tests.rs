@@ -115,6 +115,15 @@ impl SecretStore for MemoryStore {
         values.insert(name.into(), value.to_vec());
         Ok(())
     }
+    fn create_held(
+        &self,
+        name: &str,
+        value: &[u8],
+        _: &ThreadId,
+        _: std::time::Duration,
+    ) -> Result<(), StoreError> {
+        self.create(name, value)
+    }
     fn remove(&self, name: &str) -> Result<(), StoreError> {
         if self.remove_fails {
             return Err(StoreError::Remove(std::io::Error::other("read-only")));
@@ -829,11 +838,11 @@ async fn a_used_value_that_cannot_be_deleted_is_not_handed_out() {
 }
 
 #[tokio::test]
-async fn a_ref_expires_after_24_hours() {
+async fn a_ref_expires_after_its_time() {
     let h = Harness::new(Options::default());
     h.answer(save("ghp_secret")).await.unwrap();
     let secret_ref = h.saved_ref().unwrap();
-    h.advance(SECRET_REF_TTL_MS + 1);
+    h.advance(15 * 60 * 1000 + 1);
     assert_eq!(
         reason(h.service.consume(&secret_ref, SCOPE)),
         Reason::RefExpired
@@ -842,7 +851,7 @@ async fn a_ref_expires_after_24_hours() {
 }
 
 #[tokio::test]
-async fn a_ref_is_still_usable_at_exactly_24_hours() {
+async fn a_ref_is_still_usable_at_exactly_the_end_of_its_time() {
     let h = Harness::new(Options::default());
     h.answer(save("ghp_secret")).await.unwrap();
     let secret_ref = h.saved_ref().unwrap();
@@ -878,7 +887,7 @@ async fn startup_and_hourly_sweeps_remove_expired_values() {
     h.advance(1);
     assert_eq!(h.service.sweep(), (1, 0));
     assert!(h.store.values().is_empty());
-    // The salt survives every sweep: refs stay stable across restarts.
+    // The salt survives every sweep: delivered files are named with it.
     assert_eq!(h.store.len(), 1);
 }
 
@@ -1397,7 +1406,7 @@ async fn a_held_login_fill_does_not_block_an_unrelated_secret_and_reserves_its_o
     h.store
         .set(
             &format!("secret-request-{}", "a".repeat(32)),
-            serde_json::json!({"scope": SCOPE, "value": "other-secret", "savedAt": START, "origin": ORIGIN})
+            serde_json::json!({"scope": SCOPE, "value": "other-secret", "savedAt": START, "requestKey": "another", "origin": ORIGIN})
                 .to_string()
                 .as_bytes(),
         )
@@ -1593,6 +1602,31 @@ async fn card_items_are_private_bound_to_thread_and_origin_and_refuse_other_cons
 const KEY: &str = "JBSWY3DP";
 
 #[tokio::test]
+async fn a_card_loses_its_security_code_after_a_minute_and_ends_after_five() {
+    let h = Harness::new(card_options());
+    h.answer(card_answer("737")).await.unwrap();
+    let secret_ref = h.saved_ref().unwrap();
+    let me = thread();
+    let fill = |code: &'static str| {
+        h.service
+            .use_card(target(&secret_ref, &me, ORIGIN), move |card| {
+                assert_eq!(card.cvc, code);
+                done(LoginDelivery::None)
+            })
+    };
+    h.advance(59_999);
+    fill("737").await.unwrap();
+    assert!(h.store.values()[0].contains("737"));
+    h.advance(1);
+    // Put back after the fill, the card has no code any more.
+    fill("").await.unwrap();
+    assert!(!h.store.values()[0].contains("737"));
+    h.advance(4 * 60 * 1000 + 1);
+    assert_eq!(use_reason(fill("").await), Reason::RefExpired);
+    assert!(h.store.values().is_empty());
+}
+
+#[tokio::test]
 async fn rejects_an_invalid_setup_key_without_storing_or_recording_it() {
     let h = Harness::new(login_options());
     assert_eq!(
@@ -1657,21 +1691,21 @@ async fn code_survives_login_enforces_its_bindings_and_counts_only_delivered_fil
 }
 
 #[tokio::test]
-async fn code_expires_ten_minutes_after_login_completion() {
+async fn code_expires_five_minutes_after_login_completion() {
     let h = Harness::new(login_options());
     h.answer(login("user", "password", Some(KEY)))
         .await
         .unwrap();
     let secret_ref = h.saved_ref().unwrap();
     let me = thread();
-    h.advance(60 * 60 * 1000);
+    h.advance(9 * 60 * 1000);
     h.service
         .use_login(target(&secret_ref, &me, ORIGIN), |_| {
             done(LoginDelivery::Complete)
         })
         .await
         .unwrap();
-    h.advance(599_000);
+    h.advance(299_000);
     assert_eq!(
         h.service
             .use_one_time_code(target(&secret_ref, &me, ORIGIN), |_| done(
@@ -1695,24 +1729,35 @@ async fn code_expires_ten_minutes_after_login_completion() {
 }
 
 #[tokio::test]
-async fn an_unused_code_expires_after_24_hours() {
-    let h = Harness::new(login_options());
-    h.answer(login("user", "password", Some(KEY)))
-        .await
-        .unwrap();
-    let secret_ref = h.saved_ref().unwrap();
-    let me = thread();
-    h.advance(SECRET_REF_TTL_MS);
-    assert_eq!(
-        use_reason(
+async fn a_code_never_outlives_its_login() {
+    for used_login in [false, true] {
+        let h = Harness::new(login_options());
+        h.answer(login("user", "password", Some(KEY)))
+            .await
+            .unwrap();
+        let secret_ref = h.saved_ref().unwrap();
+        let me = thread();
+        h.advance(14 * 60 * 1000);
+        if used_login {
             h.service
-                .use_one_time_code(target(&secret_ref, &me, ORIGIN), |_| {
+                .use_login(target(&secret_ref, &me, ORIGIN), |_| {
                     done(LoginDelivery::Complete)
                 })
                 .await
-        ),
-        Reason::RefExpired
-    );
+                .unwrap();
+        }
+        h.advance(60 * 1000);
+        assert_eq!(
+            use_reason(
+                h.service
+                    .use_one_time_code(target(&secret_ref, &me, ORIGIN), |_| {
+                        done(LoginDelivery::Complete)
+                    })
+                    .await
+            ),
+            Reason::RefExpired
+        );
+    }
 }
 
 #[tokio::test]
@@ -1819,37 +1864,6 @@ fn the_file_store_is_owner_only_and_create_never_replaces() {
     assert_ne!(
         store.get_or_create_random("salt", 32).unwrap(),
         Vec::<u8>::new()
-    );
-}
-
-#[tokio::test]
-async fn refs_are_stable_across_restarts_on_the_same_store() {
-    let directory = temp_dir();
-    let open = || -> (SecretRequests, Arc<FakeLedgerHandle>) {
-        let store = Arc::new(FileSecretStore::open(directory.path().join("secrets")).unwrap());
-        let ledger = Arc::new(FakeLedgerHandle::new());
-        let service = SecretRequests::new(store, ledger.clone(), None, Arc::new(|| START)).unwrap();
-        (service, ledger)
-    };
-    let (first, _) = open();
-    first
-        .answer(SecretRequestAnswerInput {
-            thread_id: thread(),
-            request_id: request_id(),
-            answer: save("ghp_secret"),
-        })
-        .await
-        .unwrap();
-    let secret_ref = first.saved_ref(&thread(), &request_id()).unwrap();
-    drop(first);
-    let (second, _) = open();
-    assert_eq!(
-        second.saved_ref(&thread(), &request_id()),
-        Some(secret_ref.clone())
-    );
-    assert_eq!(
-        second.consume(&secret_ref, SCOPE).unwrap().expose(),
-        "ghp_secret"
     );
 }
 
@@ -2063,52 +2077,6 @@ fn a_read_that_stays_denied_is_an_error() {
 
 // Final review regressions (7d1dc6e).
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn two_services_on_one_store_hand_a_ref_out_once() {
-    for _ in 0..30 {
-        let directory = temp_dir();
-        let open = || {
-            let store = Arc::new(FileSecretStore::open(directory.path().join("secrets")).unwrap());
-            Arc::new(
-                SecretRequests::new(
-                    store,
-                    Arc::new(FakeLedgerHandle::new()),
-                    None,
-                    Arc::new(|| START),
-                )
-                .unwrap(),
-            )
-        };
-        let (first, second) = (open(), open());
-        first
-            .answer(SecretRequestAnswerInput {
-                thread_id: thread(),
-                request_id: request_id(),
-                answer: save("ghp_secret"),
-            })
-            .await
-            .unwrap();
-        let secret_ref = first.saved_ref(&thread(), &request_id()).unwrap();
-        let barrier = Arc::new(std::sync::Barrier::new(2));
-        let uses: Vec<_> = [first, second]
-            .into_iter()
-            .map(|service| {
-                let (secret_ref, barrier) = (secret_ref.clone(), barrier.clone());
-                std::thread::spawn(move || {
-                    barrier.wait();
-                    service.consume(&secret_ref, SCOPE).is_ok()
-                })
-            })
-            .collect();
-        let handed_out = uses
-            .into_iter()
-            .map(|t| t.join().unwrap())
-            .filter(|ok| *ok)
-            .count();
-        assert_eq!(handed_out, 1);
-    }
-}
-
 #[tokio::test]
 async fn a_value_already_taken_by_another_caller_is_unavailable_not_handed_out() {
     let h = Harness::new(Options::default());
@@ -2291,13 +2259,9 @@ async fn two_services_on_one_store_without_a_directory_reserve_a_login_once() {
 async fn the_sweep_removes_temporary_copies_an_interrupted_write_left() {
     let directory = temp_dir();
     let root = directory.path().join("secrets");
-    let store = Arc::new(FileSecretStore::open(&root).unwrap());
+    let store = Arc::new(HeldStore::open(&root).unwrap());
     // What a crash between the temp write and its link or rename (or a failed unlink) leaves.
-    let temp = root.join(format!(
-        "secret-request-{}.bin.{}.tmp",
-        "a".repeat(32),
-        uuid::Uuid::new_v4()
-    ));
+    let temp = root.join(format!("another-service.bin.{}.tmp", uuid::Uuid::new_v4()));
     std::fs::write(&temp, b"CANARY-left-in-temp").unwrap();
     let files = root.join("files");
     std::fs::create_dir_all(&files).unwrap();
@@ -2462,49 +2426,6 @@ async fn a_read_failure_at_settlement_removes_the_used_value_and_reports_it() {
     assert_eq!(use_reason(failed), Reason::ReadFailed);
     assert!(h.saved_ref().is_none());
     assert!(!h.store.values().iter().any(|v| v.contains("test-password")));
-}
-
-#[tokio::test]
-async fn consuming_a_value_also_removes_a_temporary_link_a_crash_left() {
-    let directory = temp_dir();
-    let root = directory.path().join("secrets");
-    let store = Arc::new(FileSecretStore::open(&root).unwrap());
-    let service = SecretRequests::new(
-        store,
-        Arc::new(FakeLedgerHandle::new()),
-        None,
-        Arc::new(|| START),
-    )
-    .unwrap();
-    service
-        .answer(SecretRequestAnswerInput {
-            thread_id: thread(),
-            request_id: request_id(),
-            answer: save("CANARY-temp-link-value"),
-        })
-        .await
-        .unwrap();
-    let secret_ref = service.saved_ref(&thread(), &request_id()).unwrap();
-    let hex = secret_ref.as_str().strip_prefix("secret-ref:").unwrap();
-    let published = root.join(format!("secret-request-{hex}.bin"));
-    // What create leaves when it crashes (or fails to unlink) after linking: a second name for
-    // the same value, fresh enough to survive the startup sweep.
-    let leftover = root.join(format!(
-        "secret-request-{hex}.bin.{}.tmp",
-        uuid::Uuid::new_v4()
-    ));
-    std::fs::hard_link(&published, &leftover).unwrap();
-    assert_eq!(
-        service.consume(&secret_ref, SCOPE).unwrap().expose(),
-        "CANARY-temp-link-value"
-    );
-    assert!(!leftover.exists() && !published.exists());
-    for entry in std::fs::read_dir(&root).unwrap().flatten() {
-        if entry.path().is_file() {
-            let bytes = std::fs::read(entry.path()).unwrap();
-            assert!(!String::from_utf8_lossy(&bytes).contains("CANARY-temp-link-value"));
-        }
-    }
 }
 
 // Final review 5 regressions (17e3c98).
@@ -2714,53 +2635,6 @@ async fn a_failed_recording_never_deletes_the_value_a_concurrent_answer_saved() 
             .expose()
             .starts_with("CANARY-")
     );
-}
-
-#[tokio::test]
-async fn replacing_a_used_login_password_also_removes_a_temporary_link_holding_it() {
-    let directory = temp_dir();
-    let root = directory.path().join("secrets");
-    let store = Arc::new(FileSecretStore::open(&root).unwrap());
-    let ledger = FakeLedgerHandle::new();
-    {
-        let mut request = ledger.0.request.lock().unwrap();
-        request.kind = SecretRequestKind::Login;
-        request.site_origin = Some(ORIGIN.into());
-    }
-    let service = SecretRequests::new(store, Arc::new(ledger), None, Arc::new(|| START)).unwrap();
-    service
-        .answer(answer_input(login(
-            "user",
-            "CANARY-used-password",
-            Some(KEY),
-        )))
-        .await
-        .unwrap();
-    let secret_ref = service.saved_ref(&thread(), &request_id()).unwrap();
-    let hex = secret_ref.as_str().strip_prefix("secret-ref:").unwrap();
-    let published = root.join(format!("secret-request-{hex}.bin"));
-    // What create leaves when its unlink fails: a second name for the same envelope.
-    let leftover = root.join(format!(
-        "secret-request-{hex}.bin.{}.tmp",
-        uuid::Uuid::new_v4()
-    ));
-    std::fs::hard_link(&published, &leftover).unwrap();
-    let me = thread();
-    service
-        .use_login(target(&secret_ref, &me, ORIGIN), |_| {
-            done(LoginDelivery::Complete)
-        })
-        .await
-        .unwrap();
-    // The ref stays for the one-time code, without the password, and no copy keeps it.
-    assert!(published.exists());
-    assert!(!leftover.exists());
-    for entry in std::fs::read_dir(&root).unwrap().flatten() {
-        if entry.path().is_file() {
-            let bytes = std::fs::read(entry.path()).unwrap();
-            assert!(!String::from_utf8_lossy(&bytes).contains("CANARY-used-password"));
-        }
-    }
 }
 
 // Final review 6 regressions (03ec380).
@@ -3077,42 +2951,6 @@ async fn a_sweep_removes_a_reservation_an_ended_process_left_but_never_a_live_on
         .insert(name, serde_json::to_vec(&envelope).unwrap());
     let _ = h.service.sweep();
     assert!(h.saved_ref().is_none(), "the abandoned reservation went");
-}
-
-#[tokio::test]
-async fn a_temporary_copy_that_cannot_be_removed_keeps_the_value_from_being_handed_out() {
-    let directory = temp_dir();
-    let root = directory.path().join("secrets");
-    let store = Arc::new(FileSecretStore::open(&root).unwrap());
-    let service = SecretRequests::new(
-        store,
-        Arc::new(FakeLedgerHandle::new()),
-        None,
-        Arc::new(|| START),
-    )
-    .unwrap();
-    service
-        .answer(answer_input(save("CANARY-stuck-copy")))
-        .await
-        .unwrap();
-    let secret_ref = service.saved_ref(&thread(), &request_id()).unwrap();
-    let hex = secret_ref.as_str().strip_prefix("secret-ref:").unwrap();
-    // A temporary name the store cannot unlink (a directory stands in for a failing unlink).
-    let stuck = root.join(format!(
-        "secret-request-{hex}.bin.{}.tmp",
-        uuid::Uuid::new_v4()
-    ));
-    std::fs::create_dir(&stuck).unwrap();
-    assert_eq!(
-        reason(service.consume(&secret_ref, SCOPE)),
-        Reason::ConsumeFailed
-    );
-    assert!(root.join(format!("secret-request-{hex}.bin")).exists());
-    std::fs::remove_dir(&stuck).unwrap();
-    assert_eq!(
-        service.consume(&secret_ref, SCOPE).unwrap().expose(),
-        "CANARY-stuck-copy"
-    );
 }
 
 /// v1 SecretRequestsCard.test.ts:253 "a reserved card cannot be used concurrently".

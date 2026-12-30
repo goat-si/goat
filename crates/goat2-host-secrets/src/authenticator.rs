@@ -23,6 +23,12 @@ impl std::fmt::Debug for AuthenticatorSetup {
     }
 }
 
+impl Drop for AuthenticatorSetup {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.secret);
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Algorithm {
     #[serde(rename = "SHA1")]

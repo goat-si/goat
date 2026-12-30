@@ -316,8 +316,7 @@ async fn secret_requests_code_answer_mints_opaque_otp_handle_without_exposing_pl
         SecretRequestStatus,
     };
     use goat2_host_secrets::{
-        FileSecretStore, LedgerError, LedgerRequest, SecretRequestLedger, SecretRequests,
-        system_clock,
+        HeldStore, LedgerError, LedgerRequest, SecretRequestLedger, SecretRequests, system_clock,
     };
 
     struct TestLedger(Mutex<SecretRequest>);
@@ -348,7 +347,7 @@ async fn secret_requests_code_answer_mints_opaque_otp_handle_without_exposing_pl
     }
 
     let dir = tempfile::tempdir().unwrap();
-    let store = Arc::new(FileSecretStore::open(dir.path()).unwrap());
+    let store = Arc::new(HeldStore::open(dir.path()).unwrap());
     let thread = ThreadId::new("thr-code-answer");
     let req_id = RequestId::from("req-code-1");
     let origin = "https://auth.example.test";

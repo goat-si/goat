@@ -171,9 +171,11 @@ impl Asked {
         reply.offer.unwrap()
     }
 
-    /// Files of B's secret store that hold the value.
-    fn stored(&self) -> usize {
-        files_containing(&self.mesh.b._dir.path().join("secrets"), SECRET_CANARY).len()
+    /// Whether B still has the value for the run. It is never in a file.
+    fn stored(&self) -> bool {
+        assert!(files_containing(self.mesh.b._dir.path(), SECRET_CANARY).is_empty());
+        let secrets = self.mesh.b.host.secret_requests().unwrap();
+        secrets.saved_ref(&self.thread, &self.request).is_some()
     }
 
     fn is_open(&self) -> bool {
@@ -694,7 +696,7 @@ async fn an_agent_run_can_use_no_command_about_secrets() {
     asked.mesh.close().await;
 }
 
-/// A phone is removed after it answered and before the run used the value. The value goes at once, not after its 24 hours.
+/// A phone is removed after it answered and before the run used the value. The value goes at once, before its time is over.
 #[tokio::test]
 async fn a_revoked_unused_answer_is_deleted_at_once() {
     let asked = asked().await;
@@ -704,14 +706,13 @@ async fn a_revoked_unused_answer_is_deleted_at_once() {
         .send(asked.direct(), "answer_secret_envelope", Some(&envelope))
         .await
         .unwrap();
-    let secrets = asked.mesh.b._dir.path().join("secrets");
-    assert_eq!(files_containing(&secrets, SECRET_CANARY).len(), 1);
+    assert!(asked.stored());
 
     let _ = asked.own_phones.remove(&[OWN_PHONE.to_owned()]).await;
 
     assert!(
-        files_containing(&secrets, SECRET_CANARY).is_empty(),
-        "the value of a removed phone is still on disk"
+        !asked.stored(),
+        "the value of a removed phone is still there"
     );
     let card = asked.mesh.b.host.store().card(&asked.thread).unwrap();
     let scope = card.project_id.map_or_else(
@@ -723,13 +724,13 @@ async fn a_revoked_unused_answer_is_deleted_at_once() {
     asked.close_and_search(None).await;
 }
 
-/// The plain answer that both apps send, over a real phone connection. Returns how many files on B hold it.
+/// The plain answer that both apps send, over a real phone connection. Says whether B has it.
 async fn answer_plainly(
     asked: &Asked,
     from: (&Host, &Arc<Phones>),
     (id, seed): (&str, u8),
     machine: Option<Value>,
-) -> usize {
+) -> bool {
     let key = text(identity(seed).noise_pub());
     let reply = plain_reply(asked, from, paired((id, &key)), machine).await;
     assert_eq!(reply["ok"], true, "{reply}");
@@ -767,7 +768,7 @@ async fn a_browser_of_the_same_account_answers_without_being_a_listed_phone() {
     let own = (&asked.mesh.b.host, &asked.own_phones);
     let reply = plain_reply(&asked, own, web, None).await;
     assert_eq!(reply["ok"], true, "{reply}");
-    assert_eq!(asked.stored(), 1);
+    assert!(asked.stored());
     asked.mesh.close().await;
 }
 
@@ -786,7 +787,7 @@ async fn a_late_plain_answer_does_not_put_the_first_one_at_risk() {
 
     let _ = asked.own_phones.remove(&[OWN_PHONE.to_owned()]).await;
 
-    assert_eq!(asked.stored(), 1);
+    assert!(asked.stored());
     asked.mesh.close().await;
 }
 
@@ -795,14 +796,13 @@ async fn a_late_plain_answer_does_not_put_the_first_one_at_risk() {
 async fn a_plain_answer_of_a_removed_phone_is_deleted_at_once() {
     let asked = asked().await;
     let own = (&asked.mesh.b.host, &asked.own_phones);
-    assert_eq!(answer_plainly(&asked, own, (OWN_PHONE, 3), None).await, 1);
+    assert!(answer_plainly(&asked, own, (OWN_PHONE, 3), None).await);
 
     let _ = asked.own_phones.remove(&[OWN_PHONE.to_owned()]).await;
 
-    assert_eq!(
-        asked.stored(),
-        0,
-        "the value of a removed phone is still on disk"
+    assert!(
+        !asked.stored(),
+        "the value of a removed phone is still there"
     );
     asked.close_and_search(None).await;
 }
@@ -814,21 +814,14 @@ async fn a_plain_answer_of_a_removed_hub_is_deleted_at_once() {
     let asked = asked().await;
     let hub = (&asked.mesh.a.host, &asked.hub_phones);
     let machine = Some(remote());
-    assert_eq!(
-        answer_plainly(&asked, hub, (HUB_PHONE, 2), machine).await,
-        1
-    );
+    assert!(answer_plainly(&asked, hub, (HUB_PHONE, 2), machine).await);
     let _ = asked.own_phones.remove(&[OWN_PHONE.to_owned()]).await;
-    assert_eq!(asked.stored(), 1);
+    assert!(asked.stored());
 
     let now = asked.mesh.b.host.secret_now_ms();
     asked.intake.compare_nodes(&BTreeSet::new(), now);
 
-    assert_eq!(
-        asked.stored(),
-        0,
-        "the value of a removed hub is still on disk"
-    );
+    assert!(!asked.stored(), "the value of a removed hub is still there");
     asked.close_and_search(None).await;
 }
 

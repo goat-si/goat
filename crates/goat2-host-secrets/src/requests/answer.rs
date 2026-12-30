@@ -39,6 +39,7 @@ impl SecretRequests {
         if !matches {
             return Err(Reason::AnswerMismatch.into());
         }
+        // Wiped on every way out, like the answer itself.
         let card = match &answer {
             SecretRequestAnswer::SaveCard {
                 number,
@@ -46,13 +47,24 @@ impl SecretRequests {
                 expiry_year,
                 cvc,
                 name,
-            } => Some(normalize_card_details(CardDetails {
-                number: number.clone(),
-                expiry_month: expiry_month.clone(),
-                expiry_year: expiry_year.clone(),
-                cvc: cvc.clone(),
-                name: name.clone(),
-            })),
+            } => Some(
+                normalize_card_details(CardDetails {
+                    number: number.clone(),
+                    expiry_month: expiry_month.clone(),
+                    expiry_year: expiry_year.clone(),
+                    cvc: cvc.clone(),
+                    name: name.clone(),
+                })
+                .map(|card| {
+                    let item = CardItem {
+                        number: card.number,
+                        expiry_month: card.expiry_month,
+                        expiry_year: card.expiry_year,
+                        name: card.name,
+                    };
+                    (item, Zeroizing::new(card.cvc))
+                }),
+            ),
             _ => None,
         };
         let code_setup = match &answer {
@@ -128,6 +140,7 @@ impl SecretRequests {
         // value another answer recorded. Provider reads above stay concurrent (v1 admission).
         let slot = AnswerSlot::take(request_key.clone());
         let _answering = slot.lock.lock().await;
+        let runs_before = self.ended_runs().get(&thread_id).copied();
         let current = self
             .ledger
             .load(&thread_id, &item.request_id)
@@ -141,9 +154,6 @@ impl SecretRequests {
             return Err(Reason::AgentStopped.into());
         }
         let declined = matches!(answer, SecretRequestAnswer::Decline);
-        // Before the guard below, so that a failed value goes first and its hold after it.
-        let mut hold =
-            from_other_vault.then(|| super::held::Answering::new(&self.held, &name, &thread_id));
         // Until this answer is recorded and confirmed, a stored value is removed on every way out,
         // including this future being dropped mid-await (final review 6): nothing is left behind
         // for a later decline or retry to find.
@@ -153,7 +163,7 @@ impl SecretRequests {
             armed: false,
         };
         if declined {
-            // An earlier answer cancelled or crashed between storing and recording may have left a
+            // An earlier answer cancelled between storing and recording may have left a
             // value; a decline removes it, and is not recorded while it cannot (final review 7), so
             // the request stays open for another answer.
             let _guard = self.lock();
@@ -164,17 +174,23 @@ impl SecretRequests {
                 return Err(Reason::AlreadyAnswered.into());
             }
             let gone = |answer: &refs::StoredAnswer| self.remove_logged(&answer.name);
-            // Another value that cannot be read may be a leftover too, but an unconfirmed one is never used.
-            if earlier.own_unread || !earlier.found.iter().all(gone) {
+            if earlier.unread || !earlier.found.iter().all(gone) {
                 return Err(Reason::StoreFailed.into());
             }
         }
-        let mut encoded_written = Vec::new();
         // Created before recording, so the request never shows saved before storage. Under the
         // answer lock with the request still pending, a value already there is one an earlier
-        // answer left without a record (a crash, or a removal that failed): it goes, and this
+        // answer left without a record (a removal that failed): it goes, and this
         // answer's value gets a ref of its own (final review 6; v1 kept the old one, :244-245).
         if !declined {
+            // Before the value leaves its wiped place.
+            let scope = if from_other_vault {
+                self.ledger.other_vault_scope(&thread_id).await
+            } else {
+                self.ledger.scope(&thread_id).await
+            };
+            let scope = scope.map_err(|_| Reason::LoadFailed)?;
+            let mut security_code = None;
             let value = match &mut answer {
                 SecretRequestAnswer::Reference { .. } => reference_value
                     .ok_or(Reason::ReferenceUnreadable)?
@@ -182,21 +198,14 @@ impl SecretRequests {
                 SecretRequestAnswer::Save { secret } => std::mem::take(secret),
                 SecretRequestAnswer::SaveLogin {
                     username, password, ..
-                } => serde_json::to_string(&LoginItem {
+                } => json_text(&LoginItem {
                     username: std::mem::take(username),
                     password: std::mem::take(password),
-                })
-                .map_err(|_| Reason::StoreFailed)?,
+                })?,
                 SecretRequestAnswer::SaveCard { .. } => {
-                    let card = card.ok_or(Reason::InvalidCard)?;
-                    serde_json::to_string(&CardItem {
-                        number: card.number,
-                        expiry_month: card.expiry_month,
-                        expiry_year: card.expiry_year,
-                        cvc: card.cvc,
-                        name: card.name,
-                    })
-                    .map_err(|_| Reason::StoreFailed)?
+                    let (card, mut code) = card.ok_or(Reason::InvalidCard)?;
+                    security_code = Some(std::mem::take(&mut *code));
+                    json_text(&card)?
                 }
                 // No request kind accepts it above, because this host stores no cards in its Vault yet.
                 SecretRequestAnswer::UseSavedCard { .. } => {
@@ -207,7 +216,6 @@ impl SecretRequests {
             let is_login = matches!(item.kind, SecretRequestKind::Login);
             let is_card = matches!(item.kind, SecretRequestKind::Card);
             let is_code = matches!(item.kind, SecretRequestKind::Code);
-            let scope = self.scope_of(Some(&name), &thread_id).await?;
             let stored = StoredSecret {
                 scope,
                 value,
@@ -215,6 +223,7 @@ impl SecretRequests {
                 origin: item.site_origin.clone(),
                 login_thread_id: is_login.then(|| thread_id.as_str().to_owned()),
                 card_thread_id: is_card.then(|| thread_id.as_str().to_owned()),
+                security_code,
                 login_in_flight: None,
                 login_consumed: None,
                 is_code: is_code.then_some(true),
@@ -223,12 +232,16 @@ impl SecretRequests {
                 code_expires_at: None,
                 password_expires_at: None,
                 unconfirmed: Some(true),
-                request_key: Some(request_key.clone()),
+                request_key: request_key.clone(),
             };
-            let encoded = serde_json::to_vec(&stored).map_err(|_| Reason::StoreFailed)?;
-            encoded_written.clone_from(&encoded);
+            let encoded = to_wiped_json(&stored).map_err(|_| Reason::StoreFailed)?;
+            let life = stored.life_left(stored.saved_at);
             let stored = {
                 let _guard = self.lock();
+                // The run this answer was for ended, and with it every value another machine sent for it.
+                if from_other_vault && self.ended_runs().get(&thread_id).copied() != runs_before {
+                    return Err(Reason::AgentStopped.into());
+                }
                 let earlier = self.answers_to(&request_key);
                 // Only a leftover no answer confirmed is replaced; a confirmed value belongs
                 // to a recorded answer.
@@ -244,8 +257,11 @@ impl SecretRequests {
                     return Err(Reason::StoreFailed.into());
                 }
                 unconfirmed.armed = true;
-                self.store.create(&name, &encoded)
+                self.store.create_held(&name, &encoded, &thread_id, life)
             };
+            if is_card {
+                self.wipe_security_code_later(&name);
+            }
             if let Err(error) = stored {
                 tracing::warn!(
                     target: "goat2_host_secrets::requests",
@@ -284,21 +300,20 @@ impl SecretRequests {
         if recorded.request.status != SecretRequestStatus::Saved || !recorded.asker_active {
             return Err(Reason::AgentStopped.into());
         }
-        // Confirmed: the value becomes usable. Under the lock, and only if it is still the
-        // envelope this answer wrote.
+        // Confirmed: the value becomes usable. Under the lock, and only if this answer's envelope is still there: no
+        // other answer has its name.
         let confirmed_code = {
             let _guard = self.lock();
-            match self.store.get(&name) {
-                Ok(Some(bytes)) if bytes == encoded_written => {
-                    let mut confirmed: StoredSecret =
-                        serde_json::from_slice(&bytes).map_err(|_| Reason::StoreFailed)?;
+            match self.stored(&name) {
+                Ok(Some(mut confirmed)) if confirmed.unconfirmed == Some(true) => {
                     confirmed.unconfirmed = None;
                     self.write_ref(&name, &confirmed)?;
-                    if confirmed.is_code == Some(true) {
+                    if confirmed.is_code == Some(true) && !from_other_vault {
+                        let left = confirmed.life_left((self.now)());
                         confirmed
                             .origin
                             .clone()
-                            .map(|origin| (origin, SecretValue::new(confirmed.value.clone())))
+                            .map(|origin| (origin, SecretValue::new(confirmed.value.clone()), left))
                     } else {
                         None
                     }
@@ -306,25 +321,19 @@ impl SecretRequests {
                 _ => return Err(Reason::StoreFailed.into()),
             }
         };
-        if let Some((origin, code_value)) = confirmed_code {
-            let ttl = std::time::Duration::from_millis(CODE_AFTER_LOGIN_MS.max(1) as u64);
-            if let Ok(handle) = self.otp_handles.issue(&thread_id, &origin, code_value, ttl) {
-                self.request_otp_handles
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .insert(
-                        (
-                            thread_id.as_str().to_owned(),
-                            item.request_id.as_str().to_owned(),
-                        ),
-                        handle,
-                    );
-            }
+        if let Some((origin, code_value, ttl)) = confirmed_code
+            && let Ok(handle) = (self.otp_handles).issue(&thread_id, &origin, code_value, ttl)
+        {
+            let ids = (thread_id.to_string(), item.request_id.to_string());
+            let mut handles = (self.request_otp_handles.lock()).unwrap_or_else(|p| p.into_inner());
+            handles.insert(ids, handle);
         }
         unconfirmed.armed = false;
-        if let Some(hold) = &mut hold {
-            hold.stored = true;
-        }
         Ok(())
     }
+}
+
+pub(super) fn json_text(item: &impl Serialize) -> Result<String, SecretRequestError> {
+    let mut json = to_wiped_json(item).map_err(|_| Reason::StoreFailed)?;
+    String::from_utf8(std::mem::take(&mut *json)).map_err(|_| Reason::StoreFailed.into())
 }

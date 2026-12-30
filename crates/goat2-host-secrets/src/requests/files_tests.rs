@@ -1,6 +1,5 @@
 use super::files::TurnFiles;
 use super::*;
-use crate::store::FileSecretStore;
 
 const A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -25,7 +24,7 @@ impl SecretRequestLedger for NoRequests {
 }
 
 fn service(store_dir: &Path) -> SecretRequests {
-    let store = Arc::new(FileSecretStore::open(store_dir).unwrap());
+    let store = Arc::new(HeldStore::open(store_dir).unwrap());
     SecretRequests::new(store, Arc::new(NoRequests), None, system_clock()).unwrap()
 }
 
@@ -62,7 +61,7 @@ async fn a_file_goes_soon_after_the_computer_wakes_up() {
     let slept = Arc::new(std::sync::atomic::AtomicI64::new(0));
     let (clock, system) = (slept.clone(), system_clock());
     let service = SecretRequests::new(
-        Arc::new(FileSecretStore::open(&secrets).unwrap()),
+        Arc::new(HeldStore::open(&secrets).unwrap()),
         Arc::new(NoRequests),
         None,
         Arc::new(move || system() + clock.load(std::sync::atomic::Ordering::SeqCst)),
