@@ -12,7 +12,7 @@ import si.goat.mobile.core.ffi.RustFfiOutcome
 /** What the host gets for a draft. */
 class PreparedComposerWirePayload(val text: String, val contextRecords: JSONArray)
 
-/** The name GoatBotFullViewModel.kt calls [ComposerContextWire] by. PR #7857 owns that file; the name goes when it has landed. */
+/** GoatBotFullViewModel.kt calls [ComposerContextWire] by this name. */
 internal typealias ComposerContextWireCodec = ComposerContextWire
 
 /** The references of a message on their way to the host. The rules are in Rust (composer_subagent_ffi/context_wire.rs). */

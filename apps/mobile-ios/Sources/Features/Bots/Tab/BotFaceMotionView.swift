@@ -222,16 +222,6 @@ private enum BotFaceLastEngine {
     }
 }
 
-extension BotFaceEngine {
-    /// Nothing follows the head shake of a failed face, so the first rest this long is its end.
-    static let restAfterShake = 1000.0
-
-    /// Puts the head down as it is after the shake. The engine takes at most 50 ms of movement at a time.
-    func finishShake() {
-        for _ in 0..<400 where nextWakeMs() <= Self.restAfterShake { advance(dtMs: 50) }
-    }
-}
-
 /// The layers of a moving face. They are made once. A picture changes their paths and transforms, never the tree.
 @MainActor
 private final class BotFaceLayers {

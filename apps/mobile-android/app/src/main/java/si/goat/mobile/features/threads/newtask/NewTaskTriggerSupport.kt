@@ -84,6 +84,7 @@ internal object NewTaskTriggerSupport {
     fun detectTrigger(text: String, cursor: Int): ComposerTrigger? =
         ComposerTriggerDetector.detect(text, cursor)
 
+    /** Null for the connected computer, and for a fleet computer whose id is not valid: that request must not go out, or the wrong computer answers. */
     private fun buildFleetMachineRef(
         coreClient: GoatCoreClient,
         environmentId: String,
@@ -110,10 +111,8 @@ internal object NewTaskTriggerSupport {
         val key = "${environmentId.trim()}|${cwd.orEmpty().trim()}|$isFleetTarget"
         skillCache[key]?.takeIf { nowMs - it.loadedAtMs < SKILL_CACHE_TTL_MS }?.let { return it.skills }
         val loaded = if (isFleetTarget && coreClient is LiveViewHostRpc) {
-            val machineRef = buildFleetMachineRef(coreClient, environmentId, true)
-            val params = JSONObject().put("includeBuiltIn", true).apply {
-                machineRef?.let { put("machine", it) }
-            }
+            val machine = buildFleetMachineRef(coreClient, environmentId, true) ?: return emptyList()
+            val params = JSONObject().put("includeBuiltIn", true).put("machine", machine)
             val res = runCatching {
                 coreClient.performLiveViewRpc(uploadEnvironmentId, "rescan_global_skills", params, "crq-${UUID.randomUUID()}")
             }.getOrNull() as? CoreValueResult.Success
@@ -150,6 +149,8 @@ internal object NewTaskTriggerSupport {
         val cleanCwd = draftCwd?.trim()?.takeIf { it.isNotEmpty() && it != "." } ?: return emptyList()
         val rpc = coreClient as? LiveViewHostRpc
         if (rpc != null) {
+            val machine = buildFleetMachineRef(coreClient, environmentId, isFleetTarget)
+            if (isFleetTarget && machine == null) return emptyList()
             val params = JSONObject().apply {
                 put(
                     "input",
@@ -158,7 +159,7 @@ internal object NewTaskTriggerSupport {
                         .put("query", query.trim().take(256))
                         .put("limit", limit.coerceIn(1, 200)),
                 )
-                buildFleetMachineRef(coreClient, environmentId, isFleetTarget)?.let { put("machine", it) }
+                machine?.let { put("machine", it) }
             }
             val res = runCatching {
                 rpc.performLiveViewRpc(uploadEnvironmentId, "workspace_search_entries", params, "crq-${UUID.randomUUID()}")
@@ -185,9 +186,9 @@ internal object NewTaskTriggerSupport {
         isFleetTarget: Boolean = false,
     ): String? {
         val rpc = coreClient as? LiveViewHostRpc ?: return null
-        val params = JSONObject().apply {
-            buildFleetMachineRef(coreClient, environmentId, isFleetTarget)?.let { put("machine", it) }
-        }
+        val machine = buildFleetMachineRef(coreClient, environmentId, isFleetTarget)
+        if (isFleetTarget && machine == null) return null
+        val params = JSONObject().apply { machine?.let { put("machine", it) } }
         val res = runCatching {
             rpc.performLiveViewRpc(uploadEnvironmentId, "computer_use_permissions", params, null)
         }.getOrNull() as? CoreValueResult.Success ?: return null

@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import XCTest
 @testable import GoatMobileiOSCore
 #if canImport(GoatClientCore)
@@ -42,5 +43,34 @@ final class ComposerSkillZonesTests: XCTestCase {
         let links = try [link("a.b", "one"), link("a_b", "one"), link("a.b", "two")]
         let sent = try links.map { try ComposerContextWire.prepare($0, tabs: registry).text }
         XCTAssertEqual(sent, ["[T](https://one-a0b.example)", "[T](https://one-a_b.example)", "[T](https://two-a0b.example)"])
+    }
+
+    /// Opt-in PNGs (`TEST_RUNNER_GOAT_SNAPSHOT_DIR=<dir>` on an iOS Simulator run) of the two composers with references picked from their menus.
+    @MainActor
+    func testWriteComposersWithReferences() async throws {
+        guard let path = ProcessInfo.processInfo.environment["GOAT_SNAPSHOT_DIR"], !path.isEmpty else { throw XCTSkip("Set TEST_RUNNER_GOAT_SNAPSHOT_DIR to write PNGs") }
+        let directory = URL(fileURLWithPath: path, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        func link(_ candidate: ComposerTriggerCandidate?) throws -> String {
+            guard case .insert(let link)? = candidate?.action else { throw XCTSkip("No link") }
+            return link
+        }
+        let window = ComposerDesktopWindow(id: "42", title: "Release notes")
+        let safari = ComposerDesktopAppItem(id: "com.apple.Safari", name: "Safari", bundleID: "com.apple.Safari", aliases: [], running: true, alwaysAllowed: false, windows: [window])
+        let browser = "[@Browser](capability:browser)", fix = "[Fix the login page](goat-thread://v1/thr-9)"
+        let thread = ComposerMentionSource.appCandidates([safari])
+        let task = NewTaskComposerTriggerLogic.appCandidates([NewTaskMentionApp(bundleID: "com.apple.Safari", name: "Safari")])
+        let drafts: [(Build32ComposerModelNameTests.Composer, String)] = [
+            (.thread, "Compare \(try link(thread.first)) and \(try link(thread.last))\nwith \(fix), then open it in \(browser)"),
+            (.newTask, "Open \(try link(task.first)) and \(browser)\nand finish \(fix)"),
+        ]
+        for (composer, draft) in drafts {
+            XCTAssertFalse(try ComposerContextWire.prepare(draft, for: composer == .thread ? .sendInput : .startThread).contextRecords.isEmpty)
+            for scheme in [ColorScheme.light, .dark] {
+                let view = try await Build32ComposerModelNameTests.view(composer, text: draft)
+                try Build32ComposerModelNameTests.picture(view, height: 220, scheme: scheme)
+                    .write(to: directory.appendingPathComponent("ios-composer-\(composer.rawValue)-\(scheme == .dark ? "dark" : "light").png"))
+            }
+        }
     }
 }

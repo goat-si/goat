@@ -70,6 +70,8 @@ import si.goat.mobile.features.threads.detail.resolveThreadRouteHeaderModel
 import si.goat.mobile.features.threads.newtask.NewTaskTriggerSupport
 import si.goat.mobile.navigation.GoatThreadRef
 
+private const val FLEET = "5f0c1c52-7c1e-4b6e-9a35-1d6f0a4c2b11"
+
 /**
  * Behavioral & contract verification suite for Android Beta .19 Wave-5B (`AND-19-W5B`):
  * - W5-P0-9: New Task Composer Parity ($, @, /, dictation, expanded model chip, contextRecords/<goat_context>,
@@ -125,7 +127,7 @@ class Beta19NewTaskBotMenusW5BTest {
                 isOnline = true,
             ),
             HostConnectionSummary(
-                id = "linux-node-1",
+                id = FLEET,
                 name = "Linux Box",
                 routeKind = ConnectionRouteKind.PEN_RELAY,
                 endpointSummary = "fleet://linux",
@@ -253,12 +255,15 @@ class Beta19NewTaskBotMenusW5BTest {
         // Blank or "." draftCwd skips RPC cleanly.
         assertTrue(NewTaskTriggerSupport.searchWorkspaceEntries(client, "env-hub", "env-hub", false, null, "Main").isEmpty())
         assertTrue(NewTaskTriggerSupport.searchWorkspaceEntries(client, "env-hub", "env-hub", false, ".", "Main").isEmpty())
+        // Without its id a fleet computer cannot be named, and the connected one must not answer for it.
+        assertTrue(NewTaskTriggerSupport.searchWorkspaceEntries(client, "not an id", "env-hub", true, "/srv/project", "Main").isEmpty())
+        assertNull(NewTaskTriggerSupport.fetchComputerUseUnavailableReason(client, "not an id", "env-hub", true))
         assertEquals(0, client.rpcCalls.size)
 
         // Fleet remote target routes through uploadEnvironmentId ("env-hub") with explicit cwd + machine.nodeId.
         val files = NewTaskTriggerSupport.searchWorkspaceEntries(
             coreClient = client,
-            environmentId = "linux-node-1",
+            environmentId = FLEET,
             uploadEnvironmentId = "env-hub",
             isFleetTarget = true,
             draftCwd = "/srv/project",
@@ -270,23 +275,23 @@ class Beta19NewTaskBotMenusW5BTest {
         assertEquals("workspace_search_entries", searchCall.method)
         assertEquals("/srv/project", searchCall.params.getJSONObject("input").getString("cwd"))
         assertEquals("Main", searchCall.params.getJSONObject("input").getString("query"))
-        assertEquals("linux-node-1", searchCall.params.getJSONObject("machine").getString("nodeId"))
+        assertEquals(FLEET, searchCall.params.getJSONObject("machine").getString("nodeId"))
 
         // CUA permissions route via uploadEnvironmentId + machine ref.
         val reason = NewTaskTriggerSupport.fetchComputerUseUnavailableReason(
             coreClient = client,
-            environmentId = "linux-node-1",
+            environmentId = FLEET,
             uploadEnvironmentId = "env-hub",
             isFleetTarget = true,
         )
         assertEquals("Grant screen recording", reason)
         assertEquals("env-hub", client.rpcCalls[1].environmentId)
-        assertEquals("linux-node-1", client.rpcCalls[1].params.getJSONObject("machine").getString("nodeId"))
+        assertEquals(FLEET, client.rpcCalls[1].params.getJSONObject("machine").getString("nodeId"))
 
         // list_desktop_apps is local-host-only (closed Rust frame without `machine`): fleet skips RPC cleanly.
         val fleetApps = NewTaskTriggerSupport.fetchDesktopApps(
             coreClient = client,
-            environmentId = "linux-node-1",
+            environmentId = FLEET,
             uploadEnvironmentId = "env-hub",
             isFleetTarget = true,
         )

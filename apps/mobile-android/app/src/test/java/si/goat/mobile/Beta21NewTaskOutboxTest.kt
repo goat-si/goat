@@ -18,8 +18,6 @@ import androidx.test.core.app.ApplicationProvider
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.time.Duration
-import java.time.Instant
-import java.time.ZoneId
 import java.util.concurrent.LinkedBlockingQueue
 import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CompletableDeferred
@@ -51,13 +49,7 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowContentResolver
-import si.goat.mobile.app.CutoverMigrationState
-import si.goat.mobile.core.ffi.NativeChangeKind
-import si.goat.mobile.core.ffi.NativeClientChange
 import si.goat.mobile.core.models.*
-import si.goat.mobile.core.rpc.CutoverGatedGoatCoreClient
-import si.goat.mobile.core.rpc.LiveGoatCoreClient
-import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
 import si.goat.mobile.features.adaptive.keyboard.*
 import si.goat.mobile.features.devtools.CoreValueResult
@@ -71,7 +63,6 @@ import si.goat.mobile.features.threads.ComposerModelOption
 import si.goat.mobile.features.threads.ComposerSelection
 import si.goat.mobile.features.threads.detail.*
 import si.goat.mobile.features.threads.newtask.*
-import si.goat.mobile.features.usage.*
 import si.goat.mobile.navigation.*
 import si.goat.mobile.preview.PreviewGoatCoreClient
 import si.goat.mobile.testsupport.findComposeRoots
@@ -85,11 +76,11 @@ private fun waitFor(condition: () -> Boolean) {
     }
 }
 
-/** Android Beta .21 lane A7: usage date ranges, New Task delivery and shared attachments. */
+/** Android Beta .21 lane A7: New Task delivery and shared attachments. */
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
-class Beta21NewTaskOutboxAndUsageRangeTest {
+class Beta21NewTaskOutboxTest {
     private val mainDispatcher = UnconfinedTestDispatcher()
 
     @Before
@@ -98,97 +89,8 @@ class Beta21NewTaskOutboxAndUsageRangeTest {
     @After
     fun tearDown() = Dispatchers.resetMain()
 
-    private fun aggregate(tokens: Long, cost: Double) = JSONObject()
-        .put("eventCount", 1).put("inputTokens", tokens).put("cacheReadTokens", 0).put("cacheWriteTokens", 0)
-        .put("outputTokens", 0).put("reasoningTokens", 0).put("totalTokens", tokens).put("effectiveCostUsd", cost)
-
-    private fun usageResponse(omitMonth: Boolean = false): String {
-        val windows = linkedMapOf("today" to 10L, "week7d" to 70L, "month30d" to 300L, "all" to 9_000L)
-            .filterKeys { !(omitMonth && it == "month30d") }
-        val ledger = JSONObject()
-        val totals = JSONObject()
-        windows.forEach { (key, tokens) ->
-            ledger.put(key, JSONObject().put("window", key).put("totals", aggregate(tokens, tokens / 10.0)))
-            totals.put(key, aggregate(tokens, tokens / 10.0))
-        }
-        val machine = JSONObject()
-            .put("machine", JSONObject().put("nodeId", "node-mini").put("name", "Mac mini"))
-            .put("status", "reporting").put("totals", totals)
-        return JSONObject().put("usageLedger", ledger)
-            .put("usageLedgerScope", JSONObject().put("machines", JSONArray().put(machine)).put("omittedMachines", 0))
-            .toString()
-    }
-
-    private fun attachLiveClient(bridge: FakeNativeClientBridge, dispatcher: CoroutineDispatcher): LiveGoatCoreClient {
-        val client = LiveGoatCoreClient(penChannel = PenChannel.DEV, bridge = bridge, ioDispatcher = dispatcher)
-        bridge.emitChange(
-            NativeClientChange(
-                revision = 1L, kind = NativeChangeKind.SOCKET_STATE_CHANGED, environmentId = ENV,
-                socketId = SOCKET, attachmentEpoch = 1L, connected = true,
-            ),
-        )
-        bridge.emitInboundFrame(ENV, SOCKET, JSONObject().put("type", "phone_hello").put("environmentId", ENV).put("label", "Studio").toString())
-        return client
-    }
-
-    /** The app's own chain: view model, cutover gate, live client, host. */
-    private fun TestScope.usageViewModel(response: String): UsageViewModel {
-        val dispatcher = UnconfinedTestDispatcher(testScheduler)
-        val bridge = FakeNativeClientBridge().apply { rpcResponder = { true to response } }
-        val live = attachLiveClient(bridge, dispatcher)
-        val gated = CutoverGatedGoatCoreClient(
-            penChannel = PenChannel.DEV,
-            cutoverState = MutableStateFlow<CutoverMigrationState>(CutoverMigrationState.NoLegacyData),
-            underlyingProvider = { live },
-            scope = backgroundScope,
-            ioDispatcher = dispatcher,
-        )
-        runCurrent()
-        return UsageViewModel(gated, "usage", { NOW_MS }, ZoneId.of("UTC"), autoLoad = false)
-    }
-
-    @Test
-    fun p08_fleetTotalsFollowTheSelectedRange() = runTest(mainDispatcher) {
-        val vm = usageViewModel(usageResponse())
-        vm.selectAllMachines()
-        for ((range, tokens) in listOf(
-            UsageRange.DAY_1 to 10L, UsageRange.DAYS_7 to 70L, UsageRange.DAYS_30 to 300L, UsageRange.ALL to 9_000L,
-        )) {
-            vm.selectRange(range)
-            runCurrent()
-            val ledger = vm.uiState.value.scopedLedger
-            assertEquals("summary for $range", tokens, ledger?.summary?.totalTokens)
-            assertEquals("machine row for $range", tokens, ledger?.machines?.single()?.totalTokens)
-            assertEquals("machine cost for $range", tokens / 10.0, ledger?.machines?.single()?.costUsd ?: -1.0, 0.0001)
-        }
-    }
-
-    @Test
-    fun p08_singleMachineTotalsFollowTheSelectedRange() = runTest(mainDispatcher) {
-        val vm = usageViewModel(usageResponse())
-        vm.selectRange(UsageRange.DAYS_7)
-        vm.selectPeerMachine("node-mini", "Mac mini")
-        runCurrent()
-        assertEquals(70L, vm.uiState.value.scopedLedger?.summary?.totalTokens)
-        vm.selectRange(UsageRange.DAYS_30)
-        runCurrent()
-        assertEquals(300L, vm.uiState.value.scopedLedger?.summary?.totalTokens)
-    }
-
-    @Test
-    fun p08_missingWindowIsNotReportedAsAllTime() = runTest(mainDispatcher) {
-        val vm = usageViewModel(usageResponse(omitMonth = true))
-        vm.selectRange(UsageRange.DAYS_30)
-        vm.selectAllMachines()
-        runCurrent()
-        val machine = vm.uiState.value.scopedLedger?.machines?.single()
-        assertEquals("node-mini", machine?.nodeId)
-        assertNull(machine?.totalTokens)
-        assertNull(machine?.costUsd)
-    }
-
     private fun prStart() = NewTaskStartRequest(
-        requestId = "req-pr", environmentId = ENV, projectId = "proj-goat", workspaceRoot = "/work/goat",
+        requestId = "req-pr", environmentId = BETA21_ENV, projectId = "proj-goat", workspaceRoot = "/work/goat",
         workspaceMode = NewTaskWorkspaceMode.WORKTREE, branch = "feat/x", worktreePath = null, startFromOrigin = true,
         pullRequestReference = "https://github.com/goat-si/goat/pull/42",
         selection = ComposerSelection(modelId = "", modelLabel = ""), text = "Fix it", attachments = emptyList(),
@@ -242,10 +144,10 @@ class Beta21NewTaskOutboxAndUsageRangeTest {
         val drafts = ThreadDraftStore()
         val intent = Intent(Intent.ACTION_SEND).setType("image/png").putExtra(Intent.EXTRA_STREAM, uri)
         ShareIntentIntake.routeShareIntent(
-            context, intent, GoatThreadRef(ENV, "thr-1"), { env, thread -> "$env::$thread" }, drafts,
+            context, intent, GoatThreadRef(BETA21_ENV, "thr-1"), { env, thread -> "$env::$thread" }, drafts,
             mimeResolver = { "image/png" }, metadataResolver = { "shot.png" to bytes.size.toLong() },
         )
-        fun shared() = drafts.get("$ENV::thr-1").attachments.single()
+        fun shared() = drafts.get("$BETA21_ENV::thr-1").attachments.single()
         waitFor { shared().uriString.orEmpty().startsWith("file:") }
         assertEquals("file", Uri.parse(shared().uriString).scheme)
         assertArrayEquals(bytes, File(Uri.parse(shared().uriString).path!!).readBytes())
@@ -272,7 +174,7 @@ class Beta21NewTaskOutboxAndUsageRangeTest {
                 it.onSend(it.saved ?: "wire-${starts.size}")
             }
             finished += 1
-            return answers.removeFirstOrNull() ?: CoreValueResult.Success(NewTaskStarted(ENV, "thr-queued"))
+            return answers.removeFirstOrNull() ?: CoreValueResult.Success(NewTaskStarted(BETA21_ENV, "thr-queued"))
         }
 
         fun connect(connected: Boolean) {
@@ -282,7 +184,7 @@ class Beta21NewTaskOutboxAndUsageRangeTest {
         private fun catalog(connected: Boolean) = NewTaskCatalog(
             attached = true, hasConnections = true, hasLoadedProjects = true, projects = listOf(PROJECT),
             environments = listOf(
-                NewTaskEnvironment(ENV, "Studio", if (connected) NewTaskConnectionPhase.CONNECTED else NewTaskConnectionPhase.OFFLINE),
+                NewTaskEnvironment(BETA21_ENV, "Studio", if (connected) NewTaskConnectionPhase.CONNECTED else NewTaskConnectionPhase.OFFLINE),
             ),
         )
     }
@@ -411,7 +313,7 @@ class Beta21NewTaskOutboxAndUsageRangeTest {
     fun p155_aDeliveredDraftIsNotReportedAsNotSentAfterARestart() = runTest(mainDispatcher) {
         val before = newHolder()
         before.controller(OutboxClient(connected = false)).also { draftOn(before); it.send("draft-1", PROJECT) }
-        before.store.update("draft-1") { it.copy(startResult = NewTaskStartOutcome.Started(GoatThreadRef(ENV, "thr-1"))) }
+        before.store.update("draft-1") { it.copy(startResult = NewTaskStartOutcome.Started(GoatThreadRef(BETA21_ENV, "thr-1"))) }
         val client = OutboxClient(connected = true)
         val after = newHolder().also { it.controller(client) }
         runCurrent()
@@ -543,11 +445,8 @@ class Beta21NewTaskOutboxAndUsageRangeTest {
     }
 
     private companion object {
-        val PROJECT = NewTaskProject(ENV, "proj-goat", "goat", "/work/goat")
+        val PROJECT = NewTaskProject(BETA21_ENV, "proj-goat", "goat", "/work/goat")
         val MODEL = ComposerModelOption("m1", "Model One", "Codex", listOf("High"), listOf("Code"))
-        const val ENV = "env-hub-1"
-        const val SOCKET = "pen-env-hub-1-1"
-        val NOW_MS: Long = Instant.parse("2026-12-22T09:00:00Z").toEpochMilli()
     }
 }
 

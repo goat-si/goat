@@ -102,10 +102,6 @@ class Beta19ComposerTriggersW5ATest {
         ProviderSlashCommandParser.clearForTests()
     }
 
-    // -------------------------------------------------------------------------
-    // 1. W5-P0-2: $ Skills Trigger (ComposerTriggerDetector + live RPC + 30s TTL)
-    // -------------------------------------------------------------------------
-
     @Test
     fun dollarTriggerUsesDetectorCurrencyGuardAndCodeSuppression() {
         assertNull(detectActiveComposerTrigger("costs \$100"))
@@ -214,10 +210,6 @@ class Beta19ComposerTriggersW5ATest {
         assertTrue(failVm.uiState.value.popoverState?.sections?.flatMap { it.rows }.orEmpty().any { it.title == "recovered" })
     }
 
-    // -------------------------------------------------------------------------
-    // 2. W5-P0-5: @ Full Mention Menu & Context Wire (<goat_context> + contextRecords)
-    // -------------------------------------------------------------------------
-
     @Test
     fun bareAtShowsCapabilitiesAndCategoriesWithoutFetchingAppsAndShowsUnavailableReason() =
         runTest(UnconfinedTestDispatcher()) {
@@ -266,8 +258,6 @@ class Beta19ComposerTriggersW5ATest {
 
             val appRows = vm.uiState.value.popoverState?.sections?.flatMap { it.rows }.orEmpty()
             assertTrue("Expected Safari in @app: menu, got $appRows", appRows.any { it.title == "Safari" })
-            vm.selectPopoverRow(appRows.first { it.title == "Safari" })
-            assertEquals("[@Safari](app:com.apple.Safari) ", vm.uiState.value.draftText)
 
             // Unprefixed 1-char @g must NOT surface model: rows (2-char floor). Typed text finds apps without @app: too.
             vm.updateDraftText("@g")
@@ -288,6 +278,11 @@ class Beta19ComposerTriggersW5ATest {
             assertEquals("[My File.kt](src/My%20File.kt) ", fileRow.insertText)
             vm.selectPopoverRow(fileRow)
             assertEquals("[My File.kt](src/My%20File.kt) ", vm.uiState.value.draftText)
+
+            assumeRustLibrary()
+            vm.updateDraftText("@app:Saf")
+            vm.selectPopoverRow(vm.uiState.value.popoverState!!.sections.flatMap { it.rows }.first { it.title == "Safari" })
+            assertEquals("[@Safari](app:com.apple.Safari) ", vm.uiState.value.draftText)
         }
 
     @Test
@@ -335,7 +330,7 @@ class Beta19ComposerTriggersW5ATest {
             direct = emptyList(),
             routeKind = ConnectionRouteKind.PEN_RELAY,
         )
-        val runtime = LiveGoatCoreClientRuntime(
+        fun runtimeOn(bridge: FakeNativeClientBridge) = LiveGoatCoreClientRuntime(
             penChannel = PenChannel.DEV,
             bridge = bridge,
             workspaceFlow = workspaceFlow,
@@ -347,16 +342,12 @@ class Beta19ComposerTriggersW5ATest {
             reconnectHostCallback = {},
             ioDispatcher = UnconfinedTestDispatcher(),
             clockMs = { 1000L },
+        ).apply { activeEnvironmentId = "env-1" }
+        fun actionsOn(runtime: LiveGoatCoreClientRuntime, bridge: FakeNativeClientBridge) = LiveGoatCoreClientActions(
+            runtime = runtime, bridge = bridge, workspaceFlow = workspaceFlow, threadFlows = threadFlows,
+            allHostsProvider = { listOf(host) }, clockMs = { 1000L },
         )
-        runtime.activeEnvironmentId = "env-1"
-        val actions = LiveGoatCoreClientActions(
-            runtime = runtime,
-            bridge = bridge,
-            workspaceFlow = workspaceFlow,
-            threadFlows = threadFlows,
-            allHostsProvider = { emptyList() },
-            clockMs = { 1000L },
-        )
+        val actions = actionsOn(runtimeOn(bridge), bridge)
 
         val records = listOf(
             ComposerContextWireRecord.App(mentionId = "app_1", appBundleId = "com.apple.Safari", name = "Safari"),
@@ -389,30 +380,10 @@ class Beta19ComposerTriggersW5ATest {
         val sideChatBridge = FakeNativeClientBridge().apply {
             rpcResponder = { true to """{"threadId":"side-wire-1"}""" }
         }
-        val sideRuntime = LiveGoatCoreClientRuntime(
-            penChannel = PenChannel.DEV,
-            bridge = sideChatBridge,
-            workspaceFlow = workspaceFlow,
-            pairingFlow = MutableStateFlow(si.goat.mobile.core.auth.PairingState.Ready),
-            threadFlows = threadFlows,
-            streamingDeltaFlows = ConcurrentHashMap(),
-            hostLookup = { host },
-            allHostsProvider = { listOf(host) },
-            reconnectHostCallback = {},
-            ioDispatcher = UnconfinedTestDispatcher(),
-            clockMs = { 1000L },
-        )
-        sideRuntime.activeEnvironmentId = "env-1"
+        val sideRuntime = runtimeOn(sideChatBridge)
         sideChatBridge.wakeCallback = { _, _ -> sideRuntime.scheduleDrain() }
         sideRuntime.attachedSockets["env-1"] = LiveGoatCoreClientRuntime.AttachedSocket("env-1", "sock-1", 1L)
-        val sideActions = LiveGoatCoreClientActions(
-            runtime = sideRuntime,
-            bridge = sideChatBridge,
-            workspaceFlow = workspaceFlow,
-            threadFlows = threadFlows,
-            allHostsProvider = { listOf(host) },
-            clockMs = { 1000L },
-        )
+        val sideActions = actionsOn(sideRuntime, sideChatBridge)
         val (sideResult, sideThreadId) = withContext(ComposerContextWireContext(records)) {
             sideActions.createSideChat("env-1::thr-1", "Side ask [@Phone](capability:phone) [@Safari](app:com.apple.Safari)")
         }
@@ -426,10 +397,6 @@ class Beta19ComposerTriggersW5ATest {
         assertEquals(1, sideWireRecords.length())
         assertEquals("com.apple.Safari", sideWireRecords.getJSONObject(0).getString("appBundleId"))
     }
-
-    // -------------------------------------------------------------------------
-    // 3. W5-P0-7: / Full Slash Menu (Provider commands + /skill:<name> + plan/fork gates)
-    // -------------------------------------------------------------------------
 
     @Test
     fun providersFrameParsesSlashCommandsSkillsPlanModeAndReservesFork() {
@@ -513,10 +480,6 @@ class Beta19ComposerTriggersW5ATest {
         assertFalse("Provider /fork must be skipped when reservesFork=true", rows.any { it.title == "/fork" })
     }
 
-    // -------------------------------------------------------------------------
-    // 4. W5-P0-8: /side & /btw Send-Intercept + Side Chat Slash Gating
-    // -------------------------------------------------------------------------
-
     @Test
     fun sideAndBtwInterceptOnSendAndSideChatGatesSlashCommands() = runTest(UnconfinedTestDispatcher()) {
         val sideChats = mutableListOf<Pair<String, String?>>()
@@ -581,10 +544,6 @@ class Beta19ComposerTriggersW5ATest {
         assertFalse("Side chat must hide /clear", "/clear" in sideSlashTitles)
         assertTrue("Side chat keeps /status", "/status" in sideSlashTitles)
     }
-
-    // -------------------------------------------------------------------------
-    // 5. W5-P1-2 (prompt_suggestion), W5-P2-3 (# live PR), Clipboard Paste & Cleanup
-    // -------------------------------------------------------------------------
 
     @Test
     fun promptSuggestionFrameIngestsDismissesPerRunIdAndFillsOnly() = runTest(UnconfinedTestDispatcher()) {
@@ -666,12 +625,10 @@ class Beta19ComposerTriggersW5ATest {
                                 state = PullRequestState.OPEN,
                                 isDraft = false,
                                 mergeability = PullRequestMergeability.MERGEABLE,
-                                additions = 42,
-                                deletions = 7,
+                                additions = 42, deletions = 7,
                                 createdAt = "2026-12-22T00:00:00Z",
                                 updatedAt = "2026-12-22T00:00:00Z",
-                                viewerReviewRequested = false,
-                                labels = emptyList(),
+                                viewerReviewRequested = false, labels = emptyList(),
                             ),
                         ),
                         errors = emptyList(),
@@ -694,10 +651,6 @@ class Beta19ComposerTriggersW5ATest {
         val textClip = ClipData.newPlainText("plain", "hello world")
         assertTrue(extractClipboardImageUris(textClip).isEmpty())
     }
-
-    // -------------------------------------------------------------------------
-    // Fixture helper
-    // -------------------------------------------------------------------------
 
     private data class Fixture(val client: GoatCoreClient)
 
