@@ -18,6 +18,8 @@ public final class BotWorkController {
     /// The stall whose Stop or Keep waiting failed; its card alone shows `errorMessage`.
     public private(set) var failedStallID: String?
 
+    /// The threads of the last list the host sent. `rows` also empties on a disconnect, which settles nothing.
+    private var ledgerThreadIDs: Set<String> = []
     private let client: any GoatBotWorkClientProtocol
     public let environmentID: String?
     public let botID: String
@@ -33,6 +35,7 @@ public final class BotWorkController {
         defer { isLoading = false }
         do {
             rows = try await client.listBotWork(environmentID: environmentID, botID: botID)
+            followLedger(rows)
             errorMessage = nil
         } catch {
             errorMessage = GoatCoreError.userFacingMessage(for: error, fallback: BotL10n.chatWorkLoadFailed(GoatL10n.activeLocale))
@@ -49,12 +52,29 @@ public final class BotWorkController {
             supportsStallStop = state.stallStop
             if let pushed = state.rows {
                 if rows != pushed { rows = pushed }
+                followLedger(pushed)
             } else if becameAvailable {
                 await refresh()
             } else if !rows.isEmpty {
                 rows = []
             }
         }
+    }
+
+    private func followLedger(_ listed: [BotWorkRowRecord]) {
+        ledgerThreadIDs = Set(listed.compactMap(\.threadID))
+        dropSettledStalls()
+    }
+
+    /// Keeps each listed thread's last notice, the only one `BotWorkStallFilter` reads, and the handled marks of those.
+    private func dropSettledStalls() {
+        var kept: [BotWorkStallNotice] = []
+        for notice in notices where ledgerThreadIDs.contains(notice.threadID) {
+            if let place = kept.firstIndex(where: { $0.threadID == notice.threadID }) { kept[place] = notice } else { kept.append(notice) }
+        }
+        if notices != kept { notices = kept }
+        let handled = handledStallIDs.intersection(kept.map(\.id))
+        if handledStallIDs != handled { handledStallIDs = handled }
     }
 
     /// Stalled rows no loaded notice explains. The notice names the run that Stop and Keep waiting act on.
@@ -74,6 +94,7 @@ public final class BotWorkController {
               !Task.isCancelled else { return }
         // An older stall's notice can have left the newest page; the ledger decides whether it still counts.
         notices = notices.filter { !signals.stallNotices.contains($0) } + signals.stallNotices
+        dropSettledStalls()
         await refreshWorkers()
     }
 

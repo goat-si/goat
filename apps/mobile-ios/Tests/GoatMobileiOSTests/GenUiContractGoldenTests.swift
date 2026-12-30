@@ -42,6 +42,7 @@ final class GenUiContractGoldenTests: XCTestCase {
     /// tests.rs validates_and_roundtrips_all_22_nodes_5_bindings_8_intents, and the same for RN's all-features card.
     func testAllFeatureCardsRoundTripEveryField() throws {
         for source in [GenUiFixtures.contractFullCard, GenUiFixtures.clientFullCard] {
+            XCTAssertEqual(Set(source.matches(of: /"type":"([a-z_]+)"/).map(\.1)).count, 22, "the card uses every node type")
             let card = try GenUiValidator.parse(source).get()
             let encoded = GenUiWireEncoder.card(card)
             assertSameJSON(encoded, try JSONSerialization.jsonObject(with: Data(source.utf8)))
