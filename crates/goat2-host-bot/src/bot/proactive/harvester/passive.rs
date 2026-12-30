@@ -78,10 +78,6 @@ fn due_channels(
     due
 }
 
-// ---------------------------------------------------------------------------
-// Source 3A: Slack Passive Context Sweep (oldest-first pagination, read-only)
-// ---------------------------------------------------------------------------
-
 /// A Slack channel being read.
 struct SlackChannel {
     id: String,
@@ -195,7 +191,6 @@ pub(super) async fn harvest_slack_passive(
         return;
     }
     batch.sources_scanned.push("slack".into());
-    // Connections that let nothing more through for now.
     let mut held_back: Vec<String> = Vec::new();
 
     for wm in due_channels(store, settings, ProactiveSourceKind::Slack, now_ms) {
@@ -350,10 +345,6 @@ pub(super) async fn harvest_slack_passive(
         batch.pending_watermarks.push(mark);
     }
 }
-
-// ---------------------------------------------------------------------------
-// Source 3B: Discord Passive Context Sweep (REST v10, ascending snowflake)
-// ---------------------------------------------------------------------------
 
 pub(super) async fn harvest_discord_passive(
     host: &Host,
