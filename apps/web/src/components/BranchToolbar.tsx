@@ -1,5 +1,4 @@
 import { prefersReducedMotion } from "~/lib/reducedMotion.ts";
-import type { DraftSshDestination } from "../composerDraftStore";
 import { findSavedSshWorktreeOption, type SavedSshWorktreeOption } from "../lib/sshWorktree";
 import { WorkspaceMenuItems } from "./WorkspaceMenuItems";
 import { writeTextToClipboard } from "../hooks/useCopyToClipboard";
@@ -28,7 +27,7 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 
-import { type DraftId } from "../composerDraftStore";
+import { type DraftId, type DraftSshDestination } from "../composerDraftStore";
 import { EnvironmentMachineIcon } from "./EnvironmentMachineIcon";
 import { useProject } from "../state/entities";
 import {
