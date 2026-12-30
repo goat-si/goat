@@ -7,6 +7,7 @@
 
 mod aliases;
 mod host_access;
+mod patterns;
 mod sinks;
 #[cfg(test)]
 mod sinks_tests;
@@ -16,13 +17,14 @@ mod timers;
 mod tokenizer;
 
 use self::aliases::{
-    AliasRules, HostKind, SensitiveAliases, Toks, build_sensitive_target_prefix, classify_expr_at,
+    AliasRules, HostKind, SensitiveAliases, Toks, build_sensitive_target_prefix,
     classify_host_expr, collect_sensitive_aliases, ends_value, find_matching_brace_end,
     find_matching_bracket_end, find_matching_paren_end, is_dot, is_spread, is_type_tested,
     match_method_after, match_simple_member_name, skip_opt_dot, slice_mentions_sensitive_target,
     split_top_level_args, walk_host_chain,
 };
-use self::host_access::{reads_host_wholesale, uses_blocked_api};
+use self::host_access::{HostValues, reads_host_wholesale, uses_blocked_api};
+use self::patterns::{binds_host_key, destructures_known_host};
 use self::sinks::{
     calls_constructor, calls_function, defines_eval_method, reaches_guarded_sink,
     takes_only_arithmetic,
@@ -83,9 +85,6 @@ const CODE_SINK_KEYS: &[&str] = &[
 /// String literals are read as code this many levels deep (`eval("eval('document.cookie')")`), every
 /// string whatever it holds: text a tokenizer mistake swallowed into a string is judged too.
 const MAX_STRING_DEPTH: u8 = 2;
-/// Globals that run text or hide a host, refused when a pattern takes them off a window
-/// (`const { eval: e } = window`).
-const HIDDEN_GLOBALS: &[&str] = &["eval", "Function", "Proxy"];
 /// How many levels of regular-expression bodies the guard reads as code (a body's own regular
 /// expressions are the second level); an expression nested deeper is refused.
 const MAX_REGEX_DEPTH: u8 = 2;
@@ -601,11 +600,16 @@ fn is_blocked_with(
     let sensitive = build_sensitive_target_prefix(tokens, aliases);
     let reflect_strs = build_str_prefix(tokens, BLOCKED_REFLECT_PROPS);
     let names_host = sensitive.last().is_some_and(|&count| count > 0);
-    if host_access
-        && (reaches_guarded_sink(tokens, aliases)
-            || reads_host_wholesale(tokens, aliases, names_host))
-    {
-        return true;
+    if host_access {
+        if reaches_guarded_sink(tokens, aliases) {
+            return true;
+        }
+        let hosts = HostValues::find(tokens, aliases);
+        if reads_host_wholesale(tokens, &hosts, names_host)
+            || binds_host_key(tokens, aliases, &hosts)
+        {
+            return true;
+        }
     }
     let is_blocked_at =
         |pos: usize, kind: HostKind| is_sensitive_host_member_blocked(tokens, pos, kind);
@@ -903,68 +907,7 @@ fn is_blocked_with(
                     }
                 }
             }
-            // Object destructuring: only a pattern followed by "=" is scanned, so nested object
-            // literals are never rescanned.
-            EvalTok::LBrace
-                if let Some(pattern_end) = find_matching_brace_end(tokens, i)
-                    && tokens.get(pattern_end) == Some(&EvalTok::Eq) =>
-            {
-                let mut saw_cookie = false;
-                let mut saw_global_blocked = false;
-                let mut saw_credentials = false;
-                let mut saw_perf = false;
-                let mut saw_dynamic_or_rest = false;
-                let j = pattern_end - 1;
-                for p in (i + 1)..j {
-                    match &tokens[p] {
-                        EvalTok::LBracket => {
-                            let is_const_str =
-                                find_matching_bracket_end(tokens, p).is_some_and(|b_end| {
-                                    b_end == p + 3
-                                        && matches!(tokens.get(p + 1), Some(EvalTok::Str(_)))
-                                });
-                            if !is_const_str {
-                                saw_dynamic_or_rest = true;
-                            }
-                        }
-                        EvalTok::Dot
-                            if tokens.get(p + 1) == Some(&EvalTok::Dot)
-                                && tokens.get(p + 2) == Some(&EvalTok::Dot) =>
-                        {
-                            saw_dynamic_or_rest = true;
-                        }
-                        EvalTok::Ident(id) | EvalTok::Str(id) => {
-                            if id == "cookie" {
-                                saw_cookie = true;
-                            }
-                            if BLOCKED_GLOBAL_PROPS.contains(&id.as_str())
-                                || HIDDEN_GLOBALS.contains(&id.as_str())
-                            {
-                                saw_global_blocked = true;
-                            }
-                            if id == "credentials" {
-                                saw_credentials = true;
-                            }
-                            if BLOCKED_PERF_METHODS.contains(&id.as_str()) {
-                                saw_perf = true;
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-                let rhs_kind = classify_expr_at(tokens, j + 2, aliases);
-                match rhs_kind {
-                    Some(HostKind::Doc) if saw_cookie || saw_dynamic_or_rest => return true,
-                    Some(HostKind::Global) if saw_global_blocked || saw_dynamic_or_rest => {
-                        return true;
-                    }
-                    Some(HostKind::Nav) if saw_credentials || saw_dynamic_or_rest => {
-                        return true;
-                    }
-                    Some(HostKind::Perf) if saw_perf || saw_dynamic_or_rest => return true,
-                    _ => {}
-                }
-            }
+            EvalTok::LBrace if destructures_known_host(tokens, i, aliases) => return true,
             _ => {}
         }
     }

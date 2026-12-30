@@ -1,33 +1,31 @@
-//! The cases of packages/secret-redaction/test/evaluateGuardSinks.json, which the TypeScript guard runs too.
+//! The cases of evaluateGuardSinks.json and evaluateGuardPatterns.json in packages/secret-redaction/test, which the
+//! TypeScript guard runs too.
 
 use super::is_blocked_cookie_evaluate_expression as blocked;
 
-const CASES: &str =
-    include_str!("../../../../../../packages/secret-redaction/test/evaluateGuardSinks.json");
+const CASES: [&str; 2] = [
+    include_str!("../../../../../../packages/secret-redaction/test/evaluateGuardSinks.json"),
+    include_str!("../../../../../../packages/secret-redaction/test/evaluateGuardPatterns.json"),
+];
 
-fn cases(kind: &str) -> Vec<String> {
-    let all: serde_json::Value = serde_json::from_str(CASES).expect("the case file is JSON");
-    let list = all[kind].as_array().expect("a list of expressions");
-    assert!(!list.is_empty());
-    list.iter()
-        .map(|expr| expr.as_str().expect("an expression").to_owned())
-        .collect()
+/// The expressions of one list that the guard does not judge as expected.
+fn misjudged(kind: &str, expected: bool) -> Vec<String> {
+    let lists = CASES.map(|file| {
+        let mut all: serde_json::Value = serde_json::from_str(file).expect("the file is JSON");
+        let list: Vec<String> = serde_json::from_value(all[kind].take()).expect("expressions");
+        assert!(!list.is_empty());
+        list
+    });
+    let wrong = |expr: &String| blocked(expr) != expected;
+    lists.into_iter().flatten().filter(wrong).collect()
 }
 
 #[test]
 fn indirect_ways_to_a_guarded_value_or_unchecked_code_are_refused() {
-    let missed: Vec<String> = cases("blocked")
-        .into_iter()
-        .filter(|e| !blocked(e))
-        .collect();
-    assert_eq!(missed, Vec::<String>::new());
+    assert_eq!(misjudged("blocked", true), Vec::<String>::new());
 }
 
 #[test]
 fn ordinary_reflection_elements_html_and_methods_named_eval_stay_allowed() {
-    let refused: Vec<String> = cases("allowed")
-        .into_iter()
-        .filter(|e| blocked(e))
-        .collect();
-    assert_eq!(refused, Vec::<String>::new());
+    assert_eq!(misjudged("allowed", false), Vec::<String>::new());
 }

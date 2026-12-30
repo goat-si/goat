@@ -2,7 +2,7 @@
 // frames of the same and of another origin, dialogs over an iframe, file choosers in an iframe and directory uploads.
 // Skipped when no Chrome or Chromium is installed (set GOAT2_TEST_CHROME to point at one).
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import * as NodeHttp from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -12,6 +12,7 @@ import { openHeadlessPage, TEST_CHROME, type HeadlessPage } from "./testing/head
 import { createAutomationDomHelpers } from "./AutomationDomHelpers.ts";
 import type { FrameTreeNode } from "./ObservationDraftBuilder.ts";
 import { createOopifRouter } from "./OopifRouting.ts";
+import { OTHER_CARD_SOURCE } from "./otherCardFields.ts";
 import { buildVirtualClipboardPasteExpression } from "./virtualClipboardPaste.ts";
 
 const TAB = "tab-1";
@@ -201,6 +202,28 @@ describe("form helpers on real Chrome", { skip: TEST_CHROME === undefined ? "no 
     await evaluate("host.shadowRoot.getElementById('p').shadowRoot.querySelector('input').focus()");
     assert.equal(await helpers.fillSecretField(TAB, undefined, "pw-3", origin), "ok");
     assert.equal(await evaluate("changes.p"), "pw-3");
+  });
+
+  it("never puts a payment card into a gift, loyalty, rewards, discount, coupon, promo or voucher field", async () => {
+    // discipline-allow: source-text-assertion both fill paths must hold one rule, and browser-core does not export page scripts
+    const headless = await readFile(new URL("../../../../../packages/browser-core/src/page-scripts/fill_fields.js", import.meta.url), "utf8");
+    assert.ok(headless.includes(OTHER_CARD_SOURCE));
+    const card = { number: "4111111111111111", expMonth: "7", expYear: "2031", cvc: "839" };
+    const fill = async (fields: string, target?: string, only: Partial<typeof card> = card): Promise<unknown> => {
+      await evaluate(`document.body.innerHTML = ${JSON.stringify(fields)}; 1`);
+      const filled = await helpers.fillCardFields(TAB, target === undefined ? undefined : await nodeId(target), only, origin);
+      assert.ok(filled !== null && typeof filled === "object", String(filled));
+      return [filled.filledFields.join(), ...((await evaluate("[...document.querySelectorAll('input')].map((el) => el.value)")) as string[])];
+    };
+    await open("/dir");
+    const checkout = '<form><input id="gift" name="giftCardNumber"><input name="giftCardSecurityCode"><input name="promoCode"><input id="own" name="cardNumber"><input placeholder="MM / YY"><input name="cvv"></form>';
+    const paid = ["number,expMonth,expYear,cvc", "", "", "", card.number, "07/31", card.cvc];
+    assert.deepEqual([await fill(checkout), await fill(checkout, "own"), await fill(checkout, "gift")], [paid, paid, paid]);
+    for (const field of ['name="giftCardNumber"', 'autocomplete="cc-number" aria-label="Gift card number"', 'name="loyaltyCardNumber"', 'id="myRewardsCardNumber"', 'name="discountCardNumber"', 'name="cardnumber" placeholder="Coupon code"', 'name="promoCardNumber"', 'name="card_number" aria-label="Voucher"', 'name="gift"', 'id="loyaltyId"'])
+      for (const target of [undefined, "document.querySelector('input')"]) assert.deepEqual(await fill("<input " + field + ">", target, { number: card.number }), ["", ""], field);
+    for (const field of ['name="giftCardCvv"', 'autocomplete="cc-csc" placeholder="Voucher PIN"']) assert.deepEqual(await fill("<input " + field + ">", "document.querySelector('input')", { cvc: card.cvc }), ["", ""], field);
+    for (const field of ['aria-label="Credit or gift card number"', 'id="gift-card-order-card-number"', 'autocomplete="section-gift billing cc-number"'])
+      assert.deepEqual(await fill("<input " + field + ">", undefined, { number: card.number }), ["number", card.number], field);
   });
 
   it("types only the username while the page keeps its password field out of sight", async () => {

@@ -277,3 +277,4 @@ export { checkBlockedEvaluateExpression, type EvaluateGuardVerdict } from "./eva
 export * from "./pageWitness.ts";
 export { SENSITIVE_FIELD_LABEL_PATTERN } from "./sensitiveLabels.ts";
 export { SENSITIVE_FIELD_PAGE_SOURCE } from "./pageFieldCheck.ts";
+export { default as sensitiveSurfaces } from "../sensitive-surfaces.json" with { type: "json" };

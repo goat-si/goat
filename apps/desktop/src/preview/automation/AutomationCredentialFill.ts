@@ -1,6 +1,7 @@
 // Prove the origin in an isolated world and fill the same object so navigation invalidates the target.
 import type { DomFillOutcome, LiveSession, SessionLookup } from "./AutomationDomHelpers.ts";
 import { readTopFrameId } from "./ClickTargetProbe.ts";
+import { OTHER_CARD_SOURCE } from "./otherCardFields.ts";
 import { OWNER_REALM_VALUE_SOURCE } from "./OwnerRealmValue.ts";
 
 const FILL_ORIGIN_WORLD_NAME = "goat2-fill-origin";
@@ -133,7 +134,7 @@ const FILL_LOGIN_SCRIPT = `function(username, password, boundOrigin, hasTarget) 
   return { delivery, filledFields: filled };
 }`;
 
-const FILL_CARD_SCRIPT = `function(num, expMonth, expYear, cvc, name, boundOrigin, hasTarget) {${OWNER_REALM_VALUE_SOURCE}${FIELD_LOOKUP_SOURCE}
+const FILL_CARD_SCRIPT = `function(num, expMonth, expYear, cvc, name, boundOrigin, hasTarget) {${OWNER_REALM_VALUE_SOURCE}${FIELD_LOOKUP_SOURCE}${OTHER_CARD_SOURCE}
   const docOrigin = goatOriginOf(this);
   if (!docOrigin || docOrigin === "null" || docOrigin !== boundOrigin) return "origin_mismatch";
   const nonFillTypes = new Set(["hidden", "submit", "button", "checkbox", "radio", "file", "reset", "image"]);
@@ -149,18 +150,19 @@ const FILL_CARD_SCRIPT = `function(num, expMonth, expYear, cvc, name, boundOrigi
   const meta = (el) => [el.getAttribute("autocomplete") || "", el.name || "", el.id || "", el.placeholder || "", el.getAttribute("aria-label") || ""].join(" ").toLowerCase();
   const used = new Set();
   const wanted = [num, expMonth, expYear, cvc, name].filter((v) => v !== null).length;
-  const findField = (ac, regex) => {
-    if (explicitInput && !used.has(explicitInput) && (hasAc(explicitInput, ac) || regex.test(meta(explicitInput)) || wanted === 1)) {
+  const findField = (ac, regex, refuses) => {
+    const free = controls.filter((el) => !used.has(el) && !(refuses && refuses(el)));
+    if (explicitInput && !used.has(explicitInput) && !(refuses && refuses(explicitInput)) && (hasAc(explicitInput, ac) || regex.test(meta(explicitInput)) || (wanted === 1 && !refuses))) {
       used.add(explicitInput);
       return explicitInput;
     }
-    const found = controls.find((el) => !used.has(el) && hasAc(el, ac)) || controls.find((el) => !used.has(el) && regex.test(meta(el))) || null;
+    const found = free.find((el) => hasAc(el, ac)) || free.find((el) => regex.test(meta(el))) || null;
     if (found) used.add(found);
     return found;
   };
   const filled = [];
   if (num !== null) {
-    const el = findField("cc-number", /card.?num|cc.?num|cardnumber|\\bpan\\b/);
+    const el = findField("cc-number", /card.?num|cc.?num|cardnumber|\\bpan\\b/, isOtherCard);
     if (el) { goatFill(el, num); filled.push("number"); }
   }
   const monthEl = expMonth !== null ? findField("cc-exp-month", /exp.?month|cc.?month|\\bmonth\\b/) : null;
@@ -178,7 +180,7 @@ const FILL_CARD_SCRIPT = `function(num, expMonth, expYear, cvc, name, boundOrigi
     }
   }
   if (cvc !== null) {
-    const el = findField("cc-csc", /cvc|cvv|csc|security.?code/);
+    const el = findField("cc-csc", /cvc|cvv|csc|security.?code/, isOtherCard);
     if (el) { goatFill(el, cvc); filled.push("cvc"); }
   }
   if (name !== null) {

@@ -5,7 +5,9 @@ import { MIN_SECRET_LENGTH } from "./cookieValues.ts";
 import { elementSubtree, frameOfNode } from "./observationSubtree.ts";
 import { isOutsideViewport } from "./ObservationElementMeta.ts";
 import { dottedPattern, maskSecrets, type Cookies } from "./pageSecrets.ts";
-import { isSensitiveOriginHost } from "../sensitiveOriginHosts.ts";
+import { isSensitiveOopifOrigin, type FenceOptions } from "../sensitiveOriginHosts.ts";
+
+export { isSensitiveOopifOrigin };
 
 export const OBSERVATION_VERSION = 1 as const;
 
@@ -611,40 +613,6 @@ export const OOPIF_MIN_EDGE = 10;
 export const OOPIF_MAX_IFRAMES = 100;
 export const OOPIF_MAX_DEPTH = 5;
 
-const SENSITIVE_OOPIF_HOST_LABEL_RE =
-  /^(?:auth|oauth|login|signin|sso|idp|identity|passkey|pay|payment|payments|checkout|billing|pg|card|vault|cert)\./i;
-
-/** Fail-closed origin check: excludes auth, payment, password-manager, CAPTCHA, fenced, and non-HTTP(S) origins. */
-export function isSensitiveOopifOrigin(
-  urlOrOrigin: string,
-  options?: {
-    readonly fencedOrigins?: ReadonlySet<string>;
-    readonly isFencedOrigin?: (origin: string) => boolean;
-  },
-): boolean {
-  let parsed: URL;
-  try {
-    parsed = new URL(urlOrOrigin);
-  } catch {
-    return true;
-  }
-  if ((parsed.protocol !== "http:" && parsed.protocol !== "https:") || parsed.origin === "null") return true;
-  if (parsed.username !== "" || parsed.password !== "") return true;
-  const host = parsed.hostname.toLowerCase().replace(/\.+$/, "");
-  if (!host) return true;
-  if (SENSITIVE_OOPIF_HOST_LABEL_RE.test(host)) return true;
-  if (isSensitiveOriginHost(host)) return true;
-  if (options?.fencedOrigins?.has(parsed.origin)) return true;
-  if (options?.isFencedOrigin) {
-    try {
-      if (options.isFencedOrigin(parsed.origin)) return true;
-    } catch {
-      return true;
-    }
-  }
-  return false;
-}
-
 export function formatStitchedRef(frameIndex: number, backendNodeId: number): string {
   return `f${frameIndex}e${backendNodeId}`;
 }
@@ -669,6 +637,37 @@ export interface ScrollOffset {
   readonly y: number;
 }
 
+interface FrameRead {
+  readonly elements: ReadonlyArray<ObservedElement & { readonly sensitive?: boolean }>;
+  readonly frames?: ReadonlyArray<ObservedFrame>;
+  readonly scroll?: ScrollOffset;
+}
+
+/**
+ * Leaves the frames inside a child frame that stay closed, and the frames below them, as omissions without content. Sharing
+ * the origin of an ordinary frame does not make its checkout or sign-in page one.
+ */
+function withholdFencedSubframes(read: FrameRead, rootId: string, fence: FenceOptions): FrameRead {
+  const parents = new Map((read.frames ?? []).map((frame) => [frame.frameId, frame.parentFrameId]));
+  const isFenced = ({ frameId, url }: ObservedFrame): boolean =>
+    frameId !== rootId && url !== undefined && !/^(?:$|about:(?:blank|srcdoc))/i.test(url) && isSensitiveOopifOrigin(url, fence);
+  const fenced = new Set((read.frames ?? []).filter(isFenced).map((frame) => frame.frameId));
+  if (fenced.size === 0) return read;
+  const isWithheld = (frameId: string): boolean => {
+    let at: string | null | undefined = frameId;
+    for (let hops = 0; at && at !== rootId && hops <= parents.size; hops += 1) {
+      if (fenced.has(at)) return true;
+      at = parents.get(at);
+    }
+    return false;
+  };
+  return {
+    ...read,
+    frames: (read.frames ?? []).map((frame) => (isWithheld(frame.frameId) ? { frameId: frame.frameId, parentFrameId: frame.parentFrameId, omitted: "cross_origin" } : frame)),
+    elements: read.elements.filter((el) => !isWithheld(el.frameId)),
+  };
+}
+
 /** Stitches safe cross-origin OOPIFs into the draft, translating frame-local document bounds into root-document coordinates. */
 export async function collectSafeOopifObservations(input: {
   readonly baseDraft: ObservationDraft;
@@ -676,7 +675,7 @@ export async function collectSafeOopifObservations(input: {
   readonly attachedTargets: ReadonlyArray<OopifTargetDescriptor>;
   readonly readFrame: (
     target: OopifTargetDescriptor & { readonly origin: string; readonly frameAlias: string },
-  ) => Promise<ReadonlyArray<ObservedElement & { readonly sensitive?: boolean }> | { readonly elements: ReadonlyArray<ObservedElement & { readonly sensitive?: boolean }>; readonly frames?: ReadonlyArray<ObservedFrame>; readonly scroll?: ScrollOffset }>;
+  ) => Promise<FrameRead["elements"] | FrameRead>;
   readonly fencedOrigins?: ReadonlySet<string>;
   readonly isFencedOrigin?: (origin: string) => boolean;
   readonly keepAutoAttach?: boolean;
@@ -693,6 +692,10 @@ export async function collectSafeOopifObservations(input: {
     }
     const elements: Array<ObservedElement & { readonly sensitive?: boolean }> = [...input.baseDraft.elements];
     let observedCount = 0;
+    const fence = {
+      ...(input.fencedOrigins ? { fencedOrigins: input.fencedOrigins } : {}),
+      ...(input.isFencedOrigin ? { isFencedOrigin: input.isFencedOrigin } : {}),
+    };
 
     for (const target of input.attachedTargets) {
       if (target.type !== "iframe") continue;
@@ -706,10 +709,7 @@ export async function collectSafeOopifObservations(input: {
         !origin ||
         tooSmall ||
         overCap ||
-        isSensitiveOopifOrigin(target.url, {
-          ...(input.fencedOrigins ? { fencedOrigins: input.fencedOrigins } : {}),
-          ...(input.isFencedOrigin ? { isFencedOrigin: input.isFencedOrigin } : {}),
-        });
+        isSensitiveOopifOrigin(target.url, fence);
 
       const ensureOmittedFrame = () => {
         if (!framesById.has(target.frameId)) frameOrder.push(target.frameId);
@@ -733,9 +733,7 @@ export async function collectSafeOopifObservations(input: {
       const frameAlias = `f${frameIndex}`;
       try {
         const readResult = await input.readFrame({ ...target, origin, frameAlias });
-        const childElements = "elements" in readResult ? readResult.elements : readResult;
-        const extraFrames = "elements" in readResult ? readResult.frames : undefined;
-        const scroll = "elements" in readResult ? readResult.scroll : undefined;
+        const { elements: childElements, frames: extraFrames, scroll } = withholdFencedSubframes("elements" in readResult ? readResult : { elements: readResult }, target.frameId, fence);
         observedCount += 1;
         if (!framesById.has(target.frameId)) frameOrder.push(target.frameId);
         framesById.set(target.frameId, {
