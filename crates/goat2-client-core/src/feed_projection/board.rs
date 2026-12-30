@@ -3,7 +3,7 @@
 //! Accurately decodes `BoardPrincipal` (`person` / `system` / `member.memberId`),
 //! `resolvedReceipts`, `active` / `muted`, `Plan` / `Channels` / `Resync`, and `machine`.
 
-use super::FeedProjectionError;
+use super::{FeedProjectionError, json_string_array, parse_json_object};
 use crate::routing::WireMachineRef;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -228,15 +228,7 @@ fn parse_board_receipt(val: &Value) -> Option<ProjectedBoardReceipt> {
 }
 
 fn str_array(obj: &serde_json::Map<String, Value>, key: &str) -> Vec<String> {
-    obj.get(key)
-        .and_then(Value::as_array)
-        .map(|a| {
-            a.iter()
-                .filter_map(Value::as_str)
-                .map(str::to_owned)
-                .collect()
-        })
-        .unwrap_or_default()
+    json_string_array(obj, key)
 }
 
 fn parse_board_event(
@@ -398,11 +390,7 @@ fn parse_board_plan(val: &Value) -> Option<ProjectedBoardPlan> {
 pub fn project_board_read_result(
     json: &str,
 ) -> Result<ProjectedBoardReadResult, FeedProjectionError> {
-    let val: Value =
-        serde_json::from_str(json).map_err(|e| FeedProjectionError::InvalidJson(e.to_string()))?;
-    let obj = val
-        .as_object()
-        .ok_or_else(|| FeedProjectionError::InvalidJson("expected JSON object".into()))?;
+    let obj = parse_json_object(json)?;
 
     let board_id = obj
         .get("boardId")
@@ -465,11 +453,7 @@ pub fn project_board_read_result(
 
 /// Project a `HostFrame::BoardUpdate` or inner `BoardUpdate` JSON payload (`P0-12`).
 pub fn project_board_update(json: &str) -> Result<ProjectedBoardUpdate, FeedProjectionError> {
-    let val: Value =
-        serde_json::from_str(json).map_err(|e| FeedProjectionError::InvalidJson(e.to_string()))?;
-    let root = val
-        .as_object()
-        .ok_or_else(|| FeedProjectionError::InvalidJson("expected JSON object".into()))?;
+    let root = parse_json_object(json)?;
 
     let machine = parse_machine_ref(root.get("machine"));
     let sub_id = root.get("subId").and_then(Value::as_str).map(str::to_owned);
@@ -483,7 +467,7 @@ pub fn project_board_update(json: &str) -> Result<ProjectedBoardUpdate, FeedProj
             .and_then(Value::as_object)
             .ok_or(FeedProjectionError::MissingField("update"))?
     } else {
-        root
+        &root
     };
     let update_type = update_obj
         .get("type")

@@ -1,8 +1,8 @@
 // Parity-Pair: packages/goat2-client/src/threadSync.ts
 //! Stateless `ThreadCaughtUp` & pre-fork `InheritedHistory` pagination projector (`P0-10`, `P0-11`).
 
-use super::FeedProjectionError;
 use super::board::parse_machine_ref;
+use super::{FeedProjectionError, parse_json_object};
 use crate::indexes::js_trim;
 use crate::routing::WireMachineRef;
 use serde::{Deserialize, Serialize};
@@ -219,11 +219,7 @@ fn parse_inherited_history(val: &Value) -> Option<ProjectedInheritedHistory> {
 pub fn project_thread_caught_up(
     json: &str,
 ) -> Result<ProjectedThreadCaughtUp, FeedProjectionError> {
-    let val: Value =
-        serde_json::from_str(json).map_err(|e| FeedProjectionError::InvalidJson(e.to_string()))?;
-    let obj = val
-        .as_object()
-        .ok_or_else(|| FeedProjectionError::InvalidJson("expected JSON object".into()))?;
+    let obj = parse_json_object(json)?;
 
     let thread_id = obj
         .get("threadId")
@@ -351,11 +347,7 @@ pub fn project_thread_caught_up(
 pub fn project_history_backfill(
     json: &str,
 ) -> Result<ProjectedHistoryBackfill, FeedProjectionError> {
-    let val: Value =
-        serde_json::from_str(json).map_err(|e| FeedProjectionError::InvalidJson(e.to_string()))?;
-    let obj = val
-        .as_object()
-        .ok_or_else(|| FeedProjectionError::InvalidJson("expected JSON object".into()))?;
+    let obj = parse_json_object(json)?;
     match obj.get("type").and_then(Value::as_str) {
         Some("history_backfill") => {}
         Some(other) => {

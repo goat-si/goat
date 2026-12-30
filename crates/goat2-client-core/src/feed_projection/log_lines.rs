@@ -1,7 +1,6 @@
 //! Stateless `LogLine` classifier (`user.notified`, `input.accepted`, `item.completed`,
 //! `request.opened`, `request.resolved`, run/child lifecycle).
 
-use super::FeedProjectionError;
 use super::requests::{
     ProjectedRequestOpened, ProjectedRequestResolved, project_request_opened,
     project_request_resolved,
@@ -11,6 +10,7 @@ use super::turn_items::{
     is_placeholder_reply, mirror_dedup_key, parse_auto_review_decision, project_turn_item,
     resolve_input_attribution,
 };
+use super::{FeedProjectionError, parse_json_object};
 use crate::indexes::js_trim;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -108,10 +108,11 @@ fn parse_inherited_roles_map(
     else {
         return Ok(BTreeMap::new());
     };
-    let val: Value =
-        serde_json::from_str(raw).map_err(|e| FeedProjectionError::InvalidJson(e.to_string()))?;
-    let obj = val.as_object().ok_or_else(|| {
-        FeedProjectionError::InvalidJson("inherited_input_roles_json must be a JSON object".into())
+    let obj = parse_json_object(raw).map_err(|error| match error {
+        FeedProjectionError::InvalidJson(_) => FeedProjectionError::InvalidJson(
+            "inherited_input_roles_json must be a JSON object".into(),
+        ),
+        other => other,
     })?;
     let mut out = BTreeMap::new();
     for (key, entry) in obj {
@@ -202,11 +203,7 @@ pub fn classify_log_line(
     line_json: &str,
     inherited_input_roles_json: Option<&str>,
 ) -> Result<ProjectedLogLine, FeedProjectionError> {
-    let val: Value = serde_json::from_str(line_json)
-        .map_err(|e| FeedProjectionError::InvalidJson(e.to_string()))?;
-    let obj = val
-        .as_object()
-        .ok_or_else(|| FeedProjectionError::InvalidJson("expected JSON object".into()))?;
+    let obj = parse_json_object(line_json)?;
     let inherited_roles = parse_inherited_roles_map(inherited_input_roles_json)?;
 
     let seq = obj.get("seq").and_then(Value::as_u64);
@@ -370,13 +367,13 @@ pub fn classify_log_line(
         }
         "request.opened" => (
             ProjectedLogEvent::RequestOpened {
-                request: project_request_opened(obj)?,
+                request: project_request_opened(&obj)?,
             },
             false,
         ),
         "request.resolved" => (
             ProjectedLogEvent::RequestResolved {
-                resolution: project_request_resolved(obj)?,
+                resolution: project_request_resolved(&obj)?,
             },
             false,
         ),
