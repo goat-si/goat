@@ -95,6 +95,9 @@ pub enum ChildError {
     Deadline,
     #[error("screen child startup stopped")]
     StartupStopped,
+    /// The child's own `fatal` frame, sent before any guest code: it names the isolation step that failed.
+    #[error("screen child refused to start: {0}")]
+    Refused(String),
 }
 
 /// Output of running a single cell on a `ScreenChild`.
@@ -260,6 +263,11 @@ impl ScreenChild {
             }
             session.send(&json!({"t":"boot", "version":1})).await?;
             let ready = session.read_frame().await?;
+            if ready["t"] == "fatal"
+                && let Some(message) = ready["message"].as_str()
+            {
+                return Err(ChildError::Refused(message.chars().take(200).collect()));
+            }
             if ready["t"] != "ready" || ready["version"] != 1 {
                 return Err(ChildError::Protocol);
             }
