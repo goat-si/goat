@@ -22,11 +22,13 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use hmac::{Hmac, Mac};
 use rand::RngCore;
-use ring::hmac;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use zeroize::Zeroizing;
+use sha2::Sha256;
+
+type HmacSha256 = Hmac<Sha256>;
 
 /// HTTP route path for minting single-use WebSocket upgrade tickets.
 pub const WS_TICKET_PATH: &str = "/auth/ws-ticket";
@@ -129,7 +131,7 @@ struct TicketRecord {
 }
 
 struct WsTicketStoreInner {
-    hmac_key: hmac::Key,
+    hmac_key: [u8; 32],
     ttl: Duration,
     max_tickets: usize,
     tickets: Mutex<HashMap<[u8; 32], TicketRecord>>,
@@ -175,9 +177,8 @@ impl WsTicketStore {
     }
 
     fn with_validated_limits(ttl: Duration, max_tickets: usize) -> Self {
-        let mut raw_key = Zeroizing::new([0u8; 32]);
-        rand::rng().fill_bytes(&mut *raw_key);
-        let hmac_key = hmac::Key::new(hmac::HMAC_SHA256, &*raw_key);
+        let mut hmac_key = [0u8; 32];
+        rand::rng().fill_bytes(&mut hmac_key);
         Self {
             inner: Arc::new(WsTicketStoreInner {
                 hmac_key,
@@ -364,16 +365,11 @@ impl WsTicketStore {
     }
 
     fn compute_digest(&self, raw_ticket: &[u8]) -> [u8; 32] {
-        let mut ctx = hmac::Context::with_key(&self.inner.hmac_key);
-        ctx.update(WS_TICKET_HMAC_DOMAIN);
-        ctx.update(raw_ticket);
-        let tag = ctx.sign();
-        let mut out = [0u8; 32];
-        debug_assert_eq!(tag.as_ref().len(), out.len());
-        for (dst, &src) in out.iter_mut().zip(tag.as_ref()) {
-            *dst = src;
-        }
-        out
+        let mut mac =
+            HmacSha256::new_from_slice(&self.inner.hmac_key).expect("HMAC accepts 32-byte key");
+        mac.update(WS_TICKET_HMAC_DOMAIN);
+        mac.update(raw_ticket);
+        mac.finalize().into_bytes().into()
     }
 }
 
