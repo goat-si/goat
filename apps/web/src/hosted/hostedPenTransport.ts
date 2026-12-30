@@ -228,6 +228,11 @@ export class HostedPenTransport implements Transport {
     void this.dialHost(session, targetHost);
   }
 
+  /** The banner's Reconnect: a retry now, unless the connection is healthy. */
+  public reconnectNow(): void {
+    if (this.state !== "open") this.forceReconnect();
+  }
+
   private teardownActiveDial(): void {
     this.dialGen += 1;
     this.http = null;
@@ -328,7 +333,7 @@ export class HostedPenTransport implements Transport {
       this.reconnectTimer = null;
       if (this.closed || this.activeSession !== session || this.activeNodeId !== host.nodeId) return;
       void this.dialHost(session, host);
-    }, delay);
+    }, delay * (0.5 + Math.random() * 0.5));
   }
 
   private async dialHost(session: HostedAuthSession, host: HostedAuthHost): Promise<void> {
