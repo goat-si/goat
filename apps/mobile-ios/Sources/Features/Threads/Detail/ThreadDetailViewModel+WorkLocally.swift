@@ -22,10 +22,9 @@ extension ThreadDetailViewModel {
             }
         let text = parts.map { $0.text.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }.joined(separator: "\n\n")
         let attachments = parts.flatMap(\.attachments)
-        guard !text.isEmpty || !attachments.isEmpty, let prepared = try? ComposerContextWire.prepare(text) else { return nil }
+        guard !text.isEmpty || !attachments.isEmpty else { return nil }
         return WaitingMessages(
-            // One instruction block at the end, whatever the messages held, or the bubble shows them raw.
-            inputIDs: parts.map(\.id), text: prepared.text, attachments: attachments, title: detail.summary.title,
+            inputIDs: parts.map(\.id), text: text, attachments: attachments, title: detail.summary.title,
             projectID: detail.summary.projectID, projectRoot: detail.summary.projectWorkspaceRoot
         )
     }
@@ -59,7 +58,7 @@ extension ThreadDetailViewModel {
     /// Everything that can fail on the way, reading and sending the files, comes before the setup is cancelled.
     func workLocally(cancelling setup: ThreadWorktreeSetupController?, now: Date = Date(), openThread: (GoatThreadRef) -> Void) async {
         let state = workspaceActions, owner = ownerRef, journal = Self.workLocallyJournal
-        guard state.running == nil, messagesStillWait, !journal.hasMoved(owner), let waiting = waitingMessages else { return }
+        guard state.running == nil, messagesStillWait, !journal.hasMoved(owner), var waiting = waitingMessages else { return }
         state.running = .workLocally
         state.failure = nil
         defer { state.running = nil }
@@ -76,6 +75,8 @@ extension ThreadDetailViewModel {
             if let known = unanswered?.start {
                 start = known
             } else {
+                // One instruction block at the end, whatever the messages held, or the bubble shows them raw.
+                waiting.text = try ComposerContextWire.prepare(waiting.text).text
                 start = try await live.prepareLocalThread(waiting, from: threadID, machineID: machineID, owner: owner, configuration: composerConfig)
             }
             // Sending the files takes a while, and the setup may have been started again on the computer.

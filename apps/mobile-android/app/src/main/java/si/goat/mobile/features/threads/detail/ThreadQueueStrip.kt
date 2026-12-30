@@ -463,7 +463,8 @@ internal fun ThreadQueueStripSlot(
         heldTurnReason = liveServerState.startHold?.reason,
         canOperateThread = canOperateThread,
         onEdit = { id, text ->
-            controlCoordinator.editQueuedInput(id, ComposerContextWire.expandCapabilityMentionsForSend(text), queueRevision)
+            val typed = ComposerContextWire.expandCapabilities(text)
+            if (typed == null) onFeedback(ComposerContextWire.REFUSED) else controlCoordinator.editQueuedInput(id, typed, queueRevision)
         },
         onMoveUp = { id -> controlCoordinator.moveQueuedInputUp(serverIds, id, queueRevision) },
         onMoveDown = { id -> controlCoordinator.moveQueuedInputDown(serverIds, id, queueRevision) },

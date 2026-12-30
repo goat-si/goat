@@ -35,7 +35,13 @@ enum ComposerContextWire {
             )
             return Prepared(text: message.text, contextRecords: LiveGoatCoreClientProjections.parseJSONArray(message.contextRecordsJson))
         } catch is FfiComposerContextError {
+            #if canImport(GoatClientCore)
+            throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText(
+                "The references in this message could not be prepared, so it was not sent.", ko: "메시지의 참조를 준비하지 못해 보내지 않았습니다."
+            ))
+            #else
             throw GoatCoreError.coreBindingNotAttached(operation: "composer_prepare_message_for_send")
+            #endif
         }
     }
 

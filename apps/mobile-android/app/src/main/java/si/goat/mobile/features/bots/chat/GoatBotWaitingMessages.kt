@@ -104,7 +104,11 @@ internal class GoatBotWaitingMessages(
         scope.launch {
             try {
                 writeMutex.withLock {
-                    val typed = ComposerContextWire.expandCapabilityMentionsForSend(written.trim())
+                    val typed = ComposerContextWire.expandCapabilities(written.trim())
+                    if (typed == null) {
+                        update { it.copy(actionErrorMessage = ComposerContextWire.REFUSED) }
+                        return@withLock
+                    }
                     // A quote that was written above the words is part of the text the computer holds.
                     val text = QuotedReplies.written(now.editingQueuedQuote?.takeIf { it.isWrittenInText }, typed)
                     val failure = GoatBotQueueCalls.failure(calls.edit(threadId, inputId, text))

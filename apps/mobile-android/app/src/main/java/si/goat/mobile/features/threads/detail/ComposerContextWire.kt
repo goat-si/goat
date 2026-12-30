@@ -44,11 +44,15 @@ internal object ComposerContextWire {
         return rust.formatReference(record.toCore())?.substringAfterLast("](")?.let { "](" + it in text } == true
     }
 
-    /** The text of an edited or waiting message: its capabilities written for the agent. Its other links are in their sent form. */
-    fun expandCapabilityMentionsForSend(text: String): String {
-        if ("](capability:" !in text && "](goat-context://" !in text) return text
-        return checkNotNull(DirectWave20ComposerSubagentUniFfi.composerExpandCapabilityChips(text)) { "Capability links need the Rust library." }
-    }
+    /**
+     * The text of an edited or waiting message: its capabilities written for the agent. Its other links are in their sent form.
+     * Null without the Rust library, and then the message must not be sent.
+     */
+    fun expandCapabilities(text: String): String? =
+        if ("](capability:" !in text && "](goat-context://" !in text) text else DirectWave20ComposerSubagentUniFfi.composerExpandCapabilityChips(text)
+
+    /** [expandCapabilities] for a message that [prepare] already took, so the library is there. */
+    fun expandCapabilityMentionsForSend(text: String): String = checkNotNull(expandCapabilities(text)) { "Capability links need the Rust library." }
 
     /** A new task's composer writes picked apps and capabilities as plain "@Name". Null when this build cannot read them. */
     fun linkPlainMentions(text: String, records: List<ComposerContextWireRecord>): String? =

@@ -30,7 +30,7 @@ struct FfiComposerSendSerializeOptions {
 func composerPrepareMessageForSend(
     sendPath: FfiComposerSendPath, text: String, records: [FfiComposerContextRecordInput], options: FfiComposerSendSerializeOptions
 ) throws -> FfiPreparedComposerMessage {
-    let schemes = ["goat-context:", "goat-thread:", "capability:", "thread:", "app:"]
+    let schemes = ["goat-context:", "goat-thread:", "t3-context:", "t3-thread:", "capability:", "thread:", "app:"]
     guard records.isEmpty, !schemes.contains(where: { text.contains("](\($0)") }) else { throw FfiComposerContextError.InternalError }
     return FfiPreparedComposerMessage(text: text, contextRecordsJson: "[]")
 }

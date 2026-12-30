@@ -1,3 +1,6 @@
+#if canImport(GoatClientCore)
+import GoatClientCore
+#endif
 import SwiftUI
 import XCTest
 @testable import GoatMobileiOSCore
@@ -60,6 +63,12 @@ final class BotCrossThreadUXTests: XCTestCase {
 
         let plain = try ComposerContextWire.prepare("See [Fix](goat-thread://v1/thr_x)", threads: registry)
         XCTAssertNil(plain.contextRecords.first?["botId"])
+
+        // One message has one recipient. The person reads why it stays, in words that say nothing about the app's parts.
+        let recipients = ["ops", "far"].map { botRecipientContextRecord(botId: $0, name: $0) }
+        XCTAssertThrowsError(try ComposerContextWire.prepare("Hello", for: .goatBotSend, records: recipients)) { error in
+            XCTAssertTrue(GoatCoreError.userFacingMessage(for: error).hasPrefix("The references in this message"), "\(error)")
+        }
     }
 
     func testABotNamedInsideABotChatKeepsItsIdOnTheWire() throws {

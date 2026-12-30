@@ -172,6 +172,7 @@ class ComposerMentionTargetsTest {
         assumeFalse(hasRustLibrary)
         assertNull(ComposerContextWire.prepare("See [T](goat-thread://v1/t)", emptyList(), RustComposerSendPath.START_THREAD, null))
         assertEquals("Plain words", threadWire("Plain words").text)
+        assertNull("an edit is refused too, and the person keeps it", ComposerContextWire.expandCapabilities("Open [@Browser](capability:browser)"))
     }
 
     @Test
