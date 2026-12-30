@@ -143,7 +143,7 @@ final class Build18BotsHubProposalsTests: XCTestCase {
     ) async throws -> String {
         try await LiveTestFixtures.pairHost(
             client: client, bridge: bridge, environmentID: environmentID, label: label, seedByte: seedByte,
-            scopes: nil, capabilities: ["host_memory", "bot_chat_tabs/1", "artifacts/1"]
+            capabilities: ["host_memory", "bot_chat_tabs/1", "artifacts/1"]
         )
     }
 

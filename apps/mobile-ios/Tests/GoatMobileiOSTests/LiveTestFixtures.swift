@@ -109,7 +109,7 @@ extension LiveTestFixtures {
         environmentID: String,
         label: String,
         seedByte: UInt8,
-        scopes: [String]? = ["orchestration:read", "orchestration:operate", "settings:write", "filesystem:read"],
+        scopes: [String] = ["orchestration:read", "orchestration:operate", "settings:write", "filesystem:read"],
         capabilities: [String] = ["host_memory", "bot_chat_tabs/1", "artifacts/1", "mobile_routine_crud/1"]
     ) async throws -> String {
         let b64url = buildSamplePenQrV2Base64URL(
@@ -129,14 +129,14 @@ extension LiveTestFixtures {
         _ = try await client.pairMachine(input: .pairingURI("goat2://pair?pen=\(b64url)"))
         await client.waitForDrainIdle()
         let req = try XCTUnwrap(bridge.openedSockets.last(where: { $0.socketID.contains(environmentID) }))
-        var helloObj: [String: Any] = [
+        let helloObj: [String: Any] = [
             "type": "phone_hello",
             "environmentId": environmentID,
             "label": label,
             "trustLevel": "owner",
+            "scopes": scopes,
             "capabilities": capabilities,
         ]
-        if let scopes { helloObj["scopes"] = scopes }
         bridge.emitInboundFrame(
             environmentID: environmentID,
             socketID: req.socketID,
